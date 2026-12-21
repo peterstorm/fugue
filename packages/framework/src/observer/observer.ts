@@ -1,30 +1,13 @@
 import type { ObserverEvent } from "../types/events.js";
 
-// Re-export the interface and NoopObserver from their canonical home in `types/`.
 export type { Observer } from "../types/observer.js";
 export { NoopObserver } from "../types/observer.js";
 import type { Observer } from "../types/observer.js";
 
-// ---------------------------------------------------------------------------
-// Design note: Observer vs OTel tracing (dual-channel architecture)
-//
-// The Observer carries **domain events** (run lifecycle, routing decisions,
-// freshness witnesses, human interventions). OTel spans in `tracing/` carry
-// **infrastructure telemetry** (LLM token costs, latency, span hierarchies).
-//
-// These are intentionally separate channels:
-// - Observer events are consumed by application-level logic (BufferedObserver,
-//   tail sampling, run summaries).
-// - OTel spans are consumed by observability backends (Jaeger, MLflow OTLP).
-//
-// Cost data (token counts, USD) lives only on OTel spans. Domain routing
-// decisions live only on Observer events. `RunSummary.totalCostUsd` is
-// populated only when the TailSamplingProcessor bridges the two channels.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Concrete implementations
-// ---------------------------------------------------------------------------
+// Dual channels, intentionally separate: the Observer carries domain events
+// (lifecycle, routing, freshness, human interventions); OTel spans in `tracing/`
+// carry infrastructure telemetry. Cost lives only on spans, so
+// `RunSummary.totalCostUsd` is set only by the TailSamplingProcessor.
 
 export class RecordingObserver implements Observer {
   readonly events: ObserverEvent[] = [];
@@ -34,14 +17,7 @@ export class RecordingObserver implements Observer {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Per-event-type handler factory
-// ---------------------------------------------------------------------------
-
-/**
- * Handler map keyed by `ObserverEvent["type"]` discriminant.
- * Each handler receives the narrowed event type for that discriminant.
- */
+/** Handlers keyed by event type, each receiving the narrowed event. */
 type EventHandlers = {
   readonly [K in ObserverEvent["type"]]?: (
     event: Extract<ObserverEvent, { type: K }>,
@@ -49,11 +25,7 @@ type EventHandlers = {
 };
 
 /**
- * Factory for creating an Observer from per-event-type handlers.
- * Unspecified event types are silently ignored (no-op).
- *
- * Preserves the ergonomics of the old `Partial<Observer>` API — consumers
- * that only care about a subset of events get a one-liner construction path.
+ * An Observer from per-event-type handlers; unspecified event types are ignored.
  *
  * ```ts
  * const obs = createObserver({
@@ -73,15 +45,6 @@ export function createObserver(handlers: EventHandlers): Observer {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Exhaustive handler factory
-// ---------------------------------------------------------------------------
-
-/**
- * Exhaustive handler map — requires a handler for every `ObserverEvent` type.
- * Adding a new event variant to `ObserverEvent` without handling it here is
- * a compile error. Use `createObserver` for partial handling.
- */
 type ExhaustiveEventHandlers = {
   readonly [K in ObserverEvent["type"]]: (
     event: Extract<ObserverEvent, { type: K }>,
@@ -89,9 +52,8 @@ type ExhaustiveEventHandlers = {
 };
 
 /**
- * Factory for creating an Observer that requires a handler for every event
- * type. Unlike `createObserver`, omitting a handler is a compile error.
- * Use this for production observers that should handle every event.
+ * An Observer requiring a handler for every event type: omitting one, or adding
+ * an event variant, is a compile error.
  *
  * ```ts
  * const obs = createExhaustiveObserver({

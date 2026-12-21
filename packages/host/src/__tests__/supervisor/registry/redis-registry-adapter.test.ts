@@ -892,6 +892,30 @@ describe("redis tenant registry — hardDelete (grace-window purge, FR-030)", ()
     expect(reg.snapshot().entries.has(tid("acme"))).toBe(false);
   });
 
+  it("(e') every transition is refused while the lease is held, naming its own operation, with no write or event", async () => {
+    const fake = createInMemoryRedisFake();
+    const reg = createRedisTenantRegistry(fake.redis, fake.pubsub);
+    await reg.register(makeConfig("acme"), 1000);
+    await reg.deregister(tid("acme"), 1500);
+    const lease = await acquirePurge(reg, tombstoneOf(reg, "acme"));
+    const storedBefore = new Map(fake.store);
+    const publishedBefore = fake.published.length;
+    const snapshotBefore = reg.snapshot();
+
+    const refusal = (noun: string) => ({
+      ok: false,
+      error: { kind: "tenant-config-invalid", message: `tenant 'acme' is being purged; ${noun} must retry` },
+    });
+    expect(await reg.register(makeConfig("acme"), 2000)).toEqual(refusal("registration"));
+    expect(await reg.deregister(tid("acme"), 2000)).toEqual(refusal("deregistration"));
+    expect(await reg.reconfigure(makeConfig("acme", { eagerPin: true }), 2000)).toEqual(refusal("reconfiguration"));
+
+    expect(fake.store).toEqual(storedBefore);
+    expect(fake.published.length).toBe(publishedBefore);
+    expect(reg.snapshot()).toBe(snapshotBefore);
+    await reg.releasePurge(lease);
+  });
+
   it("(f) release after partial work permits revival and invalidates the old tombstone", async () => {
     const fake = createInMemoryRedisFake();
     const reg = createRedisTenantRegistry(fake.redis, fake.pubsub);

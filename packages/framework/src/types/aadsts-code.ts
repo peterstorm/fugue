@@ -1,17 +1,7 @@
-// `AadstsCode` — an Entra AADSTS error code, the number Entra puts in a token
-// endpoint error's `error_codes` (AADSTS700212 is 700212). It rides on a
-// `federation-rejected` cause (#73, ADR-0114) so the operator reading a failed
-// run, its persisted record or a log line can tell which federation check
-// Entra failed beyond the closed reason. A host decides whether its caller
-// reads it; fugue's host does not (ADR-0112: a federation rejection is the
-// operator's to fix).
-//
-// Only the number is ever kept, never the error description. A code is a
-// positive safe integer; anything else is no code. `parseAadstsCode` is the one
-// builder, and the persisted schema reads through it, so a fractional,
-// non-positive, unsafe or textual value never survives recovery. The cause
-// that carries it is built by errors.ts's federationRejectedCause, which writes
-// the key exactly when there is a code.
+// `AadstsCode` — an Entra AADSTS error code (AADSTS700212 is 700212), carried
+// on a `federation-rejected` cause for the operator (ADR-0114); fugue's host
+// does not show it to callers (ADR-0112). Only the number is kept, never the
+// error description; `parseAadstsCode` is the one builder.
 
 import { z } from "zod";
 
@@ -36,12 +26,8 @@ export const aadstsCodeSchema: z.ZodType<AadstsCode, number> = z.number().transf
 export type WithoutAadsts<T> = T extends unknown ? Omit<T, "aadsts"> : never;
 
 /**
- * `value` with its `aadsts` key omitted and every other field kept, by key,
- * never by rebuilding it: a field added beside the code later rides along
- * unless it is omitted here too, a decision made in one place, never a silent
- * drop. The one omission of the code (the framework's caller-safe view,
- * callerSafeAuthorityUnavailable, applies it). `kind` keeps the constraint
- * from being a weak type, so a variant with no code at all is accepted.
+ * `value` without its `aadsts` key, every other field kept. `kind` keeps the
+ * constraint from being a weak type, so a variant with no code is accepted.
  */
 export const omitAadsts = <T extends { readonly kind: string; readonly aadsts?: AadstsCode }>({ aadsts: _omitted, ...rest }: T): Omit<T, "aadsts"> =>
   rest;

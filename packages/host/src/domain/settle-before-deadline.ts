@@ -45,10 +45,8 @@ export const settleBeforeDeadline = <T>(
       resolve({ kind: "timed-out" });
     }, timeoutMs);
 
-    // Attach inside a try: a thenable whose `then` throws SYNCHRONOUSLY never
-    // reaches either handler, so without this catch the deadline timer would
-    // leak and fire (onTimeout, timed-out) after the executor's rejection has
-    // already propagated. Clear the timer before rethrowing.
+    // A thenable whose `then` throws synchronously reaches neither handler:
+    // clear the timer before rethrowing, or it would fire after the rejection.
     try {
       void operation.then(
         (value) => {

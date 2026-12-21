@@ -1,10 +1,6 @@
 /**
- * @fuguejs/host — Library surface.
- *
- * Pure re-exports only. NO side effects, NO process control.
- * Consumers can import types and utilities without triggering boot.
- *
- * For the binary entry point (boots the host), see src/main.ts.
+ * @fuguejs/host — the library surface: re-exports only, no side effects. The
+ * binary is `main.ts`.
  */
 
 // ── Domain ─────────────────────────────────────────────────────────────────
@@ -92,11 +88,9 @@ export { createFileSpendLedger } from "./adapters/spend-ledger-file.js";
 // can test and benchmark its DAGs under the host's own checkpoint encoding.
 export { encodeNodeCheckpoint } from "./adapters/node-checkpoint-encoding.js";
 
-// Capability builders — the host's own boot-wiring primitives. Exported so an
-// out-of-tree consumer (e.g. a live smoke harness) can wire the SAME capabilities
-// the host boots with, through the public surface rather than reaching into
-// internal file layout. `connectStringHost` is the credential-stripping helper
-// used wherever an Oracle connect string is logged.
+// The host's own capability builders, so an out-of-tree consumer (e.g. a smoke
+// harness) wires the same capabilities. `connectStringHost` strips credentials
+// from a logged Oracle connect string.
 export { buildCdratorCapability } from "./adapters/cdrator-capability.js";
 export { buildOracleCapability, connectStringHost } from "./adapters/oracle-capability.js";
 

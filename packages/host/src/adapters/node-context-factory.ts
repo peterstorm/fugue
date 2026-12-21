@@ -1,23 +1,15 @@
 /**
- * NodeContext Factory — constructs per-request NodeContext instances.
+ * NodeContext factory: per-run contexts over shared clients, with per-run
+ * metering and budget state.
  *
- * Key responsibilities:
- * - Tenant-and-DAG-namespaced Redis key prefixes for cache and checkpoint isolation (FR-013)
- * - Caller-supplied run identity + AbortSignal threaded into each context (FR-032)
- * - Per-DAG TTL overrides for cache/checkpoint entries (FR-041)
- * - Shared underlying clients reused; per-run metering decorators and budget state allocated
- *
- * @satisfies FR-013 — Cache keys prefixed fugue:<tenant>:<dagId>:cache:<key>
- * @satisfies FR-013 — Checkpoint keys prefixed fugue:<tenant>:<dagId>:<runId>:<nodeId>,
- *   or a mapped `<map>@<node>@<index>@<epoch>` address (F1 PR-B),
- *   and the `$meta` / `$nodes` aggregates the readable
- *   checkpointer keeps beneath the same prefix
- * @satisfies FR-032 — Caller-created runId and AbortSignal are threaded unchanged
- * @satisfies FR-041 — Per-DAG TTL overrides apply to cache/checkpoint entries
- * @satisfies SC-008 (host spec: cross-DAG cache isolation) — Two DAGs using the
- *   same cache key string are isolated. NOT the identity-scoped-capabilities
- *   spec's SC-008 (token-mint dedup), which lives in token-cache.ts /
- *   token-cell.ts — same tag, different spec namespace.
+ * @satisfies FR-013 — cache keys under fugue:<tenant>:<dagId>:cache:<key>; checkpoint
+ *   keys under fugue:<tenant>:<dagId>:<runId>:<nodeId> or a mapped
+ *   `<map>@<node>@<index>@<epoch>` address (F1 PR-B), plus the checkpointer's
+ *   `$meta` / `$nodes` aggregates beneath the same prefix
+ * @satisfies FR-032 — caller-created runId and AbortSignal are threaded unchanged
+ * @satisfies FR-041 — per-DAG TTL overrides apply to cache/checkpoint entries
+ * @satisfies SC-008 (host spec: cross-DAG cache isolation; not the
+ *   identity-scoped-capabilities SC-008, token-mint dedup)
  */
 
 import type {
@@ -58,47 +50,28 @@ import { createRedisSpendLedger, spendLedgerRedis } from "./spend-ledger-redis.j
 import { asCheckpointerRedisPort, createNamespacedCheckpointer } from "./redis-checkpointer.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 
-
-// ── Types ──────────────────────────────────────────────────────────────────
-
-/**
- * TTL configuration resolved solely from one DAG's fugue.yaml overrides.
- */
+/** TTLs resolved solely from one DAG's fugue.yaml overrides. */
 interface ResolvedTtl {
   readonly cacheTtlSec: number | undefined;
   readonly checkpointTtlSec: number | undefined;
 }
 
-// ── Key Prefixing (delegated to domain/cache-keys.ts) ─────────────────────
-
-export { cacheKeyPrefix, buildCacheKey, checkpointKeyPrefix, buildCheckpointKey } from "../domain/cache-keys.js";
 import { buildCacheKey, buildCheckpointKey, buildSpendKey } from "../domain/cache-keys.js";
 import type { TenantId } from "../domain/cache-keys.js";
 import { tenantId } from "../domain/tenant.js";
 import { formatHostError } from "../domain/host-error.js";
 import type { HostError } from "../domain/host-error.js";
 
-// ── Adapters (wrap Redis with namespacing) ─────────────────────────────────
-
-/** Failure count at which consecutive Redis diagnostics escalate from warn to error. */
+/** Consecutive Redis failures at which diagnostics escalate from warn to error. */
 const FAILURE_ESCALATION_THRESHOLD = 10;
 
 /**
- * Track consecutive failures of one Redis-backed operation and escalate the log
- * level once they stop looking like a blip.
- *
- * ONE definition for the three sites that need it (cache `get`, cache `set`,
- * checkpoint `write`), which each declared their own counter, threshold constant
- * and warn/error branch. The distinction it encodes is the point: a single failed
- * Redis call is normal operational noise and warns; ten in a row is Redis being
- * down and must reach `error`, where alerting looks. Three hand-maintained copies
- * of that rule could drift to three different thresholds — and a counter that a
- * copy forgot to RESET on success would escalate forever after one bad minute.
+ * Counts consecutive failures of one Redis-backed operation: one failed call is
+ * noise and warns; a run of them means Redis is down and reaches `error`, where
+ * alerting looks. A success resets the run.
  */
 const failureEscalator = (opts: {
-  /** Logged while the failure still looks transient. */
   readonly warnMessage: string;
-  /** Logged once consecutive failures say the dependency is down. */
   readonly errorMessage: string;
   readonly report: (
     level: "warn" | "error",
@@ -108,7 +81,6 @@ const failureEscalator = (opts: {
 }) => {
   let consecutiveFailures = 0;
   return {
-    /** Record a failure and report it at the level the current run length earns. */
     failed: (context: Record<string, unknown>): void => {
       consecutiveFailures++;
       const escalated = consecutiveFailures >= FAILURE_ESCALATION_THRESHOLD;
@@ -117,18 +89,13 @@ const failureEscalator = (opts: {
         consecutiveFailures,
       });
     },
-    /** Record a success — the run of failures is over, so the next one starts at 1. */
     succeeded: (): void => {
       consecutiveFailures = 0;
     },
   };
 };
 
-/**
- * One guarded logger binding for an adapter's diagnostics: a failing log port
- * must never take down the operation it was describing. Both namespaced
- * adapters below take theirs from here so neither can quietly lose the guard.
- */
+/** A failing log port must never take down the operation it was describing. */
 const guardedReporter = (logger: LogPort) =>
   (level: "warn" | "error", message: string, context: Record<string, unknown>): void =>
     logWithoutThrowing(logger, level, message, context);
@@ -145,25 +112,18 @@ const serializeCacheValue = (value: unknown): Result<string, string> => {
   }
 };
 
-/** A diagnostic report that can never throw into the operation it describes. */
 type GuardedReport = ReturnType<typeof guardedReporter>;
 type FailureEscalator = ReturnType<typeof failureEscalator>;
 
 /**
- * Create a ContextCacheAdapter that prefixes all keys with the tenant + DAG
- * namespace. Applies per-DAG TTL override when set is called without an explicit TTL.
- * Reads degrade to a miss on any Redis failure or corrupted entry.
+ * Cache under the tenant + DAG namespace; the DAG's TTL applies when `set` gets
+ * none. Reads degrade to a miss on any Redis failure or corrupted entry.
  *
- * DESIGN: Cache writes are best-effort. Failures are logged but never propagated
- * to callers via the Result return. Returning err() would abort the DAG run for
- * a non-critical cache failure — worse than stale data.
+ * Writes are best-effort: failures are logged, and the framework-mandated
+ * `Result` is always ok, since aborting a run over a cache write is worse than
+ * stale data.
  *
- * The return type `Promise<Result<void, FrameworkError>>` is dictated by the
- * framework's ContextCacheAdapter interface — we cannot narrow it to `Promise<void>`.
- * Callers should NOT pattern-match on the error branch; it is never populated.
- *
- * @satisfies FR-013 — Keys prefixed with tenant + DAG namespace
- * @satisfies FR-041 — Per-DAG TTL override applied
+ * @satisfies FR-013, FR-041
  */
 export const createNamespacedCache = (
   redis: RedisPort,
@@ -203,11 +163,10 @@ export const createNamespacedCache = (
     try {
       return { hit: true, value: JSON.parse(raw) };
     } catch (e) {
-      // Corrupted entry — treat as miss
       report("warn", "Cache entry corrupted — treating as miss", {
         key: fullKey,
         dagId,
-        rawPreview: raw?.slice(0, 100),
+        rawPreview: raw.slice(0, 100),
         parseError: safeErrorMessage(e),
       });
       return { hit: false };
@@ -223,7 +182,7 @@ export const createNamespacedCache = (
         dagId,
         error: serialized.error,
       });
-      return ok(undefined); // Don't kill the request for a cache write failure
+      return ok(undefined);
     }
     const effectiveTtl = ttlSec ?? defaultTtlSec;
     let setResult: Awaited<ReturnType<RedisPort["set"]>>;
@@ -247,11 +206,9 @@ export const createNamespacedCache = (
 };
 
 /**
- * Create a CheckpointWriter that prefixes all keys with the tenant + DAG + run
- * namespace. Applies per-DAG checkpoint TTL.
+ * Checkpoint writer under the tenant + DAG + run namespace, with the DAG's checkpoint TTL.
  *
- * @satisfies FR-013 — Keys prefixed with tenant + DAG + run namespace
- * @satisfies FR-041 — Per-DAG checkpoint TTL applied
+ * @satisfies FR-013, FR-041
  */
 export const createNamespacedCheckpointWriter = (
   redis: RedisPort,
@@ -277,18 +234,13 @@ export const createNamespacedCheckpointWriter = (
   };
 };
 
-/** The tenant + DAG + run key namespace a run's storage (cache, checkpoint writer, checkpointer) is built under. */
 interface RunKeyspace {
   readonly tenant: TenantId;
   readonly dagId: DagId;
   readonly runId: RunId;
 }
 
-/**
- * How one writer persists an encoded checkpoint, chosen once: through the
- * spend-retaining commit when one is wired, else a plain set (TTL'd when the
- * DAG declares a checkpoint TTL).
- */
+/** The spend-retaining commit when one is wired, else a plain (optionally TTL'd) set. */
 const checkpointPersister = (
   redis: RedisPort,
   checkpointTtlSec: number | undefined,
@@ -307,11 +259,9 @@ const namespacedCheckpointWrite = (
   writeFailures: FailureEscalator,
 ) => {
   /**
-   * Log a persistence failure with its full context, and return the GENERIC
-   * error to throw: the raw driver text and `formatHostError` output carry the
-   * full checkpoint key (tenant/dag/run/node) and must not reach the
-   * DAG-visible error, which is rendered into HTTP responses. Triage reads the
-   * structured log line, not this string. Pinned by `node-context-factory.test.ts`.
+   * Logs the full context and returns a generic error: driver text and
+   * `formatHostError` output carry the checkpoint key (tenant/dag/run/node), and
+   * the thrown error is rendered into HTTP responses.
    */
   const persistenceFailed = (key: string, nodeId: NodeId, error: string): Error => {
     writeFailures.failed({ key, dagId, runId, nodeId: nodeId as string, error });
@@ -333,13 +283,8 @@ const namespacedCheckpointWrite = (
       report("warn", "Checkpoint write failed — value not serializable", {
         key: fullKey, dagId, runId, nodeId: nodeId as string, error: encoded.error,
       });
-      // DELIBERATELY generic, and deliberately NOT `message`. `run-node.ts`
-      // turns whatever is thrown here into the DAG-visible
-      // `checkpoint-write-failed` via `safeErrorMessage`, so this string
-      // crosses the disclosure boundary into API responses. The actionable
-      // detail is emitted server-side instead, by the `report()` call above
-      // with full structured context. See `persistenceFailed` and
-      // `node-context-factory.test.ts` ("throws no key or driver detail").
+      // Generic on purpose: run-node.ts surfaces this message in API
+      // responses; the detail goes to the report() above.
       throw new Error("Checkpoint value is not serializable");
     }
     let setResult: Awaited<ReturnType<CheckpointCommit>>;
@@ -355,11 +300,8 @@ const namespacedCheckpointWrite = (
   };
 };
 
-// ── Factory ────────────────────────────────────────────────────────────────
-
 /**
- * Resolve TTL values for a DAG — per-DAG overrides (from fugue.yaml) take
- * precedence. Values converted from ms (config) to seconds (Redis EX).
+ * Per-DAG TTL overrides, converted from config ms to Redis EX seconds.
  *
  * @satisfies FR-041
  */
@@ -445,10 +387,9 @@ type SpendLedgerSelectionArgs = {
 };
 
 /**
- * The run's spend ledger: the shared one, unless it is the redis fallback and
- * the Redis port can back a durable per-run ledger — then that ledger, plus
- * the commit that writes a checkpoint and retains its spend together when the
- * DAG declares a checkpoint TTL.
+ * The shared spend ledger, unless it is the redis fallback and the Redis port
+ * can back a durable per-run ledger: then that ledger, plus (when the DAG has a
+ * checkpoint TTL) the commit that writes a checkpoint and retains its spend together.
  */
 const selectSpendLedger = ({
   shared,
@@ -508,8 +449,6 @@ const selectAndHydrateSpendLedger = async (
   const { shared, dagId, runId, limits } = args;
   const { ledger, checkpointCommit } = selectSpendLedger(args);
 
-  // One binding for the optional field: all three exits below carry it
-  // identically, and `checkpointCommit` is fully resolved by this point.
   const commit = checkpointCommit !== undefined ? { checkpointCommit } : {};
 
   const prior = await readSpendLedger(ledger, runId);
@@ -595,25 +534,13 @@ const createSpendBindings = (
   };
 };
 
-// `NodeContextForDag` lives in `domain/run-context.ts`: the contract of the
-// `createContext` port belongs to the domain, not this adapter (the HTTP layer
-// names it without importing adapter modules).
-
-/**
- * Everything beyond the five arguments a caller always has in hand, as named
- * fields so a transposition is a type error. Every field is optional, and
- * every default is the safe one.
- */
+/** Optional arguments; every default is the safe one. */
 export interface CreateNodeContextOptions {
   /**
-   * The worker's resolved routed `Tenant.id` (FR-013 / SC-001 / ADR-0067). When
-   * provided it is the AUTHORITATIVE tenant axis for EVERY Redis key this context
-   * produces — the SAME `routedTenant` the token / HITL / run-lock stores key on
-   * (`host.ts`), so all of a tenant's keys share ONE `fugue:<tenant>:` namespace.
-   * Already a branded `TenantId` (shape-validated at the supervisor boundary), so
-   * no re-derivation/parse is needed. When OMITTED (the single-tenant `main.ts`
-   * path and unit tests that exercise the derivation directly) the tenant falls
-   * back to the `dag.team` derivation below.
+   * The worker's routed `Tenant.id` (FR-013 / SC-001 / ADR-0067): when given, the
+   * tenant axis of every Redis key this context produces, matching the token /
+   * HITL / run-lock stores. Omitted (single-tenant `main.ts`, tests), the tenant
+   * derives from `dag.team`.
    */
   readonly routedTenant?: TenantId;
   /** Retention of authoritative resumable state (for example HITL run TTL). */
@@ -621,34 +548,17 @@ export interface CreateNodeContextOptions {
 }
 
 /**
- * Construct the BASE NodeContext for a specific DAG execution, returned with
- * the run's authority, handed through by identity.
+ * The base NodeContext for one DAG run, returned with the run's authority
+ * handed through by identity.
  *
- * The base context carries boot-scoped static non-LLM clients plus run-scoped
- * metered facades built from boot-scoped LLM authority (`extractClients` over
- * registered handles is the single trust-boundary cast; see
- * capability-manager.ts). Per-invocation AUTHORITY is layered on TOP of this
- * base, per node, by the framework when the run's minting authority is wired
- * into the kernel: the run-authority lifecycle builds that one handle per
- * bracket (`mintingAuthorityOf`, INV-6), and each node's declared
- * `"<provider>:<operation>"` scopes are minted into narrowed handles AT
- * DISPATCH and merged over this base, while plain capabilities
- * (`http`/`db`/`llm`/…) keep their static client. An unbrokered run is given
- * no minting authority and uses the base context unchanged.
+ * The base carries boot-scoped static clients plus run-scoped metered LLM
+ * facades (`extractClients` is the single trust-boundary cast). Per-node
+ * authority is layered on top by the framework at dispatch: declared
+ * `"<provider>:<operation>"` scopes are minted from the run's minting authority
+ * (`mintingAuthorityOf`, INV-6) and merged over this base. Nothing here reads
+ * the authority; an unmapped DAG was already refused at admission.
  *
- * Nothing here reads the authority: who a node acts as is the lifecycle's
- * decision, and an unmapped DAG was already refused at admission
- * (`agent-client-unmapped`), so building a context never fails closed on the
- * agent client map.
- *
- * Pools stay boot-scoped (FR-205).
- *
- * @satisfies FR-013 — Cache key isolation
- * @satisfies FR-013 — Checkpoint key isolation, canonical and mapped alike
- * @satisfies FR-032 — Caller-supplied runId + AbortSignal
- * @satisfies FR-041 — Per-DAG TTL overrides
- * @satisfies SC-008 (host spec: cross-DAG cache isolation — not the
- *   identity-scoped-capabilities token-dedup SC-008)
+ * @satisfies FR-013, FR-032, FR-041, SC-008 (host spec)
  * @satisfies FR-205 — pools (connect/close/healthCheck) remain boot-scoped
  */
 export const createNodeContextForDag = async (
@@ -705,9 +615,8 @@ export const createNodeContextForDag = async (
 };
 
 /**
- * The run's Redis-backed storage, all under its `fugue:<tenant>:<dagId>:<runId>`
- * namespace: the cache, the checkpoint writer, and the checkpointer a map node
- * reads back through (`null` when the Redis port cannot serve one).
+ * The run's Redis-backed storage under `fugue:<tenant>:<dagId>:<runId>`: cache,
+ * checkpoint writer, and the checkpointer a map node reads back through.
  */
 const createRunStorage = (
   shared: SharedInfra,
@@ -726,20 +635,10 @@ const createRunStorage = (
     checkpointCommit,
   );
 
-  // The READ side of the same boundary (F1 PR-B). A `map` node declares
-  // `requires: ["checkpointer"]` unconditionally, because a partial fan is only
-  // resumable if the completed indices can be read back — the write-only
-  // `checkpointWriter` above cannot do that.
-  //
-  // Per-run, not boot-scoped, for exactly the reason the writer is: the key
-  // namespace is `fugue:<tenant>:<dagId>:<runId>:…` and none of those three are
-  // known until the run is. `buildRuntimeCapabilities` therefore cannot hold it.
-  //
-  // A `RedisPort` without the two hash primitives yields no capability rather
-  // than a half-wired one. That is deliberate and it is the SAFE branch: the
-  // framework's capability gate then refuses any DAG containing a map node
-  // before its first node runs, with a `missing-capability` error naming the
-  // node — instead of a `TypeError` mid-fan, after the run has already spent.
+  // A map node requires "checkpointer" (F1 PR-B) so a partial fan can be read
+  // back on resume. Per-run because its key namespace is. A Redis port without
+  // hash primitives yields no capability at all, so the capability gate refuses
+  // map DAGs before the first node instead of a TypeError mid-fan.
   const checkpointerRedis = asCheckpointerRedisPort(shared.redis);
   if (checkpointerRedis === null) {
     logWithoutThrowing(
@@ -771,12 +670,7 @@ const promptAccess = (dag: RegisteredDag, shared: SharedInfra) => {
     : shared.prompts ?? { get: () => null };
 };
 
-/**
- * The boot-scoped static client set, plus the one capability that cannot be
- * boot-scoped because its identity is the run itself (see `createRunStorage`).
- * Per-node minted scope handles (when the run has a minting authority) are merged OVER this
- * by the framework at dispatch.
- */
+/** The static client set plus the run-scoped checkpointer. */
 const withRunCheckpointer = (
   capabilities: ReturnType<typeof extractClients>,
   checkpointer: ReturnType<typeof createNamespacedCheckpointer> | null,

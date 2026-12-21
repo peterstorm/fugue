@@ -1,27 +1,13 @@
-// fugue compose — conversational DAG authoring (deterministic-core
-// convergence, Phase B3).
+// fugue compose — conversational DAG authoring.
 //
-// The loop is an explicit machine: interview → draft → validate → present →
-// refine/accept. The model's only channel is a normalized `ComposeTurn` union:
-// either clarifying questions or an AuthoredDag draft. AuthoredDag JSON is the
-// only GRAPH-ARTIFACT channel; code is always generated deterministically
-// (`buildAuthoredScaffold`), and every
-// draft is proven through the real gauntlet before the user sees it:
-// codegen → `import` through `defineDag` (defineDag's structural checks,
-// throws) → `fugue lint` (fan-in keys, passthrough, shape hints) → `fugue
-// describe` (the DescribedDag whose Mermaid render — `describedToMermaid`,
-// the same renderer `fugue visualize` uses — is what the user approves).
-// Violations feed back as JSON-serialized diagnostics embedded in the textual
-// conversation. The LLM never hand-writes `defineDag`.
+// interview → draft → validate → present → refine/accept. The model's only
+// channel is a `ComposeTurn`: clarifying questions or an AuthoredDag draft;
+// code is always generated deterministically, and every draft is proven
+// through the gauntlet before the user sees its Mermaid render. Violations
+// feed back to the model as JSON diagnostics.
 //
-// The draft payload crosses the wire as `unknown` and is parsed by
-// `parseAuthoredDag` INSIDE the loop — a schema-invalid draft enters the
-// repair loop (the superRefine problems reach the model as structured JSON)
-// instead of killing the session at the transport boundary. Nothing else ever
-// consumes the unknown, so the LLM-only-emits-AuthoredDag guarantee holds.
-//
-// Seams are injected (LlmClient + ComposeIo) so the whole loop is testable
-// with a scripted fake — no network, no TTY.
+// The draft crosses the wire as `unknown` and is parsed inside the loop, so a
+// schema-invalid draft enters the repair loop instead of failing the transport.
 
 import { z } from "zod";
 import type { LlmClient } from "../types/llm.js";
@@ -58,43 +44,28 @@ import { formatLintError, type LintError, type NewResult } from "./types.js";
 // ---------------------------------------------------------------------------
 
 /**
- * What a single terminal prompt produced. `closed` means the input stream is
- * GONE (Ctrl-C / Ctrl-D / piped stdin exhausted) — there is no user anymore,
- * so every ask site must abort the loop instead of treating the sentinel as
- * an answer and burning further LLM/gauntlet rounds against a dead terminal.
+ * `closed` means the input stream is gone (Ctrl-C / Ctrl-D / stdin exhausted):
+ * every ask site aborts instead of paying for rounds against a dead terminal.
  */
 export type ComposeAnswer =
   | { readonly kind: "answer"; readonly text: string }
   | { readonly kind: "closed" };
 
-/** Terminal seam — injectable so tests script the conversation. */
 export interface ComposeIo {
   readonly ask: (question: string) => Promise<ComposeAnswer>;
   readonly say: (message: string) => void;
 }
 
-/**
- * The natural-language pipeline description: non-empty after trimming.
- * BRANDED: `parseIntent` is the only producer, so holding one proves the
- * blank-intent rule already passed (mirrors `team`'s `Kebab` treatment) —
- * a whitespace-only brief can never reach a paid LLM round.
- */
+/** The natural-language pipeline description, non-empty after trimming. */
 export type Intent = string & { readonly __brand: "Intent" };
 
-/** The sole `Intent` producer: the trimmed text, or `null` when blank. */
 export const parseIntent = (raw: string): Intent | null => {
   const trimmed = raw.trim();
   return trimmed.length === 0 ? null : (trimmed as Intent);
 };
 
 export interface ComposeOptions {
-  /** The natural-language pipeline description. Non-empty — the `Intent` brand is the proof. */
   readonly intent: Intent;
-  /**
-   * Owning team — goes into the AuthoredDag. BRANDED: `parseKebab` is the
-   * only producer, so holding `ComposeOptions` proves the team already
-   * passed the kebab-case rule the schema enforces on drafts.
-   */
   readonly team: Kebab;
   readonly model?: string;
   /** Root dir that contains dags/ and resolvable node_modules. */
@@ -103,24 +74,18 @@ export interface ComposeOptions {
   readonly force?: boolean;
   /**
    * Max clarifying-question rounds before the model must draft. Default 2.
-   * Must be a non-negative safe integer — `runCompose` throws otherwise.
-   * NaN/infinity disable comparisons; unsafe counters eventually saturate.
+   * A non-negative safe integer; `runCompose` throws otherwise.
    */
   readonly maxQuestionRounds?: number;
   /**
-   * Max repair rounds PER DRAFT (schema-validation failures and gauntlet
-   * failures both count; the budget resets when a refinement produces a new
-   * draft). `rounds.repairs` in the outcome stays cumulative. Default 3.
-   * Must be a non-negative safe integer — `runCompose` throws otherwise.
+   * Max repair rounds per draft (schema and gauntlet failures both count;
+   * resets on refinement; `rounds.repairs` stays cumulative). Default 3.
+   * A non-negative safe integer; `runCompose` throws otherwise.
    */
   readonly maxRepairRounds?: number;
 }
 
-/**
- * Loop telemetry: how many question / repair / refinement rounds ran.
- * Carried on EVERY outcome arm — `repair-exhausted` is precisely where
- * `repairs` is diagnostic, so failure never discards it.
- */
+/** Loop telemetry, carried on every outcome arm. */
 interface ComposeRounds {
   readonly questions: number;
   readonly repairs: number;
@@ -133,39 +98,22 @@ type ComposeOutcome =
       readonly result: Extract<NewResult, { ok: true }>;
       readonly rounds: ComposeRounds;
     }
-  // The failure arms are split per reason so the type states exactly when the
-  // user's work product (`draft`, replayable via `fugue new --from`) rides
-  // along — carrying it as DATA means hitting a wall never discards it.
+  // Each failure arm states whether the user's work product (`draft`,
+  // replayable via `fugue new --from`) rides along. `draft?` is the most
+  // recent gauntlet-proven draft, absent only when none was proven yet.
   | {
       readonly ok: false;
-      /**
-       * Deliberate abort — an explicit "abort" answer at the accept prompt:
-       * nothing was written and the user chose to walk away, so `draft` is
-       * ABSENT (structurally — the arm has no field). There are no
-       * `problems` by design — an abort is a decision, not a failure with
-       * diagnostics.
-       */
+      /** An explicit "abort" answer: a decision, so no draft and no problems. */
       readonly reason: "aborted";
       readonly cause: "user";
       readonly rounds: ComposeRounds;
     }
   | {
       readonly ok: false;
-      /**
-       * The input stream died (Ctrl-C / Ctrl-D / piped stdin exhausted) —
-       * nobody is there to answer anymore. A wall, not a decision: the most
-       * recent gauntlet-proven draft rides along as `draft` (absent only
-       * when no draft had yet been proven), so hitting the wall never
-       * discards proven work. There are no `problems` by design — a dead
-       * stream carries no diagnostics.
-       */
+      /** The input stream died: a wall, not a decision. */
       readonly reason: "aborted";
       readonly cause: "input-closed";
       readonly rounds: ComposeRounds;
-      /**
-       * The most recent draft that survived the full gauntlet. Absent only
-       * when no draft had yet been proven.
-       */
       readonly draft?: AuthoredDag;
     }
   | {
@@ -173,56 +121,36 @@ type ComposeOutcome =
       readonly reason: "llm-error" | "repair-exhausted";
       readonly problems: readonly string[];
       readonly rounds: ComposeRounds;
-      /**
-       * The most recent draft that survived the full gauntlet. Absent only
-       * when no draft had yet been proven.
-       */
       readonly draft?: AuthoredDag;
     }
   | {
       readonly ok: false;
       /**
-       * `gauntlet-failed` = an environment-class failure of the proving
-       * machinery. `cause` carries the doc's own taxonomy as a discriminant:
-       * `"threw"` — the gauntlet threw (ENOSPC, EACCES, …), `problems` carries
-       * a safely inspected stack or total fallback; `"unrepairable-errors"` —
-       * it completed normally but the verdict
-       * carried errors outside the repairable allowlist (import-failed/
-       * analyzer-failed/describe-failed/no-default-export/missing-dag-field),
-       * `problems` is the formatted verdict (unrepairable first, any
-       * co-occurring repairable errors after — never dropped). Never a
-       * repairable draft problem alone.
+       * An environment-class failure of the proving machinery: the gauntlet
+       * threw, or its verdict carried errors outside the repairable allowlist
+       * (`problems` lists those first, then any co-occurring repairable ones).
        */
       readonly reason: "gauntlet-failed";
       readonly cause: "threw" | "unrepairable-errors";
       readonly problems: readonly string[];
       readonly rounds: ComposeRounds;
-      /** The draft in flight when the environment failed — always present. */
+      /** The draft in flight when proving failed (not proven). */
       readonly draft: AuthoredDag;
     }
   | {
       readonly ok: false;
-      /**
-       * The accepted draft could not be written. `cause`: `"threw"` — the
-       * scaffold writer threw (environment failure; `problems` carries a safely
-       * inspected stack or total fallback); `"rejected"` — it returned a typed
-       * refusal (`NewResult`'s problems,
-       * e.g. a non-empty target dir without --force).
-       */
+      /** The accepted draft could not be written: the writer threw, or refused. */
       readonly reason: "write-failed";
       readonly cause: "threw" | "rejected";
       readonly problems: readonly string[];
       readonly rounds: ComposeRounds;
-      /** The accepted draft — the user's work product, never discarded. */
+      /** The accepted draft; the user's work product. */
       readonly draft: AuthoredDag;
     };
 
 // ---------------------------------------------------------------------------
-// CLI argument parsing (pure — mirrors parseNewArgs' accumulate-all shape)
+// CLI argument parsing
 // ---------------------------------------------------------------------------
-
-// KEBAB (single-sourced in `identifiers.ts`) — the same convention the
-// AuthoredDag schema enforces on `team` and `fugue new` enforces on its path.
 
 interface ParsedComposeArgs {
   readonly ok: true;
@@ -238,32 +166,19 @@ const parseIntentArg = (intent: string | undefined): Checked<Intent> => {
   if (intent === undefined) {
     return reject('missing intent string (e.g. `fugue compose "Process refunds…" --team payments`)');
   }
-  // A blank intent gives the model nothing to draft from — reject it here
-  // rather than burning an LLM round on an empty brief. `parseIntent` is
-  // the single producer of the branded intent.
   const parsed = parseIntent(intent);
   return parsed === null ? reject("intent must be non-empty") : accept(parsed);
 };
 
 const parseTeamFlag = (team: string | undefined): Checked<Kebab> => {
   if (team === undefined) return reject("missing --team <team>");
-  // The team lands in the AuthoredDag (kebab-case there) and in the
-  // dags/<team>/ directory name — reject junk at the boundary instead of
-  // letting the first LLM draft fail schema validation on our own flag.
-  // `parseKebab` is the single producer of the branded team.
   const parsed = parseKebab(team);
   return parsed === null
     ? reject(`--team '${team}' must be kebab-case (lowercase, digits, single dashes)`)
     : accept(parsed);
 };
 
-/**
- * Parse `fugue compose`'s arguments (everything after the `compose` token)
- * into validated `ComposeOptions`. Pure — no I/O, no `process.*`; the bin
- * keeps only readline/SIGINT/env-key wiring. Accumulates ALL problems rather
- * than failing on the first, so the author sees every fix at once (mirrors
- * `parseNewArgs`; both share `arg-parsing.ts`'s scanner and `Checked`).
- */
+/** Parse `fugue compose`'s arguments (after the `compose` token), reporting every problem. */
 export const parseComposeArgs = (args: readonly string[]): ParsedComposeArgs | Rejected => {
   const scanned = scanArgs(args, COMPOSE_FLAGS);
   const checked = all(
@@ -294,11 +209,8 @@ export const parseComposeArgs = (args: readonly string[]): ParsedComposeArgs | R
 // ---------------------------------------------------------------------------
 
 /**
- * Every model turn is exactly one of: clarifying questions, or a full
- * AuthoredDag draft. The envelope is validated at the API boundary by
- * `sendStructured`; the draft payload is deliberately `unknown` at the wire so
- * `parseAuthoredDag`'s problems can feed the repair loop rather than fail the
- * transport (see the module header). `parseAuthoredDag` is the ONLY consumer.
+ * The envelope is validated by `sendStructured`; the draft stays `unknown`
+ * so `parseAuthoredDag`, its only consumer, can feed the repair loop.
  */
 const ComposeTurnSchema = z.discriminatedUnion("action", [
   z.object({
@@ -312,13 +224,8 @@ const ComposeTurnSchema = z.discriminatedUnion("action", [
 ]);
 export type ComposeTurn = z.infer<typeof ComposeTurnSchema>;
 
-// ---------------------------------------------------------------------------
-// The system prompt's kind/shape vocabulary is DERIVED from the identifiers.ts
-// catalogues (`NODE_FACTORY_NAME` / `SHAPE_HELPER_NAME`) — the same closed
-// sets the schema and codegen are built from. The per-token prose lives in
-// `satisfies`-checked Records, so adding a kind or shape without teaching the
-// prompt about it is a COMPILE error here, not silent prompt drift.
-// ---------------------------------------------------------------------------
+// The system prompt's kind/shape vocabulary is derived from the identifiers.ts
+// catalogues; the `satisfies` Records make an untaught kind or shape a compile error.
 
 /** One-clause drafting guidance per node kind (rendered `kind (guidance)`). */
 const NODE_KIND_GUIDANCE = {
@@ -398,63 +305,25 @@ ${SHAPE_LINES}
 
 const COMPOSE_NODE_ID = nodeId("fugue-compose");
 
-// Allowlist of draft-repairable LintError kinds: only these are fixable by
-// editing the AuthoredDag JSON (`dag-definition-error` is a bad
-// node/schema/edge the author wrote; `fan-in-key-mismatch` is a mis-keyed
-// fan-in schema). Everything else in the LintError union is
-// environment/framework-class and unfixable by re-drafting —
-// `import-failed` (module resolution / codegen SyntaxError),
-// `analyzer-failed` (crashed analyzer), `describe-failed` (framework
-// invariant violation), `no-default-export` / `missing-dag-field` (codegen
-// bug). Feeding any of those to the LLM burns maxRepairs identical paid
-// rounds and then misreports the failure as "repair-exhausted" —
-// short-circuit to the same gauntlet-failed arm a gauntlet THROW takes,
-// draft attached. Inverting to an allowlist means any future LintError
-// kind defaults to the safe short-circuit until proven draft-repairable.
-
-/**
- * The LintError kinds fixable by editing the AuthoredDag JSON — the element
- * type of the allowlist, so the set can never admit an unrepairable kind.
- */
-type RepairableKind = "dag-definition-error" | "fan-in-key-mismatch";
-// Compile-time proof every RepairableKind IS a LintError kind (mirrors the
-// `_NoExtraShapes` backstop in types.ts): a renamed/removed kind fails at
-// this annotation instead of silently draining the allowlist.
-type _RepairableKindsAreLintKinds = Exclude<RepairableKind, LintError["kind"]> extends never
-  ? true
-  : never;
-const _repairableKindsAreLintKinds: _RepairableKindsAreLintKinds = true;
-void _repairableKindsAreLintKinds;
-
-const REPAIRABLE_KINDS: ReadonlySet<RepairableKind> = new Set<RepairableKind>([
+// The LintError kinds fixable by editing the AuthoredDag JSON. Everything else
+// is environment/framework-class: re-drafting would burn identical paid rounds,
+// so it short-circuits to `gauntlet-failed`. An allowlist, so a new kind
+// defaults to the safe short-circuit; `Set<LintError["kind"]>` makes a renamed
+// kind a compile error.
+const REPAIRABLE_KINDS: ReadonlySet<LintError["kind"]> = new Set<LintError["kind"]>([
   "dag-definition-error",
   "fan-in-key-mismatch",
 ]);
 
-const isRepairable = (e: LintError): boolean => {
-  // Widening ASSIGNMENT (no cast — ReadonlySet reads are covariant): the
-  // allowlist stays typed to `RepairableKind` while `.has` accepts any kind.
-  const kinds: ReadonlySet<LintError["kind"]> = REPAIRABLE_KINDS;
-  return kinds.has(e.kind);
-};
+const isRepairable = (e: LintError): boolean => REPAIRABLE_KINDS.has(e.kind);
 
-/**
- * Classification of a non-empty accept-prompt answer. The closed accept /
- * abort vocabularies are matched case-insensitively; anything unrecognized is
- * BY DESIGN a refinement request (free text describing the change) — an
- * explicit `refine` arm, not a fallthrough.
- */
+/** Accept/abort words match case-insensitively; anything else is a refinement request. */
 export type AnswerClass =
   | { readonly kind: "accept" }
   | { readonly kind: "abort" }
   | { readonly kind: "refine"; readonly text: string };
 
-/**
- * Pure classifier for the accept-prompt answer (expects non-empty text).
- * Trims internally rather than trusting the caller — idempotent for the
- * current caller (which already trims), and "  yes  " can never silently
- * become a paid refinement round via an untrimmed call site.
- */
+/** Trims itself, so "  yes  " can never become a paid refinement round. */
 export const classifyAnswer = (text: string): AnswerClass => {
   const trimmed = text.trim();
   if (/^(yes|y|accept)$/i.test(trimmed)) return { kind: "accept" };
@@ -462,12 +331,7 @@ export const classifyAnswer = (text: string): AnswerClass => {
   return { kind: "refine", text: trimmed };
 };
 
-/**
- * THE one "input stream died" outcome. Both prompt sites (question rounds and
- * the accept prompt) hit the same wall and must report it identically — same
- * cause, same rounds, and the most recent gauntlet-proven draft carried along
- * so hitting the wall never discards proven work.
- */
+/** The one "input stream died" outcome, shared by both prompt sites. */
 const inputClosed = (
   rounds: ComposeRounds,
   lastProven: AuthoredDag | null,
@@ -480,9 +344,8 @@ const inputClosed = (
 });
 
 /**
- * Guard a programmatic round budget. NaN/infinity can disable comparisons;
- * fractional values alter the effective bound; unsafe counters eventually
- * saturate. Malformed budgets are caller bugs, so this boundary throws.
+ * NaN/infinity disable comparisons, fractions shift the bound, unsafe counters
+ * saturate. A malformed budget is a caller bug, so this throws.
  */
 const requireRoundBudget = (value: number, name: string): number => {
   if (!Number.isSafeInteger(value) || value < 0) {
@@ -514,9 +377,7 @@ export const runCompose = async (
   options: ComposeOptions,
   llm: LlmClient,
   io: ComposeIo,
-  // Injectable so the repair loop is testable without manufacturing a real
-  // schema-passing-but-invalid draft (the schema is designed to make those
-  // nearly unrepresentable; the gauntlet is defense-in-depth behind it).
+  // Injectable: the schema makes a real gauntlet-failing draft nearly unrepresentable.
   gauntlet: (dag: AuthoredDag, root: string) => Promise<GauntletResult> = runGauntlet,
 ): Promise<ComposeOutcome> => {
   const model = options.model ?? DEFAULT_MODEL;
@@ -527,20 +388,14 @@ export const runCompose = async (
   const maxRepairs = requireRoundBudget(options.maxRepairRounds ?? 3, "maxRepairRounds");
 
   const rounds = { questions: 0, repairs: 0, refinements: 0 };
-  // Per-draft repair budget (schema + gauntlet failures both draw on it) —
-  // reset whenever a refinement produces a new draft. `rounds.repairs` above
-  // stays cumulative for reporting.
+  // Per-draft repair budget, reset by each refinement.
   let draftRepairs = 0;
 
-  // The conversation the model sees — grows with answers, violations, refinements.
   const conversation: string[] = [
     `Team: ${options.team}`,
     `Intent: ${options.intent}`,
   ];
 
-  // The most recent draft that survived the full gauntlet. Budget/transport
-  // failures attach it (the typed `draft` field) so hitting a wall never
-  // discards work the user already saw proven.
   let lastProven: AuthoredDag | null = null;
   const failClosed = (
     reason: "llm-error" | "repair-exhausted",
@@ -562,9 +417,7 @@ export const runCompose = async (
         model,
         schema: ComposeTurnSchema,
         nodeId: COMPOSE_NODE_ID,
-        // Deterministic-core: drafting/repair turns are structured edits of a
-        // closed JSON document, not creative writing — pin sampling to 0 so a
-        // replayed conversation is as reproducible as the provider allows.
+        // Structured edits of a closed document: as reproducible as the provider allows.
         temperature: 0,
       });
       if (!res.ok) return { error: formatFrameworkError(res.error) };
@@ -578,13 +431,10 @@ export const runCompose = async (
     | { readonly ok: true; readonly dag: AuthoredDag }
     | { readonly ok: false; readonly outcome: Extract<ComposeOutcome, { ok: false }> };
 
-  // Schema gate: parse the wire-level `unknown` into an AuthoredDag. A schema
-  // failure is a repair round exactly like a gauntlet failure — the superRefine
-  // problems go back to the model as structured JSON and we re-turn (via
-  // `correctedDraftTurn`, mutual recursion bounded by the repair budget). The
-  // validated `--team` flag is enforced HERE too: it only reaches the model as
-  // prose, so a drifting draft would otherwise pass every gate and write to
-  // `dags/<the model's team>/` — a flag the user set must bind, not suggest.
+  // Schema gate. A schema failure is a repair round like a gauntlet failure
+  // (mutual recursion with `correctedDraftTurn`, bounded by the budget).
+  // `--team` is enforced here: it reaches the model only as prose, and a
+  // drifting draft would otherwise write to `dags/<the model's team>/`.
   const parseDraftWithRepairs = async (first: Extract<ComposeTurn, { action: "draft" }>): Promise<DraftAttempt> => {
     const parsed = parseAuthoredDag(first.dag);
     if (parsed.ok && parsed.dag.team === options.team) return { ok: true, dag: parsed.dag };
@@ -603,10 +453,8 @@ export const runCompose = async (
     );
   };
 
-  // The one repair/refinement turn motif (shared by the schema-repair,
-  // gauntlet-repair and refinement sites): send the prompt, fail closed on a
-  // transport error or a questions turn, and push the draft through the
-  // schema gate. `expected` only flavors the failure message.
+  // Send a repair/refinement prompt; fail closed on a transport error or a
+  // questions turn, else push the draft through the schema gate.
   const correctedDraftTurn = async (
     prompt: string,
     expected: "corrected" | "refined" = "corrected",
@@ -632,11 +480,6 @@ export const runCompose = async (
       rounds.questions++;
       for (const q of t.questions) {
         const answer = await io.ask(q);
-        // A closed stream means there is no user — abort instead of recording
-        // the sentinel as an answer and paying for further LLM rounds. The
-        // spread is uniform with the accept-prompt site; here `lastProven` is
-        // still null by construction (no draft has been proven yet), so
-        // `draft` stays absent.
         if (answer.kind === "closed") return inputClosed(rounds, lastProven);
         conversation.push(`Q: ${q}\nA: ${answer.text}`);
       }
@@ -650,9 +493,7 @@ export const runCompose = async (
     draft = attempt.dag;
   }
 
-  // The gauntlet stages real files (mkdir → write → import → rm) — a throw
-  // there is an ENVIRONMENT failure (ENOSPC, EACCES, …), not a draft problem.
-  // Fail closed WITH the current draft's JSON so the work survives.
+  // A gauntlet throw is an environment failure; fail closed with the draft.
   type Proven =
     | { readonly ok: true; readonly verdict: GauntletResult }
     | { readonly ok: false; readonly outcome: Extract<ComposeOutcome, { ok: false }> };
@@ -666,8 +507,6 @@ export const runCompose = async (
           ok: false,
           reason: "gauntlet-failed",
           cause: "threw",
-          // Environment failures are debugged from this outcome alone — keep
-          // the stack when one can be inspected safely.
           problems: [caughtProblem(e)],
           rounds,
           draft: d,
@@ -678,17 +517,12 @@ export const runCompose = async (
 
   // --- validate → present → refine, until accept/abort ---
   for (;;) {
-    // Repair loop: the draft must survive codegen + defineDag + lint.
     let proven = await prove(draft);
     if (!proven.ok) return proven.outcome;
     let verdict = proven.verdict;
     while (!verdict.ok) {
-      // Anything outside the REPAIRABLE_KINDS allowlist (module scope, above)
-      // short-circuits to gauntlet-failed before any paid repair round.
       const unrepairable = verdict.errors.filter((e) => !isRepairable(e));
       if (unrepairable.length > 0) {
-        // Co-occurring REPAIRABLE errors ride along after the unrepairable
-        // ones — the terminal outcome must never drop part of the verdict.
         const repairable = verdict.errors.filter(isRepairable);
         return {
           ok: false,
@@ -717,10 +551,7 @@ export const runCompose = async (
     }
     lastProven = draft;
 
-    // The Mermaid preview is rendered from the gauntlet's DescribedDag — the
-    // structure DERIVED from the actually-generated code (same renderer as
-    // `fugue visualize`), not a re-encoding of the AuthoredDag. The user
-    // approves the real thing.
+    // Rendered from the generated code's DescribedDag: the user approves the real thing.
     io.say(`\n${summarize(draft)}\n\n${describedToMermaid(verdict.described)}\n`);
     if (verdict.warnings.length > 0) {
       io.say(`Warnings:\n${verdict.warnings.map((warning) => `  - ${warning}`).join("\n")}`);
@@ -729,16 +560,10 @@ export const runCompose = async (
       io.say(`Advisories:\n${verdict.advisories.map((a) => `  - ${a.kind}: ${a.message}`).join("\n")}`);
     }
 
-    // A blank answer (bare Enter / whitespace) is not a refinement — hint and
-    // re-ask locally instead of burning a paid LLM round on an empty
-    // "Refinement request: ".
+    // A blank answer is re-asked locally, not sent as a paid refinement.
     let answer = "";
     for (;;) {
       const res = await io.ask('Accept this DAG? ("yes" to write, "abort", or describe a refinement)');
-      // Closed stream ⇒ nobody can accept — abort from here. Unlike an
-      // explicit "abort" answer (a decision), a dead stream is a WALL: the
-      // gauntlet-proven draft rides along as typed data (replayable via
-      // `fugue new --from`) instead of vanishing with the terminal.
       if (res.kind === "closed") return inputClosed(rounds, lastProven);
       answer = res.text.trim();
       if (answer.length > 0) break;
@@ -746,12 +571,6 @@ export const runCompose = async (
     }
     const classified = classifyAnswer(answer);
     if (classified.kind === "accept") {
-      // --- accept: deterministic write of the final scaffold ---
-      // Writing HERE (inside the loop) keeps the accepted verdict in scope, so
-      // its advisories reach the machine-readable outcome — the NewResult
-      // contract `runNewFrom` honors too. The accepted draft is the user's
-      // work product: any write failure carries it as the typed `draft` field
-      // so it can be saved and replayed via `fugue new --from`.
       let result: NewResult;
       try {
         result = await writeAuthoredScaffold(

@@ -6,22 +6,9 @@
 //   ...        ├─→ join ─(→ assemble)
 //   source[N] ─┘
 //
-//   - `sources`: N parallel root **source nodes** (built with
-//     `createSourceNode`). They run concurrently in wave 0 and feed the join.
-//   - `join`: a fan-in node receiving an object keyed by the source node ids.
-//     Its `inputSchema` keys must equal that set — `defineSources` itself
-//     enforces this synchronously at definition time (`assertFanInKeys` throws
-//     `DagDefinitionError`), so a mismatch fails at module load, not at run
-//     time. `fugue lint` reports the same class of mismatch earlier, in the
-//     editor.
-//   - `assemble` (optional): a second-stage fan-in over the join. Output node.
-//
-// The request reaches `join`/`assemble` ONLY if that node declares a `"$input"`
-// key in its (object) `inputSchema`: then `defineSources` wires a
-// `{ from: DAG_INPUT, to: <node> }` edge and the request arrives in the
-// `"$input"` slot of the fan-in. No `request:` option, no pass-through root.
-//
-// Sugar over `defineDagFromArray`: same module-load validation, same brand.
+// The join's `inputSchema` keys must equal the source ids (checked at module
+// load). The request reaches `join`/`assemble` only if that node declares a
+// `"$input"` key, which wires a `DAG_INPUT` edge into that fan-in slot.
 
 import type { DagDef } from "../types/dag.js";
 import type { EvalJudgeNodeDef } from "../nodes/eval-judge.js";
@@ -36,34 +23,21 @@ export interface SourcesDagConfig {
   /** Parallel root source nodes (built with `createSourceNode`). */
   readonly sources: NonEmptyNodeList;
   /** Fan-in node keyed by the source node ids. */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- variance leak intentional: `run`'s contravariant input rejects NodeDef<unknown> for concrete-input nodes
   readonly join: DagDef["nodes"][number];
-  /** Optional second-stage fan-in over the join. When present, it is the output node. */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- variance leak intentional: see `join`
+  /** Optional second-stage fan-in over the join; the output node when present. */
   readonly assemble?: DagDef["nodes"][number];
   readonly evalJudges?: readonly EvalJudgeNodeDef[];
   readonly defaultRetryLimit?: number;
   readonly retryLimits?: Readonly<Record<string, number>>;
 }
 
-/**
- * Whether a node's `inputSchema` is an object schema declaring a `"$input"`
- * property — the signal that the node wants the DAG request as a fan-in slot.
- * Non-object schemas (`z.unknown()`, unions, …) return `false`: a node that
- * consumes the request as its *sole* input belongs in a single-edge shape
- * helper, not as a `defineSources` fan-in. Shares `objectSchemaKeys` with the
- * `fugue lint` B1 check so the two never drift.
- */
+/** Whether an object `inputSchema` declares a `"$input"` slot (non-object schemas: no). */
 const declaresInputKey = (schema: unknown): boolean =>
   objectSchemaKeys(schema)?.includes(DAG_INPUT as string) ?? false;
 
 /**
- * Reject a node that declares `"$input"` as an *optional* key. The DAG request
- * is always delivered over the wired `DAG_INPUT` edge, so an optional `$input`
- * slot has no defined meaning — the framework would force it present anyway. Fail
- * at definition time with a clear message rather than silently treating it as
- * required. A schema the framework can't introspect (`null`) is left to the
- * runtime, matching the rest of `defineSources`' unverifiable bias.
+ * Reject an optional `"$input"` key: the request is always delivered, so the
+ * optional form has no meaning. An unintrospectable schema is left to runtime.
  */
 const assertInputKeyRequired = (
   dagId: string,
@@ -71,7 +45,7 @@ const assertInputKeyRequired = (
   schema: unknown,
 ): void => {
   const required = objectSchemaRequiredKeys(schema);
-  if (required === null) return; // unverifiable — leave to the runtime Zod parse
+  if (required === null) return;
   if (required.includes(DAG_INPUT as string)) return;
   throw new DagDefinitionError(dagId, {
     kind: "validation",
@@ -84,12 +58,8 @@ const assertInputKeyRequired = (
 };
 
 /**
- * Reject a fan-in node whose object-schema keys don't equal the set of ids
- * feeding it — at definition time, not deferred to `fugue lint`. The runtime
- * builds a keyed object only for ≥2 incoming sources, so single-source nodes are
- * skipped (their input is the bare upstream value, no keys to match). A schema
- * the framework can't introspect (`unverifiable`) is left for the runtime Zod
- * parse rather than rejected here.
+ * Reject a fan-in whose keys differ from its incoming ids. The runtime keys the
+ * input only for ≥2 incoming sources, so single-source nodes are skipped.
  */
 const assertFanInKeys = (
   dagId: string,
@@ -107,9 +77,7 @@ const assertFanInKeys = (
   });
 };
 
-// Friendly upfront errors: at least one source, and every source MUST be a
-// source node (no incoming edges, no input). Otherwise they would land as
-// input-expecting roots and fail later with the more cryptic `root-expects-input`.
+// Friendlier than the later `root-expects-input` for a non-source root.
 const assertSourceNodes = (config: SourcesDagConfig): void => {
   if (config.sources.length === 0) {
     throw new DagDefinitionError(config.id, {
@@ -138,8 +106,6 @@ interface RequestSlots {
   readonly assemble: boolean;
 }
 
-// $input → {join, assemble} when (and only when) that node declares "$input".
-// A declared "$input" must be required — reject the optional form up front.
 const resolveRequestSlots = (config: SourcesDagConfig): RequestSlots => {
   const join = declaresInputKey(config.join.inputSchema);
   if (join) assertInputKeyRequired(config.id, config.join.id as string, config.join.inputSchema);
@@ -163,10 +129,6 @@ const requestEdgesFor = (
   return edges;
 };
 
-// Definition-time fan-in key validation. The join receives an object keyed by
-// its incoming ids (source ids, plus "$input" when the request edge is wired);
-// assemble receives the join (plus "$input" when wired). Catch a key/source
-// mismatch here instead of leaving it for `fugue lint` or a runtime parse.
 const assertSourcesFanInKeys = (config: SourcesDagConfig, slots: RequestSlots): void => {
   const joinId = config.join.id as string;
   assertFanInKeys(config.id, joinId, config.join.inputSchema, [
@@ -202,13 +164,11 @@ export const defineSources = (config: SourcesDagConfig): DagDef => {
 
   const joinId = config.join.id as string;
 
-  // source → join
   const sourceEdges = config.sources.map((s) => ({
     from: s.id as string,
     to: joinId,
   }));
 
-  // join → assemble (if present)
   const assembleNode = config.assemble;
   const joinToAssemble = assembleNode
     ? [{ from: joinId, to: assembleNode.id as string }]

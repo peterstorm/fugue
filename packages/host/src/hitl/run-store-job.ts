@@ -1,31 +1,19 @@
 /**
- * Run-store-backed `JobLike` (ADR-0060). The framework's resumable kernel
- * checkpoints `{state, context, transitions}` after every transition through this handle; we
- * back it with the durable `RunStorePort` rather than a queue backend's job
- * data, so a run survives queue retention and resumes from the store.
+ * Run-store-backed `JobLike` (ADR-0060): the kernel checkpoints through the
+ * durable `RunStorePort`, so a run survives queue retention and resumes from
+ * the store.
  *
- * The kernel reads `data` synchronously and writes via async `updateData`. We
- * deserialize the checkpoint once at construction and keep it local, so the
- * sync `data` getter avoids Redis I/O while returning a validated detached
- * snapshot; each `updateData` re-serializes and persists it with the run's
- * approvals (the consumed decisions' `ApprovalRecord`s, FR-028). A
- * persist failure aborts the kernel through JobLike's required throwing shell,
- * while a side channel retains the typed `HostError` so the host executor can
- * terminalize the run with an actionable diagnostic. It must not retry from the
- * prior checkpoint because execution may already have produced side effects.
+ * The checkpoint is deserialized once and kept local, so the kernel's sync
+ * `data` getter needs no Redis I/O. A persist failure aborts the kernel by
+ * throwing (JobLike has no Result channel) while a side channel keeps the typed
+ * `HostError`; it must not retry from the prior checkpoint, since execution may
+ * already have produced side effects.
  *
- * Parse-don't-validate at the deserialization boundary: the checkpoint is the
- * highest-stakes value read back from Redis (its `state.kind` seeds the
- * exhaustive `dagTransition` match), so it is shape-validated like every other
- * persisted ADT (`RunMeta`, `HumanAction`, `ConversationReference`) rather than
- * `as`-cast. A torn/evicted/hand-edited checkpoint is rejected as
- * `internal-invariant-violated` instead of feeding a bad discriminant into the
- * transition (which would throw a raw NonExhaustiveError). Construction is
- * therefore fallible and returns a `Result`.
- *
- * `wrapDagJobLike` (applied inside the kernel) strips closures before calling
- * our `updateData` and re-injects the live DAG on read, so the context we
- * serialize is plain data — `toJson`/`fromJson` round-trip its Maps/Sets.
+ * The stored checkpoint is parsed, never cast: its `state.kind` seeds the
+ * exhaustive `dagTransition` match, so a torn or hand-edited one is refused as
+ * `internal-invariant-violated` rather than throwing a raw NonExhaustiveError.
+ * `wrapDagJobLike` strips closures before `updateData`, so the serialized
+ * context is plain data.
  */
 
 import { isDeepStrictEqual } from "node:util";
@@ -56,7 +44,6 @@ import type { ApprovalRecord, HitlDecision, RunRecord } from "./types.js";
 import { approvalRecordOf } from "./decision.js";
 import { isJsonObject } from "./json-object.js";
 
-/** The kernel checkpoint as the run store persists it, transition ordinal included. */
 type Envelope = KernelCheckpoint<DagPhase, DagMachineContextPersisted>;
 type DagPhaseParserMap = {
   readonly [Kind in DagPhase["kind"]]: (
@@ -106,11 +93,7 @@ const parseHumanGatePayload = (
   };
 };
 
-/**
- * Complete wire parsers for every `DagPhase` variant. The record key domain is
- * compiler-checked against `DagPhase["kind"]`, so adding a phase without its
- * required-field parser fails typecheck instead of weakening checkpoint reads.
- */
+/** One wire parser per `DagPhase` variant; a new phase without one fails typecheck. */
 const DAG_PHASE_PARSERS = {
   pending: () => ({ kind: "pending" }),
   running: (state) =>
@@ -149,8 +132,7 @@ const DAG_PHASE_PARSERS = {
         }
       : null;
   },
-  // The framework park seam (LC-3, AD-13): parked at a node on a failure the
-  // run's park predicate classified; the error is parsed like `failed`'s.
+  // The framework park seam (LC-3, AD-13).
   parked: (state) => {
     const nodeId = parseNodeId(state.nodeId);
     const error = PersistedFrameworkErrorSchema.safeParse(state.error);
@@ -172,11 +154,8 @@ const parseDagPhase = (value: unknown): DagPhase | null => {
 };
 
 /**
- * Parse a deserialized checkpoint into the trusted execution envelope. The
- * kernel's transition ordinal is parsed like the phase: a checkpoint written
- * before the kernel persisted ordinals has none and reads as genesis (its
- * events were keyed by a different preimage, and this store journals no keyed
- * events), while a present but invalid one is corrupt.
+ * A checkpoint written before the kernel persisted transition ordinals reads as
+ * genesis (this store journals no keyed events); a present but invalid one is corrupt.
  */
 const parseEnvelope = (value: unknown): Envelope | null => {
   if (!isJsonObject(value)) return null;
@@ -199,8 +178,7 @@ const envelopeSnapshot = (serialized: string): Envelope => {
 
 /**
  * The decisions one worker pass's review hook handed the kernel, by gate
- * (FR-028). The `human-responded` event that consumes one stages its
- * `ApprovalRecord` from here, so the record is exactly the decision the run
+ * (FR-028), so a staged `ApprovalRecord` is exactly the decision the run
  * advanced on. Per pass: a retried pass re-reads and re-delivers its decision.
  */
 export interface DeliveredDecisions {
@@ -219,17 +197,9 @@ export const createDeliveredDecisions = (): DeliveredDecisions => {
 };
 
 /**
- * Build a `JobLike` over the run store for `lease.runId`, seeded from the run's
- * stored checkpoint and approvals. The returned handle persists each
- * checkpoint back to the store with the run's approvals, in one envelope
- * (FR-028): `appendEvent` stages the `ApprovalRecord` of a `human-responded`
- * event's delivered decision, and the `updateData` that follows writes it
- * with the checkpoint past the gate, or (a refused write) neither.
- * `updateProgress` is a no-op (run progress is derived from `RunStatus`), and
- * no other event is journaled (ADR-0060 Consequences).
- *
- * Returns `err(internal-invariant-violated)` if the stored checkpoint is corrupt
- * (malformed JSON or an invalid envelope shape) rather than `as`-casting it in.
+ * A job over the run store, seeded from the run's stored checkpoint and
+ * approvals. Each checkpoint is persisted with the run's approvals in one write
+ * (FR-028). `err(internal-invariant-violated)` if the stored checkpoint is corrupt.
  */
 export const makeRunStoreJobLike = (
   runStore: RunStorePort,
@@ -265,22 +235,15 @@ export const makeRunStoreJobLike = (
 };
 
 /**
- * The run-store job as the service drives it: the executor's job, plus the
- * one record the kernel cannot write. A reject fails the run at its gate, and
- * the kernel checkpoints no failed state, so no `updateData` carries the
- * reject's `ApprovalRecord`; the service records it here once the slice has
- * failed `rejected` at `nodeId` (FR-028).
+ * The executor's job plus the one record the kernel cannot write: the kernel
+ * checkpoints no failed state, so the service records a reject's
+ * `ApprovalRecord` here once the slice failed `rejected` (FR-028).
  */
 export interface RunStoreJob extends RunExecutionJob {
   readonly recordRejection: (nodeId: NodeId) => Promise<Result<void, HostError>>;
 }
 
-/**
- * Append the delivered reject's `ApprovalRecord` beside the last persisted
- * checkpoint, under the slice's fence. Idempotent: a retried pass re-reads and
- * re-delivers the same decision, and a record already last is not appended
- * again.
- */
+/** Idempotent: a retried pass re-delivers the same decision, and a record already last is not appended again. */
 const recordRejection = async (checkpoint: RunCheckpoint, nodeId: NodeId): Promise<Result<void, HostError>> => {
   const decision = checkpoint.delivered.deliveredAt(nodeId);
   if (decision === undefined || checkpoint.fence === undefined) {
@@ -301,7 +264,6 @@ const recordRejection = async (checkpoint: RunCheckpoint, nodeId: NodeId): Promi
   return ok(undefined);
 };
 
-/** The stored checkpoint parsed into the trusted envelope, or why it is corrupt. */
 const parseInitialEnvelope = (
   runId: RunLease["runId"],
   initialCheckpoint: string,
@@ -323,11 +285,7 @@ const parseInitialEnvelope = (
   return ok(initialEnvelope);
 };
 
-/**
- * One run's checkpoint as every slice's handle shares it: the last persisted
- * envelope and approvals, the approvals staged by the decisions consumed since
- * that write, and the typed failure of the current slice's last persist.
- */
+/** One run's checkpoint as every slice's handle shares it. */
 interface RunCheckpoint {
   readonly runStore: RunStorePort;
   readonly lease: RunLease;
@@ -335,28 +293,23 @@ interface RunCheckpoint {
   envelope: Envelope;
   approvals: readonly ApprovalRecord[];
   /**
-   * The ApprovalRecords of the decisions consumed since the last persisted
-   * checkpoint, in the order consumed. Only a persisted write (which carries
-   * them) or a new slice (whose pass re-reads every unconsumed decision)
-   * empties it: no other event drops a consumed decision's record.
+   * Records of decisions consumed since the last persisted checkpoint. Only a
+   * persisted write or a new slice (which re-reads every unconsumed decision) empties it.
    */
   staged: readonly ApprovalRecord[];
-  /** The current slice's fence, once a slice has started. */
   fence: RunExecutionFence | undefined;
   failure: HostError | null;
 }
 
-/** The gate a `human-responded` event consumed a decision at, or `null` for any other event. */
 const consumedGateOf = (event: unknown): NodeId | null =>
   isJsonObject(event) && event.type === "human-responded" ? parseNodeId(event.nodeId) : null;
 
-/** Fail the slice closed with a typed host error the executor restores (JobLike has no Result channel). */
+/** JobLike has no Result channel: keep the typed error for the executor and throw to abort the kernel. */
 const failCheckpoint = (checkpoint: RunCheckpoint, failure: HostError, what: string): never => {
   checkpoint.failure = failure;
   throw new Error(`makeRunStoreJobLike: ${what} for run '${checkpoint.lease.runId}': ${failure.kind}`, { cause: failure });
 };
 
-/** The kernel's `JobLike` for one execution slice, persisting under its fence. */
 const sliceJobLike = (
   checkpoint: RunCheckpoint,
   fence: RunExecutionFence,
@@ -368,27 +321,20 @@ const sliceJobLike = (
     const serialized = toJson(d);
     const nextEnvelope = envelopeSnapshot(serialized);
     const approvals = [...checkpoint.approvals, ...checkpoint.staged];
-    // The checkpoint past a gate and the gate's ApprovalRecord are one write
-    // (FR-028): a refused write leaves neither, and the decision stays to be
-    // re-read on resume.
+    // The checkpoint past a gate and its ApprovalRecord are one write (FR-028):
+    // a refused write leaves neither, and the decision is re-read on resume.
     const persisted = await checkpoint.runStore.saveCheckpoint(checkpoint.lease, fence, { checkpoint: serialized, approvals });
-    // JobLike has no Result channel. Throw only to abort the kernel; the
-    // executor reads `checkpointFailure` and restores the typed host error.
     if (!persisted.ok) failCheckpoint(checkpoint, persisted.error, "failed to persist checkpoint");
     checkpoint.envelope = nextEnvelope;
     checkpoint.approvals = approvals;
     checkpoint.staged = [];
   },
   async updateProgress(): Promise<void> {
-    // No-op: run progress is surfaced via RunStatus, not a 0–100 percent.
+    // No-op: run progress is surfaced via RunStatus.
   },
   async appendEvent(event: unknown): Promise<void> {
-    // HITL runs carry no per-transition event journal (ADR-0060
-    // Consequences). The one event recorded is a consumed decision: its
-    // ApprovalRecord is staged for the checkpoint the kernel writes next. Any
-    // other event leaves the staged records alone, so a record and the
-    // checkpoint past its gate are written together whatever events the
-    // kernel appends in between.
+    // No per-transition journal (ADR-0060). A consumed decision's
+    // ApprovalRecord is staged for the kernel's next checkpoint write.
     const nodeId = consumedGateOf(event);
     if (nodeId === null) return;
     const decision = checkpoint.delivered.deliveredAt(nodeId);

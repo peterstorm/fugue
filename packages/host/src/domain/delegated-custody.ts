@@ -3,18 +3,14 @@
  * delegation window (the INV-8 owner), the custody binding and its AAD, and
  * the redeem protocol the run's custody cell follows.
  *
- * Nothing here reads a clock, a store or a cipher: every instant arrives as an
- * EpochMs, every stored state as a value. Three rules are held once, here:
+ * Three rules are held once, here:
  *
  *   - LC-1 (transitionCustody): exactly the declared (state, event) pairs, and
  *     establish and reestablish only for custody with ≥ 1 s of TTL and an expiry
- *     ≤ now + cap, so `put` and the fenced commit can take nothing expired or
- *     over-cap. No rotation (D1): no redeem step writes a credential.
+ *     ≤ now + cap. No rotation (D1): no redeem step writes a credential.
  *   - INV-8: the run deadline is fixed by openDelegationWindow at establishment;
  *     renewDelegationWindow and planReauthorizedRecord keep it, and every
- *     custody expiry is custodyExpiryFor(now, max, deadline). The binders of a
- *     delegated authority (bound-authority.ts's boundFromEstablishment and
- *     boundFromRenewal) take no window: each derives its own through these.
+ *     custody expiry is custodyExpiryFor(now, max, deadline).
  *   - The window rule (reauthorizationOpen): a run can be re-authorized while a
  *     whole second of its deadline remains.
  */
@@ -76,43 +72,30 @@ type CustodyMaxExceedsRunTtl = Extract<IdentityConfigFault, { readonly kind: "cu
 /** Zero, negative, fractional or non-finite: custody is never unbounded and never instantaneous. */
 export type CustodyMaxInvalid = { readonly kind: "custody-max-invalid"; readonly maxSec: number };
 
-/** Whole, finite and > 0: Number.isInteger refuses NaN, ±Infinity and fractions. The one owner of the rule. */
+/** Number.isInteger refuses NaN, ±Infinity and fractions. */
 const isWholePositive = (seconds: number): boolean => Number.isInteger(seconds) && seconds > 0;
 
-/**
- * DELEGATED_CUSTODY_MAX_SEC parsed: whole seconds > 0, not yet bounded by the
- * run TTL. Built only by parseCustodyMaxSeconds, which config's parse of the
- * key calls, so the leg planner holds a max it cannot find invalid.
- */
+/** DELEGATED_CUSTODY_MAX_SEC parsed: whole seconds > 0, not yet bounded by the run TTL. */
 export type CustodyMaxSeconds = Brand<number, "CustodyMaxSeconds">;
 
-/** The only CustodyMaxSeconds builder: a whole, finite number of seconds > 0, unchanged. */
 export const parseCustodyMaxSeconds = (maxSec: number): Result<CustodyMaxSeconds, CustodyMaxInvalid> =>
   isWholePositive(maxSec) ? ok(maxSec as CustodyMaxSeconds) : err({ kind: "custody-max-invalid", maxSec });
 
-/** The TTL a run-record write sets, in whole seconds > 0; built only by parseRecordTtlSeconds. */
+/** The TTL a run-record write sets, in whole seconds > 0. */
 export type RecordTtlSeconds = Brand<number, "RecordTtlSeconds">;
 
-/** Zero, negative, fractional or non-finite: a record TTL is never instantaneous nor unbounded. */
 export type RecordTtlSecondsFault = { readonly kind: "record-ttl-invalid"; readonly ttlSec: number };
 
-/** The only RecordTtlSeconds builder: a whole, finite number of seconds > 0. */
 export const parseRecordTtlSeconds = (ttlSec: number): Result<RecordTtlSeconds, RecordTtlSecondsFault> =>
   isWholePositive(ttlSec) ? ok(ttlSec as RecordTtlSeconds) : err({ kind: "record-ttl-invalid", ttlSec });
 
-/**
- * DELEGATED_CUSTODY_MAX_SEC when unset: min(604800, the run TTL), whole
- * seconds > 0 as the minimum of two such values. The one owner of the default.
- */
 const defaultCustodyMaxOf = (runTtlSec: RecordTtlSeconds): CustodyMaxSeconds =>
   Math.min(DEFAULT_CUSTODY_MAX_SEC, runTtlSec) as CustodyMaxSeconds;
 
 /**
- * The one CustodySeconds builder, total over parsed inputs: the max, or
- * defaultCustodyMaxOf when unset, when it is at most the run TTL, so custody
- * never outlives the run record it continues. Its only fault is a max above
- * the run TTL; an invalid max or run TTL cannot reach it. The leg planner
- * calls it with config's parsed values.
+ * The one CustodySeconds builder: the max (or min(7 days, run TTL) when unset)
+ * when it is at most the run TTL, so custody never outlives the run record it
+ * continues.
  */
 export const custodySecondsOf = (
   max: CustodyMaxSeconds | undefined,
@@ -130,24 +113,19 @@ export const custodySecondsToMs = (seconds: CustodySeconds): DurationMs => durat
  */
 export const custodyTtlSecOf = (expiresAtMs: EpochMs, nowMs: EpochMs): number => Math.floor((expiresAtMs - nowMs) / MS_PER_SECOND);
 
-/** The latest instant custody taken at `nowMs` may reach under `max`: now + max. */
 const capEndOf = (nowMs: EpochMs, max: CustodySeconds): EpochMs => addDuration(nowMs, custodySecondsToMs(max));
 
 // ── The delegation window (INV-8 owner) ──────────────────────────────────────
 
-/**
- * The one DelegationWindow constructor (module-private): it clamps the custody
- * expiry to the run deadline, so INV-8's expiry ≤ deadline holds by
- * construction, whatever expiry a builder proposes.
- */
+/** The one DelegationWindow constructor: clamping makes INV-8's expiry ≤ deadline hold by construction. */
 const windowOf = (runDeadlineMs: EpochMs, custodyExpiresAtMs: EpochMs): DelegationWindow =>
   ({ runDeadlineMs, custodyExpiresAtMs: epochMsOf(Math.min(custodyExpiresAtMs, runDeadlineMs)) }) as DelegationWindow;
 
-/** The one custody-expiry rule: min(now + max, the run deadline), the expiry windowOf builds. */
+/** The one custody-expiry rule: min(now + max, the run deadline). */
 export const custodyExpiryFor = (now: EpochMs, max: CustodySeconds, runDeadline: EpochMs): EpochMs =>
   windowOf(runDeadline, capEndOf(now, max)).custodyExpiresAtMs;
 
-/** Establishment: the run deadline is t + window, set here, once, and never again; the custody expiry is custodyExpiryFor(t, max, deadline). */
+/** Establishment: the run deadline is t + window, set here once and never again. */
 export const openDelegationWindow = (t: EpochMs, window: DurationMs, max: CustodySeconds): DelegationWindow =>
   windowOf(addDuration(t, window), capEndOf(t, max));
 
@@ -168,12 +146,11 @@ export const parseDelegationWindow = (raw: unknown): Result<DelegationWindow, "a
     : err("authority-corrupt");
 };
 
-/** THE window rule: open while a whole second of the run deadline remains. */
+/** Open while a whole second of the run deadline remains. */
 export const reauthorizationOpen = (w: DelegationWindow, nowMs: EpochMs): boolean => custodyTtlSecOf(w.runDeadlineMs, nowMs) >= 1;
 
 // ── The custody binding and its AAD ──────────────────────────────────────────
 
-/** The AAD and the store key: {runId, agentClientId, initiator.entra, delegation.custodyExpiresAtMs}. */
 export const custodyBindingOf = (bound: BoundAuthority<UserDelegatedAuthority>): CustodyBinding =>
   ({
     runId: bound.runId,
@@ -193,14 +170,12 @@ const CUSTODY_AAD_TAG = "fugue-custody-aad-v1";
 const custodyAadTextOf = (binding: CustodyBinding): string =>
   JSON.stringify([CUSTODY_AAD_TAG, binding.runId, binding.agentClientId, binding.entra.oid, binding.entra.tid, binding.expiresAtMs]);
 
-/** The canonical AAD bytes of a binding: what the seal authenticates. */
 export const custodyAadOf = (binding: CustodyBinding): Uint8Array => new TextEncoder().encode(custodyAadTextOf(binding));
 
 // ── LC-1: the custody machine ────────────────────────────────────────────────
 
 type GuardedEvent = Extract<CustodyEvent, { readonly kind: "establish" | "reestablish" }>;
 
-/** establish's and reestablish's guard over the binding sealed into the event. */
 const heldFor = ({ sealed, nowMs, cap }: GuardedEvent): Result<HeldFor, CustodyTransitionFault> => {
   const expiresAtMs = sealed.binding.expiresAtMs;
   if (custodyTtlSecOf(expiresAtMs, nowMs) < 1) return err({ kind: "past-expiry" });
@@ -208,7 +183,6 @@ const heldFor = ({ sealed, nowMs, cap }: GuardedEvent): Result<HeldFor, CustodyT
   return ok({ kind: "held", sealed } as HeldFor);
 };
 
-/** refuse's successor: the sealed bytes are dropped. */
 const revoked = (): RevokedCustody => ({ kind: "revoked", reason: "refused" });
 
 /** LC-1's table: the five declared pairs; every other pair is undeclared. */
@@ -219,15 +193,11 @@ const transitionOf = (state: CustodyState, event: CustodyEvent): Result<CustodyS
     .with([P._, { kind: "reestablish" }], ([, e]) => heldFor(e))
     .otherwise(([s, e]) => err({ kind: "undeclared", from: s.kind, event: e.kind }));
 
-/**
- * transitionOf yields a revoked successor only for refuse and a HeldFor only
- * for establish and reestablish, which is SuccessorOf<E>; the compiler cannot
- * follow a conditional type through a match, so the one cast is here.
- */
+/** The compiler cannot follow the conditional SuccessorOf<E> through a match, so the one cast is here. */
 export const transitionCustody = <E extends CustodyEvent>(state: CustodyState, event: E): Result<SuccessorOf<E>, CustodyTransitionFault> =>
   transitionOf(state, event) as Result<SuccessorOf<E>, CustodyTransitionFault>;
 
-/** IN-19: the window closed before custody could be written (past-expiry → window-closed); the other guard faults are custody-defect{fault}. */
+/** IN-19: past-expiry means the window closed before custody could be written; the other faults are defects. */
 export const establishFaultOf = (
   fault: CustodyTransitionFault,
 ): Extract<EstablishmentFault, { readonly kind: "window-closed" | "custody-defect" }> =>
@@ -236,7 +206,6 @@ export const establishFaultOf = (
     .with({ kind: "cap-exceeded" }, { kind: "undeclared" }, ({ kind }) => ({ kind: "custody-defect", fault: kind }) as const)
     .exhaustive();
 
-/** Why a run whose custody cannot be opened needs its initiator again: absent → custody-absent, or custody-expired once the binding expiry passed; revoked → refused. */
 export const reauthorizationReasonOf = (state: UnheldCustody, binding: CustodyBinding, nowMs: EpochMs): ReauthorizationReason =>
   match(state)
     .with({ kind: "revoked" }, () => "refused" as const)
@@ -245,10 +214,9 @@ export const reauthorizationReasonOf = (state: UnheldCustody, binding: CustodyBi
 
 // ── The redeem protocol ──────────────────────────────────────────────────────
 
-/** The empty log every finish without diagnostics shares: frozen, so no holder can append to another's. */
+/** Shared, so frozen: no holder can append to another's. */
 const NO_LOG: readonly CustodyLogEvent[] = Object.freeze([]);
 
-/** The one grant every granting redeem answers: frozen through its result, as NO_LOG is. */
 const GRANTED: RedeemGranted = Object.freeze({ kind: "finish", result: Object.freeze({ kind: "grant" }), log: NO_LOG });
 
 const faulted = (fault: AcquisitionFault, log: readonly CustodyLogEvent[] = NO_LOG): RedeemFaulted => ({
@@ -258,21 +226,18 @@ const faulted = (fault: AcquisitionFault, log: readonly CustodyLogEvent[] = NO_L
 });
 
 /**
- * A re-authorization the custody state decides, with no Entra answer to carry:
- * an expired, absent or unopenable custody, or one Entra refused at an earlier
- * redeem. Custody stores no claims challenge, so a revoked custody read later
- * names none; the redeem Entra refused carries it (the revoke row).
+ * A re-authorization the custody state decides, with no Entra answer to carry.
+ * Custody stores no claims challenge, so a revoked custody read later names
+ * none; only the redeem Entra refused carries it (the revoke row).
  */
 const reauthorizationRequired = (reason: ReauthorizationReason, log?: readonly CustodyLogEvent[]): RedeemFaulted =>
   faulted({ kind: "reauthorization-required", reason }, log);
 
-/** Past the binding expiry nothing is read; otherwise the one next effect is the store read. */
 export const beginRedeem = (context: RedeemContext): RedeemBegun =>
   context.nowMs >= context.binding.expiresAtMs
     ? reauthorizationRequired("custody-expired")
     : { kind: "perform", context, progress: { kind: "read" } };
 
-/** Progress `P` performed, its outcome the one of kind `O`: what the table's entry at (P, O) decides over. */
 type AwaitingAt<P extends RedeemProgressKind, O> = {
   readonly context: RedeemContextOf[P];
   readonly progress: Extract<RedeemProgress, { readonly kind: P }>;
@@ -280,11 +245,9 @@ type AwaitingAt<P extends RedeemProgressKind, O> = {
 };
 
 /**
- * One rule per entry of RedeemSuccessorTable, keyed by the table itself and
- * each typed by its own entry. Total and exact: every key is required, and
- * REDEEM_RULES is an object literal under this annotation, so a missing
- * (progress, outcome) pair fails to compile there and an extra one fails its
- * excess-property check. A rule naming another successor does not compile.
+ * One rule per entry of RedeemSuccessorTable, typed by its own entry. A missing
+ * (progress, outcome) pair, an extra one or a rule naming another successor
+ * fails to compile on REDEEM_RULES.
  */
 type RedeemRules = {
   readonly [P in RedeemProgressKind]: {
@@ -292,7 +255,6 @@ type RedeemRules = {
   };
 };
 
-/** absent and revoked read alike: the reason the custody state names. */
 const unheld = ({ context, outcome }: { readonly context: RedeemContext; readonly outcome: UnheldCustody }): RedeemFaulted =>
   reauthorizationRequired(reauthorizationReasonOf(outcome, context.binding, context.nowMs));
 
@@ -309,7 +271,6 @@ const REDEEM_RULES: RedeemRules = {
   },
   open: {
     unopenable: ({ progress: { held } }) =>
-      // #73: the reason says what happened (a record is here, it cannot be opened); the log adds the kid it names, for the operator.
       reauthorizationRequired("custody-unopenable", [{ kind: "custody-unopenable", runId: held.binding.runId, kid: held.sealed.kid }]),
     opened: ({ context, progress: { held } }) => ({ kind: "perform", context, progress: { kind: "redeem", held } }),
   },
@@ -334,15 +295,12 @@ const REDEEM_RULES: RedeemRules = {
   },
 };
 
-/** Row `P` as one function: any of P's own outcomes in, one of row P's entries out. */
 type RedeemRow<P extends RedeemProgressKind> = (awaiting: RedeemAwaitingOf<P>) => RedeemSuccessorAt<P, RedeemAwaitingOf<P>["outcome"]["kind"]>;
 
 /**
- * Row `P` of REDEEM_RULES, its rule looked up by the awaiting's outcome: the
- * one cast is on the outcome index, and RedeemRules proves each row total and
- * exact while RedeemAwaitingOf<P> carries only P's own outcomes, so the lookup
- * cannot miss. The cast is there because the compiler cannot correlate an
- * outcome kind with its rule (a correlated union).
+ * The cast is on the outcome index: the compiler cannot correlate an outcome
+ * kind with its rule (a correlated union). RedeemRules proves each row total
+ * and exact, so the lookup cannot miss.
  */
 const rowOf =
   <P extends RedeemProgressKind>(rules: RedeemRules[P]): RedeemRow<P> =>
@@ -355,12 +313,9 @@ const REDEEM_ROW = rowOf<"redeem">(REDEEM_RULES.redeem);
 const REVOKE_ROW = rowOf<"revoke">(REDEEM_RULES.revoke);
 
 /**
- * The outcome table: the row at the awaiting's progress, matched exhaustively,
- * then the rule at its outcome, so the answer is exactly RedeemSuccessorTable's
- * entry for them. The overload states that per awaiting (RedeemSuccessorOf);
- * the implementation answers the union of the rows' entries, which the
- * compiler cannot narrow by a generic awaiting, as transitionCustody cannot
- * for LC-1.
+ * The overload states the exact entry per awaiting (RedeemSuccessorOf); the
+ * implementation answers the union, which the compiler cannot narrow by a
+ * generic awaiting.
  */
 export function decideRedeemStep<A extends RedeemAwaiting>(awaiting: A): RedeemSuccessorOf<A>;
 export function decideRedeemStep(awaiting: RedeemAwaiting): RedeemSuccessorOf<RedeemAwaiting> {
@@ -374,35 +329,18 @@ export function decideRedeemStep(awaiting: RedeemAwaiting): RedeemSuccessorOf<Re
 
 // ── Re-authorization: the Reestablished and the record rules of the fenced commit (IN-23) ──
 
-/**
- * The held was sealed under another binding than custodyBindingOf(bound):
- * another run, agent, initiator or expiry. Its AAD is not the one the bound
- * authority derives, so the custody could never be opened under it.
- */
+/** The held was sealed under another binding than custodyBindingOf(bound), so it could never open under it. */
 export type CustodyBindingMismatch = { readonly kind: "custody-binding-mismatch" };
 
-/** The held's AAD is exactly the one `binding` derives: it opens under that binding and no other. */
 const sealedUnder = (held: HeldFor, binding: CustodyBinding): boolean =>
   custodyAadTextOf(held.sealed.binding) === custodyAadTextOf(binding);
-
-/**
- * The only Reestablished builder: a re-established authority and its
- * guard-checked custody, when that custody is sealed under the authority's own
- * binding. reestablishDelegation calls it over boundFromRenewal's bound and
- * transitionCustody's reestablish successor; nothing is written either way.
- */
 export const parseReestablished = (
   bound: BoundAuthority<UserDelegatedAuthority>,
   held: HeldFor,
 ): Result<Reestablished, CustodyBindingMismatch> =>
   sealedUnder(held, custodyBindingOf(bound)) ? ok({ bound, held } as Reestablished) : err({ kind: "custody-binding-mismatch" });
 
-/**
- * The run record markReauthorized read and parsed: the version the commit is
- * guarded on, the record's own authority (whose deadline the re-established
- * one must keep), the TTL every record write sets, and the run store's pure
- * encoding of the record under an authority.
- */
+/** The run record markReauthorized read and parsed, with the run store's pure encoding under an authority. */
 export type ReauthorizingRecord = {
   readonly version: RecordVersion;
   readonly authority: UserDelegatedAuthority;
@@ -410,18 +348,15 @@ export type ReauthorizingRecord = {
   readonly encodeWith: (authority: UserDelegatedAuthority) => string;
 };
 
-/** Why a re-established authority cannot replace the record: every case writes nothing. */
 export type ReauthorizedRecordRefusal =
   | Extract<ReauthorizationCommitFault, { readonly kind: "window-closed" | "invariant-violated" }>
   /** INV-8: the re-established authority names another run deadline than the record's. */
   | { readonly kind: "deadline-changed" };
 
 /**
- * The re-authorized record to commit in place of `record.version`: the same
- * run, the same run deadline (INV-8), with ≥ 1 s of custody TTL at `nowMs`
- * and never outliving the record. That the custody is sealed under the
- * re-established authority's own binding is the Reestablished brand's
- * (parseReestablished, its only builder), not re-checked here.
+ * The same run, the same run deadline (INV-8), ≥ 1 s of custody TTL at `nowMs`
+ * and never outliving the record. The custody's binding is the Reestablished
+ * brand's proof, not re-checked here.
  */
 export const planReauthorizedRecord = (
   record: ReauthorizingRecord,
@@ -439,7 +374,6 @@ export const planReauthorizedRecord = (
   const custodyTtlSec = custodyTtlSecOf(held.sealed.binding.expiresAtMs, nowMs);
   if (custodyTtlSec < 1) return err({ kind: "window-closed" });
   if (custodyTtlSec > record.ttlSec) return err({ kind: "invariant-violated", check: "custody-outlives-record" });
-  /** The frozen ReauthorizedRecord carries the TTL unbranded. */
   const ttlSec: number = record.ttlSec;
   return ok({ version: record.version, value: record.encodeWith(bound.authority), ttlSec } as ReauthorizedRecord);
 };

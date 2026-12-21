@@ -2,9 +2,8 @@
  * CT-1 — Run-start authority admission: the run-authority types.
  *
  * Declarations only: types, sealed unions and function signatures, no runtime
- * value. Every type here is declared once, in this file. The modules that build
- * or read these values import them from here and never redeclare them, the
- * capability-catalog and identity-topology types included.
+ * value. The modules that build or read these values import them from here and
+ * never redeclare them.
  *
  * A branded type is minted only by the builders its owning module exports, so
  * holding one is a proof of how it was built:
@@ -27,22 +26,11 @@
  *   - run-authority-lifecycle.ts  AuthorizedRun (authorizedRunOf)
  *   - hitl/adapters/run-record-codec.ts  RecordedRun (the run record codec's parse of a store's encoding of a record)
  *
- * TypeScript compiles `x as Brand` wherever `x` has the unbranded shape, so
- * declaring a brand here cannot by itself keep it to one minter. For the
- * catalog brands, BoundAuthority, AdmittedRun, RecordedRun, CustodyKeyring and CustodyKid
- * the contract-brand-single-minter lint rules refuse that cast (`as Brand`,
- * `<Brand>x`, `as Brand<…, "Label">`) outside the owner file and the tests
- * (#73); the list above is otherwise held by review.
- *
- * authority-legs.ts builds the unbranded leg values (planAuthorityLegs,
- * delegationOf, mintLegsOf) and its configuration faults over the
- * EntraDirectory, EntraLeg, DelegationLeg, KeycloakLeg, AuthorityLegs, MintLegs
- * and IdentityConfigFault declared here, which it imports and never redeclares.
- * Likewise the later contracts import, never redeclare, what run start already
- * needs of them: CT-2 RunMintingAuthority, CT-3 SyncRunEnding, AuthorizedRun
- * and SyncRunBracket (its RunAuthorityLifecycle extends the bracket), and
- * adapters/run-authority-wiring.ts the IdentityTransports, RunStartWiring and
- * ComposeRunAuthorityWiringFn it implements.
+ * TypeScript compiles `x as Brand` wherever `x` has the unbranded shape, so a
+ * brand cannot by itself keep to one minter. For the catalog brands,
+ * BoundAuthority, AdmittedRun, RecordedRun, CustodyKeyring and CustodyKid the
+ * contract-brand-single-minter lint rules refuse that cast outside the owner
+ * file and the tests; the list above is otherwise held by review.
  *
  * No credential material is representable in any value below except as a
  * `RedactedSecret` (FR-022, INV-3): refusals carry check names, configuration
@@ -76,13 +64,12 @@ export type NonEmptyReadonlyMap<K, V> = Brand<ReadonlyMap<K, V>, "NonEmpty">;
 
 /** An Entra object id (a GUID); parsed only by entra-guid.ts's parseEntraObjectId, which every claim validator calls. */
 export type EntraObjectId = Brand<string, "EntraObjectId">;
-/** An Entra tenant id (a GUID). */
 export type EntraTenantId = Brand<string, "EntraTenantId">;
 /** An Entra application (client) id (a GUID): a blueprint, an agent identity or a delegated-token client. */
 export type EntraClientId = Brand<string, "EntraClientId">;
-/** An application's directory object id (a GUID), never its client id; parsed only by entra-guid.ts. Agent onboarding writes applications by it. */
+/** An application's directory object id (a GUID), never its client id; parsed only by entra-guid.ts. */
 export type EntraApplicationObjectId = Brand<string, "EntraApplicationObjectId">;
-/** A service principal's directory object id (a GUID); parsed only by entra-guid.ts. Consent is granted to and on service principals by it. */
+/** A service principal's directory object id (a GUID); parsed only by entra-guid.ts. */
 export type EntraServicePrincipalId = Brand<string, "EntraServicePrincipalId">;
 /** The id (a GUID) of a permission an application publishes, a delegated scope or an app role; parsed only by entra-guid.ts. */
 export type EntraPermissionId = Brand<string, "EntraPermissionId">;
@@ -90,22 +77,13 @@ export type EntraPermissionId = Brand<string, "EntraPermissionId">;
 /** The person an Entra token or the realm's entra_oid/entra_tid claims name. */
 export type EntraPrincipal = { readonly oid: EntraObjectId; readonly tid: EntraTenantId };
 
-/**
- * The realm token's verified `sub`: the person a user-origin run is attributed
- * to. Branded so an `azp`, a team label or an Entra oid cannot stand where the
- * subject is expected (originOf copies it into the run's InvocationOrigin).
- */
+/** The realm token's verified `sub`: branded so an `azp`, a team label or an Entra oid cannot stand in for it. */
 export type RealmSubject = Brand<string, "RealmSubject">;
 
 /** The human who started a user-origin run: the realm subject and their Entra principal. Attribution only, never authority. */
 export type Initiator = { readonly realmSub: RealmSubject; readonly entra: EntraPrincipal };
 
-/**
- * The identity the planner reads. Structural, so `AuthIdentity` is assignable
- * to it once its `user` variant carries the realm subject as a RealmSubject and
- * the realm Entra principal; the planner never reads an authorization policy or
- * a token from it.
- */
+/** The identity the planner reads; structural, so `AuthIdentity` is assignable to it. */
 export type RunAuthorityIdentity =
   | { readonly kind: "admin" }
   | { readonly kind: "team"; readonly team: Team; readonly label: string }
@@ -125,9 +103,7 @@ declare const redactedSecret: unique symbol;
 /**
  * A credential held without exposure: a frozen value with no enumerable own
  * property whose `toJSON`, `toString` and `Bun.inspect` rendering are all
- * `"[redacted]"`. Built only by redactSecret; read only by revealSecret,
- * whose callers are the Entra form-body builders, the custody cipher's seal
- * and the user-token verifier.
+ * `"[redacted]"`. Built only by redactSecret; read only by revealSecret.
  */
 export type RedactedSecret = {
   readonly [redactedSecret]: true;
@@ -139,7 +115,6 @@ export type RedactedSecret = {
 
 /** A capability's authority mode. Every catalog entry declares one; there is no default (AD-2). */
 export type AuthorityMode = "app" | "delegated";
-/** The downstream resource a brokered capability reaches. */
 export type CapabilityResource = "graph" | "dynamics";
 
 /**
@@ -150,58 +125,42 @@ export type CapabilityResource = "graph" | "dynamics";
  */
 export type DelegatedPermission = Brand<string, "DelegatedPermission">;
 /**
- * The exact delegated permissions a delegated capability's credential is
- * requested with, at least one, in code-unit order and without repeats, so
- * two lists naming the same permissions are equal element by element. Built
- * only by parseDelegatedPermissions.
+ * At least one permission, in code-unit order and without repeats, so two
+ * lists naming the same permissions are equal element by element. Built only
+ * by parseDelegatedPermissions.
  */
 export type DelegatedPermissions = Brand<NonEmptyArray<DelegatedPermission>, "DelegatedPermissions">;
 
 /**
- * One catalog entry: its authority mode and its resource, both required (AD-2:
- * no default). A delegated entry also names the exact delegated permissions its
- * credential is requested with (ADR-0106): an on-behalf-of or refresh grant
- * asks for those, never `<resource>/.default`, so the credential carries no
- * other permission the agent was consented for at that resource. An app entry
- * names none: an app credential is always `.default`, the application
- * permissions the agent was granted.
+ * One catalog entry (AD-2: no default). A delegated entry names the exact
+ * permissions its credential is requested with (ADR-0106), never
+ * `<resource>/.default`, so the credential carries no other permission the agent
+ * was consented for. An app credential is always `.default`.
  */
 export type CapabilityDefinition =
   | { readonly authority: "app"; readonly resource: CapabilityResource }
   | { readonly authority: "delegated"; readonly resource: CapabilityResource; readonly permissions: DelegatedPermissions };
 
 /**
- * A capability the parsed catalog declares, carrying that entry's definition.
- * Minted only by capability-catalog.ts's private scopeOf, once per entry of a
- * parsed `CapabilityCatalog`, so no scope exists without a name in the catalog
- * grammar, an authority mode and a resource, nor a delegated one without its
- * permissions. authorityOf (INV-2 owner), grantOf and resourceOf are its only
- * readers of `definition`, and are total; every other module,
- * checkAdmittedAuthority's comparisons included, reads the mode, the
- * permissions and the resource through them.
+ * A capability the parsed catalog declares. Minted only by capability-catalog.ts's
+ * private scopeOf, once per catalog entry. authorityOf (INV-2 owner), grantOf
+ * and resourceOf are the only readers of `definition`; every other module reads
+ * through them.
  */
 export type CapabilityScope = Brand<
   { readonly name: CapabilityName; readonly definition: CapabilityDefinition },
   "CapabilityScope"
 >;
 /**
- * Minted only by capability-catalog.ts's private catalogOf, which
- * parseCapabilityCatalog and overrideAuthority (CAPABILITY_AUTHORITY,
- * ADR-0108) both end in: each catalog key maps to the scope minted for it,
- * whose `name` is that key and whose `definition` is that entry's authority and
- * resource, an override replacing the authority only.
+ * Minted only by capability-catalog.ts's private catalogOf: each key maps to
+ * the scope minted for it, whose `name` is that key. An override
+ * (CAPABILITY_AUTHORITY, ADR-0108) replaces the authority only.
  */
 export type CapabilityCatalog = Brand<ReadonlyMap<string, CapabilityScope>, "CapabilityCatalog">;
 /** The one namespace rule's set: the built-in providers (msgraph, dynamics) ∪ the catalog's key prefixes. Built only by brokeredNamespacesOf. */
 export type BrokeredNamespaces = Brand<ReadonlySet<string>, "BrokeredNamespaces">;
 
-/**
- * One capability a run admitted, with the resource it was admitted against.
- * Built only by capability-catalog.ts's admittedCapabilityFrom, from a name in
- * the catalog grammar: admission calls it through admittedCapabilityOf(scope),
- * the run store's access parse with the name it read back. The name keeps its
- * CapabilityName brand, so a holder reads a parsed name, never a bare string.
- */
+/** One capability a run admitted, with the resource it was admitted against. Built only by admittedCapabilityFrom. */
 export type AdmittedCapability = Brand<{ readonly name: CapabilityName; readonly resource: CapabilityResource }, "AdmittedCapability">;
 
 // ── Requirements ─────────────────────────────────────────────────────────────
@@ -210,7 +169,6 @@ export type AdmittedCapability = Brand<{ readonly name: CapabilityName; readonly
 export type RawCapabilityRequirement = { readonly nodeId: NodeId; readonly capability: string };
 /** A brokered requirement, parsed by classifyCapabilities. */
 export type CapabilityRequirement = { readonly nodeId: NodeId; readonly scope: CapabilityScope };
-/** One shape: a refusal names a requirement as the inventory gave it. */
 export type RequirementRef = RawCapabilityRequirement;
 
 // ── Run access (built and read only in run-authority.ts) ─────────────────────
@@ -265,24 +223,15 @@ export type AdmittedAccess = RunAccess | UnbrokeredAccess;
 export type DelegatedScope = Brand<string, "DelegatedScope">;
 /** 0 < seconds ≤ HITL_RUN_TTL_SEC; built only by custodySecondsOf. */
 export type CustodySeconds = Brand<number, "CustodySeconds">;
-/**
- * A key id a CustodyKeyring holds: minted only by parseCustodyKeyring, for the
- * active kid and each retired one. A kid read from a stored record is a plain
- * string until keyOf finds it in the keyring.
- */
+/** Minted only by parseCustodyKeyring. A kid read from a stored record is a plain string until keyOf finds it. */
 export type CustodyKid = Brand<string, "CustodyKid">;
 /**
- * DELEGATED_CUSTODY_KEYS parsed: every key 32 bytes. `active` is the kid every
- * new record is sealed under together with that kid's key, one value, so a
- * sealer never looks the active kid up and no keyring without an active key is
- * representable (#73). `retired` holds every other kid a record may still be
- * opened under, and never the active one, so the active key is held once and
- * no second copy of it can diverge. custody-keyring.ts's keyOf is the one
- * lookup of a kid's key across both. Every key read (`active.key`, a retired
- * key, keyOf's answer) is a fresh copy, and no key is an enumerable property:
- * JSON, a spread, Object.assign or structuredClone of the keyring copies its
- * kids and never its key bytes. Built only by parseCustodyKeyring, which
- * freezes it.
+ * DELEGATED_CUSTODY_KEYS parsed: every key 32 bytes. `active` pairs the kid new
+ * records are sealed under with its key; `retired` holds every other kid a
+ * record may still be opened under, never the active one. Every key read is a
+ * fresh copy and no key is an enumerable property, so JSON, a spread or
+ * structuredClone copies kids, never key bytes. Built only by
+ * parseCustodyKeyring, which freezes it.
  */
 export type CustodyKeyring = Brand<
   {
@@ -293,13 +242,10 @@ export type CustodyKeyring = Brand<
 >;
 
 /**
- * Under agent-id, one agent client's Entra identity: its own blueprint (from
- * ENTRA_AGENT_BLUEPRINTS) and the agent identity under it (from
- * ENTRA_AGENT_IDENTITIES). One blueprint per agent client, never shared: Entra
- * issues a blueprint's T1 for ANY agent identity under it to any assertion
- * matching any of its federated credentials, so a shared blueprint would let
- * one agent's realm credential reach every other agent's identity (NFR-011).
- * planAuthorityLegs refuses a shared blueprint (`blueprint-shared`).
+ * Under agent-id, one agent client's own blueprint and the agent identity under
+ * it. Never shared: Entra issues a blueprint's T1 for any agent identity under
+ * it to any assertion matching any of its federated credentials, so a shared
+ * blueprint would let one agent reach another's identity (NFR-011).
  */
 export type AgentIdIdentity = { readonly blueprint: EntraClientId; readonly identity: EntraClientId };
 
@@ -318,19 +264,10 @@ export type EntraDirectory =
 
 /** The keys whose presence wires the delegation leg (D4: no defaults). */
 export type DelegationLegKey = "DELEGATED_CUSTODY_KEYS" | "DELEGATED_CLIENT_APPS" | "DELEGATED_SCOPE";
-/** The keys whose presence wires the Entra leg. */
 export type EntraLegKey = "ENTRA_TENANT_ID" | "ENTRA_AGENT_IDENTITIES";
-/**
- * The keys whose presence wires the Keycloak leg: the agent clients'
- * credentials, and a token endpoint to post them to (KEYCLOAK_TOKEN_URL, which
- * a brokered host derives from its realm issuer when unset).
- */
+/** KEYCLOAK_TOKEN_URL is derived from the realm issuer on a brokered host when unset. */
 export type KeycloakLegKey = "KEYCLOAK_AGENT_CLIENT_CREDENTIALS" | "KEYCLOAK_TOKEN_URL";
 
-/**
- * delegationOf's unavailable answer: the Entra leg's missing keys when it is
- * dark (no delegation leg exists then), else the dark delegation leg's.
- */
 export type DelegationUnavailableKey = EntraLegKey | DelegationLegKey;
 
 /** The delegation leg exists only inside a wired Entra leg; dark names every unset key (D4: no defaults). */
@@ -357,14 +294,7 @@ export type DelegatingEntraLeg = Extract<EntraLeg, { readonly kind: "wired" }> &
   readonly delegation: Extract<DelegationLeg, { readonly kind: "wired" }>;
 };
 
-/**
- * Wired with both its credentials and its token endpoint; unwired stating,
- * per key, whether its credentials and its endpoint are set (#73). The three
- * unwired variants are exactly the legal combinations, at least one absent:
- * an unwired leg with both set, or one naming a key twice or a set key as
- * missing, is not representable. authority-legs.ts's keycloakMissingOf is
- * the one derivation of the keys to set, in KeycloakLegKey order.
- */
+/** The three unwired variants are exactly the legal combinations: at least one of credentials and endpoint absent. */
 export type KeycloakLeg =
   | {
       readonly kind: "wired";
@@ -379,12 +309,7 @@ export type UnwiredKeycloakLeg = Extract<KeycloakLeg, { readonly kind: "unwired"
 
 export type AuthorityLegs = { readonly keycloak: KeycloakLeg; readonly entra: EntraLeg };
 
-/**
- * A refused identity configuration: only for a configured leg, or a removed
- * key. planAuthorityLegs returns every fault, not the first; the wiring returns
- * them as its Err and host.ts reports them as identity-config-invalid. Names
- * keys and ids, never a secret.
- */
+/** A refused identity configuration: only for a configured leg, or a removed key. Names keys and ids, never a secret. */
 export type IdentityConfigFault =
   | { readonly kind: "identity-model-missing" }
   | { readonly kind: "identity-model-unknown"; readonly value: string }
@@ -397,22 +322,14 @@ export type IdentityConfigFault =
   | { readonly kind: "agent-identity-shared"; readonly entraClientId: string; readonly agentClientIds: readonly AgentClientId[] }
   | { readonly kind: "removed-key"; readonly key: "ENTRA_CLIENT_ID"; readonly replacement: string }
   | { readonly kind: "custody-max-exceeds-run-ttl"; readonly maxSec: number; readonly runTtlSec: number }
-  /**
-   * CAPABILITY_AUTHORITY marks capabilities delegated on a brokered host that
-   * does not delegate (ADR-0108): it names them and the keys that would wire
-   * delegation.
-   */
+  /** CAPABILITY_AUTHORITY marks capabilities delegated on a brokered host that does not delegate (ADR-0108). */
   | {
       readonly kind: "delegation-required-by-override";
       readonly capabilities: NonEmptyArray<string>;
       readonly missing: NonEmptyArray<DelegationUnavailableKey>;
     };
 
-/**
- * THE dark-leg rule's answer (mintLegsOf over AuthorityLegs): wired iff both
- * legs are; dark names every missing key of both. Derived where it is used,
- * never stored beside a leg it could disagree with.
- */
+/** mintLegsOf's answer: derived where it is used, never stored beside a leg it could disagree with. */
 export type MintLegs =
   | {
       readonly kind: "wired";
@@ -422,12 +339,9 @@ export type MintLegs =
   | { readonly kind: "dark"; readonly missing: NonEmptyArray<KeycloakLegKey | EntraLegKey> };
 
 /**
- * The boot brokering state, built once by brokeringOf (IN-21) and consumed
- * unchanged by the planner, the lifecycle's drift check and the wiring:
- * brokered iff REALM_JWT_ISSUER is set. It carries the Entra leg the planner
- * reads (delegationOf, delegatedAudienceFor) and no mint decision: the mint
- * path derives that from AuthorityLegs with mintLegsOf, so no brokering state
- * can pair a wired mint with a dark Entra leg.
+ * The boot brokering state, built once by brokeringOf (IN-21). It carries no
+ * mint decision (the mint path derives that with mintLegsOf), so no brokering
+ * state can pair a wired mint with a dark Entra leg.
  */
 export type BrokeringNow =
   | { readonly kind: "brokered"; readonly catalog: CapabilityCatalog; readonly entra: EntraLeg }
@@ -438,8 +352,7 @@ export type BrokeringNow =
 /**
  * A user-delegated run's window (INV-8): the run deadline, fixed at
  * establishment, and the custody expiry, never after it. Built only by
- * openDelegationWindow, renewDelegationWindow (keeps runDeadlineMs) and
- * parseDelegationWindow.
+ * delegated-custody.ts.
  */
 export type DelegationWindow = Brand<
   { readonly runDeadlineMs: EpochMs; readonly custodyExpiresAtMs: EpochMs },
@@ -480,18 +393,12 @@ export type UserDelegatedAuthority = Extract<RunAuthority, { readonly kind: "use
 /** The header a run-starting caller presents the Entra user token in (AD-7, FR-036). */
 export type DelegatedAuthorizationHeaderName = "X-Fugue-Delegated-Authorization";
 
-/** parseDelegatedTokenHeader's answer: `X-Fugue-Delegated-Authorization: Bearer <compact JWT>`. */
 export type DelegatedHeader =
   | { readonly kind: "absent" }
   | { readonly kind: "present"; readonly token: RedactedSecret }
   | { readonly kind: "malformed" };
 
-/**
- * What a delegated token must satisfy. Built only by expectationFor, shared by
- * pass 1 and planReauthorization: the audience from delegatedAudienceFor
- * (INV-5), the clients and scope from the wired DelegationLeg (D4). No issuer:
- * issuerFor(tenant) derives it where it is checked.
- */
+/** What a delegated token must satisfy. Built only by expectationFor; no issuer (issuerFor derives it where checked). */
 export type DelegatedTokenExpectation = Brand<
   {
     readonly tenant: EntraTenantId;
@@ -502,13 +409,12 @@ export type DelegatedTokenExpectation = Brand<
   "DelegatedTokenExpectation"
 >;
 
-/** The claims validateEntraUserTokenClaims proved: the principal, the client that obtained the token and its expiry. */
 export type VerifiedEntraClaims = Brand<
   { readonly principal: EntraPrincipal; readonly client: EntraClientId; readonly expiresAtMs: EpochMs },
   "VerifiedEntraClaims"
 >;
 
-/** A verified, bound delegated presentation: the step's token (still redacted) and its validated claims. Built only by admitDelegatedPresentation. */
+/** Built only by admitDelegatedPresentation. */
 export type VerifiedDelegationGrant = Brand<
   { readonly token: RedactedSecret; readonly claims: VerifiedEntraClaims },
   "VerifiedDelegationGrant"
@@ -553,16 +459,13 @@ export type VerifyDelegatedStep = Extract<AdmissionStep, { readonly kind: "verif
 
 /**
  * An admitted run, taken whole so no identity, plan or run id is paired
- * wrongly. Built only by admitRunAuthority. Distributive over its plan (#73):
- * `AdmittedRun` is the union of one branded run per plan kind, so matching the
- * plan's kind (ts-pattern, `{ plan: { kind } }`) narrows the run itself, its
- * brand kept, with no cast and no second field mirroring the kind.
+ * wrongly. Built only by admitRunAuthority. Distributive over its plan, so
+ * matching `{ plan: { kind } }` narrows the run itself, brand kept.
  */
 export type AdmittedRun<P extends RunAuthorityPlan = RunAuthorityPlan> = P extends RunAuthorityPlan
   ? Brand<AdmittedRunFields<P>, "AdmittedRun">
   : never;
 
-/** An AdmittedRun's fields without its brand: what its one builder (admittedRunOf) casts. */
 export type AdmittedRunFields<P extends RunAuthorityPlan = RunAuthorityPlan> = {
   readonly runId: RunId;
   readonly dagId: DagId;
@@ -572,53 +475,29 @@ export type AdmittedRunFields<P extends RunAuthorityPlan = RunAuthorityPlan> = {
 
 /**
  * An authority paired with its own run's id (IN-6). Minted only by
- * bound-authority.ts, through one binder per source, each taking that source's
- * own proof of the pairing rather than any `{ runId, authority }`:
- * boundFromAdmission (an AdmittedRun with a decided plan), boundFromEstablishment
- * (an AdmittedRun with a pending plan and its opened window), boundFromRenewal
- * (a bound user-delegated authority and its renewed window) and boundFromRecord
- * (a RecordedRun: a run record as the run store parsed it).
+ * bound-authority.ts, one binder per source, each taking that source's own
+ * branded proof of the pairing (AdmittedRun, BoundAuthority, RecordedRun)
+ * rather than any `{ runId, authority }`. Distributive over its authority, so
+ * matching `{ authority: { kind } }` narrows without re-pairing.
  *
- * Distributive over its authority, like AdmittedRun, so a holder narrows a
- * bound by matching `{ authority: { kind } }` and keeps the very pair it held:
- * nothing re-pairs a run id to narrow it.
- *
- * That a run id is that run's own is proved by the brand each binder takes
- * (AdmittedRun, minted by admission; BoundAuthority, minted by a binder;
- * RecordedRun, minted by a run store's parse), not by the id itself, since a
- * RunId carries nothing of the run. The limit no type closes: a holder of a
- * branded value can spread it and replace a field (`{ ...record, runId }`),
- * and the spread keeps the brand; the brands stop a pair being made from loose
- * parts, not one being edited on purpose.
+ * The limit no type closes: a spread can replace a field (`{ ...record, runId }`)
+ * and keeps the brand; the brands stop a pair being made from loose parts, not
+ * one being edited on purpose.
  */
 export type BoundAuthority<A extends RunAuthority = RunAuthority> = A extends RunAuthority
   ? Brand<{ readonly runId: RunId; readonly authority: A }, "BoundAuthority">
   : never;
 
 /**
- * A persisted run record as a run store parsed it: its identity and the
- * authority admission (and establishment) recorded for it. Minted only by
- * hitl/adapters/run-record-codec.ts, the codec both run stores read through,
- * so a structural `{ runId, dagId, ownerTeam, authority }` literal is not one
- * (#73).
- *
- * This doc is the one statement of what the brand proves, and it proves the
- * same on every run store: the record is parseRecordedMeta's parse of the
- * store's own encoding of it. The Redis store parses the bytes at rest; the in-memory
- * double encodes every write the same way and holds only that encoding parsed
- * back. So its authority passed parseRunAuthority, and a record the encoding
- * would refuse or alter is never one.
- *
- * hitl's RunRecord and RunMetadata carry this brand; the domain cannot name
- * them (hitl sits above it), so the record binder names this.
+ * A persisted run record as a run store parsed it. Minted only by
+ * hitl/adapters/run-record-codec.ts, the codec both run stores read through:
+ * the record is parseRecordedMeta's parse of the store's own encoding (the
+ * in-memory double encodes every write the same way), so its authority passed
+ * parseRunAuthority. hitl's RunRecord and RunMetadata carry this brand.
  */
 export type RecordedRun<A extends RunAuthority = RunAuthority> = Brand<RecordedRunFields<A>, "RecordedRun">;
 
-/**
- * A RecordedRun's fields without its brand: what its one minter
- * (run-record-codec.ts's parseRecordedMeta) brands, and the one declaration of
- * these fields hitl's RunRecordFields extends.
- */
+/** A RecordedRun's fields without its brand; hitl's RunRecordFields extends it. */
 export type RecordedRunFields<A extends RunAuthority = RunAuthority> = {
   readonly runId: RunId;
   readonly dagId: DagId;
@@ -702,7 +581,6 @@ export type RunAuthorityRefusal =
   | { readonly kind: "delegation-not-established"; readonly reason: "refused"; readonly claims?: ClaimsChallenge }
   | { readonly kind: "delegation-not-established"; readonly reason: Exclude<DelegationNotEstablishedReason, "refused"> };
 
-/** The statuses a refusal answers with. */
 export type RunAuthorityRefusalStatus = 400 | 401 | 403 | 410 | 500 | 502 | 503;
 
 /**
@@ -717,11 +595,7 @@ type ExactTable<
   T extends { readonly [P in K]: V } & { readonly [P in Exclude<keyof T, K>]: never },
 > = { readonly [P in K]: T[P] };
 
-/**
- * Each refusal's HTTP status, as a type the status table is checked against.
- * Keyed by RunAuthorityRefusal's kinds and, for `delegation-not-established`,
- * by DelegationNotEstablishedReason: only the status literals are written here.
- */
+/** Each refusal's HTTP status, as a type the status table is checked against. */
 export type RunAuthorityRefusalHttpStatus = ExactTable<
   RunAuthorityRefusal["kind"],
   RunAuthorityRefusalStatus | { readonly [R in DelegationNotEstablishedReason]: RunAuthorityRefusalStatus },
@@ -755,11 +629,9 @@ export type RunAuthorityRefusalHttpStatus = ExactTable<
 >;
 
 /**
- * The `details` of a refused submission's error response
- * (`{ ok: false, error: "run-authority-refused", message, details, dagId }`):
- * the typed refusal itself, whatever its status, since it names only checks,
- * keys, nodes and capabilities, and a refused delegation's parsed claims
- * challenge, which reaches the client as `details.refusal.claims` (ADR-0111).
+ * The `details` of a refused submission's error response: the typed refusal
+ * itself, whatever its status, since it names only checks, keys, nodes and
+ * capabilities, and a parsed claims challenge (ADR-0111).
  */
 export type RunAuthorityRefusalDetails = { readonly refusal: RunAuthorityRefusal };
 
@@ -866,20 +738,10 @@ export type ExecutesAs = { readonly agent: AgentClientId; readonly asAgent: read
 /** A JWS key resolver in the shape jose's jwtVerify consumes (structural: the domain imports no jose). */
 export type JwsKeyResolver = (protectedHeader: unknown, token: unknown) => Promise<unknown>;
 
-/**
- * Entra's signing keys for a JWKS URL: resolved once per URL and cached
- * (lazyJwks: single flight, reset on failure), fetched only through the
- * injected JWKS transport. Built by the wiring.
- */
+/** Entra's signing keys for a JWKS URL: resolved once per URL and cached (single flight, reset on failure). */
 export type EntraJwks = (jwksUri: string) => Promise<JwsKeyResolver>;
 
 // ── Identity transports (ports the wiring composes over; AD-11) ──────────────
-//
-// Declared here, structurally, so this domain file imports no adapter. The
-// form-POST transport is declared only here: HttpPost (fetch-http-post.ts) is
-// that module's alias of TokenEndpointTransport, never a second declaration.
-// The GraphHttp adapter port (graph-capability.ts) has exactly GraphTransport's
-// shape and satisfies it unchanged.
 
 /** A form-POST token endpoint (the realm's, Entra's): resolves to the status and parsed JSON body, rejects on a transport failure. */
 export type TokenEndpointTransport = {
@@ -889,13 +751,11 @@ export type TokenEndpointTransport = {
   ) => Promise<{ readonly status: number; readonly json: Record<string, unknown> }>;
 };
 
-/** A GET of a JSON Web Key Set document; EntraJwks resolves Entra's signing keys through it. */
 export type JwksTransport = (
   url: string,
   init?: { readonly signal?: AbortSignal },
 ) => Promise<{ readonly status: number; readonly json: unknown }>;
 
-/** The Graph resource transport a capability handle presents its bearer credential through. */
 export type GraphTransport = {
   readonly request: (req: {
     readonly method: "GET" | "POST";
@@ -918,11 +778,7 @@ export type IdentityTransports = {
 /** The framework minting authority minus the host's LLM meter: the one handle a bracket mints through (INV-6). */
 export type RunMintingAuthority = Pick<MintingAuthority, "broker" | "origin">;
 
-/**
- * A bracket's run: exactly one minting handle iff the authority is brokered.
- * Built only by run-authority-lifecycle.ts's authorizedRunOf(bound), whose
- * `minting` is the capability authority's forRun over that same bound.
- */
+/** A bracket's run: exactly one minting handle iff the authority is brokered. Built only by authorizedRunOf. */
 export type AuthorizedRun = Brand<
   | { readonly kind: "unbrokered"; readonly authority: Extract<RunAuthority, { readonly kind: "unbrokered" }> }
   | { readonly kind: "brokered"; readonly authority: BrokeredRunAuthority; readonly minting: RunMintingAuthority },
@@ -933,12 +789,10 @@ export type AuthorizedRun = Brand<
 export type SyncRunEnding = { readonly outcome: "completed" | "failed" | "aborted" };
 
 /**
- * The sync run path's bracket: the route's whole view of the run-authority
- * lifecycle (INV-4, INV-6 sibling), which holds no custody store and no release.
- * Binds or establishes the admitted run, reads the one run deadline, builds the
- * AuthorizedRun, runs the body and releases custody by the body's ending (a
- * rejected body: released, then rethrown). An establishment fault is released
- * and answered as its EstablishmentRefusal; the body never runs.
+ * The sync run path's bracket (INV-4): binds or establishes the admitted run,
+ * runs the body and releases custody by the body's ending (a rejected body:
+ * released, then rethrown). An establishment fault is released and answered as
+ * its EstablishmentRefusal; the body never runs.
  */
 export type SyncRunBracket = {
   readonly withEstablishedAuthority: <T>(
@@ -960,11 +814,7 @@ export type AdmitRunAuthorityFn = (
   runId: RunId,
 ) => Promise<Result<AdmittedRun, AdmissionRefusal>>;
 
-/**
- * Everything composeRunAuthorityWiring is given; its only free inputs. `audit`
- * is the audit channel: each identity audit record is one structured line on
- * it, apart from the diagnostic `logger`.
- */
+/** composeRunAuthorityWiring's only free inputs. `audit` carries identity audit records, apart from the diagnostic `logger`. */
 export type ComposeRunAuthorityWiringInput = {
   readonly config: HostConfig;
   readonly catalog: CapabilityCatalog;
@@ -977,17 +827,13 @@ export type ComposeRunAuthorityWiringInput = {
   readonly now: () => EpochMs;
 };
 
-/**
- * What run start takes from the one wiring: admission and the sync bracket.
- * The production RunAuthorityWiring carries more (the later contracts' views)
- * and is assignable to this one.
- */
+/** What run start takes from the wiring; the production RunAuthorityWiring is assignable to it. */
 export type RunStartWiring = {
   readonly admitRunAuthority: AdmitRunAuthorityFn;
   readonly lifecycle: SyncRunBracket;
 };
 
-// ── Function signatures (each bound to its module by the plan's export bindings) ──
+// ── Function signatures ──────────────────────────────────────────────────────
 
 /** Pass 1, pure: classify first, decide every static refusal, build the expectation. No token check. */
 export type PlanRunAuthorityFn = (input: RunAuthorityInput) => Result<AdmissionStep, PlanRefusal>;
@@ -1033,12 +879,8 @@ export type RouteRequirementFn = {
 
 /**
  * AD-12: Ok iff every current requirement classifies under `now` as it was
- * admitted. For each admitted capability the boot catalog's scope is compared
- * with the persisted entry: its mode through authorityOf (else mode-changed)
- * and its resource through resourceOf against the AdmittedCapability's
- * resource (else resource-changed{from: admitted, to: catalog}, IN-22); a
- * capability delegated both then and now also has its permissions compared
- * through grantOf (else permissions-changed{from: admitted, to: catalog}).
+ * admitted: mode (mode-changed), resource (resource-changed, IN-22) and, for a
+ * capability delegated both then and now, permissions (permissions-changed).
  */
 export type CheckAdmittedAuthorityFn = (
   access: AdmittedAccess,
@@ -1064,11 +906,7 @@ export type UnbrokeredAccessOfFn = (requirements: readonly RawCapabilityRequirem
 /** The run-store boundary: a duplicate name, an empty delegated map, a key unequal to its capability, an unknown mode or resource, a delegated entry without valid permissions → Err. */
 export type ParseRunAccessFn = (raw: unknown) => Result<AdmittedAccess, "access-corrupt">;
 
-/**
- * The ONLY production composition of the identity subsystem: legs, adapters,
- * custody, the capability authority, admission and the lifecycle. Faults are
- * returned, never thrown.
- */
+/** The only production composition of the identity subsystem. Faults are returned, never thrown. */
 export type ComposeRunAuthorityWiringFn = (
   input: ComposeRunAuthorityWiringInput,
 ) => Result<RunStartWiring, readonly IdentityConfigFault[]>;

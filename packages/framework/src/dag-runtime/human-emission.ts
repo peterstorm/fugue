@@ -1,13 +1,6 @@
-// emitHumanIntervention — human-intervention observer event.
-//
-// Translates a DAG-layer `HumanAction` into the detailed observer-event shape
-// and emits `HumanInterventionEvent`. Called by the executor after
-// `callHumanReviewHook` produces a successful `human-responded` event.
-//
-// Fail-closed: a throwing confidence extractor or a missing `nodeDef` is an
-// authoring/framework bug that must surface — return `Err` so the executor
-// can convert the human-gate result into a `node-failed` event instead of
-// silently producing a misleading observer event.
+// emitHumanIntervention — translates a `HumanAction` into the detailed
+// `HumanInterventionEvent`. Fail-closed: a throwing confidence extractor or a
+// missing `nodeDef` returns `Err`, which the executor turns into `node-failed`.
 
 import { match } from "ts-pattern";
 import type { NodeContext } from "../types/node.js";
@@ -38,13 +31,9 @@ export const emitHumanIntervention = (
   const stamp = (): Date => new Date(nowFn());
 
   /**
-   * The one way this module fails: build the typed `node-crash`, report it as a
-   * diagnostic, and return `Err`. Reporting is fenced because `stamp()` runs
-   * `nowFn()` as an ARGUMENT — a hostile clock throws before `emit`/
-   * `dispatchEvent` is entered, where no observer-side guard can catch it.
-   * Unfenced, that would escape as an exception and break this module's
-   * fail-closed contract; the typed `Err` must stay authoritative. Both failure
-   * branches route here so the fence cannot hold at one and not the other.
+   * The one way this module fails. Reporting is fenced because `stamp()` runs
+   * `nowFn()` as an argument: a hostile clock throws before `emit` is entered,
+   * and the typed `Err` must stay authoritative.
    */
   const crashAndFail = (
     msg: string,
@@ -72,7 +61,6 @@ export const emitHumanIntervention = (
   };
 
   const nodeDef = nodeMap.get(phase.nodeId);
-
   if (!nodeDef) {
     return crashAndFail(
       `internal: node '${phase.nodeId}' missing from nodeMap during human-intervention emit`,
@@ -109,11 +97,8 @@ export const emitHumanIntervention = (
 
   const nodeSideEffects: SideEffectKind = nodeDef.sideEffects.kind;
 
-  // Same fencing as the two failure branches above, and for the same reason:
-  // `nowFn()`/`stamp()` run as ARGUMENTS, so a hostile clock throws before
-  // `emit`/`dispatchEvent` is entered and no observer-side guard can catch it.
-  // The success outcome is not a diagnostic — `ok(undefined)` must stay
-  // authoritative even when the event describing it cannot be built.
+  // Fenced like `crashAndFail`: `ok(undefined)` stays authoritative even when
+  // the event describing it cannot be built.
   bestEffort("emitHumanIntervention", "human-intervention emission", () =>
     emit(nodeCtx, {
       type: "human-intervention",

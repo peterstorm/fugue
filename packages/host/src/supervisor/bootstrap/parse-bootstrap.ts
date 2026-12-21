@@ -1,27 +1,14 @@
 /**
- * Declarative-bootstrap PARSERS (pure functional core).
+ * Declarative-bootstrap parsers (pure). The supervisor has no team-minting
+ * endpoint and `POST /admin/tenants` needs in-cluster reach, so on a locked-down
+ * namespace tenants and team tokens seed from mounted files at startup (a
+ * ConfigMap and a SealedSecret; ADR-0064). The shell (`run-bootstrap.ts`) owns the
+ * reads and the idempotent apply.
  *
- * WHY THIS EXISTS (the operational blocker it removes): the multi-tenant
- * supervisor exposes NO team-minting endpoint, and `POST /admin/tenants` requires
- * in-cluster reach to a Route-less host. On a locked-down OpenShift namespace
- * with no `exec`/port-forward RBAC there is no way to drive those imperative
- * calls. So tenants + team tokens must instead seed from MOUNTED files at
- * supervisor startup (GitOps: a ConfigMap of tenants + a SealedSecret of team
- * tokens), with no admin API call ever needed (ADR-0064 single-host topology).
- *
- * This module is the PURE parse boundary for those two mounted inputs. No I/O:
- * each function takes the raw file CONTENT (a string) and returns `Result` —
- * never throws. The supervisor shell (`run-bootstrap.ts`) owns the file read and
- * the idempotent apply against the registry + token store.
- *
- * FAIL-CLOSED / PARSE-DON'T-VALIDATE: a malformed file aborts boot (the shell
- * exits non-zero) rather than starting a host with a half-seeded tenant set. A
- * tenant config is validated through the SAME `parseTenantConfigBody` the admin
- * HTTP path uses, so the bootstrap and HTTP paths can never drift.
- *
- * NEVER LOG SECRETS (keycloak-entra spec NFR-014): the team-token parser treats the token VALUE as a
- * secret — every error names only the team (safe) and a structural reason, never
- * the token. (Mirrors `env-file-secrets-source.ts`.)
+ * Fail-closed: a malformed file aborts boot rather than half-seeding. Tenant
+ * configs go through the same `parseTenantConfigBody` as the admin HTTP path, so
+ * the two cannot drift. Token values are secrets and never appear in an error
+ * (keycloak-entra spec NFR-014).
  */
 
 import { ok, err, safeErrorMessage } from "@fuguejs/framework";
@@ -33,27 +20,17 @@ import type { Team, TeamTokenShaped } from "../../domain/auth.js";
 import { parseTenantConfigBody } from "../registry/parse-tenant-config.js";
 import type { ActiveTenantConfig } from "../registry/tenant-registry.js";
 
-/** A `config-invalid` Left (HOST config-LOAD fault) describing a bootstrap-file problem. */
 const fileError = (source: string, reason: string): Result<never, HostError> =>
   err({ kind: "config-invalid", message: `bootstrap '${source}': ${reason}` });
 
 /** Same DNS-label shape the admin team-token path enforces (`http/handlers/admin/teams.ts`). */
 const TEAM_NAME_REGEX = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
 
-// ── Tenants bootstrap ────────────────────────────────────────────────────────
-
 /**
- * Parse a tenants-bootstrap file (a JSON ARRAY of tenant config objects) into a
- * list of validated `ActiveTenantConfig`. Each element is an admin-tenants
- * register body PLUS a top-level `id` string; it is branded via `tenantId` and
- * validated through the shared `parseTenantConfigBody`, so a bootstrapped tenant
- * is byte-identical to one registered over HTTP (and the registry's structural
- * idempotency then makes a re-seed a no-op, multi-tenant spec SC-009).
- *
- * Fail-closed: a non-array, a non-object/idless element, an invalid id, an
- * invalid config, OR a DUPLICATE id all abort with a Left — never a partial seed.
- * A duplicate id is ambiguous (which config wins?) so it is rejected here rather
- * than resolved last-writer-wins silently.
+ * Parse a JSON array of admin-tenants register bodies, each plus a top-level
+ * `id`. A bootstrapped tenant is byte-identical to one registered over HTTP, so a
+ * re-seed is a no-op (multi-tenant spec SC-009). A duplicate id is ambiguous and
+ * rejected rather than resolved last-writer-wins.
  */
 export const parseTenantsBootstrap = (
   source: string,
@@ -92,14 +69,9 @@ export const parseTenantsBootstrap = (
   return ok(configs);
 };
 
-// ── Team-token bootstrap ─────────────────────────────────────────────────────
-
 /**
- * One team→token seed. The `token` is the PRE-PROVIDED raw team token (sealed
- * once, mounted to BOTH the host and the consuming team's pod) — it is hashed and
- * stored by the shell exactly as `POST /admin/teams` would store a freshly-minted
- * one, but with no one-time-capture step. `TeamTokenShaped` records that it
- * passed the `fug_`-shape gate so it will resolve via the team-token auth path.
+ * A pre-provided raw team token (sealed once, mounted to both the host and the
+ * team's pod), stored by the shell as `POST /admin/teams` would store a minted one.
  */
 export interface TeamTokenSeed {
   readonly team: Team;
@@ -107,21 +79,11 @@ export interface TeamTokenSeed {
 }
 
 /**
- * Parse a team-tokens-bootstrap file (a JSON OBJECT mapping `team → token`) into
- * a list of `TeamTokenSeed`.
- *
- * The token VALUE is a SECRET: it is validated for shape but NEVER appears in an
- * error message (keycloak-entra spec NFR-014). Each token MUST carry the `fug_` team-token shape
- * (`isTeamTokenShape`) — that is the exact pre-filter the inbound auth path uses
- * to route a bearer token to the hashed team-token lookup, so a token without it
- * would be seeded yet never resolve. Rejecting the shape HERE makes that a loud
- * boot failure instead of a silent 401 for the consuming team at runtime.
- *
- * The team name is canonicalized (`.trim().toLowerCase()`) and DNS-label-shape
- * validated — identical to the admin path and the tenant-config team — so a
- * token's team matches the canonical team a tenant config registers under. A
- * duplicate team (after canonicalization) is ambiguous and rejected. Own
- * enumerable properties only (no prototype keys).
+ * Parse a JSON object mapping `team → token`. Each token must have the `fug_`
+ * shape the inbound auth path pre-filters on; otherwise it would seed yet never
+ * resolve, so the mismatch is a loud boot failure instead of a runtime 401. Team
+ * names are canonicalized like the admin path; a duplicate after
+ * canonicalization is rejected.
  */
 export const parseTeamTokensBootstrap = (
   source: string,
@@ -131,12 +93,9 @@ export const parseTeamTokensBootstrap = (
   try {
     parsed = JSON.parse(raw);
   } catch {
-    // This file is a SealedSecret of live team tokens. Do NOT interpolate the
-    // raw parser error: a `JSON.parse` SyntaxError can quote a fragment of the
-    // offending input, which here could echo part of a secret token into the
-    // log. We surface ONLY the char length — a content-free signal that lets an
-    // operator distinguish an empty/unmounted file from a populated-but-malformed
-    // one without quoting any input (keycloak-entra spec NFR-014 — a token value never appears in an error).
+    // Never interpolate the parser error: a SyntaxError can quote part of a secret
+    // token. The char length still tells an empty file from a malformed one
+    // (keycloak-entra spec NFR-014).
     return fileError(source, `not valid JSON (${raw.length} chars)`);
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
@@ -156,7 +115,7 @@ export const parseTeamTokensBootstrap = (
       return fileError(source, `duplicate team '${team}'`);
     }
     seenTeams.add(team);
-    // NEVER interpolate the token value — name only the team on any failure.
+    // Never interpolate the token value; name only the team.
     if (typeof value !== "string") {
       return fileError(source, `team '${team}': token must be a string`);
     }

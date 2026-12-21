@@ -1,13 +1,7 @@
 /**
- * List DAGs handler — returns metadata for all registered DAGs.
- *
- * FR-023: GET /dags returns list of registered DAGs with metadata.
- *
- * Auth: same team-isolation rules as `POST /dags/:id/run` and
- * `GET /dags/:id/manifest`. A team token sees only DAGs belonging to its
- * team; admin tokens see everything. Without this filter, a team token
- * could enumerate every DAG id deployed by every other team — a stronger
- * leak than a single 403 since it surfaces the whole topology at once.
+ * FR-023: GET /dags lists the registered DAGs the caller can access, unhealthy
+ * ones flagged. Team-filtered like run and manifest: unfiltered, a team token
+ * could enumerate every other team's DAG topology at once.
  */
 
 import { requireAuthIdentity } from "./dag-access.js";
@@ -18,11 +12,6 @@ import type { DagListItem } from "../response.js";
 import { getRegistry } from "../../domain/host-state.js";
 import { canAccessDag } from "../../domain/auth.js";
 
-/**
- * Returns the list of registered DAGs visible to the caller. Includes both
- * healthy and unhealthy DAGs (unhealthy are flagged). Rejects requests when
- * host cannot serve (booting, draining, stopped).
- */
 export const listDagsHandler = (c: Context<HostEnv>): Response => {
   const hostState = c.get("hostState");
 

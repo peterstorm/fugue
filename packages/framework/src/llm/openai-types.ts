@@ -1,14 +1,6 @@
-// OpenAI Responses API type definitions, the body parser and structural guards.
-//
-// The response BODY is parsed once, by `parseResponsesBody`, against a zod
-// schema that `ResponsesApiResponse` is derived from. The output ITEMS inside
-// it are narrowed per variant by the guards below.
-//
-// The OpenAI Responses API returns `output: ResponsesOutputItem[]`. The SDK's
-// exported types do not (yet) cover every variant we consume — define local
-// discriminated unions for the shapes we read, with structural guards. New
-// item types coming back from the API surface as `unknown` and are skipped
-// by the guards rather than being silently misinterpreted via `any`.
+// OpenAI Responses API types, the body parser and structural guards. The body
+// is parsed once against a zod schema; output items are narrowed per variant
+// by the guards, and unknown item types are skipped rather than misread.
 
 import type { ToolCall } from "./tool-dispatch.js";
 import type { ToolDispatchResult } from "./tool-dispatch.js";
@@ -16,10 +8,6 @@ import { logFrameworkWithoutThrowing } from "../logger.js";
 import { z } from "zod";
 import type { Result } from "../types/result.js";
 import { ok, err } from "../types/result.js";
-
-// ---------------------------------------------------------------------------
-// Type definitions
-// ---------------------------------------------------------------------------
 
 interface FunctionCallBlock {
   readonly type: "function_call";
@@ -65,28 +53,16 @@ interface FunctionCallOutputItem {
   readonly output: string;
 }
 
-/**
- * Discriminated conversation item union for the Responses API multi-turn loop.
- * Every `.push()` into the conversation array is type-checked against this
- * union; the single `as ConversationItem[]` cast at the `body.input` boundary
- * is the only widening point.
- */
+/** A conversation item of the Responses API multi-turn loop. */
 export type ConversationItem =
   | { readonly role: "developer"; readonly content: string }
   | { readonly role: "user"; readonly content: string }
   | ResponsesOutputItem
   | FunctionCallOutputItem;
 
-// ---------------------------------------------------------------------------
-// Responses body: one schema, the type derived from it
-// ---------------------------------------------------------------------------
-
 /**
- * A token count as the wire reports it. Counts are untrusted JSON that
- * `sanitizeCount` degrades to 0 (FR-PC-010 pins that), so a malformed count
- * must not discard an otherwise good response: a non-number parses as ABSENT
- * rather than failing the document — and the type says so, instead of
- * declaring a `number` nothing checked.
+ * A token count as the wire reports it. A malformed count must not discard an
+ * otherwise good response, so a non-number parses as absent (FR-PC-010).
  */
 const tokenCountSchema = z
   .unknown()
@@ -95,22 +71,13 @@ const tokenCountSchema = z
 const responsesUsageSchema = z.object({
   input_tokens: tokenCountSchema,
   output_tokens: tokenCountSchema,
-  /**
-   * OpenAI caches prompt prefixes AUTOMATICALLY — there is no request-side
-   * control to mirror Anthropic's `cache_control`. The only surface is this
-   * report, and unlike Anthropic's, `input_tokens` above is INCLUSIVE of
-   * `cached_tokens`. `openAiUsage` relies on that: it passes the total through
-   * unchanged rather than summing, so the same `TokenUsage` invariant
-   * (`cacheWrite + cacheRead <= tokensIn`) holds for both providers.
-   */
+  /** Automatic prefix caching's only surface; `input_tokens` includes `cached_tokens`. */
   input_tokens_details: z.object({ cached_tokens: tokenCountSchema }).nullish(),
 });
 
 /**
- * An output item is read only through its discriminating `type`; the
- * per-variant guards above skip anything they do not recognise. LOOSE, not
- * stripped: items are echoed back into the conversation verbatim, so every
- * field the API sent must survive the parse.
+ * An output item is read only through its `type`. Loose, not stripped: items
+ * are echoed back into the conversation verbatim.
  */
 const responsesOutputItemSchema = z.looseObject({ type: z.string() });
 
@@ -118,7 +85,7 @@ const responsesApiResponseSchema = z.object({
   id: z.string().optional(),
   model: z.string().optional(),
   status: z.string().optional(),
-  /** Absent OR `null` both mean "no output items" — the API sends either for empty turns. */
+  /** Absent or `null` both mean "no output items"; the API sends either. */
   output: z.array(responsesOutputItemSchema).nullish(),
   usage: responsesUsageSchema.nullish(),
   /** Populated when `status === "failed"` — the API's stated failure reason. */
@@ -127,14 +94,11 @@ const responsesApiResponseSchema = z.object({
   incomplete_details: z.object({ reason: z.string().optional() }).nullish(),
 });
 
-/** A parsed Responses API document — derived from the schema, never declared beside it. */
 export type ResponsesApiResponse = z.output<typeof responsesApiResponseSchema>;
 
 /**
- * A 200 body that parsed: the `document` every decision reads, plus the JSON
- * value exactly as received. Diagnostics render `json`, not `document`: the
- * parse strips fields the client does not read, and an error snapshot must
- * show what the API actually sent.
+ * A 200 body that parsed: the `document` decisions read, plus the JSON as
+ * received, which diagnostics render (the parse strips unread fields).
  */
 export interface ResponsesBody {
   readonly document: ResponsesApiResponse;
@@ -142,9 +106,8 @@ export interface ResponsesBody {
 }
 
 /**
- * Why a 200 body is not a Responses document. The two are different failures
- * and are reported differently: `not-json` is a proxy interstitial or HTML
- * error page, `wrong-shape` is JSON the API contract does not allow.
+ * Why a 200 body is not a Responses document: `not-json` (a proxy
+ * interstitial or HTML error page) or `wrong-shape` (JSON the contract forbids).
  */
 export type ResponsesBodyError =
   | { readonly kind: "not-json" }
@@ -153,7 +116,7 @@ export type ResponsesBodyError =
 const renderIssue = (issue: z.core.$ZodIssue): string =>
   issue.path.length === 0 ? issue.message : `${issue.path.map(String).join(".")}: ${issue.message}`;
 
-/** Parse, don't validate: a 200 body's text into the Responses document, or why it is not one. */
+/** A 200 body's text into the Responses document, or why it is not one. */
 export const parseResponsesBody = (text: string): Result<ResponsesBody, ResponsesBodyError> => {
   let json: unknown;
   try {
@@ -166,10 +129,6 @@ export const parseResponsesBody = (text: string): Result<ResponsesBody, Response
     ? ok({ document: parsed.data, json })
     : err({ kind: "wrong-shape", issues: parsed.error.issues.map(renderIssue) });
 };
-
-// ---------------------------------------------------------------------------
-// Type guards
-// ---------------------------------------------------------------------------
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object";
@@ -190,10 +149,6 @@ export const isOutputTextPart = (c: unknown): c is OutputTextPart =>
 const isReasoningBlock = (b: unknown): b is ReasoningBlock =>
   isObject(b) && b.type === "reasoning" && Array.isArray(b.summary);
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 export const parseToolCalls = (output: readonly ResponsesOutputItem[]): ToolCall[] => {
   const calls: ToolCall[] = [];
   for (const block of output) {
@@ -202,13 +157,8 @@ export const parseToolCalls = (output: readonly ResponsesOutputItem[]): ToolCall
     try {
       parsedInput = JSON.parse(block.arguments || "{}");
     } catch (parseErr) {
-      // Unparseable arguments are passed through as the RAW string: the tool's
-      // Zod inputSchema then rejects it (expected object, received string) and
-      // dispatchToolCall turns that into the is_error `invalid_input` result
-      // the model can recover from by retrying with well-formed JSON. The
-      // operator breadcrumb is the warn above; no intermediate marker is
-      // needed (nothing downstream distinguishes parse failures from other
-      // schema violations).
+      // Pass the raw string through: the tool's inputSchema rejects it as an
+      // is_error `invalid_input` the model can recover from.
       logFrameworkWithoutThrowing(
         "warn",
         `[openai-client] Failed to parse tool-call arguments for '${block.name}': ${parseErr instanceof Error ? parseErr.message : parseErr}`,

@@ -1,31 +1,13 @@
 /**
- * Declarative bootstrap — IMPERATIVE SHELL (file read + idempotent apply).
+ * Declarative bootstrap shell: reads the mounted files and applies them
+ * idempotently, so every boot converges (see `parse-bootstrap.ts` for why).
+ * Tenants go through `registry.register` (an unchanged config is a no-op,
+ * multi-tenant spec SC-009); team tokens reconcile against the stores.
  *
- * Seeds the tenant registry and the team-token store from MOUNTED files at
- * supervisor startup, so a multi-tenant host comes up fully provisioned via
- * GitOps (a ConfigMap of tenants + a SealedSecret of team tokens) with NO admin
- * API call and NO `oc exec` — the operational blocker on a locked-down OpenShift
- * namespace (see `parse-bootstrap.ts` for the why).
- *
- * The pure parse/validate lives in `parse-bootstrap.ts`; this shell owns the two
- * effects it cannot: reading the files (injected `readFile`, fail-closed) and
- * applying the parsed result against the live registry + token store. The apply
- * is IDEMPOTENT end-to-end so re-running it on every boot (and on a re-seed of an
- * unchanged file) converges without error:
- *   - tenants → `registry.register`, whose structural-equality check makes an
- *     unchanged config a no-op (multi-tenant spec SC-009);
- *   - team tokens → reconcile against the store: an identical team+token is a
- *     no-op, a rotated token (same team, new value) UPSERTS, and the same token
- *     reused across two teams fails closed.
- *
- * FAIL-CLOSED: any read/parse/apply error returns a Left; the caller
- * (`main-supervisor.ts`) logs it and exits non-zero so the pod restarts rather
- * than serving a half-seeded host. Tenants are applied BEFORE team tokens, and
- * every token's team is then cross-checked against an active tenant — a token for
- * an unknown team is a misconfiguration caught at boot, not a silent runtime 403.
- *
- * NEVER LOG SECRETS (keycloak-entra spec NFR-014): a team token's value never reaches a log line or
- * an error message here; only the team name and structural reasons do.
+ * Fail-closed: any error is a Left and `main-supervisor.ts` exits non-zero rather
+ * than serve a half-seeded host. Tenants are applied before tokens so every
+ * token's team can be checked against an active tenant. A token value never
+ * reaches a log or error (keycloak-entra spec NFR-014).
  */
 
 import { ok, err } from "@fuguejs/framework";
@@ -39,13 +21,9 @@ import { activeTenants } from "../registry/tenant-registry.js";
 import { parseTenantsBootstrap, parseTeamTokensBootstrap } from "./parse-bootstrap.js";
 import type { TeamTokenSeed } from "./parse-bootstrap.js";
 
-// ── Inputs + dependencies ────────────────────────────────────────────────────
-
 /**
- * The four bootstrap config knobs, already read off `HostConfig`. For each kind a
- * `*Path` (a mounted file — the production path: ConfigMap / SealedSecret) takes
- * precedence over the inline `*` JSON (an env-var convenience for dev/tests). All
- * optional: with none set, bootstrap is a no-op (the legacy single-tenant path).
+ * A mounted `*Path` takes precedence over the inline JSON (a dev/test
+ * convenience). With none set, bootstrap is a no-op.
  */
 export interface BootstrapInputs {
   readonly tenantsPath?: string;
@@ -55,38 +33,24 @@ export interface BootstrapInputs {
 }
 
 export interface BootstrapDeps {
-  /** The live registry — `register` (idempotent) seeds tenants; `snapshot` maps token teams → owning tenant. */
+  /** `snapshot` maps token teams → owning tenant. */
   readonly registry: Pick<RedisTenantRegistry, "register" | "snapshot">;
-  /**
-   * The supervisor's PLATFORM-keyed team-token store. The supervisor's inbound
-   * `authenticateIdentity` resolves a team token HERE to learn its team and route
-   * the request to the owning tenant's worker — so a token MUST be seeded here or
-   * the supervisor 401s before proxying.
-   */
+  /** Where supervisor routing resolves a team token; unseeded, the supervisor 401s before proxying. */
   readonly platformTokenStore: TokenStorePort;
   /**
-   * Build the PER-TENANT team-token store (keyed `fugue:<tenant>:tokens:*`). The
-   * WORKER re-authenticates the proxied request against ITS OWN tenant store
-   * (`host.ts`), so the SAME token must ALSO be seeded under the owning tenant or
-   * the worker rejects it with "Invalid bearer token" even though the supervisor
-   * routed it. Until the platform/per-tenant keyings are reconciled, a bootstrapped
-   * token is written to BOTH stores.
+   * The tenant's own store, which its worker re-authenticates against. Until the
+   * two keyings are reconciled, a bootstrapped token is written to both stores.
    */
   readonly tenantTokenStore: (tenant: TenantId) => TokenStorePort;
-  /** Injected clock for the grant `createdAt` (testability). */
   readonly now: () => number;
-  /** Read a mounted file's UTF-8 content; fail closed (Left) on ANY read error. */
   readonly readFile: (path: string) => Result<string, HostError>;
   readonly logger?: LogPort;
 }
 
-/** What bootstrap applied — counts only (never a token value), for the boot log. */
 interface BootstrapSummary {
   readonly tenantsApplied: number;
   readonly teamTokensApplied: number;
 }
-
-// ── Source resolution (path wins over inline) ─────────────────────────────────
 
 const resolveSource = (
   deps: BootstrapDeps,
@@ -105,20 +69,11 @@ const resolveSource = (
   return ok(undefined);
 };
 
-// ── Team-token reconcile (idempotent / upsert) ────────────────────────────────
-
 /**
- * Idempotently reconcile ONE team→token seed against the store:
- *   - token already resolves to the SAME team → no-op (the common re-boot case;
- *     a record still under an older digest moves to the active one on this
- *     lookup, ADR-0113);
- *   - token already resolves to a DIFFERENT team → the same token was reused
- *     across teams: fail closed (a forged-collision-resistant token can only
- *     collide by misconfiguration);
- *   - token unknown, team free → store;
- *   - token unknown, team taken (a ROTATED token) → revoke the stale token, then
- *     store the new one (UPSERT).
- * The token value is never logged or placed in an error message.
+ *   - token resolves to the same team → no-op (a record under an older digest
+ *     moves to the active one on this lookup, ADR-0113);
+ *   - token resolves to a different team → reused across teams: fail closed;
+ *   - token unknown, team taken (rotation) → revoke the stale token, then store.
  */
 const reconcileInto = async (
   store: TokenStorePort,
@@ -143,9 +98,7 @@ const reconcileInto = async (
   const stored = await store.store(seed.team, seed.token, grant);
   if (stored.ok) return ok(undefined);
   if (stored.error.kind === "team-already-exists") {
-    // Rotation: the team exists with a DIFFERENT (stale) token. Revoke it then
-    // store the new one — upsert. Single-supervisor boot is single-threaded, so
-    // the revoke→store pair has no concurrent writer to race.
+    // Boot is single-threaded, so revoke→store has no concurrent writer to race.
     logger?.info("[bootstrap] rotating team token (team already had a different token)", { team: seed.team });
     const revoked = await store.revoke(seed.team);
     if (!revoked.ok) return err(revoked.error);
@@ -155,11 +108,8 @@ const reconcileInto = async (
 };
 
 /**
- * Seed ONE team→token into BOTH the platform store (supervisor routing) and the
- * owning tenant's store (worker re-auth). Each store is reconciled idempotently
- * and boot fails closed before serving unless both succeed. The writes are not a
- * cross-store transaction: if the tenant write fails after the platform write,
- * that prior write is retained and the next idempotent boot completes the pair.
+ * Not a cross-store transaction: if the tenant write fails after the platform
+ * write, the next idempotent boot completes the pair.
  */
 const reconcileTeamToken = async (
   deps: BootstrapDeps,
@@ -171,18 +121,10 @@ const reconcileTeamToken = async (
   return reconcileInto(deps.tenantTokenStore(owningTenant), seed, deps.now, deps.logger);
 };
 
-// ── Orchestrator ──────────────────────────────────────────────────────────────
-
-/**
- * Run the full declarative bootstrap: seed tenants, then team tokens. Returns the
- * applied counts on success, a Left on the first read/parse/apply failure
- * (fail-closed). A no-op (returns zero counts) when no bootstrap input is set.
- */
 export const runBootstrap = async (
   deps: BootstrapDeps,
   inputs: BootstrapInputs,
 ): Promise<Result<BootstrapSummary, HostError>> => {
-  // ── 1. Tenants ───────────────────────────────────────────────────────────
   const tenantSrc = resolveSource(deps, "TENANTS_BOOTSTRAP", inputs.tenantsPath, inputs.tenantsInline);
   if (!tenantSrc.ok) return err(tenantSrc.error);
   let tenantsApplied = 0;
@@ -197,7 +139,6 @@ export const runBootstrap = async (
     deps.logger?.info("[bootstrap] tenants seeded", { count: tenantsApplied, source: tenantSrc.value.source });
   }
 
-  // ── 2. Team tokens ─────────────────────────────────────────────────────────
   const tokenSrc = resolveSource(deps, "TEAM_TOKENS_BOOTSTRAP", inputs.teamTokensPath, inputs.teamTokensInline);
   if (!tokenSrc.ok) return err(tokenSrc.error);
   let teamTokensApplied = 0;
@@ -205,10 +146,8 @@ export const runBootstrap = async (
     const seedsR = parseTeamTokensBootstrap(tokenSrc.value.source, tokenSrc.value.raw);
     if (!seedsR.ok) return err(seedsR.error);
 
-    // Map each ACTIVE tenant's team → its tenant id (1:1, ADR-0064/0068). A token's
-    // team MUST own an active tenant: it identifies the per-tenant store the worker
-    // re-auths against AND confirms the token can actually route. A token for a team
-    // no tenant owns fails closed at boot rather than 403 the team at runtime.
+    // Team → tenant is 1:1 (ADR-0064/0068). A token for a team no active tenant
+    // owns fails closed at boot rather than 403 at runtime.
     const tenantByTeam = new Map<Team, TenantId>();
     for (const t of activeTenants(deps.registry.snapshot())) {
       if (!tenantByTeam.has(t.team)) tenantByTeam.set(t.team, t.id);

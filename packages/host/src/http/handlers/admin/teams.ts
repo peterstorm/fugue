@@ -1,11 +1,6 @@
 /**
- * Admin handlers — team token provisioning.
- *
- * All admin routes require admin identity (enforced by router grouping).
- *
- * POST /admin/teams        — provision a new team token
- * GET  /admin/teams        — list provisioned teams
- * DELETE /admin/teams/:team — revoke a team's token
+ * Admin team token provisioning: POST, GET /admin/teams and
+ * DELETE /admin/teams/:team. Admin identity is enforced by router grouping.
  */
 
 import type { Context } from "hono";
@@ -16,21 +11,13 @@ import { errorResponse } from "../../response.js";
 import { ok, err } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 
-// ── Dependencies ───────────────────────────────────────────────────────────
-
 export interface AdminHandlerDeps {
   readonly tokenStore: TokenStorePort;
   readonly clock: () => number;
   readonly generateRandomBytes: () => Uint8Array;
 }
 
-// ── Helpers ────────────────────────────────────────────────────────────────
-
-/**
- * Guard that checks if the current identity is admin.
- * Returns a 403 response if not. Should not be reachable if router is wired correctly,
- * but defense in depth.
- */
+/** Defense in depth: unreachable when the router is wired correctly. */
 const requireAdmin = (c: Context): Response | null => {
   const identity = c.get("authIdentity") as AuthIdentity | undefined;
   if (!identity || identity.kind !== "admin") {
@@ -39,14 +26,11 @@ const requireAdmin = (c: Context): Response | null => {
   return null;
 };
 
-// ── POST /admin/teams ──────────────────────────────────────────────────────
-
 interface CreateTeamRequest {
   readonly teamName: string;
   readonly teamLabel: string;
 }
 
-/** Parse + validate the POST body; a rejection is the ready-made error Response. */
 const parseCreateTeamRequest = async (c: Context): Promise<Result<CreateTeamRequest, Response>> => {
   let body: unknown;
   try {
@@ -70,7 +54,7 @@ const parseCreateTeamRequest = async (c: Context): Promise<Result<CreateTeamRequ
     ? label.trim()
     : `${teamName} token`;
 
-  // Validate team name format (alphanumeric + hyphens, like DNS labels)
+  // DNS-label shape.
   if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(teamName)) {
     return err(errorResponse(c, 400, "input-validation-failed",
       "Team name must be lowercase alphanumeric with hyphens, starting and ending with alphanumeric (e.g., 'team-a')"));
@@ -80,12 +64,8 @@ const parseCreateTeamRequest = async (c: Context): Promise<Result<CreateTeamRequ
 };
 
 /**
- * Provision a new team token.
- *
- * Request body: { team: string, label?: string }
- * Response: { token: string, team: string, label: string }
- *
- * The raw token is returned ONCE in the response. The store keeps only its digest (ADR-0113).
+ * Body `{ team, label? }`. The raw token is returned once; the store keeps only
+ * its digest (ADR-0113).
  */
 export const createCreateTeamHandler = (deps: AdminHandlerDeps) => {
   return async (c: Context): Promise<Response> => {
@@ -96,18 +76,13 @@ export const createCreateTeamHandler = (deps: AdminHandlerDeps) => {
     if (!request.ok) return request.error;
     const { teamName, teamLabel } = request.value;
 
-    // Generate token
-    const randomBytes = deps.generateRandomBytes();
-    const rawToken = formatToken(randomBytes);
-
-    // Build grant
+    const rawToken = formatToken(deps.generateRandomBytes());
     const grant: TokenGrant = {
       team: markTeam(teamName),
       label: teamLabel,
       createdAt: deps.clock(),
     };
 
-    // Store in token store (it keeps a digest of the token, never the token)
     const storeResult = await deps.tokenStore.store(teamName, rawToken, grant);
     if (!storeResult.ok) {
       if (storeResult.error.kind === "team-already-exists") {
@@ -117,7 +92,6 @@ export const createCreateTeamHandler = (deps: AdminHandlerDeps) => {
       return errorResponse(c, 500, "internal-error", "Failed to store team token");
     }
 
-    // Return the raw token (shown once)
     return c.json({
       ok: true,
       token: rawToken,
@@ -127,12 +101,7 @@ export const createCreateTeamHandler = (deps: AdminHandlerDeps) => {
   };
 };
 
-// ── GET /admin/teams ───────────────────────────────────────────────────────
-
-/**
- * List all provisioned teams.
- * Does NOT return tokens (hashes only exist in Redis).
- */
+/** Never returns tokens: only their digests exist in the store. */
 export const createListTeamsHandler = (deps: AdminHandlerDeps) => {
   return async (c: Context): Promise<Response> => {
     const denied = requireAdmin(c);
@@ -157,12 +126,7 @@ export const createListTeamsHandler = (deps: AdminHandlerDeps) => {
   };
 };
 
-// ── DELETE /admin/teams/:team ───────────────────────────────────────────────
-
-/**
- * Revoke a team's token. Idempotent.
- * After revocation, the team's existing token immediately stops working.
- */
+/** Idempotent; the team's existing token stops working immediately. */
 export const createRevokeTeamHandler = (deps: AdminHandlerDeps) => {
   return async (c: Context): Promise<Response> => {
     const denied = requireAdmin(c);
@@ -173,10 +137,7 @@ export const createRevokeTeamHandler = (deps: AdminHandlerDeps) => {
       return errorResponse(c, 400, "input-validation-failed", "Team name is required");
     }
 
-    // Canonicalize through the SINGLE shared rule (not a re-inlined
-    // `.trim().toLowerCase()`) so revoke targets the exact canonical key the
-    // create/registration paths stored the token under — no silent drift if the
-    // canonicalization rule ever changes.
+    // The shared rule, so revoke targets the exact key create stored under.
     const teamName = canonicalizeTeamName(team);
     const result = await deps.tokenStore.revoke(teamName);
     if (!result.ok) {

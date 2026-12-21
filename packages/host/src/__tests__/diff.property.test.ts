@@ -8,13 +8,12 @@
  * 4. diffDags(a, a) → all unchanged
  * 5. diffDags([], b) → all added
  * 6. diffDags(a, []) → all removed
- * 7. hasChanges is false iff added + removed + changed are empty
  */
 
 import { describe, it } from "bun:test";
 import * as fc from "fast-check";
 import { dagId, gitSha } from "@fuguejs/framework";
-import { diffDags, hasChanges, diffSummary } from "../domain/dag-diff.js";
+import { diffDags, diffSummary } from "../domain/dag-diff.js";
 import type { DagSnapshot } from "../domain/dag-diff.js";
 
 // ── Arbitraries ────────────────────────────────────────────────────────────
@@ -102,19 +101,6 @@ describe("diff property tests", () => {
       fc.property(arbSnapshotList, (prev) => {
         const diff = diffDags(prev, []);
         return diff.removed.length === prev.length && diff.added.length === 0;
-      }),
-    );
-  });
-
-  it("hasChanges is false iff no added/removed/changed", () => {
-    fc.assert(
-      fc.property(arbSnapshotList, arbSnapshotList, (prev, curr) => {
-        const diff = diffDags(prev, curr);
-        const expectedNoChanges =
-          diff.added.length === 0 &&
-          diff.removed.length === 0 &&
-          diff.changed.length === 0;
-        return hasChanges(diff) === !expectedNoChanges;
       }),
     );
   });

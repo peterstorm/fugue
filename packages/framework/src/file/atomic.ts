@@ -59,17 +59,9 @@ import {
 import { isFrameworkError } from "../types/errors.js";
 
 /**
- * Proof that a string is a lock-ownership token minted by `uniqueToken`, not an
- * arbitrary string that happens to be one.
- *
- * `releaseFileLock(lockPath, ownershipToken)` takes two adjacent `string`
- * parameters drawn from different domains — the classic argument-swap shape
- * typescript-patterns.md calls out by name — and `withFileLock` threads both
- * through matching-shaped calls, so the swap is reachable, not hypothetical.
- * A swapped call would look up ownership under a token-shaped path and compare
- * it against a path-shaped token: both reads fail, the lock is never released,
- * and the next contender waits out the full acquire budget before a typed
- * timeout. Branding makes that a compile error instead.
+ * A lock-ownership token minted by `uniqueToken`. Branded so swapping it with
+ * the adjacent `lockPath` argument of `releaseFileLock` is a compile error
+ * (a swapped call would never release the lock).
  */
 export type LockOwnershipToken = string & { readonly __brand: "LockOwnershipToken" };
 
@@ -101,11 +93,8 @@ export const atomicWriteFile = (
   } catch (error) {
     if (temporary !== null) {
       try {
-        // No existsSync pre-probe: existsSync swallows EACCES/EPERM/ELOOP as
-        // "missing", silently skipping the unlink and littering the tmp on
-        // the very failure paths this module fails loudly about elsewhere.
-        // A genuinely absent tmp unlinks as a benign ENOENT no-op; every real
-        // unlink failure lands in the warn arm below.
+        // No existsSync pre-probe: it reports EACCES/EPERM/ELOOP as "missing"
+        // and would skip the unlink; an absent tmp is a benign ENOENT.
         unlinkSync(temporary);
       } catch (cleanupError) {
         if (!isMissingPathError(cleanupError)) {
@@ -409,22 +398,14 @@ export const stealStaleFileLock = async (
 };
 
 /**
- * Acquire `lockPath`. The returned plain token must be supplied to release;
- * this protects same-pid concurrent callers as well as cross-process owners.
+ * Acquire `lockPath`. The returned token must be supplied to release, which
+ * protects same-pid concurrent callers as well as cross-process owners.
  *
- * Bounded acquisition: at most `MAX_ACQUIRE_ATTEMPTS` (50) attempts with a
- * `RETRY_MS` (100 ms) backoff — a sleep budget of ≈5 s. For pure live-holder
- * contention (each attempt probes, finds the owner live, and sleeps) the
- * wall-time ceiling is that sleep budget PLUS the per-attempt probe/staging
- * overhead, not the budget alone. An attempt that observes a stale owner or
- * a tomb additionally awaits `fencedReap`, whose birth-barrier wait carries
- * its own bounded budget (50×100 ms) while live birth intents are active —
- * so a stalled live contender fencing the reap can stretch the TOTAL wall
- * time to roughly 50×(5 s barrier budget + backoff) before the typed timeout.
- * On exhaustion this throws the typed `cache-error(acquireFileLock)` naming
- * the lock path plus any blocking fence entries (live tombs / pending
- * birth-reap intents) and the last blocking owner-probe diagnostic — never a
- * hang, never a raw throw.
+ * Bounded: `MAX_ACQUIRE_ATTEMPTS` × `RETRY_MS` (≈5 s of sleep) plus probe
+ * overhead; an attempt that reaps also waits out `fencedReap`'s own birth
+ * barrier, so a stalled contender can stretch the total to roughly 50 × 5 s.
+ * Exhaustion throws a typed `cache-error(acquireFileLock)` naming any blocking
+ * fence entries and the last owner-probe diagnostic.
  */
 export const acquireFileLock = async (
   lockPath: string,
@@ -457,10 +438,8 @@ export const acquireFileLock = async (
       }
       await sleep(RETRY_MS);
     }
-    // Name the blocking protocol state on timeout: a live tomb (reaper
-    // suspended mid-reap) plus a live foreign owner blocks every attempt
-    // with no owner-probe warning, so without this the operator gets an
-    // unexplained timeout loop with no pointer to the fence directory.
+    // A live tomb plus a live foreign owner blocks every attempt with no
+    // owner-probe warning: name the fence entries so the timeout is explicable.
     const blockingFenceEntries = [
       ...protocolEntries(lockPath, TOMB_PREFIX),
       ...protocolEntries(lockPath, BIRTH_PREFIX),
@@ -474,22 +453,13 @@ export const acquireFileLock = async (
         `${lastProbeDiagnostic === undefined ? "" : `; last blocking owner probe: ${lastProbeDiagnostic}`}`,
     );
   } catch (error) {
-    // An already-typed failure (the terminal timeout throw above, or a typed
-    // failure from a fenced-reap/owner-probe seam in the loop body) carries
-    // its own precise operation, location, and inferred failureClass —
-    // re-wrapping it here only double-nests the diagnostic ("acquireFileLock
-    // failed at <path>: cache acquireFileLock failed at <path>: …"). Let it
-    // ride through once; wrap only what is not yet typed.
+    // Already typed: re-wrapping would double-nest the diagnostic.
     if (isFrameworkError(error)) throw error;
     throw fileOperationError("acquireFileLock", lockPath, error);
   }
 };
 
-/**
- * Construct and best-effort report an observable release failure. The logger
- * is deliberately secondary: hostile logger implementations cannot replace
- * the typed failure returned to the caller.
- */
+/** Construct a typed release failure and warn about it without throwing. */
 const releaseFailure = (
   lockPath: string,
   reason: unknown,
@@ -502,10 +472,8 @@ const releaseFailure = (
 };
 
 /**
- * Determine whether an ownership-read ENOENT really means the canonical lock
- * is absent. A missing metadata file inside an existing owner is corruption,
- * not an expected already-released lock. An inconclusive path inspection is
- * itself an observable typed release failure.
+ * Whether an ownership-read ENOENT means the lock is absent; a missing file
+ * inside an existing owner is corruption. An inconclusive inspection throws.
  */
 const releaseLockIsAbsent = (
   lockPath: string,
@@ -572,20 +540,11 @@ const restoreMoved = (lockPath: string, movedPath: string, why: string): void =>
 
 /**
  * Move `lockPath` off the canonical path, then prove the moved directory is
- * the one this acquisition owns.
- *
- * A rename is the only atomic way to leave the canonical path. Deleting in
- * place (`rmSync` recursive) empties the directory before removing it, and
- * `rename(2)` replaces an EMPTY directory: a contender's birth landing in that
- * window was then deleted by the releaser's retrying recursive removal, so two
- * processes held the lock at once (ADR-0092).
- *
- * The caller has just read this acquisition's token at the lock path, and
- * only a live owner or the reaper of a DEAD owner ever moves it, so the moved
- * directory is ours. The second read is defense in depth for a broken
- * invariant: a readable foreign token is restored untouched; an unreadable
- * token is inconclusive, as it is on the first read, so the directory is
- * restored and the release throws typed instead of reporting success.
+ * ours. Rename is the only atomic exit: a recursive delete in place empties
+ * the directory first, and `rename(2)` replaces an empty directory, so a
+ * contender born in that window would be deleted while it held the lock
+ * (ADR-0092). The second token read is defense in depth: a foreign or
+ * unreadable token is restored, the latter with a typed throw.
  */
 const vacateOwnedLock = (
   lockPath: string,
@@ -613,20 +572,10 @@ const vacateOwnedLock = (
 };
 
 /**
- * Prove ownership from the authoritative acquisition token, then release the
- * lock. ONE encoding (round-38 cs-11) of the token-read / ownership-gate /
- * release / typed-throw sequence the corrupt-pid and normal-pid branches of
- * `releaseFileLock` both need; they differ only in the noun the failure names
- * and whether a warning precedes the release.
- *
- * Absence or a different token proves this acquisition no longer owns the
- * canonical lock, and releasing is a safe no-op. An UNREADABLE token is not
- * proof of foreign ownership — `readReleaseMetadata` surfaces that inconclusive
- * case as a typed failure rather than silently returning.
- *
- * The lock is released the moment `vacateOwnedLock` moves it off the
- * canonical path. Deleting the moved copy is cleanup: a failure there is
- * warned, never thrown, because no lock remains for a caller to retry.
+ * Prove ownership from the acquisition token, then release. Absence or a
+ * different token is a safe no-op; an unreadable token throws typed. The lock
+ * is released once `vacateOwnedLock` moves it; deleting the moved copy only
+ * warns on failure.
  */
 const releaseOwnedLock = (
   lockPath: string,
@@ -643,13 +592,10 @@ const releaseOwnedLock = (
 };
 
 /**
- * Release the canonical owner only when both pid and token still match.
- *
- * Absence and proven ownership mismatch are safe no-ops. An inconclusive
- * ownership read, or a failure to move a lock proven to be ours off the lock
- * path, throws the existing typed `cache-error` with operation
- * `releaseFileLock`; callers can therefore never report a successful release
- * while an owned lock remains. Deleting the moved copy afterwards only warns.
+ * Release the canonical owner only when pid and token still match. Absence
+ * and proven mismatch are no-ops; an inconclusive read or a failed move throws
+ * a typed `cache-error(releaseFileLock)`, so a release never reports success
+ * while an owned lock remains.
  */
 export const releaseFileLock = (
   lockPath: string,
@@ -665,18 +611,8 @@ export const releaseFileLock = (
   if (pid.kind === "absent") return;
 
   if (pid.value !== `${process.pid}`) {
-    // Not provably ours by pid. A raw pid-string mismatch is NOT proof of
-    // non-ownership: the pid bytes may be corrupt (partial write, disk
-    // corruption, foreign tooling inside the caller-owned run directory) —
-    // and `ownerStaleness` treats exactly such an unparsable/foreign pid as
-    // STALE, so this path must consult the authoritative ownership proof
-    // (the acquisition token) before deciding. A MATCHING token means the
-    // lock is provably ours despite the corrupt pid: warn and remove it.
-    // Absence or a different token proves this acquisition no longer owns
-    // the canonical lock and is a safe no-op. An unreadable token is not
-    // proof of foreign ownership: the pid bytes may be corrupt while the
-    // authoritative token still belongs to this acquisition, so the shared
-    // metadata gate must surface that inconclusive release as a typed failure.
+    // A pid mismatch is not proof of non-ownership: the pid bytes may be
+    // corrupt. The token decides; a match means ours despite the pid.
     releaseOwnedLock(
       lockPath,
       ownershipToken,

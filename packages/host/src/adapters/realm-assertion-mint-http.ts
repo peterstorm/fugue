@@ -1,43 +1,24 @@
 /**
  * The HTTP RealmAssertionMint: an agent's federation assertion from the realm
- * token endpoint (AD-4), selected by the wiring when both mint legs are wired.
+ * token endpoint (AD-4).
  *
- * Every request is client_credentials AS the agent's own realm client, with
- * `scope="entra-exchange <capability>"` and no `audience` parameter: the realm,
- * as the policy decision point, is asked for both grants on every mint, and no
- * user token is ever exchanged (FR-001, FR-003). The adapter decides nothing
- * itself:
+ * Every request is client_credentials as the agent's own realm client, with
+ * `scope="entra-exchange <capability>"` and no `audience`: the realm, as policy
+ * decision point, is asked for both grants on every mint, and no user token is
+ * ever exchanged (FR-001, FR-003). Outcomes:
  *
- *   - no KEYCLOAK_AGENT_CLIENT_CREDENTIALS entry for the agent → unconfigured{absent},
- *     with zero egress (the credential lookup's miss is fail-closed);
- *   - a 2xx assertion → inspectFederatedAssertion, so a realm that omitted a
- *     grant or the Entra-exchange audience is grant-missing before any Entra egress;
- *   - a 2xx without a usable access_token minted nothing, so it proves no
- *     requested grant: grant-missing naming them all, after a warning (below);
- *   - every non-2xx answer, and every transport failure (a request deadline is
- *     `timeout`, anything else `network`) → classifyTokenEndpointError;
- *   - the caller's signal, aborted before or during the request → `timeout`.
+ *   - no KEYCLOAK_AGENT_CLIENT_CREDENTIALS entry → unconfigured{absent}, zero egress;
+ *   - a 2xx assertion → inspectFederatedAssertion, so a missing grant or audience
+ *     is grant-missing before any Entra egress;
+ *   - a 2xx without a usable access_token → grant-missing naming every grant, logged;
+ *   - any non-2xx or transport failure → classifyTokenEndpointError;
+ *   - the caller's signal aborted → `timeout`.
  *
- * The request, its signal bound and its timeout/network classification are
- * token-endpoint-call.ts's, shared with the Entra token endpoint so both hops
- * classify a transport failure alike; this module supplies only the reader.
- *
- * The transport's answer is wire data, read as `unknown`: a body that is no
- * JSON object has no fields, and an answer that cannot be read at all (no
- * numeric status, a throwing getter, a `post` that throws synchronously) is a
- * `network` failure. The mint never rejects.
- *
- * Two failures the classifier cannot tell from an outage are each logged first,
- * as the Entra hop logs them: a non-deadline transport failure, naming the
- * grant and the thrown value's name (token-endpoint-call.ts's `cause`), and an
- * answer with no readable status, naming the grant. A 2xx that minted nothing
- * is logged too, naming the grant and the status, so a realm or proxy answering
- * a malformed success is not mistaken for a scope misconfiguration. No line
- * carries body or message text (FR-022).
- *
- * Only the OAuth error code is read from an error body, never its description
- * or any other text, and the client secret appears only in the request body
- * (FR-022, NFR-014).
+ * The answer is wire data: a non-object body has no fields; an answer with no
+ * readable status is a `network` failure. The mint never rejects. Failures the
+ * classifier cannot tell from an outage are logged first, without body or message
+ * text; only the OAuth error code is read from an error body, and the client
+ * secret appears only in the request body (FR-022, NFR-014).
  */
 
 import { err } from "@fuguejs/framework";
@@ -61,13 +42,10 @@ type RealmAssertionMintHttpDeps = {
   /** The agent's realm client credential; a miss is fail-closed with zero egress. */
   readonly credentials: AgentClientCredentials;
   readonly http: TokenEndpointTransport;
-  /** Records the two network failures the classifier cannot tell from an outage. */
   readonly logger: LogPort;
 };
 
-// ── The request ──────────────────────────────────────────────────────────────
-
-/** The grants every mint asks the realm for, in scope order: the Entra exchange, then the capability. */
+/** Scope order: the Entra exchange, then the capability. */
 const federationGrantsFor = (capability: AdmittedCapability): NonEmptyArray<FederationGrant> => [
   { kind: "entra-exchange" },
   { kind: "capability", capability },
@@ -75,7 +53,7 @@ const federationGrantsFor = (capability: AdmittedCapability): NonEmptyArray<Fede
 
 const scopeTokenOf = (grant: FederationGrant): string => (grant.kind === "entra-exchange" ? "entra-exchange" : grant.capability.name);
 
-/** The client_credentials form: the agent's client, both grants as scope, and nothing else (no audience, no subject). */
+/** No audience and no subject: only the agent's client and both grants as scope. */
 const clientCredentialsBody = (credential: KeycloakClientCredential, grants: NonEmptyArray<FederationGrant>): string =>
   new URLSearchParams({
     grant_type: "client_credentials",
@@ -84,12 +62,6 @@ const clientCredentialsBody = (credential: KeycloakClientCredential, grants: Non
     scope: grants.map(scopeTokenOf).join(" "),
   }).toString();
 
-// ── Reading the answer ───────────────────────────────────────────────────────
-
-/**
- * What the realm answered: an assertion to inspect, a success that minted none,
- * a status failure for the classifier, or an answer with no readable status.
- */
 type RealmAnswer =
   | { readonly kind: "minted"; readonly assertion: string }
   | { readonly kind: "not-minted"; readonly status: number }
@@ -101,33 +73,19 @@ const UNREADABLE: RealmAnswer = { kind: "unreadable" };
 const TIMEOUT: TokenEndpointFailure = { kind: "timeout" };
 const NETWORK: TokenEndpointFailure = { kind: "network" };
 
-/** The realm hop's one grant, named on its diagnostics as the Entra hop names its own. */
 const GRANT = "client_credentials";
 
-/**
- * The three diagnostics: the grant, and for a transport failure the thrown
- * value's name or for a 2xx that minted nothing its status, never body or
- * message text (FR-022).
- */
 const ANSWER_UNREADABLE = "realm-token-answer-unreadable";
 const ANSWER_UNMINTED = "realm-token-answer-unminted";
 const TRANSPORT_FAILED = "realm-token-transport-failed";
 
-/**
- * The two fields the mint reads. A body that is no JSON object has neither,
- * and an access_token that is no non-empty string is none; a missing or
- * non-numeric status fails the parse.
- */
+/** A non-object body or empty access_token reads as absent; a non-numeric status fails the parse. */
 const realmResponseSchema = z.object({
   status: z.number(),
   json: z.object({ access_token: z.string().min(1).optional().catch(undefined), error: z.unknown() }).catch({ error: undefined }),
 });
 
-/**
- * A settled answer: a 2xx carries the access_token the realm minted, or none;
- * any other status is its status and OAuth error code, nothing else. The realm
- * answers no AADSTS codes. An answer with no readable status is unreadable.
- */
+/** The realm answers no AADSTS codes, so a failure carries only status and OAuth error code. */
 const realmAnswerOf = (response: unknown): RealmAnswer => {
   const parsed = realmResponseSchema.safeParse(response);
   if (!parsed.success) return UNREADABLE;
@@ -141,17 +99,12 @@ const realmAnswerOf = (response: unknown): RealmAnswer => {
   return { kind: "failed", failure };
 };
 
-/**
- * No answer to read: a timeout, or a network failure whose cause would be lost
- * to the classifier, so it is named on the log first.
- */
+/** A network failure's cause is lost to the classifier, so it is logged first. */
 const unansweredFailureOf = (logger: LogPort, unanswered: Unanswered): TokenEndpointFailure => {
   if (unanswered.kind === "timeout") return TIMEOUT;
   logWithoutThrowing(logger, "warn", TRANSPORT_FAILED, { grant: GRANT, cause: unanswered.cause });
   return NETWORK;
 };
-
-// ── The mint ─────────────────────────────────────────────────────────────────
 
 export const createHttpRealmAssertionMint = ({ tokenUrl, credentials, http, logger }: RealmAssertionMintHttpDeps): RealmAssertionMint => ({
   mintFederationAssertion: async (agent, capability, signal) => {

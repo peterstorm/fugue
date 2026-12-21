@@ -727,6 +727,21 @@ describe("OpenAILlmClient.sendStructured", () => {
     expect(body.text.format.strict).toBe(true);
     expect(body.text.format.name).toBe("structured_output");
   });
+
+  it("omits reasoning when thinking is off, and closes the request schema (additionalProperties:false)", async () => {
+    handler = async () =>
+      jsonResponse({ output: [makeMessageOutput(JSON.stringify({ greeting: "x" }))], usage: {} });
+    await makeClient().sendStructured<SchemaType>({
+      system: "s",
+      user: "u",
+      model: "gpt-test",
+      schema: Schema,
+      nodeId: "test-node" as NodeId,
+    });
+    const body = JSON.parse(fetchCalls[0]!.init.body as string);
+    expect(body).not.toHaveProperty("reasoning");
+    expect(body.text.format.schema.additionalProperties).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1017,6 +1032,76 @@ describe("OpenAILlmClient.sendWithTools", () => {
         expect(result.error.usage).toEqual({ ...tokensOnly(9, 4) });
       }
     }
+  });
+
+  it("wires text.format json_schema strict and reasoning effort when thinking is enabled", async () => {
+    handler = async () =>
+      jsonResponse({ output: [makeMessageOutput(JSON.stringify({ greeting: "x" }))], usage: {} });
+    await makeClient().sendWithTools<SchemaType>(
+      {
+        system: "s",
+        user: "u",
+        model: "gpt-test",
+        tools: [],
+        schema: Schema,
+        nodeId: "thinking-tools" as NodeId,
+        thinking: { type: "enabled", budgetTokens: 1024 },
+      },
+      RUNTIME,
+    );
+    const body = JSON.parse(fetchCalls[0]!.init.body as string);
+    expect(body.text.format).toMatchObject({ type: "json_schema", name: "structured_output", strict: true });
+    expect(body.text.format.schema.additionalProperties).toBe(false);
+    expect(body.reasoning).toEqual({ effort: "high", summary: "auto" });
+  });
+
+  it.each([
+    ["any", "required"],
+    ["none", "none"],
+    ["auto", "auto"],
+    [undefined, "auto"],
+  ] as const)("toolChoice %p → wire tool_choice %p", async (toolChoice, wire) => {
+    handler = async () =>
+      jsonResponse({ output: [makeMessageOutput(JSON.stringify({ greeting: "x" }))], usage: {} });
+    await makeClient().sendWithTools<SchemaType>(
+      {
+        system: "s",
+        user: "u",
+        model: "gpt-test",
+        tools: [],
+        schema: Schema,
+        nodeId: "tool-choice" as NodeId,
+        ...(toolChoice === undefined ? {} : { toolChoice }),
+      },
+      RUNTIME,
+    );
+    const body = JSON.parse(fetchCalls[0]!.init.body as string);
+    expect(body.tool_choice).toBe(wire);
+  });
+
+  it("echoes a successful turn's output items into the next request's conversation", async () => {
+    let turn = 0;
+    const call = makeFunctionCallOutput("c1", "lookup", JSON.stringify({ id: "abc" }));
+    handler = async () => {
+      turn++;
+      return turn === 1
+        ? jsonResponse({ output: [call], usage: {} })
+        : jsonResponse({ output: [makeMessageOutput(JSON.stringify({ greeting: "done" }))], usage: {} });
+    };
+    const result = await makeClient().sendWithTools<SchemaType>(
+      {
+        system: "s",
+        user: "u",
+        model: "gpt-test",
+        tools: [makeTool("lookup", async () => ({ found: true }))],
+        schema: Schema,
+        nodeId: "echo" as NodeId,
+      },
+      RUNTIME,
+    );
+    expect(result.ok).toBe(true);
+    const secondInput = JSON.parse(fetchCalls[1]!.init.body as string).input as unknown[];
+    expect(secondInput).toContainEqual(call);
   });
 
   it("multi-turn tool dispatch loop produces final answer", async () => {

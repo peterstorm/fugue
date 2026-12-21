@@ -1,8 +1,6 @@
 /**
- * Pure row core: header map, row projection, validation, and the per-row fold
- * step that turns assembled worksheet rows into validated, folded rows.
+ * Pure row core: header map, row projection, validation, and the per-row fold step.
  *
- * Behaviour is the pre-streaming `parseWorkbook` contract, unchanged:
  * - The header row (1-based `headerRow`, default 1) maps columns to keys; a
  *   blank header column is skipped, a duplicate non-empty header is a
  *   non-retriable node-crash.
@@ -17,7 +15,7 @@ import type { FrameworkError, Result } from "@fuguejs/framework";
 import { ok, err, nodeId } from "@fuguejs/framework";
 import type { RowCells, SheetBounds } from "./sheet-stream.js";
 
-/** Sentinel node ID for parse errors (parsing is a lib, not a DAG node). */
+/** Parsing is a lib, not a DAG node, so errors carry this sentinel id. */
 export const XLSX_NODE_ID = nodeId("xlsx-parse");
 
 export const xlsxCrash = (message: string): FrameworkError => ({
@@ -116,15 +114,10 @@ export const startFold = <A>(headerRow: number, init: A): RowFold<A> => ({
 const NO_HEADERS: HeaderMap = new Map();
 
 /**
- * Fold one assembled row.
- *
- * Constraint: `rowIndex` MUST be strictly greater than `fold.lastRowIndex`, so
- * rows arrive in strictly ascending worksheet order. A streaming fold cannot go
- * back to a row it has already validated and stepped, so a repeated or earlier
- * row is a non-retriable node-crash, never a silently different result. The
- * sheet reader already emits rows in ascending order (and fails on a cell that
- * addresses a row it has emitted), so this guard holds the precondition for any
- * other caller rather than for real exports.
+ * Fold one assembled row. `rowIndex` must exceed `fold.lastRowIndex`: a
+ * streaming fold cannot revisit a stepped row, so a repeated or earlier row is
+ * a node-crash, never a silently different result. The sheet reader already
+ * guarantees ascending order; this guard holds it for any other caller.
  */
 export const foldRow = <T, A>(
   fold: RowFold<A>,

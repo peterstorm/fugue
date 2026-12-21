@@ -4,9 +4,7 @@
 //   source ──┤   ...          ├─→ join
 //             └─→ branch[N-1] ┘
 //
-// This is `defineFanOut` with a *required* join, expressed as its own
-// constructor so the type signature documents the intent ("this is a
-// diamond"). Output is always the join node. Sugar over `defineFanOut`.
+// `defineFanOut` with a required join, which is always the output.
 
 import type { DagDef } from "../types/dag.js";
 import type { EvalJudgeNodeDef } from "../nodes/eval-judge.js";
@@ -14,10 +12,8 @@ import { defineFanOut, type NonEmptyNodeList } from "./define-fan-out.js";
 
 export interface DiamondDagConfig {
   readonly id: string;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- variance leak intentional
   readonly source: DagDef["nodes"][number];
   readonly branches: NonEmptyNodeList;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- variance leak intentional
   readonly join: DagDef["nodes"][number];
   readonly evalJudges?: readonly EvalJudgeNodeDef[];
   readonly defaultRetryLimit?: number;

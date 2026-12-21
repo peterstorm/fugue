@@ -14,12 +14,9 @@ import type { Job } from "bullmq";
 import type { JobLike, KernelCheckpoint } from "../../state-machine/types.js";
 import type { Machine } from "../../state-machine/types.js";
 import { replayEvents, replayEventsUntil, replayEventSlice } from "../../state-machine/replay.js";
-import {
-  createBullMQBackend,
-  createRedisMarkerStore,
-  createRedisStreamReader,
-} from "../index.js";
-import { __parseEnvelope, __resetEventLogState } from "../event-log.js";
+import { createBullMQBackend } from "../adapter.js";
+import { createRedisMarkerStore } from "../markers.js";
+import { createRedisStreamReader, __parseEnvelope, __resetEventLogState } from "../event-log.js";
 import { adaptBullMQJob } from "../job.js";
 import { T } from "../../__tests__/_transition-helpers.js";
 import { __dispatchFailureHandler, __parseConnection } from "../adapter.js";

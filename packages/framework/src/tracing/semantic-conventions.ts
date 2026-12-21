@@ -1,12 +1,7 @@
 /**
- * Framework-level semantic conventions for span attributes and events.
- *
- * Source of truth split (ADR-0023):
- * - OTel GenAI semantic-convention names (`gen_ai.*`) are centralized and
- *   exported here as `GEN_AI_*` constants so every call site uses one spelling.
- * - The constants below cover framework concerns the spec does NOT address:
- *   DAG/run/node identity, cost in USD, guardrail outcomes, and the
- *   thinking-presence boolean. These keep the framework-owned `ai.*` prefix.
+ * Framework-level semantic conventions for span attributes and events (ADR-0023):
+ * OTel GenAI names (`gen_ai.*`) as `GEN_AI_*` constants, and framework concerns
+ * the spec does not address under the framework-owned `ai.*` prefix.
  */
 
 import type { GenAiProvider } from "../types/llm.js";
@@ -43,9 +38,7 @@ export const AI_HUMAN_ACTOR = "ai.human.actor";
 export const AI_HUMAN_CONFIDENCE_BUCKET = "ai.human.confidence_bucket_at_intervention";
 export const AI_HUMAN_CONFIDENCE_SOURCE = "ai.human.confidence_source_at_intervention";
 
-// --- OTel GenAI semantic conventions used by the framework ---
-// Re-exported as string constants so call sites can import them by name.
-// Names mirror the OTel `@opentelemetry/semantic-conventions/incubating` exports.
+// --- OTel GenAI semantic conventions (mirroring `@opentelemetry/semantic-conventions/incubating`) ---
 
 export const GEN_AI_SYSTEM = "gen_ai.system";
 /** Who serves the call (`anthropic`, `openai`, `azure.ai.openai`): the name newer GenAI conventions use for `gen_ai.system`. */
@@ -70,23 +63,17 @@ export const GEN_AI_RESPONSE_ID = "gen_ai.response.id";
 export const GEN_AI_RESPONSE_FINISH_REASONS = "gen_ai.response.finish_reasons";
 export const GEN_AI_USAGE_INPUT_TOKENS = "gen_ai.usage.input_tokens";
 export const GEN_AI_USAGE_OUTPUT_TOKENS = "gen_ai.usage.output_tokens";
-// Prompt-cache usage. The OTel GenAI semantic conventions define no cache
-// attribute as of this writing, so these follow the `gen_ai.usage.*` shape and
-// borrow Anthropic's field names — the vocabulary an operator reading a trace
-// already has from the provider's own usage block. Framework-owned: expect to
-// re-point them at the spec names once GenAI standardises them.
+// Prompt-cache usage: GenAI defines no cache attribute yet, so these follow the
+// `gen_ai.usage.*` shape with Anthropic's field names. Framework-owned; re-point
+// at the spec names once standardised.
 export const GEN_AI_USAGE_CACHE_WRITE_TOKENS = "gen_ai.usage.cache_creation_input_tokens";
 export const GEN_AI_USAGE_CACHE_READ_TOKENS = "gen_ai.usage.cache_read_input_tokens";
 /** Declared prompt-cache policy for this call: `none` | `static-prefix` | `conversation`. */
 export const AI_PROMPT_CACHE_POLICY = "ai.prompt_cache.policy";
 /**
- * False when a call DECLARED a cache policy and the provider reported neither
- * a write nor a read — the prefix sat below the model's minimum cacheable size,
- * or a volatile byte broke the prefix match.
- *
- * Absent in TWO cases, not one: no policy was declared at all, and a declared
- * policy of `"none"` — `span-enrich.ts` skips the attribute there because a call
- * that asked for no caching has nothing to be effective or ineffective about.
+ * False when a call declared a cache policy and the provider reported neither a
+ * write nor a read (prefix below the minimum cacheable size, or a volatile byte
+ * broke the match). Absent when no policy, or policy `"none"`, was declared.
  */
 export const AI_PROMPT_CACHE_EFFECTIVE = "ai.prompt_cache.effective";
 export const GEN_AI_TOOL_NAME = "gen_ai.tool.name";
@@ -103,18 +90,12 @@ export const ERROR_TYPE = "error.type";
 export const genAiSystemOf = (provider: GenAiProviderName): string =>
   provider === "azure.ai.openai" ? "az.ai.openai" : provider;
 
-/**
- * A provider name as a span carries it: one of the framework's
- * {@link GenAiProvider}s, or a test double's own name. Literal checking and
- * completion stay for the real ones.
- */
+/** One of the framework's {@link GenAiProvider}s, or a test double's own name. */
 export type GenAiProviderName = GenAiProvider | (string & {});
 
 /**
- * The GenAI attributes naming who served an LLM call — the one encoding both
- * span writers use. A known provider sets `gen_ai.provider.name` and the
- * matching `gen_ai.system`; an unknown one (a client that declares none) only
- * `gen_ai.system = unknown`.
+ * The GenAI attributes naming who served an LLM call, shared by both span
+ * writers. An undeclared provider gets only `gen_ai.system = unknown`.
  */
 export const genAiProviderAttributes = (provider: GenAiProviderName | undefined): Readonly<Record<string, string>> =>
   provider === undefined
@@ -128,8 +109,6 @@ export const EVENT_NODE_OUTPUT = "ai.node.output";
 /** Framework-specific cost breakdown event. Not part of the GenAI spec. */
 export const EVENT_LLM_COST = "ai.llm.cost";
 
-// OTel GenAI prompt / completion events. Names mirror
-// `@opentelemetry/semantic-conventions/incubating` events.
 export const EVENT_GEN_AI_SYSTEM_MESSAGE = "gen_ai.system.message";
 export const EVENT_GEN_AI_USER_MESSAGE = "gen_ai.user.message";
 export const EVENT_GEN_AI_ASSISTANT_MESSAGE = "gen_ai.assistant.message";
@@ -155,7 +134,6 @@ const SPAN_TYPE_LLM = "llm";
 const SPAN_TYPE_RETRIEVER = "retriever";
 export const SPAN_TYPE_TOOL = "tool";
 
-/** Map node kind → span type */
 export const NODE_KIND_TO_SPAN_TYPE: Record<string, string> = {
   llm: SPAN_TYPE_LLM,
   fetch: SPAN_TYPE_RETRIEVER,

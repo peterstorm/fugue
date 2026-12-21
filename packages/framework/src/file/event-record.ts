@@ -1,129 +1,45 @@
-// Strict file event-record codec for the file-backed durable runtime
-// (`@fuguejs/framework/file`).
+// Strict file event-record codec (`@fuguejs/framework/file`).
 //
 // `FileEventRecord` is the byte-level schema of every journal record file
 // (`events/<NNNNNN>-<digest>.json`, ADR-0076): `{ schemaVersion: 1, sequence,
-// dedupKey, recordedAtMs, event }` — byte-identical to Loom's proven
-// ProgramEventRecord. Records are serialized with `toJson` so Map/Set/Date
-// values inside `event` survive the JSON round-trip; the read pipeline is
-// `tryParseEventRecordJson` — `JSON.parse` + the shared exact canonical
-// serializer-grammar validator + `deserializeValue` (restoring those values)
-// — followed by `parseFileEventRecord`. Every walk in the codec is bounded by the shared
-// depth ceiling `MAX_SAFE_RECORD_DEPTH` (512): hostile records nested past
-// it fail closed with a contextual FR-009 error naming the source and depth
-// instead of overflowing the JS call stack as a raw RangeError. The READ
-// pre-scans are ITERATIVE (explicit stack), so they cannot overflow at ANY
-// depth; the WRITE pre-scan recursion admits at most the ceiling's depth,
-// far below the engine's overflow threshold.
+// dedupKey, recordedAtMs, event }`. Records are written with `toJson` so
+// Map/Set/Date survive; the read pipeline is `tryParseEventRecordJson`
+// (JSON.parse + canonical serializer-grammar validation + `deserializeValue`)
+// followed by `parseFileEventRecord`. Every walk is bounded by
+// `MAX_SAFE_RECORD_DEPTH`; the read-side scans are iterative, so hostile
+// nesting fails closed with an FR-009 error instead of a RangeError.
 //
-// FR-009 losslessness is enforced AT THE WRITE BOUNDARY by
-// `assertLosslessEvent`, a recursive pre-scan of the event value that runs
-// FIRST in `serializeFileEventRecord` and rejects anything the serializer
-// cannot represent losslessly. Its pre-scan contract is the SINGLE canonical
-// FR-009 rejection inventory for this module: every other doc site here
-// points to it instead of re-enumerating, because copies drift (a copy that
-// forgets an item reads as an accepted loss). These losses are invisible to
-// a round-trip comparison because `serializeValue` strips/drops identically
-// on BOTH sides, so the pre-scan makes silent loss UNREPRESENTABLE at the
-// write boundary: no event shape the pre-scan lets through is discarded by
-// `toJson`. The round-trip check then backstops the coercion class the
-// pre-scan defers by design — non-finite numbers, which JSON coerces to
-// `null` (the deep-equal rejects the divergence). The ONE accepted
-// coercion is `-0` → `0`: the deep-equal deliberately compares with `===`,
-// not `Object.is` (JSON normalizes the sign of zero), so a `-0` in an
-// event persists as `0` without throwing.
+// Write side (FR-009): `assertLosslessEvent` runs first in
+// `serializeFileEventRecord` and is the single canonical inventory of what
+// the serializer cannot represent losslessly. Those losses are invisible to a
+// round-trip comparison (`serializeValue` drops identically on both sides),
+// so the pre-scan is what makes silent loss unrepresentable. A round-trip
+// check then backstops non-finite numbers (JSON writes `null`). The one
+// accepted coercion is `-0` → `0`: the deep-equal compares with `===`.
 //
-// `parseFileEventRecord` is the fail-closed read-side gate (FR-009): every
-// record read from the event log crosses this validator before it becomes a
-// type, and ANY violation returns `err` with a message naming the source
-// file. The event log is authoritative, so a corrupt record is never
-// silently dropped mid-log — the caller decides how to fail closed. The
-// strict schema is DELIBERATELY closed to unknown top-level fields
-// (fail-closed posture consistent with every other check here): a record
-// with any key other than
-// `schemaVersion`/`sequence`/`dedupKey`/`recordedAtMs`/`event` is rejected,
-// so a writer that starts emitting a new field fails the reader loudly
-// instead of silently ignoring it. BEFORE deserialization, the reader
-// validates every raw reserved-tag object recursively against the shared
-// canonical serializer grammar: exactly one tag key, no siblings, canonical
-// payload, exact Map tuples, bounded depth, and no pollution-filtered keys.
-// This closes ambiguous shapes such as `{__map__: [...], extra: 1}` that the
-// permissive decoder would otherwise reinterpret while silently discarding
-// bytes. After deserialization, the parser retains a defense-in-depth
-// rejection for literal reserved keys in direct-call/plain-object inputs.
+// Read side (FR-009): every record crosses `parseFileEventRecord`, which
+// returns `err` naming the source file; the event log is authoritative, so the
+// caller decides how to fail closed. The schema is closed to unknown
+// top-level fields so a writer emitting a new field fails the reader loudly.
 //
-// FR-015 charset validation lives HERE, at the persistence boundary (layout.ts
-// defers it to this module): the keyed form must match
-// `^[A-Za-z0-9:_-]{1,256}$`; the empty string is the keyless form. NOTE:
-// `layout.ts` `isBoundaryId` is deliberately NOT reused — its `{1,128}`
-// quantifier would wrongly reject the spec-valid 129..256-char range; the
-// pattern below is the same ID charset with the FR-015 quantifier. The `|`
-// character additionally gets an explicit rejection (ADR-0076 disjointness): the
-// keyless digest form embeds `|` as a field separator
-// (`sha256hex(`${sequence}|${toJson(event)}`)`, `eventDigestOf` in layout.ts),
-// so a keyed dedupKey containing `|` would let a keyed record's digest input
-// string coincide with a keyless record's — e.g. the keyed key `"5|{\"a\":1}"`
-// hashes identically to the keyless record `(5, {a:1})` — two genuinely
-// different events fighting for one filename, silently deduping one of them.
-// Rejecting `|` keeps the keyed and keyless digest domains disjoint by
-// construction. The rule has ONE encoding — `dedupKeyError` — consumed by
-// the `isDedupKey` type guard and optional append parser: there is no second
-// grammar implementation to drift.
+// FR-015 dedupKey: `^[A-Za-z0-9:_-]{1,256}$`, or "" for keyless. `layout.ts`
+// `isBoundaryId` is not reused: its `{1,128}` quantifier would reject
+// spec-valid keys. `|` is rejected explicitly (ADR-0076 disjointness): the
+// keyless digest input is `${sequence}|${toJson(event)}` (`eventDigestOf`), so
+// a keyed key like `"5|{\"a\":1}"` would collide with the keyless record
+// `(5, {a:1})`. `dedupKeyError` is the one encoding of the rule.
 //
-// Error split: `serializeFileEventRecord` THROWS on invariant violations — a
-// caller bug, and the write side must never emit a record the strict reader
-// would reject (which is why a top-level `undefined` event is refused here
-// too: the read path treats an undefined event as missing). FR-009
-// losslessness is enforced by the write-boundary pre-scan
-// (`assertLosslessEvent`, FIRST in the serializer) plus a ROUND-TRIP
-// backstop: after producing the JSON, the serializer parses it back and the
-// parsed `event` must deep-equal the canonicalized input event (via the
-// same `serializeValue` identity). The round-trip catches the coercion the
-// pre-scan defers — `JSON.stringify` silently converts NaN/±Infinity to
-// `null` — and any other divergence; a divergence throws the module's
-// contextual FR-009 error instead of silently mutating the authoritative
-// journal. The one ACCEPTED divergence (`-0` → `0`) is stated once in the
-// module header — one canonical site, pointers everywhere else, because
-// copies drift.
-//
-// `parseFileEventRecord` returns `Result<FileEventRecord, string>` because
-// on-disk data may be corrupt through no fault of the caller.
-//
-// Pure module — no I/O (INV-1; no Node built-ins). Its imports are the
-// framework-core modules `./layout` (constants + the `sequenceDomainError`
-// rule), `../state-machine/serialize`
-// (`toJson`/`serializeValue`/`deserializeValue`/`deepJsonEqual`/
-// `validateSerializedValueGrammar`), `../types/result`, `../types/safe-error`
-// and `./boundary-error`, plus the pure third-party matcher ts-pattern.
+// Pure module — no I/O (INV-1).
 
 import {
   JOURNAL_SCHEMA_VERSION,
   MAX_LEXICOGRAPHIC_SEQUENCE,
   sequenceDomainError,
 } from "./layout.js";
-// The reserved-tag and pollution-key sets are the serializer's own (ONE
-// encoding in state-machine/serialize.ts, shared with the checkpointer
-// codec) so the FR-009 pre-scan guards can never drift from the serializer
-// behavior they protect:
-//
-// RESERVED_TAG_KEYS — literal keys `serializeValue` uses as internal
-// markers: it emits `{__map__:…}`/`{__set__:…}`/`{__date__:…}`/
-// `{__undefined__:true}` for Map/Set/Date/undefined values. A plain object
-// in a caller's event carrying one of these keys is ambiguous with a tagged
-// form — `{__map__: [[1,2]]}` reads back as a Map and
-// `{__undefined__:true}` reads back as undefined — so JSON would change its
-// TYPE or erase it on the round trip, invisibly to the (equally lossy)
-// digest recompute. The write boundary rejects them; the read boundary
-// rejects them too (domain agreement): the writer can never produce one in
-// a plain object. On the READ side, `raw` is `tryFromJson` output, so a
-// literal tag key in a plain object only exists as a MALFORMED tag
-// encoding — well-formed tag-shaped bytes deserialize to Map/Set/Date/
-// undefined and are legitimate events of those types (byte-identical).
-//
-// POLLUTION_KEYS — keys `serializeValue` silently filters out of plain
-// objects (prototype-pollution defense). A caller's event containing them
-// would be persisted with those properties missing — the pre-scan rejects
-// them at the write boundary instead.
+// The reserved-tag and pollution-key sets are the serializer's own, so the
+// pre-scan guards cannot drift from the behavior they protect. A plain object
+// carrying a reserved tag key (`{__map__: [[1,2]]}`) would read back as a
+// different type; a pollution key would be silently filtered.
 import {
   toJson,
   serializeValue,
@@ -141,10 +57,6 @@ import { ok, err, tryCatch } from "../types/result.js";
 import { safeDiagnosticRender, safeDiagnosticString, safeErrorMessage } from "../types/safe-error.js";
 import { fileOperationError } from "./boundary-error.js";
 
-// ---------------------------------------------------------------------------
-// Type
-// ---------------------------------------------------------------------------
-
 declare const journalSequenceBrand: unique symbol;
 declare const dedupKeyBrand: unique symbol;
 declare const recordedAtMsBrand: unique symbol;
@@ -160,13 +72,10 @@ export type DedupKey = string & {
 };
 
 /**
- * Wall-clock milliseconds of a journal append, validated at the boundary.
- * The clause is FINITE-NESS (not sign): negative finite values are accepted
- * — pre-epoch timestamps are representable (pinned contract). Distinct from
- * the checkpointer's `isRepresentableTimestampMs` domain (the D6 two-domain
- * split): a record's stamp is whatever a finite clock produced; the
- * checkpointer's timestamp domain additionally bounds representability for
- * the TTL/expiry math it performs on loaded state.
+ * Wall-clock milliseconds of a journal append. The clause is finiteness, not
+ * sign: pre-epoch values are accepted. Distinct from the checkpointer's
+ * `isRepresentableTimestampMs` domain (D6), which also bounds values for its
+ * TTL math.
  */
 export type RecordedAtMs = number & {
   readonly [recordedAtMsBrand]: "RecordedAtMs";
@@ -174,67 +83,33 @@ export type RecordedAtMs = number & {
 
 /** One immutable event record as stored in the journal (ADR-0076 schema). */
 export interface FileEventRecord {
-  /** Journal schema version — pinned to `JOURNAL_SCHEMA_VERSION` (1). */
   readonly schemaVersion: typeof JOURNAL_SCHEMA_VERSION;
   /**
-   * Position in the journal's append order: a non-negative safe integer at
-   * most `MAX_LEXICOGRAPHIC_SEQUENCE` (999999) — the codec and the naming
-   * layer (`eventFileName`) share one sequence domain, so a 7-digit
-   * sequence can never sort before a 6-digit one in a listing.
+   * At most `MAX_LEXICOGRAPHIC_SEQUENCE` (999999): the codec and
+   * `eventFileName` share one sequence domain, so a 7-digit sequence can
+   * never sort before a 6-digit one in a listing.
    */
   readonly sequence: JournalSequence;
   /** "" (keyless) or an FR-015 key: `^[A-Za-z0-9:_-]{1,256}$`, no "|". */
   readonly dedupKey: DedupKey;
-  /** Wall-clock milliseconds of the append — a `RecordedAtMs` (finite;
-   * negative finite values ARE accepted — pre-epoch timestamps are
-   * representable, the clause is finite-ness not sign). Minted by
-   * `parseRecordedAtMs`, the single finiteness clause shared by the write
-   * and read sides. */
   readonly recordedAtMs: RecordedAtMs;
   /**
-   * Any losslessly-serializable value EXCEPT top-level `undefined` (the
-   * read path treats an undefined event as missing, and the write side
-   * refuses it). The write boundary pre-scans the event recursively
-   * (`assertLosslessEvent`, FR-009) and rejects any value the serializer
-   * cannot represent losslessly — see the canonical FR-009 rejection
-   * inventory in `assertLosslessEvent`'s contract.
-   * The round-trip check backstops the remaining coercion (non-finite
-   * numbers → `null`). Map/Set/Date values survive the round-trip.
+   * Any value `assertLosslessEvent` accepts, except top-level `undefined`
+   * (the read path treats it as missing).
    */
   readonly event: unknown;
 }
 
-// ---------------------------------------------------------------------------
-// FR-015 dedupKey boundary (shared by the write and read sides)
-// ---------------------------------------------------------------------------
-
-/**
- * FR-015 keyed dedupKey charset — the framework ID charset with the FR-015
- * quantifier (1..256). `|` is excluded by the charset AND by the explicit
- * check in `dedupKeyError` (ADR-0076 keyed/keyless digest disjointness).
- */
+/** FR-015 keyed dedupKey charset (`|` is also rejected explicitly in `dedupKeyError`). */
 export const DEDUP_KEY_PATTERN = /^[A-Za-z0-9:_-]{1,256}$/;
 
-/** Diagnostic rendering of raw field values — the shared total renderer
- * every file-backend module aliases: a hostile 256+ char key cannot flood
- * the log (the renderer's 60-char cap) and `toJSON`/getter traps cannot
- * execute. This module once re-encoded the same rule with its own 40-char
- * cap and an unguarded `String()` arm; one renderer is one rule. */
 const render = safeDiagnosticRender;
 
-/**
- * FR-015/ADR-0076 violation message for a dedupKey value, or null when valid.
- * THE single encoding of the FR-015 rule — `isDedupKey` is derived from
- * this function, and the read side derives its rejection message from it,
- * so there is exactly one implementation of the rule to drift.
- */
+/** FR-015/ADR-0076 violation message for a dedupKey value, or null when valid. */
 const dedupKeyError = (value: unknown): string | null => {
   if (typeof value !== "string") {
-    // Do not render or coerce object/function values here. Diagnostics are
-    // part of the hostile runtime boundary: rendering a Proxy or boxed value
-    // can execute traps, getters, `toJSON`, or `Symbol.toPrimitive` after the
-    // type verdict is already known. `typeof` (plus the null distinction) is
-    // sufficient, deterministic context and cannot dereference the value.
+    // Never render a non-string: a Proxy or boxed value could run traps,
+    // getters, `toJSON` or `Symbol.toPrimitive`.
     const runtimeType = value === null ? "null" : typeof value;
     return `dedupKey must be a string, got runtime type ${runtimeType} (FR-015)`;
   }
@@ -247,12 +122,7 @@ const dedupKeyError = (value: unknown): string | null => {
   return null;
 };
 
-/**
- * FR-015/ADR-0076 validator: `""` (keyless) or a charset-valid key. Type guard —
- * also usable at the append boundary (journal.ts) so the write side and the
- * read side share one rule. DERIVED from `dedupKeyError` — one rule, two
- * views; there is no second encoding to drift.
- */
+/** FR-015/ADR-0076 guard: `""` (keyless) or a charset-valid key. */
 export const isDedupKey = (value: unknown): value is DedupKey =>
   dedupKeyError(value) === null;
 
@@ -277,12 +147,7 @@ export const parseDedupKey = (value: unknown): Result<DedupKey, string> => {
   return failure === null ? ok(value as DedupKey) : err(failure);
 };
 
-/** Parse a hostile runtime value into the journal's recordedAtMs type.
- * THE single finiteness clause for the record's timestamp domain — the write
- * boundary (`serializeFileEventRecord`) and the read boundary
- * (`parseFileEventRecord`) derive their rejections from this one encoding,
- * and the journal mints its stamp through it at the clock seam. Negative
- * finite values are valid (pre-epoch); the clause is finite-ness, not sign. */
+/** Parse a hostile runtime value into `RecordedAtMs` (shared by the write and read sides). */
 export const parseRecordedAtMs = (value: unknown): Result<RecordedAtMs, string> => {
   if (typeof value !== "number" || !Number.isFinite(value)) {
     return err(`recordedAtMs must be a finite number, got ${render(value)} (FR-009)`);
@@ -291,24 +156,15 @@ export const parseRecordedAtMs = (value: unknown): Result<RecordedAtMs, string> 
 };
 
 /**
- * Parse the optional append-boundary value into the durable representation.
- * Only omission/`undefined` normalizes to the explicit keyless sentinel.
- * Runtime `null` is data, not omission, and therefore fails FR-015.
- *
- * The supplied value is passed through the grammar once. Non-string objects
- * are rejected by `typeof` before diagnostics can dereference a getter,
- * Proxy, coercion hook, or other executable property.
+ * Parse the optional append-boundary value. Only `undefined` means keyless;
+ * runtime `null` is data and fails FR-015.
  */
 export const parseOptionalDedupKey = (
   value: unknown,
 ): Result<DedupKey, string> =>
   parseDedupKey(value === undefined ? "" : value);
 
-
-/** Shared, with renderPathSegment, ownValue and unrepresentableKind, with the
- * frozen pre-scan oracle in __tests__/support.
- * Human-kind of a rejected value — constructor name, else toString tag —
- * so pre-scan errors name what was rejected. */
+/** Human kind of a rejected value — constructor name, else toString tag. */
 export const kindName = (value: object): string => {
   const proto = Object.getPrototypeOf(value);
   const ctorName =
@@ -330,27 +186,17 @@ export const renderPathSegment = (key: PropertyKey): string => {
   return `[${JSON.stringify(key)}]`;
 };
 
-// The shared depth ceiling is a serializer-grammar knob — its canonical
-// definition lives with the grammar it bounds (`state-machine/serialize.ts`).
-// Re-exported so the event-record import path (the test suites and the
-// read-side docs that cite this module for the ceiling) stays unchanged.
 export { MAX_SAFE_RECORD_DEPTH } from "../state-machine/serialize.js";
 
-/** One link of a lazily-built path chain for the ITERATIVE walks: a
- * pre-rendered path segment plus its parent. Chains grow O(1) per level
- * while a walk descends (each frame shares its parent's chain); the full
- * path string is rendered ONLY when a hit or a depth violation makes it
- * necessary — per-level rendering would be O(depth²) on a hostile deep
- * record. */
+/** A lazily rendered path chain for the iterative walk: rendering per level
+ * would be O(depth²) on a hostile deep record. */
 type PathLink = {
   readonly text: string;
   readonly parent: PathLink | null;
 };
 
-/** Render a path chain (innermost first, as built) as `root` + segments,
- * truncating after a bounded number of segments: a hostile record could
- * otherwise inflate an error message with a multi-hundred-KB path (the
- * message names the remaining depth count instead). */
+/** Render a path chain as `root` + segments, truncated so a hostile record
+ * cannot inflate the error message. */
 const renderChain = (chain: PathLink | null, root: string): string => {
   const MAX_SHOWN = 16;
   const parts: string[] = [];
@@ -368,45 +214,30 @@ const renderChain = (chain: PathLink | null, root: string): string => {
   return hidden > 0 ? `${path}…(+${hidden} more levels)` : path;
 };
 
-/**
- * Verdict of the iterative read-side reserved-tag scan (`findReservedTagKey`):
- * a `hit` (the offending key + rendered path), a `too-deep` depth violation
- * (the record fails closed — FR-009), or a `clean` pass.
- *
- * Module-private: the pollution-key defense lives in the shared
- * `validateSerializedValueGrammar` gate at the raw seam, so this verdict has
- * no consumer outside this module.
- */
+/** Verdict of the read-side reserved-tag scan (`findReservedTagKey`). */
 type ScanVerdict =
   | { readonly kind: "hit"; readonly key: string; readonly path: string }
   | { readonly kind: "too-deep"; readonly depth: number; readonly path: string }
   | { readonly kind: "clean" };
 
-/** Read an OWN property value without invoking getters or the `__proto__`
- * accessor — the walks iterate own enumerable keys, so the value must come
- * from the descriptor, not property access. */
+/** Read an own property value without invoking getters or the `__proto__` accessor. */
 export const ownValue = (obj: object, key: string): unknown =>
   Object.getOwnPropertyDescriptor(obj, key)?.value;
 
-/** The write refusal for a JS value kind JSON has no representation for.
- * `kind` names the kind twice — as the noun ("a BigInt") and as the JSON
- * gap ("no BigInt representation") — from the single argument. */
+/** The write refusal for a JS value kind JSON has no representation for. */
 export const unrepresentableKind = (operation: string, path: string, kind: string): Error =>
   new Error(
     `${operation}: ${path} is a ${kind} — JSON has no ${kind} representation; refusing to persist a value that would diverge from the caller's event (FR-009)`,
   );
 
-/** A JS value kind JSON has no representation for, named as rejections name it. */
 type UnrepresentableKind = "BigInt" | "symbol" | "function";
 
 type TypeofResult = "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function";
 
 /**
- * The JSON gap of each `typeof` result, or null when JSON holds it (objects
- * are walked by the caller; "object" reaches the scalar check as `null`
- * only). A table, not a `match` chain: the pre-scan looks this up for every
- * scalar of a checkpoint and must allocate nothing per value. `satisfies`
- * makes a missing `typeof` result a compile error.
+ * The JSON gap of each `typeof` result, or null when JSON holds it. A table,
+ * not a `match` chain: it is looked up for every scalar and must allocate
+ * nothing per value.
  */
 const JSON_GAP_OF_TYPEOF = {
   string: null,
@@ -419,69 +250,6 @@ const JSON_GAP_OF_TYPEOF = {
   function: "function",
 } as const satisfies Readonly<Record<TypeofResult, UnrepresentableKind | null>>;
 
-/**
- * FR-009 write-boundary pre-scan: recursively verify that `event` is
- * representable losslessly by `toJson`. Runs FIRST in
- * `serializeFileEventRecord` so a value the serializer would silently drop
- * or mutate is rejected BEFORE any JSON is produced. The round-trip check
- * cannot see these losses — `serializeValue` strips/drops identically on
- * both comparison sides — so the pre-scan makes silent loss
- * unrepresentable at the write boundary.
- *
- * Throws a typed `FrameworkError` (`cache-error`, operation
- * `assertLosslessEvent`) naming the offending kind and path on ANY of:
- *
- *   a. symbol-keyed own properties, at any depth (objects and arrays);
- *   b. non-enumerable own properties, at any depth (objects and arrays),
- *      plus any own property on Date/Map/Set instances (the serializers
- *      visit only the instant/entries/items);
- *   c. keys `__proto__`/`constructor`/`prototype` on plain objects
- *      (`serializeValue` filters them as prototype-pollution vectors);
- *   d. literal reserved tag keys `__map__`/`__set__`/`__date__`/
- *      `__undefined__` on plain objects (they are unambiguous only as
- *      serialize.ts's own markers; a plain event containing one would
- *      round-trip as a different TYPE or vanish);
- *   e. values that are not primitives (string/number/boolean/null/
- *      undefined), plain objects, arrays, Date, Map, or Set with their
- *      standard prototypes — WeakMap, WeakSet, RegExp, Promise, class
- *      instances, typed arrays, boxed primitives, symbols, functions,
- *      BigInt, invalid Dates;
- *   f. objects with a custom `toJSON` method or a `toJSON` accessor
- *      (JSON.stringify would write the accessor's/method's return value
- *      instead of the object; both are detected via descriptors, never by
- *      invoking the accessor);
- *   g. circular references (active-chain tracking — a node revisited
- *      through its own descendants; sibling sharing is not a cycle);
- *   h. own accessor properties — an own descriptor carrying a `get` — at
- *      any depth: plain-object keys and array indices. The pre-scan NEVER
- *      invokes getters (they may throw, have side effects, or return a
- *      different value to `toJson`'s own Get), so an accessor's value is
- *      unverifiable and the property is refused BY INSPECTION — fail
- *      closed, even when the getter would return JSON-safe data.
- *   i. values nested past `MAX_SAFE_RECORD_DEPTH` (the codec's shared
- *      depth ceiling, 512) — a hostile caller event nested ~20k-50k deep
- *      previously overflowed this recursive walk and escaped as a raw
- *      RangeError with no FR-009 context. The ceiling throws the
- *      contextual typed boundary error naming the path and depth; depth counts
- *      from the record root (the event value sits at depth 1), exactly
- *      like the read side, so the write boundary can never emit a record
- *      the strict reader rejects on depth, and every recursion this walk
- *      admits (serializeValue, deepJsonEqual, deserializeValue) stays far
- *      below the engine's call-stack overflow threshold.
- *
- * Allowed: primitives, plain objects, arrays, Map/Set (entries validated
- * recursively), valid Dates — all with DATA properties only (no own
- * accessors anywhere), nested no deeper than `MAX_SAFE_RECORD_DEPTH`.
- * Non-finite numbers are deliberately deferred to the
- * round-trip check (JSON coerces NaN/±Infinity to `null`, which the
- * deep-equal rejects); the one ACCEPTED coercion (`-0` → `0`) is stated
- * in the module header.
- *
- * `labels` names the operation and root for rejection messages so a shared
- * walk can serve sibling codecs without misattributing their failures to
- * `serializeFileEventRecord` (the checkpoint codec passes its own labels;
- * the event codec relies on the defaults, keeping its messages identical).
- */
 /** How one path segment renders. Its key sits beside it and is rendered only for a message. */
 type SegmentKind = "key" | "index" | "map-key" | "map-value" | "set-item";
 
@@ -734,70 +502,35 @@ const preScan = (value: unknown, labels: PreScanLabels, exact: boolean): void =>
 };
 
 /**
- * FR-009 write-boundary pre-scan: recursively verify that `event` is
- * representable losslessly by `toJson`. Runs FIRST in
- * `serializeFileEventRecord` so a value the serializer would silently drop
- * or mutate is rejected BEFORE any JSON is produced. The round-trip check
- * cannot see these losses — `serializeValue` strips/drops identically on
- * both comparison sides — so the pre-scan makes silent loss
- * unrepresentable at the write boundary.
+ * FR-009 write-boundary pre-scan: verify that `event` is representable
+ * losslessly by `toJson`, before any JSON is produced. This is the canonical
+ * rejection inventory; the error names the offending kind and path:
  *
- * Throws a typed `FrameworkError` (`cache-error`, operation
- * `assertLosslessEvent`) naming the offending kind and path on ANY of:
- *
- *   a. symbol-keyed own properties, at any depth (objects and arrays);
- *   b. non-enumerable own properties, at any depth (objects and arrays),
- *      plus any own property on Date/Map/Set instances (the serializers
- *      visit only the instant/entries/items);
+ *   a. symbol-keyed own properties, at any depth;
+ *   b. non-enumerable own properties, plus any own property on Date/Map/Set
+ *      (only the instant/entries/items persist);
  *   c. keys `__proto__`/`constructor`/`prototype` on plain objects
  *      (`serializeValue` filters them as prototype-pollution vectors);
  *   d. literal reserved tag keys `__map__`/`__set__`/`__date__`/
- *      `__undefined__` on plain objects (they are unambiguous only as
- *      serialize.ts's own markers; a plain event containing one would
- *      round-trip as a different TYPE or vanish);
- *   e. values that are not primitives (string/number/boolean/null/
- *      undefined), plain objects, arrays, Date, Map, or Set with their
- *      standard prototypes — WeakMap, WeakSet, RegExp, Promise, class
- *      instances, typed arrays, boxed primitives, symbols, functions,
- *      BigInt, invalid Dates;
- *   f. objects with a custom `toJSON` method or a `toJSON` accessor
- *      (JSON.stringify would write the accessor's/method's return value
- *      instead of the object; both are detected via descriptors, never by
- *      invoking the accessor);
- *   g. circular references (active-chain tracking — a node revisited
- *      through its own descendants; sibling sharing is not a cycle);
- *   h. own accessor properties — get and/or set — at any depth: plain-object
- *      keys and array indices. The pre-scan NEVER invokes getters (they may
- *      throw, have side effects, or return a different value to `toJson`'s
- *      own Get), so an accessor's value is unverifiable and the property is
- *      refused BY INSPECTION — fail closed, even when the getter would
- *      return JSON-safe data.
- *   i. values nested past `MAX_SAFE_RECORD_DEPTH` (the codec's shared
- *      depth ceiling, 512) — a hostile caller event nested ~20k-50k deep
- *      previously overflowed this recursive walk and escaped as a raw
- *      RangeError with no FR-009 context. The ceiling throws the
- *      contextual typed boundary error naming the path and depth; depth counts
- *      from the record root (the event value sits at depth 1), exactly
- *      like the read side, so the write boundary can never emit a record
- *      the strict reader rejects on depth, and every recursion this walk
- *      admits (serializeValue, deepJsonEqual, deserializeValue) stays far
- *      below the engine's call-stack overflow threshold.
+ *      `__undefined__` on plain objects (they would round-trip as a
+ *      different type or vanish);
+ *   e. anything but primitives, plain objects, arrays, and Date/Map/Set with
+ *      their standard prototypes — WeakMap, RegExp, class instances, typed
+ *      arrays, boxed primitives, symbols, functions, BigInt, invalid Dates;
+ *   f. a custom `toJSON` method or accessor (detected via descriptors);
+ *   g. circular references (sibling sharing is not a cycle);
+ *   h. own accessor properties at any depth. Getters are never invoked (they
+ *      may throw, have side effects, or answer `toJson` differently), so an
+ *      accessor is refused by inspection even when it would return safe data;
+ *   i. nesting past `MAX_SAFE_RECORD_DEPTH`. Depth counts from the record root
+ *      (the event sits at depth 1) exactly like the read side, so the writer
+ *      never emits a record the reader rejects on depth, and every later
+ *      recursion (serializeValue, deepJsonEqual, deserializeValue) stays far
+ *      below the call-stack limit.
  *
- * Allowed: primitives, plain objects, arrays, Map/Set (entries validated
- * recursively), valid Dates — all with DATA properties only (no own
- * accessors anywhere), nested no deeper than `MAX_SAFE_RECORD_DEPTH`.
- * Non-finite numbers are deliberately deferred to the
- * round-trip check (JSON coerces NaN/±Infinity to `null`, which the
- * deep-equal rejects); the one ACCEPTED coercion (`-0` → `0`) is stated
- * in the module header.
- *
- * The walk allocates nothing per value it accepts (`PreScan`), so its cost
- * is the traversal itself, not a copy of the value's shape (ADR-0091).
- *
- * `labels` names the operation and root for rejection messages so a shared
- * walk can serve sibling codecs without misattributing their failures to
- * `serializeFileEventRecord` (the checkpoint codec passes its own labels;
- * the event codec relies on the defaults, keeping its messages identical).
+ * Non-finite numbers are deferred to the round-trip check. The walk allocates
+ * nothing per accepted value (ADR-0091). `labels` lets the checkpoint codec
+ * reuse the walk under its own operation name.
  */
 const assertLosslessEventUnchecked = (event: unknown, labels: PreScanLabels = EVENT_LABELS): void =>
   preScan(event, labels, false);
@@ -817,17 +550,10 @@ export const assertLosslessEvent = (
 
 /**
  * Verify, in one walk and without serializing, that `fromJson(toJson(value))`
- * is deep-strictly-equal to `value` (`node:util` `isDeepStrictEqual`): the
- * `assertLosslessEvent` inventory, plus the four values JSON restores as a
- * different value — a non-finite number (written as `null`), `-0` (written
- * as `0`), an array hole (written as `null`) and a null-prototype object
- * (restored with `Object.prototype`). A writer that must persist exactly
- * what it was given checks this before `toJson`, instead of parsing its
- * own bytes back into a second copy of the value to compare (ADR-0091).
+ * is deep-strictly-equal to `value`: the `assertLosslessEvent` inventory plus
+ * the values JSON restores differently — non-finite numbers, `-0`, array
+ * holes and null-prototype objects (ADR-0091).
  * `file-lossless-prescan-parity.test.ts` holds the equivalence.
- *
- * Throws a typed `FrameworkError` (`cache-error`, operation
- * `assertExactRoundTrip`) naming the offending kind and path.
  */
 export const assertExactRoundTrip = (
   value: unknown,
@@ -841,19 +567,11 @@ export const assertExactRoundTrip = (
   }
 };
 
-// ---------------------------------------------------------------------------
-// Raw-JSON read-pipeline entry (fail-closed canonical-grammar pre-scan)
-// ---------------------------------------------------------------------------
-
 /**
- * The single raw-JSON entry point of the file event-record READ pipeline
- * (used by the event-log reader `readStrict`): `JSON.parse` → shared exact
- * canonical serializer-grammar validation → `deserializeValue`
- * (Map/Set/Date/undefined restored). Validation MUST precede deserialization:
- * the permissive decoder recognizes a tag whenever its key is present and
- * otherwise filters pollution keys, so malformed tags or extra siblings
- * could be reinterpreted/erased before the record parser observed the raw
- * bytes. JSON and grammar errors both name the source and carry FR-009.
+ * Raw-JSON entry of the read pipeline (used by `readStrict`): `JSON.parse` →
+ * canonical serializer-grammar validation → `deserializeValue`. Validation
+ * must precede deserialization: the permissive decoder would otherwise
+ * reinterpret malformed tags or erase siblings and pollution keys.
  */
 export const tryParseEventRecordJson = (
   json: string,
@@ -867,11 +585,6 @@ export const tryParseEventRecordJson = (
       `${source}: not valid JSON: ${safeErrorMessage(error)} (FR-009)`,
     );
   }
-  // Validate the complete RAW persisted tree before the permissive decoder
-  // can reinterpret a reserved-tag object or discard any sibling/pollution
-  // field. This is the exact shared serializer grammar used by the file
-  // checkpointer: tags are closed one-key objects with canonical payloads,
-  // Map entries are exact pairs, and every nested value is depth-bounded.
   const grammar = validateSerializedValueGrammar(parsed, {
     rootPath: "record",
     maxDepth: MAX_SAFE_RECORD_DEPTH,
@@ -891,37 +604,10 @@ export const tryParseEventRecordJson = (
   return ok(deserialized.value);
 };
 
-// ---------------------------------------------------------------------------
-// Codec
-// ---------------------------------------------------------------------------
-
 /**
- * Serialize a record to its on-disk JSON via `toJson` (Map/Set/Date
- * survive). Throws on invariant violations: the write side must never emit
- * a record the strict reader would reject (non-FR-015 dedupKey, invalid
- * sequence/timestamp, a top-level `undefined` event — which the read path
- * treats as missing — or a sequence past `MAX_LEXICOGRAPHIC_SEQUENCE`, the
- * 6-digit lexicographic ceiling shared with `eventFileName`).
- *
- * The event value is PRE-SCANNED FIRST (`assertLosslessEvent`, FR-009): a
- * recursive walk rejects anything the serializer cannot represent
- * losslessly — the canonical rejection inventory is `assertLosslessEvent`'s
- * contract; see that function's doc for the full list (per the module
- * header's pointer policy, copies drift) — each rejection names the
- * offending kind and path. Why the pre-scan runs BEFORE any JSON is produced
- * (the round-trip check cannot see these losses): the module header states
- * the canonical argument — per its pointer policy, copies drift.
- *
- * After the pre-scan, the JSON is ROUND-TRIP-VERIFIED (FR-009): `toJson`
- * runs inside `tryCatch` (an unexpected engine error still yields THIS
- * module's contextual error, never a raw engine error), and the result is
- * parsed back and the parsed `event` must deep-equal the canonicalized
- * input event (via the same `serializeValue` identity). The round-trip
- * backstops the coercion class the pre-scan defers — `JSON.stringify`
- * silently converts NaN/±Infinity to `null` — and any divergence throws
- * the contextual FR-009 error instead of silently mutating the
- * authoritative journal. The one ACCEPTED coercion (`-0` → `0`) is stated
- * in the module header.
+ * Serialize a record to its on-disk JSON. Throws on anything the strict
+ * reader would reject; the event is pre-scanned first (`assertLosslessEvent`)
+ * and the JSON is then round-trip-verified to catch non-finite numbers.
  */
 const serializeFileEventRecordUnchecked = (
   sequence: number,
@@ -929,10 +615,6 @@ const serializeFileEventRecordUnchecked = (
   recordedAtMs: number,
   event: unknown,
 ): string => {
-  // FR-009 write-boundary pre-scan FIRST: reject any event value the
-  // serializer cannot represent losslessly — the round-trip check cannot see
-  // these losses (canonical argument: module header) — so they must be
-  // refused before any JSON is produced.
   assertLosslessEventUnchecked(event);
 
   const violation = sequenceDomainError(sequence);
@@ -957,15 +639,7 @@ const serializeFileEventRecordUnchecked = (
     );
   }
 
-  // `toJson` may THROW (BigInt values, circular structures — the raw engine
-  // error carries no module/rule context) or return a non-string (a top-level
-  // symbol/function event stringifies to JSON `undefined`). Both cases are
-  // contextualized here per FR-009. (The pre-scan rejects BigInt, symbols,
-  // functions and cycles up front; this is the defense-in-depth backstop.)
-  // The toJson → parse-back → deep-equal verdict pipeline is the SHARED
-  // codec core (`losslessRoundTrip`, ONE encoding with the checkpoint codec
-  // — round-22 cs-4); the message tails below are this codec's byte-pinned
-  // inventory.
+  // The message tails are this codec's pinned inventory.
   return losslessRoundTrip(
     {
       schemaVersion: JOURNAL_SCHEMA_VERSION,
@@ -999,18 +673,10 @@ const serializeFileEventRecordUnchecked = (
 };
 
 /**
- * The shared FR-009 round-trip pipeline core used by BOTH file codecs
- * (event records and checkpoints) — ONE encoding of the step order so the
- * two codecs can never drift (round-22 cs-4): pre-scan (each caller runs its
- * own) → serialization under tryCatch → parse-back under tryCatch → verdict.
- * Every MESSAGE byte-tail stays a parameter: the per-codec rejection
- * inventories are pinned by the hostile-corpus tests, and this helper must
- * not reword them. The optional `validate` hook runs between parse-back and
- * the verdict and may throw its own untranslated message (the checkpoint
- * codec's data-envelope shape gate). Returns the verified json AND the
- * fully RESTORED parsed value (`tryFromJson` restores Map/Set/Date tags —
- * the event codec compares against it and the checkpoint codec detaches its
- * snapshot from it).
+ * The FR-009 round-trip pipeline shared by the event and checkpoint codecs:
+ * serialize → parse back → optional `validate` → `compare`, each failure
+ * translated through the caller's message `tails` (pinned by the
+ * hostile-corpus tests). Returns the json and the restored parsed value.
  */
 const losslessRoundTrip = (
   payload: unknown,
@@ -1031,12 +697,8 @@ const losslessRoundTrip = (
   const roundTrip = tryFromJson(json);
   if (!roundTrip.ok) throw new Error(tails.parseBackFailed(roundTrip.error.message));
   if (validate !== undefined) validate(roundTrip.value);
-  // The verdict itself (serializeValue canonicalization + deepJsonEqual)
-  // runs inside tryCatch so an unexpected engine error — e.g. a RangeError
-  // on pathological depth, if the pre-scan ceiling were ever bypassed —
-  // still surfaces as THIS codec's contextual FR-009 error, never a raw
-  // escape. (The pre-scan's depth ceiling keeps the recursion far below
-  // the stack-overflow threshold; this is defense in depth.)
+  // Defense in depth: an engine error in the verdict still surfaces as this
+  // codec's FR-009 error.
   const lossless = tryCatch(() => compare(roundTrip.value));
   if (!lossless.ok) throw new Error(tails.verdictExcepted(lossless.error.message));
   if (!lossless.value) throw new Error(tails.verdictFailed);
@@ -1045,11 +707,7 @@ const losslessRoundTrip = (
 
 export { losslessRoundTrip };
 
-/**
- * Public typed throwing shell for event-record construction. Every invalid
- * sequence/key/timestamp/value and every serializer runtime failure is a
- * closed `FrameworkError` (`cache-error`) with operation context.
- */
+/** Typed throwing shell: every failure is a permanent `FrameworkError`. */
 export const serializeFileEventRecord = (
   sequence: number,
   dedupKey: string,
@@ -1059,38 +717,16 @@ export const serializeFileEventRecord = (
   try {
     return serializeFileEventRecordUnchecked(sequence, dedupKey, recordedAtMs, event);
   } catch (error) {
-    // Deterministic: the same record (bad dedupKey, non-lossless event,
-    // past-ceiling sequence) fails identically on every retry.
+    // Deterministic: the same record fails identically on every retry.
     throw fileOperationError("serializeFileEventRecord", "event record", error, "permanent");
   }
 };
 
 /**
- * Strict-parse a record read from the journal (FR-009). `raw` is expected to
- * be the output of `tryFromJson` (Map/Set/Date already restored). Any
- * violation returns `err` with a message naming `source` — the reader fails
- * closed, never silently dropping a corrupt record.
- *
- * Rejects: non-object/array raw, wrong schemaVersion, non-safe-integer/
- * negative sequence (including any sequence past the
- * `MAX_LEXICOGRAPHIC_SEQUENCE` 6-digit ceiling, shared with the naming
- * layer), invalid dedupKey charset ("" allowed; `|` rejected per ADR-0076),
- * non-finite recordedAtMs, missing/undefined event, an event that contains
- * a literal reserved serializer tag key (`__map__`/`__set__`/`__date__`/
- * `__undefined__`) as a plain-object key at any depth — `raw` is
- * `tryFromJson` output, so such a key only exists as a MALFORMED tag
- * encoding (well-formed tag-shaped bytes deserialize to Map/Set/Date/
- * undefined and are byte-identical to legitimate events of those types,
- * reading back as their types); the write pre-scan forbids literal tag
- * keys in plain objects, so such a record is corrupt or hostile — and,
- * fail-closed, ANY unknown top-level field: the schema is exactly
- * `{ schemaVersion, sequence, dedupKey, recordedAtMs, event }`, so a
- * writer emitting a new field fails the reader loudly instead of being
- * silently ignored. NOTE: the raw-JSON pollution pre-scan that guards the
- * read pipeline (`tryParseEventRecordJson`, used by the event-log reader)
- * runs BEFORE this validator — `deserializeValue` would silently erase
- * `__proto__`/`constructor`/`prototype` keys, so they are rejected at the
- * raw-text seam, not here.
+ * Strict-parse a deserialized record (FR-009); any violation returns `err`
+ * naming `source`. A literal reserved tag key in a plain object can only be a
+ * malformed tag encoding (well-formed ones deserialize to Map/Set/Date/
+ * undefined) and the writer forbids them, so such a record is corrupt.
  */
 const parseFileEventRecordUnchecked = (
   raw: unknown,
@@ -1120,8 +756,6 @@ const parseFileEventRecordUnchecked = (
   const parsedSequence = parseJournalSequence(sequence);
   if (!parsedSequence.ok) return err(`${source}: ${parsedSequence.error}`);
 
-  // Single FR-015 encoding: the smart constructor derives its rejection from
-  // `dedupKeyError`, so the runtime check and opaque type cannot drift.
   const parsedDedupKey = parseDedupKey(dedupKey);
   if (!parsedDedupKey.ok) return err(`${source}: ${parsedDedupKey.error}`);
 
@@ -1132,9 +766,6 @@ const parseFileEventRecordUnchecked = (
     return err(`${source}: missing event field (FR-009)`);
   }
 
-  // Reserved-tag domain agreement: the write pre-scan can never produce a
-  // record containing a literal reserved tag key in a plain object, so one
-  // that does is corrupt or hostile — fail closed, naming the source.
   const reserved = findReservedTagKey(event);
   if (reserved.kind !== "clean") {
     if (reserved.kind === "too-deep") {
@@ -1157,19 +788,10 @@ const parseFileEventRecordUnchecked = (
 };
 
 /**
- * Strict record parser for DESERIALIZED input — the second stage of the read
- * pipeline. Its precondition is that `raw` already passed
- * `tryParseEventRecordJson` (JSON.parse + the complete canonical
- * serializer-grammar gate + `deserializeValue`): feeding raw `JSON.parse`
- * output directly loses the raw-seam guarantees — the permissive decoder
- * would restore tag-shaped objects that the reserved-tag scan then rejects
- * as spurious corrupt, and `deserializeValue`'s pollution-key filtering
- * would be skipped (it erases `__proto__`/`constructor`/`prototype` keys
- * silently instead of the pre-scan rejecting them). Hosts parsing persisted
- * record file TEXT should use `parseStoredEventRecord` — the composite text
- * entry point exported beside this from the `file.ts` barrel.
- *
- * Result-preserving public parser shell: hostile runtime values never throw.
+ * Strict record parser for deserialized input. Precondition: `raw` passed
+ * `tryParseEventRecordJson`; raw `JSON.parse` output would trip spurious
+ * reserved-tag verdicts and skip the pollution-key check. Hosts parsing
+ * record file text use `parseStoredEventRecord`. Never throws.
  */
 export const parseFileEventRecord = (
   raw: unknown,
@@ -1185,18 +807,8 @@ export const parseFileEventRecord = (
 };
 
 /**
- * Public TEXT entry point for the forensic read path (the `file.ts` barrel
- * exports this beside `parseFileEventRecord`): the exact per-file composition
- * the strict reader (`readStrict` in `event-log.ts`) performs —
- * `tryParseEventRecordJson` (JSON.parse + the complete canonical
- * serializer-grammar gate + `deserializeValue`) followed by
- * `parseFileEventRecord`. A host round-tripping a persisted record file
- * through the public codec pair should use THIS: it keeps the fail-closed
- * pollution-key guarantee of the raw seam and cannot emit the spurious
- * corrupt verdict a Map/Set/Date-bearing record would trip if raw
- * `JSON.parse` output were fed straight into `parseFileEventRecord` (the
- * tag-shaped plain objects the grammar accepts are restored by
- * `deserializeValue` before the record parser sees them).
+ * Text entry point for the forensic read path: the exact per-file composition
+ * `readStrict` performs (`tryParseEventRecordJson` then `parseFileEventRecord`).
  */
 export const parseStoredEventRecord = (
   text: string,
@@ -1220,21 +832,14 @@ const childFrame = (parent: ScanFrame, value: unknown, text: string): ScanFrame 
   chain: { text, parent: parent.chain },
 });
 
-/**
- * What expanding one scanned node yields: its child frames (in PUSH order — the
- * walk pops, so the LAST frame is visited first), or an immediate verdict.
- */
+/** Child frames in push order (the last is visited first), or a verdict. */
 type ScanExpansion =
   | { readonly kind: "children"; readonly frames: readonly ScanFrame[] }
   | { readonly kind: "verdict"; readonly verdict: ScanVerdict };
 
 const childrenOf = (frames: readonly ScanFrame[]): ScanExpansion => ({ kind: "children", frames });
 
-/**
- * Push each entry's VALUE before its KEY and entries in reverse, so the pop
- * order is entry 0 key → value → entry 1 key → value … (DFS order, identical
- * to the recursive walk).
- */
+/** Value pushed before key, entries reversed: pops in DFS order. */
 const mapFrames = (value: ReadonlyMap<unknown, unknown>, frame: ScanFrame): ScanFrame[] => {
   const entries = [...value.entries()];
   const frames: ScanFrame[] = [];
@@ -1263,12 +868,7 @@ const arrayFrames = (value: readonly unknown[], frame: ScanFrame): ScanFrame[] =
   return frames;
 };
 
-/**
- * Plain object (deserializeValue's output space): literal tag KEYS are the
- * corrupt form; the values may hold further objects to walk. One
- * `Object.keys` snapshot serves both the reserved-tag scan and the reverse
- * walk (synchronous walk — no mutation or re-entrancy between the two passes).
- */
+/** Plain object: a literal tag key is the corrupt form; values are walked. */
 const plainObjectExpansion = (value: object, frame: ScanFrame): ScanExpansion => {
   const keys = Object.keys(value);
   for (const key of keys) {
@@ -1300,28 +900,11 @@ const expandScanFrame = (value: object, frame: ScanFrame): ScanExpansion => {
 };
 
 /**
- * Read-side companion of the write pre-scan's reserved-tag rejection: walk
- * `event` and return the first plain object carrying a literal reserved tag
- * key (`__map__`/`__set__`/`__date__`/`__undefined__`) as a `hit`, a
- * `too-deep` depth violation, or `clean`. On-disk data comes from
- * `tryFromJson`, so values here are primitives, plain objects, arrays,
- * Map/Set/Date — the `seen` set only guards hand-built raw against cycles
- * and sharing. A literal tag key in a plain object in this output space is
- * BY DEFINITION a malformed tag encoding (well-formed tag-shaped bytes
- * deserialize to Map/Set/Date/undefined and are byte-identical to
- * legitimate events of those types). Map/Set/Date VALUES and tag-looking
- * KEYS inside Map/Set entries are legitimate and pass untouched; only
- * literal tag keys in PLAIN OBJECTS are corrupt (the write pre-scan
- * forbids them at every depth, so writer and reader agree).
- *
- * ITERATIVE (explicit stack, no JS recursion) with the shared
- * `MAX_SAFE_RECORD_DEPTH` ceiling: a hostile ~50k-deep record previously
- * overflowed the recursive walk and escaped `parseFileEventRecord`'s
- * `Result` as a raw RangeError. The walk now cannot overflow at ANY depth
- * and a chain past the ceiling fails closed with a `too-deep` verdict (the
- * caller wraps it in a typed FR-009 error naming the source). Depth counts
- * hops from the record root — the `event` value sits at depth 1, matching
- * the write side's count exactly.
+ * Read-side companion of the pre-scan's reserved-tag rejection: the first
+ * plain object carrying a literal reserved tag key, a `too-deep` violation,
+ * or `clean`. Tag-looking keys inside Map/Set entries are legitimate.
+ * Iterative, so it cannot overflow; depth counts like the write side (the
+ * event at depth 1).
  */
 const findReservedTagKey = (event: unknown): ScanVerdict => {
   const stack: ScanFrame[] = [{ value: event, depth: 1, chain: { text: "event", parent: null } }];
@@ -1331,10 +914,8 @@ const findReservedTagKey = (event: unknown): ScanVerdict => {
     if (frame === undefined) break;
     const value = frame.value;
     if (value === null || typeof value !== "object") continue;
-    // Shared nodes (hand-built raw only — JSON output has no sharing) are
-    // scanned once: the subtree verdict is path-independent, so a second
-    // visit adds nothing. Checked BEFORE the depth gate so a node already
-    // scanned at a shallow depth is never re-flagged via a deeper chain.
+    // Shared nodes (hand-built raw only) are scanned once; checked before the
+    // depth gate so a node seen shallow is never re-flagged via a deeper chain.
     if (seen.has(value)) continue;
     if (frame.depth > MAX_SAFE_RECORD_DEPTH) {
       return { kind: "too-deep", depth: frame.depth, path: renderChain(frame.chain, "") };

@@ -1,20 +1,13 @@
 /**
- * Bot Framework review notifier (ADR-0060) — posts the interactive review card
- * proactively into the Teams conversation the bot was added to, and a run's
- * re-authorization notice (AD-13) the same way, as a card without buttons. Implements the
- * same `HumanReviewNotifierPort` as the webhook transport, so the engine is
- * unchanged; only delivery + the in-Teams Approve/Reject buttons differ.
+ * Bot Framework review notifier (ADR-0060): posts the interactive review card,
+ * or a re-authorization notice (AD-13) without buttons, proactively into the
+ * owning team's Teams conversation. Same `HumanReviewNotifierPort` as the
+ * webhook transport.
  *
- * A notification before the bot has been added anywhere (no stored conversation
- * reference) surfaces `notification-failed`. The review hook logs it and
- * retries; a review whose card is never delivered does not park, and the run
- * fails when the node's retries run out (ADR-0060, durable-delivery amendment).
- *
- * Per-team routing (FR-041, keycloak-entra-wiring — a CONFIDENTIALITY measure):
- * the notification carries the run's immutable owning team. Delivery uses only
- * that team's stored conversation reference. A missing team reference fails
- * closed; it never falls back to a default channel that may belong to another
- * team. The independent action-prevention control remains click-time authz.
+ * A missing team reference is `notification-failed` (FR-041, confidentiality):
+ * delivery never falls back to a default channel that may belong to another
+ * team. The review hook retries; an undelivered review does not park and the
+ * run fails when the node's retries run out (ADR-0060, durable-delivery amendment).
  */
 
 import { err, safeErrorMessage } from "@fuguejs/framework";
@@ -26,28 +19,21 @@ import { ADAPTIVE_CARD_CONTENT_TYPE, adaptiveCard, notificationContentOf, notifi
 import { buildReviewCard } from "./card.js";
 import type { ConversationStorePort, BotConnectorPort } from "./ports.js";
 
-/** A proactive message: the notification's summary line above its card. */
 const proactiveMessage = (summary: string, card: unknown): unknown => ({
   type: "message",
   text: summary,
   attachments: [{ contentType: ADAPTIVE_CARD_CONTENT_TYPE, content: card }],
 });
 
-/**
- * The proactive review message: the interactive review card, which states the
- * principal the gated step acts as (FR-028), with that principal also as the
- * message text above it, so the approver reads what their approval authorizes.
- */
+/** The summary text names the principal the gated step acts as (FR-028). */
 export const buildReviewMessage = (n: ReviewNotification): unknown =>
   proactiveMessage(notificationSummaryOf(n), buildReviewCard(n));
 
-/** The proactive re-authorization message: the notice as a card, no buttons (the presentation is the initiator's own call). */
 export const buildReauthorizationMessage = (n: ReauthorizationNotice): unknown => {
   const { summary, body } = notificationContentOf(n);
   return proactiveMessage(summary, adaptiveCard(body));
 };
 
-/** The proactive message for any notification: a review card, or a re-authorization notice. */
 export const buildRunMessage = (n: RunNotification): unknown =>
   n.kind === "reauthorization-required" ? buildReauthorizationMessage(n) : buildReviewMessage(n);
 
@@ -56,13 +42,8 @@ export const createBotFrameworkNotifier = (deps: {
   readonly conversations: ConversationStorePort;
 }): HumanReviewNotifierPort => ({
   async notify(notification): Promise<Result<void, HostError>> {
-    // The message build runs in the guarded body of notify: `buildRunMessage`
-    // builds either kind of notification, a review card or a re-authorization
-    // notice. A review renders its output preview through the TOTAL shared
-    // renderer, so a hostile output (null-prototype, throwing toString)
-    // resolves to a preview string — but any residual throw from either build
-    // still maps to `notification-failed`, naming the failed operation in the
-    // hook's log, instead of escaping as a raw rejection.
+    // The preview renderer is total, but any residual build throw maps to
+    // `notification-failed` instead of escaping as a raw rejection.
     let activity: unknown;
     try {
       activity = buildRunMessage(notification);

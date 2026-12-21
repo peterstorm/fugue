@@ -1,28 +1,8 @@
 /**
- * The supervisor's ioredis-backed port bundle — connectivity, data-plane
- * commands, pub/sub, privileged ACL admin, and the append-only audit stream,
- * built over ONE command connection plus ONE subscriber connection.
- *
- * WHY THIS IS AN ADAPTER AND NOT PART OF THE BINARY. It used to live inside
- * `main-supervisor.ts`, whose own header calls it a "Side-effecting; never
- * re-exported" composition root — and a composition root genuinely should not
- * be unit-tested. That is exactly the argument for this code not living there:
- * building five ports over a vendor SDK is adapter work, and it inherited the
- * entry point's untestability by accident of placement. The file's last
- * statement is `main().catch(...)`, so a test that imported it to reach this
- * function would boot the supervisor and call `process.exit`.
- *
- * What that cost was concrete: the two `attachRedisErrorListener` calls below
- * guard the process that owns the single inbound HTTP listener, the admin API,
- * admission, and every tenant's sweep timers, and this binary registers no
- * `uncaughtException` handler — yet a regression dropping either call, or
- * adding a third client without one, could not be caught by any test. Here,
- * with `createClient` injected, it can.
- *
- * Shape mirrors `createRedisConnectivity` in `redis-connectivity.ts`
- * deliberately: same injected `RedisClientFactory` seam, same shared
- * `defaultIoredisFactory` default, same `attachRedisErrorListener` helper — so
- * the package's two client-construction sites cannot drift apart.
+ * The supervisor's Redis ports (connectivity, data, pub/sub, ACL admin, audit
+ * stream) over one command connection plus one subscriber connection. An
+ * adapter rather than part of `main-supervisor.ts` so the error-listener wiring
+ * is testable through the injected `createClient`.
  */
 
 import type { Result } from "@fuguejs/framework";
@@ -36,6 +16,8 @@ import {
   createIoredisRedisPort,
   defaultIoredisFactory,
   ensureConnected,
+  pingPortOf,
+  redisCallOf,
 } from "./redis-connectivity.js";
 import type { RedisClientFactory } from "./redis-connectivity.js";
 import {
@@ -44,34 +26,17 @@ import {
   redisUrlRedactions,
 } from "../entrypoint-wiring.js";
 
-/** Every Redis capability the supervisor binary wires, over two connections. */
 export interface RedisBundle {
   readonly connectivity: RedisConnectivityPort;
   readonly redis: RedisPort;
   readonly pubsub: RedisPubSubPort;
-  /**
-   * Privileged ACL admin port over the supervisor's admin connection — used by
-   * the grace-window purge to `ACL DELUSER` a deregistered tenant's scoped user
-   * (the per-tenant user cannot revoke itself). Distinct from the data-plane
-   * `RedisPort` because ACL ops are privileged.
-   */
+  /** Privileged: the grace-window purge deletes a tenant's scoped user, which cannot revoke itself. */
   readonly aclAdmin: RedisAclAdminPort;
-  /** Append-only audit stream (`XADD`) over the supervisor's admin connection. */
   readonly auditStream: AuditStreamPort;
   readonly disconnect: () => Promise<void>;
 }
 
-/**
- * Build the supervisor's Redis bundle.
- *
- * @param redisUrl      the connection URL (may carry credentials — every error
- *   raised here is redacted through `redisUrlRedactions`).
- * @param logger        log port for connection-level `error` events.
- * @param createClient  OPTIONAL ioredis client factory (test seam). Defaults to
- *   the shared `defaultIoredisFactory`; a unit test injects a fake and can then
- *   assert the listener wiring, the constructor options, and the exact argv
- *   every port issues — without a live Redis.
- */
+/** @param redisUrl may carry credentials; every error raised here is redacted. */
 export const createRedisBundle = async (
   redisUrl: string,
   logger: LogPort,
@@ -82,42 +47,17 @@ export const createRedisBundle = async (
     const clientOptions = { maxRetriesPerRequest: 3, lazyConnect: true } as const;
     const client = makeClient(redisUrl, clientOptions);
     const subClient = makeClient(redisUrl, clientOptions);
-    // Both clients, before either can dial. `Redis` is an EventEmitter, so an
-    // `error` event with no listener is THROWN — and this process supervises
-    // every tenant worker on the host, with no `uncaughtException` handler of
-    // its own, so an unlistened connection reset takes all of them down with
-    // it. Same one-line defect as `createRedisConnectivity`'s, strictly wider
-    // blast radius; closed through the same helper so the two cannot drift.
+    // Before either can dial: this process has no uncaughtException handler,
+    // and an unlistened connection reset would take every tenant worker down.
     attachRedisErrorListener(client, logger, { client: "command" });
     attachRedisErrorListener(subClient, logger, { client: "pubsub" });
     const redisRedactions = redisUrlRedactions(redisUrl);
     const redisFailure = (operation: string, error: unknown): HostError =>
       redisOperationFailure(operation, error, redisRedactions);
 
-    const connectivity: RedisConnectivityPort = {
-      ping: async () => {
-        try {
-          await ensureConnected(client);
-          await client.ping();
-          return ok(undefined);
-        } catch (error) {
-          return err(redisFailure("PING", error));
-        }
-      },
-    };
-
+    const connectivity: RedisConnectivityPort = pingPortOf(client, (error) => redisFailure("PING", error));
     const redis = createIoredisRedisPort(client, redisFailure);
-
-    const redisCall = async <T>(
-      describe: () => string,
-      run: () => Promise<T>,
-    ): Promise<Result<T, HostError>> => {
-      try {
-        return ok(await run());
-      } catch (error) {
-        return err(redisFailure(describe(), error));
-      }
-    };
+    const redisCall = redisCallOf(redisFailure);
 
     const pubsub: RedisPubSubPort = {
       publish: (channel, message) =>
@@ -125,15 +65,8 @@ export const createRedisBundle = async (
       subscribe: (channel, handler) =>
         redisCall(() => `SUBSCRIBE ${channel}`, async () => {
           await ensureConnected(subClient);
-          // Named, so the handle below can detach exactly THIS listener.
-          //
-          // `subClient` is one connection shared by every subscribe call for the
-          // life of the process. An anonymous listener here would be
-          // unreachable afterwards, so `unsubscribe` could only issue the Redis
-          // UNSUBSCRIBE and would leave the JS handler attached: each cycle
-          // leaks one EventEmitter listener, and a later resubscribe to the same
-          // channel delivers every message to the stale handler as well as the
-          // new one — a caller that believes it detached still gets called.
+          // Named so unsubscribe detaches exactly this listener from the shared
+          // connection; otherwise each cycle leaks one and a resubscribe double-delivers.
           const onMessage = (receivedChannel: string, message: string): void => {
             if (receivedChannel === channel) handler(message);
           };
@@ -141,9 +74,7 @@ export const createRedisBundle = async (
           await subClient.subscribe(channel);
           return {
             unsubscribe: async () => {
-              // Listener first: after this line no further delivery can reach
-              // the handler even if UNSUBSCRIBE rejects, so releasing is total
-              // over the thing the caller actually asked to be rid of.
+              // Listener first, so no delivery reaches the handler even if UNSUBSCRIBE rejects.
               subClient.off("message", onMessage);
               await subClient.unsubscribe(channel);
             },
@@ -151,10 +82,6 @@ export const createRedisBundle = async (
         }),
     };
 
-    // Both ACL ops differ only in their subcommand and trailing rules, so they
-    // share one path: the connect guard, the argv shape, and the redacted
-    // failure label cannot drift between "create the tenant's user" and "revoke
-    // it" — and revocation is the one the grace-window purge depends on.
     const aclCommand = async (
       subcommand: "SETUSER" | "DELUSER",
       username: string,
@@ -174,17 +101,11 @@ export const createRedisBundle = async (
       delUser: (username) => aclCommand("DELUSER", username, []),
     };
 
-    // No try/catch, and no `Result`, ON PURPOSE — `AuditStreamPort` documents a
-    // plain-Promise contract because `createRedisStreamAuditSink` owns the
-    // catch: it logs the failure through `logAuditFailureWithoutThrowing` (which
-    // falls back to stderr) and lets the tenant op succeed. A catch here could
-    // only swallow that log or rethrow it.
+    // No catch: `AuditStreamPort` is a plain Promise; `createRedisStreamAuditSink` owns the catch.
     const auditStream: AuditStreamPort = {
       xAdd: async (streamKey, fields) => {
         await ensureConnected(client);
-        const args: string[] = [];
-        for (const [k, v] of Object.entries(fields)) { args.push(k, v); }
-        const id = await client.xadd(streamKey, "*", ...args);
+        const id = await client.xadd(streamKey, "*", ...Object.entries(fields).flat());
         return String(id);
       },
     };

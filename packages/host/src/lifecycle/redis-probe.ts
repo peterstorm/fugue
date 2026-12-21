@@ -1,14 +1,7 @@
 /**
- * Redis liveness probe — periodic PING that drives the host's
- * redis-disconnected degraded state.
- *
- * Startup validates Redis once (FR-006). After boot, this probe is what keeps the
- * lifecycle state honest about Redis connectivity: a failed PING degrades the host
- * (redisDied), a subsequent successful PING recovers it (redisRecovered). Without it
- * the `degraded:redis-disconnected` state would be unreachable at runtime.
- *
- * The timer is `unref`'d so the probe never keeps the process alive on its own,
- * and overlapping ticks are suppressed (one in-flight PING at a time).
+ * Periodic Redis PING driving the `degraded:redis-disconnected` state after
+ * startup's one-time check (FR-006). One PING in flight at a time; the timer is
+ * unref'd.
  *
  * @satisfies NFR-012 — Redis loss degrades, it does not crash; recovers automatically.
  */
@@ -16,19 +9,12 @@
 import { safeErrorMessage } from "@fuguejs/framework";
 import type { RedisConnectivityPort, LogPort } from "../ports.js";
 
-/**
- * Callbacks invoked with the result of each probe tick. Implementations are
- * expected to be idempotent — `onAlive`/`onDead` fire on every tick, not just on
- * edges, so the host applies the matching state transition only when valid.
- */
+/** Fired on every tick, not only on edges, so they must be idempotent. */
 interface RedisProbeCallbacks {
-  /** A PING succeeded. */
   readonly onAlive: () => void;
-  /** A PING failed (Result.err or thrown). */
   readonly onDead: () => void;
 }
 
-/** Handle for stopping the probe during shutdown. */
 export interface RedisProbeHandle {
   readonly stop: () => void;
 }
@@ -61,10 +47,7 @@ const invokeCallbackWithoutThrowing = (
   }
 };
 
-/**
- * Start the Redis liveness probe. Returns a handle whose `stop()` is idempotent
- * and halts further ticks immediately (in-flight ticks are discarded).
- */
+/** `stop()` is idempotent; an in-flight tick's result is discarded. */
 export const startRedisProbe = (
   redis: RedisConnectivityPort,
   intervalMs: number,
@@ -82,8 +65,6 @@ export const startRedisProbe = (
       try {
         result = await redis.ping();
       } catch (error) {
-        // ping() is contractually Result-returning; only a throw from this narrow
-        // I/O seam is classified as a dead connection.
         if (!stopped) {
           warnWithoutThrowing(
             logger,
@@ -110,7 +91,6 @@ export const startRedisProbe = (
   const timer = setInterval(() => {
     void tick();
   }, intervalMs);
-  // Don't let the probe alone keep the runtime alive.
   (timer as unknown as { unref?: () => void }).unref?.();
 
   return {

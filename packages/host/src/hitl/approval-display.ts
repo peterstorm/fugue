@@ -1,17 +1,7 @@
 /**
- * How the approval's principals read (FR-028) — pure presentation, no I/O.
- *
- *   approverDisplayOf        — an approver as the framework's `actor` shows it
- *                              (the human-review hook's resumed action, the
- *                              service's diagnostics).
- *   describeActingPrincipal  — the principal a gated step acts as, as the
- *                              approver reads it on the review card
- *                              (`notification-content.ts`).
- *
- * Kept apart from the approval-attempt core (`decision.ts`: authorization,
- * the decision value, outcome classification, the audit record), so wording
- * and authorization policy change independently and a renderer's callers do
- * not depend on authorization.
+ * How the approval's principals read (FR-028) — pure presentation, kept apart
+ * from the authorization core (`decision.ts`) so wording and policy change
+ * independently.
  */
 
 import { match } from "ts-pattern";

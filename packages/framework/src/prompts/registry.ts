@@ -43,9 +43,7 @@ const lookupEntry = (
   if (!isJsonObject(registry)) {
     return err(promptNotFound(name, "registry file is malformed: expected a JSON object"));
   }
-  // Absence is the ONLY not-in-registry case: a present-but-falsy entry
-  // (null/false/0/"") is a malformed registry, not a missing prompt, and must
-  // report as MALFORMED — collapsing them masks a corrupt registry.
+  // Only absence is not-in-registry: a present-but-falsy entry is a malformed registry.
   const rawEntry: unknown = Object.hasOwn(registry, name) ? registry[name] : undefined;
   if (rawEntry === undefined) return err(promptNotFound(name, "not in registry"));
   const entry = parseRegistryEntry(rawEntry);
@@ -62,7 +60,6 @@ export const FilePromptRegistry = ({
   readonly registryPath: string;
 }): PromptRegistry => ({
   async load(name) {
-    // 1. Read prompt file
     let text: string;
     try {
       text = await readFile(join(dir, `${name}.txt`), "utf-8");
@@ -71,12 +68,9 @@ export const FilePromptRegistry = ({
       return err(promptNotFound(name, code === "ENOENT" ? "file not found" : `file read failed: ${code ?? (e instanceof Error ? e.message : String(e))}`));
     }
 
-    // 2. Compute hash
     const hash = computePromptHash(text);
 
-    // 3. Read registry — distinguish "file missing" (no registry deployed)
-    // from "file present but malformed" (corrupt registry, possibly a half-
-    // finished write). Collapsing them masks a recoverable operator condition.
+    // Distinguish "no registry deployed" from "corrupt registry".
     let raw: string;
     try {
       raw = await readFile(registryPath, "utf-8");
@@ -96,11 +90,9 @@ export const FilePromptRegistry = ({
       );
     }
 
-    // 4. Check registry entry
     const entry = lookupEntry(registry, name);
     if (!entry.ok) return entry;
 
-    // 5. Cross-check hash
     if (entry.value.hash !== hash) {
       return err(
         promptNotFound(name, "hash mismatch — prompt edited without version bump"),

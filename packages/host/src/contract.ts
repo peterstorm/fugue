@@ -1,9 +1,6 @@
 /**
- * @fuguejs/host/contract — Pure library exports for DAG authors.
- *
- * This module exports the DagRegistration contract types and validation
- * WITHOUT triggering the host's main() bootstrap. Use this entry point
- * from DAG packages that need to import DagRegistration.
+ * @fuguejs/host/contract — the DagRegistration contract for DAG authors, with
+ * no host bootstrap.
  *
  * Usage:
  *   import type { DagRegistration } from "@fuguejs/host/contract";

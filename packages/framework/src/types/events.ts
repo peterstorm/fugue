@@ -46,14 +46,7 @@ export interface NodeSkippedEvent {
   readonly dagId: DagId;
   readonly nodeId: NodeId;
   readonly timestamp: Date;
-  /**
-   * Why the node was skipped. The two producers are `runNodeShared` on a
-   * checkpoint hit and `executeWave` when an already-succeeded sibling is
-   * encountered on a retry pass. Narrowing the type lets observers
-   * exhaustively match — and keeps the contract aligned with
-   * `NodePrunedEvent.reason: "branch-not-taken"`, the only other narrow-reason
-   * event variant.
-   */
+  /** A checkpoint hit (`runNodeShared`), or an already-succeeded sibling on a retry pass (`executeWave`). */
   readonly reason: "checkpoint" | "already-completed";
 }
 
@@ -67,11 +60,7 @@ export interface NodeErrorEvent {
   /** Human-readable summary for display. */
   readonly error: string;
   readonly stack?: string;
-  /**
-   * Structured framework error. Required at the event boundary so consumers
-   * can pattern-match on `kind` without parsing `error` text. The discriminant
-   * carries `retriability`, `nodeId`, and the full FrameworkError union shape.
-   */
+  /** Structured error, so consumers match on `kind` instead of parsing `error`. */
   readonly frameworkError: FrameworkError;
 }
 
@@ -96,11 +85,7 @@ export interface RunEndEvent {
   readonly status: "ok" | "error";
 }
 
-/**
- * Evidence colocated with a routing decision. Captures the upstream output,
- * confidence signal, and per-predicate evaluation results so that an
- * operator can answer "why did this route fire?" from the event log alone.
- */
+/** Evidence colocated with a routing decision, so "why did this route fire?" is answerable from the log. */
 export interface RouteEvidence {
   readonly upstreamOutput: unknown;
   readonly upstreamConfidence: Confidence | null;
@@ -129,14 +114,7 @@ export interface NodePrunedEvent {
   readonly timestamp: Date;
 }
 
-// ---------------------------------------------------------------------------
-// Freshness witness events
-// ---------------------------------------------------------------------------
-
-/**
- * Emitted after a `reads` node completes successfully. Captures the
- * freshness witness extracted from the node's output.
- */
+/** Emitted after a `reads` node succeeds, with the witness extracted from its output. */
 export interface WitnessCapturedEvent {
   readonly type: "witness-captured";
   readonly runId: RunId;
@@ -147,10 +125,7 @@ export interface WitnessCapturedEvent {
   readonly timestamp: Date;
 }
 
-/**
- * Emitted after a `writes` node completes successfully. Records both the
- * witness the write was conditioned on and the new witness produced.
- */
+/** Emitted after a `writes` node succeeds, with the witness it was conditioned on and the new one. */
 export interface WriteAttemptedEvent {
   readonly type: "write-attempted";
   readonly runId: RunId;
@@ -165,10 +140,9 @@ export interface WriteAttemptedEvent {
 }
 
 /**
- * Emitted when the framework detects that a write's conditioned-on witness
- * has been superseded by a conflicting write (possibly from another run).
- * The write still proceeds — the policy of "abort vs. proceed on violation"
- * is owned by the node author via routing on `freshness-violation` events.
+ * Emitted when a write's conditioned-on witness was superseded by a
+ * conflicting write (possibly from another run). The write still proceeds;
+ * the node author decides by routing on this event.
  */
 export interface FreshnessViolationEvent {
   readonly type: "freshness-violation";
@@ -177,22 +151,13 @@ export interface FreshnessViolationEvent {
   readonly nodeId: NodeId;
   /** The violation's resource identity is `conditionedOnWitness.resource`. */
   readonly conditionedOnWitness: Witness;
-  /** The write that superseded the conditioned-on witness (ONE encoding with
-   * `FreshnessConflict.conflictingWrite` — round-23 tda-1). */
+  /** The write that superseded the conditioned-on witness (same encoding as `FreshnessConflict.conflictingWrite`). */
   readonly conflictingWrite: WriteEntry;
   readonly detectedAtMs: number;
   readonly timestamp: Date;
 }
 
-// ---------------------------------------------------------------------------
-// Human intervention event
-// ---------------------------------------------------------------------------
-
-/**
- * Detailed human action with full context for forensic analysis.
- * Extends the DAG-layer `HumanAction` with structural diff for edits
- * and reason fields for reroutes.
- */
+/** The DAG-layer `HumanAction` plus a structural diff for edits and reasons for reroutes. */
 export type HumanActionDetailed =
   | { readonly kind: "approve" }
   | {
@@ -206,13 +171,7 @@ export type HumanActionDetailed =
 
 /**
  * Emitted when a human reviewer responds to an `awaiting-human` gate.
- * Captures the full decision context — model confidence, side-effects being
- * authorized, freshness state of involved resources — so that the event log
- * answers "what did the human see when they approved this?" without joining
- * across separate events.
- *
- * The `context` field bundles sideEffects, confidence, and freshness state
- * so the event is self-contained — no cross-event joins needed at read time.
+ * `context` makes it self-contained: what the human saw when deciding.
  *
  * @see docs/adr/0026-human-intervention-telemetry.md
  */
@@ -233,48 +192,19 @@ export interface HumanInterventionEvent {
   readonly timestamp: Date;
 }
 
-// ---------------------------------------------------------------------------
-// Fan scheduling events (ADR-0090)
-// ---------------------------------------------------------------------------
+// Fan scheduling events (ADR-0090, FR-060). Outside the FR-004 trace (AD-13),
+// so they cannot break C=1 equivalence. Closed but extensible (AD-2): D3 adds
+// a `throttle` event and an `adaptiveTarget` field without reshaping any
+// variant, so keep field shapes stable and additive. Facts only: no phase
+// literals (INV-1; they live in the LC-1 machine file), no error objects
+// (INV-2; minted only by the error factories), no brand casts (INV-3; the
+// concurrency brands are minted only in `types/fan-scheduling.ts`).
 
 /**
- * Structured observability for concurrent `map` fans (F1 PR-D, ADR-0090):
- * effective concurrency at fan start (including any FR-033 clamp), the
- * projected per-child cost and estimator at each projection, and the refusal
- * point (FR-060).
- *
- * All three variants are ADDITIVE and OUTSIDE the FR-004 trace (AD-13): C=1
- * golden equivalence is defined over dispatch order, checkpoint calls and
- * errors — never these events — so emitting them cannot break trace
- * equivalence and trace consumers are not taught about them.
- *
- * The union stays CLOSED but EXTENSIBLE (AD-2): D3 (adaptive concurrency)
- * later adds a `throttle` event and an `adaptiveTarget` field WITHOUT
- * reshaping any variant. Keep field shapes stable and additive — never
- * repurpose or retype an existing field.
- *
- * These interfaces CARRY facts only: no fan phase literals (INV-1 — those
- * live in the LC-1 machine file), no error objects (INV-2 — errors are minted
- * only by the error factories), no brand casts (INV-3 — the concurrency
- * brands are minted only in `types/fan-scheduling.ts`).
- */
-
-/**
- * Emitted once per fan start — the structured half of the FR-033 clamp. It
- * names the fan (`nodeId`), the authored child concurrency, and the effective
- * concurrency the scheduler runs with, so a clamp is auditable from the event
- * log alone: `clamped: true` means `authored` exceeded the host cap `cap` and
- * `effective` is `min(authored, cap)`; `clamped: false` means
- * `effective === authored`. The VISIBLE warning (a `logger.warn`) is the
- * shell's job (`runMappedFan`), not the event's — this event is the
- * structured half the spec pairs with it.
- *
- * `width` is the fan's child count; `replayed` counts children satisfied from
- * checkpoints; `seeded` is true when a persisted refusal seed was found for
- * this fan (the AD-11 seed lifecycle — a seeded fan resumes with the seed's
- * refused ceilings rather than re-projecting the remaining children from
- * scratch). `estimator` is the estimator the fan's projections apply
- * (largest-seen by default).
+ * Emitted once per fan start: the structured half of the FR-033 clamp
+ * (`effective` is `min(authored, cap)`; `clamped` when they differ).
+ * `replayed` counts children satisfied from checkpoints; `seeded` means a
+ * persisted refusal seed was found (AD-11).
  */
 export interface FanStartEvent {
   readonly type: "fan-start";
@@ -293,25 +223,11 @@ export interface FanStartEvent {
 }
 
 /**
- * Emitted at each whole-fan projection (FR-060): the per-child estimate the
- * projection applied on the budget axis it was evaluated against, the
- * estimator that produced it, and the verdict for the remaining children.
- *
- * `estimate` is the per-child figure on `axis`; `lowerBound` is that axis's
- * under-counting flag (true on `unpriced` / `unknown-usage` usd/token axes,
- * false on priced ones — the AD-4 headroom table), so a consumer can tell a
- * floor estimate from an exact figure without re-deriving ceiling kinds.
- * `estimatorApplied` records what was ACTUALLY applied — a percentile may
- * have fallen back — not what was authored. `effectiveConcurrency` is the
- * fan's running concurrency at the projection; `remainingChildren` is width
- * minus successfully completed children, so it includes in-flight slots and
- * the slot about to start (AD-4).
- *
- * `verdict` is the projection's decision: `admit` when the remaining children
- * fit inside the ceiling on the evaluated axis, `refuse` when they do not —
- * there `axis` is the first breached axis in ceiling order (AD-4) and the
- * companion `fan-refused` event carries the full breach (ceiling, completed
- * and remaining counts) in its embedded `FanRefusal`.
+ * Emitted at each whole-fan projection (FR-060). `estimate` is the per-child
+ * figure on `axis`, `lowerBound` its under-counting flag. `estimatorApplied`
+ * is what was actually applied (a percentile may fall back).
+ * `remainingChildren` includes in-flight slots (AD-4). On `refuse`, `axis` is
+ * the first breached axis and `fan-refused` carries the full breach.
  */
 export interface FanProjectionEvent {
   readonly type: "fan-projection";
@@ -329,20 +245,10 @@ export interface FanProjectionEvent {
 }
 
 /**
- * Emitted at the refusal point — the structured, SELF-CONTAINED half of
- * FR-060 (AS-012). The embedded `FanRefusal` carries the full breach: the
- * breached axis and its ceiling, the per-child estimate, the estimator
- * applied, the effective concurrency, and the completed and remaining
- * counts, so "why was this fan refused?" is answerable from this one event
- * with no join against `fan-start` or `fan-projection`.
- *
- * `sticky` is true when the refusal was replayed from a persisted refusal
- * seed (FR-026) rather than freshly projected — the resume re-refuses until
- * the budget is raised (AD-11). `attachedToChildFailure` is true when the
- * refusal is reported as a cause of a `fan-child-failed` error (a drain on
- * failure that also breached the ceiling) rather than as the sole
- * `fan-budget-refused` outcome; either way the remedy is the refusal's
- * `hint`.
+ * Emitted at the refusal point, self-contained (FR-060, AS-012). `sticky`
+ * means replayed from a persisted seed (FR-026, AD-11);
+ * `attachedToChildFailure` means reported as a cause of `fan-child-failed`
+ * rather than as `fan-budget-refused`.
  */
 export interface FanRefusedEvent {
   readonly type: "fan-refused";

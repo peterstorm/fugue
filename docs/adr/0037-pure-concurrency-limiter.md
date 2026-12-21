@@ -37,7 +37,7 @@ The concurrency limiter is modeled as an immutable `ConcurrencyState` record wit
 - **`acquire(state, dagId, now)`** checks both global and per-DAG capacity. Returns `ok({state, token})` on success or `err("global-at-capacity" | "dag-at-capacity")` when full.
 - **`release(state, token)`** decrements using the opaque `AcquireToken` (which carries `dagId`). Clamps to 0 defensively.
 - **`withDagLimit(state, dagId, max)`** registers custom per-DAG limits at DAG registration time.
-- **Query helpers** (`hasCapacity`, `globalUtilization`, `dagUtilization`) read state without mutation.
+- **Query helpers** (hasCapacity, globalUtilization, dagUtilization) read state without mutation. *(Removed 2026-12: nothing in production read them; the state record stays inspectable directly.)*
 
 Implementation lives at `packages/host/src/domain/concurrency.ts`. The imperative shell (`packages/host/src/http/handlers/run-dag.ts`) holds the mutable state reference, calls acquire before dispatch, and release in finally.
 

@@ -3,7 +3,7 @@
  * AD-3 config-presence gating (FR-011, FR-019, NFR-020), and the INV-5 owner of
  * the delegated audience.
  *
- * Each leg is wired only when ITS OWN keys are present; there is no global
+ * Each leg is wired only when its own keys are present; there is no global
  * enable flag and no default for any identity key (D4):
  *   - the Keycloak SA-mint leg ⟸ KEYCLOAK_AGENT_CLIENT_CREDENTIALS non-empty
  *     and a token endpoint (KEYCLOAK_TOKEN_URL, else derived from the realm
@@ -18,13 +18,8 @@
  *     DELEGATED_CLIENT_APPS and DELEGATED_SCOPE.
  * The removed ENTRA_CLIENT_ID is refused by name in every leg state.
  *
- * This module only DECIDES, over the leg types declared in
- * `run-authority-contract.ts`; the host shell builds adapters from the
- * decision. `brokeringOf` is the one owner of "is this host brokering"
- * (IN-21), `mintLegsOf` of the dark-leg rule, `delegationOf` of "does this
- * host delegate" and `delegatedAudienceFor` of the delegated audience (INV-5).
- * `delegatedOverridesFault` refuses CAPABILITY_AUTHORITY marking a capability
- * delegated on a brokered host that does not delegate (ADR-0108).
+ * This module only decides, over the leg types declared in
+ * `run-authority-contract.ts`; the host shell builds adapters from the decision.
  *
  * @satisfies FR-011, FR-019, NFR-020
  */
@@ -59,7 +54,6 @@ import type {
   UnwiredKeycloakLeg,
 } from "./run-authority-contract.js";
 
-/** The parsed configuration the legs are planned from. */
 type LegConfig = Pick<
   HostConfig,
   | "KEYCLOAK_AGENT_CLIENT_CREDENTIALS"
@@ -91,7 +85,6 @@ const IDENTITY_KEYS = [
 
 type IdentityKey = (typeof IDENTITY_KEYS)[number];
 
-/** The identity keys set in `config`, by name only. */
 const setIdentityKeys = (config: Pick<LegConfig, IdentityKey>): readonly IdentityKey[] =>
   IDENTITY_KEYS.filter((key) => config[key] !== undefined);
 
@@ -106,11 +99,7 @@ const REMOVED_ENTRA_CLIENT_ID: IdentityConfigFault = {
     "with ENTRA_AGENT_BLUEPRINTS (each agent client's own blueprint) under agent-id",
 };
 
-/**
- * Two parts, or every fault of both in order. The faults fold head and tail,
- * so the NonEmptyArray is non-empty by construction: no "proved non-empty"
- * check, no throw.
- */
+/** Two parts, or every fault of both in order. */
 const both = <A, B, E1, E2>(
   a: Result<A, NonEmptyArray<E1>>,
   b: Result<B, NonEmptyArray<E2>>,
@@ -130,16 +119,14 @@ const present = <K extends string, V>(key: K, value: V | undefined): Result<V, N
 /** The NonEmptyReadonlySet a leg holds, built from a NonEmptyArray: the argument's type is the brand's proof. */
 const nonEmptySetOf = <T>(xs: NonEmptyArray<T>): NonEmptyReadonlySet<T> => new Set(xs) as ReadonlySet<T> as NonEmptyReadonlySet<T>;
 
-/** A planned part of the topology, or every fault it has. */
 type Planned<T> = Result<T, NonEmptyArray<IdentityConfigFault>>;
 
 // ── The Keycloak leg ─────────────────────────────────────────────────────────
 
 /**
  * Wired iff credentials are present and a token endpoint resolves; unwired
- * stating which of the two is absent (#73), at least one by type. With no
- * explicit KEYCLOAK_TOKEN_URL and no realm issuer (an unbrokered host) there
- * is no endpoint.
+ * stating which of the two is absent. With no explicit KEYCLOAK_TOKEN_URL and
+ * no realm issuer (an unbrokered host) there is no endpoint.
  */
 const planKeycloakLeg = (config: LegConfig, realmIssuer: string | undefined): KeycloakLeg => {
   const credentials = config.KEYCLOAK_AGENT_CLIENT_CREDENTIALS;
@@ -151,11 +138,7 @@ const planKeycloakLeg = (config: LegConfig, realmIssuer: string | undefined): Ke
   return { kind: "wired", tokenUrl, credentials };
 };
 
-/**
- * The one derivation of the keys that would wire an unwired Keycloak leg: each
- * absent key, the credentials first, so every key named is one to set and none
- * is named twice. mintLegsOf and the boot warning both list these.
- */
+/** The keys that would wire an unwired Keycloak leg: each absent key, the credentials first. */
 export const keycloakMissingOf = (leg: UnwiredKeycloakLeg): NonEmptyArray<KeycloakLegKey> =>
   match(leg)
     .returnType<NonEmptyArray<KeycloakLegKey>>()
@@ -197,7 +180,6 @@ const mappedAgentsOf = (agentClientMap: Readonly<Record<string, string>>): Reado
     }),
   );
 
-/** How one agent-keyed Entra map names its three offences. */
 type AgentMapFaults = {
   readonly missing: (agentClientIds: readonly AgentClientId[]) => IdentityConfigFault;
   readonly orphan: (agentClientIds: readonly string[]) => IdentityConfigFault;
@@ -261,10 +243,9 @@ const planAgentMap = (
 };
 
 /**
- * The agent-id directory's agents: each mapped agent client's own blueprint
- * and its agent identity. Both maps hold exactly the mapped agent clients
- * (planAgentMap refused any missing or orphan entry), so every identity has
- * its blueprint.
+ * The agent-id directory's agents. Both maps hold exactly the mapped agent
+ * clients (planAgentMap refused any missing or orphan entry), so every identity
+ * has its blueprint.
  */
 const agentIdAgentsOf = (
   identities: ReadonlyMap<AgentClientId, EntraClientId>,
@@ -280,9 +261,7 @@ const agentIdAgentsOf = (
 /**
  * The delegation leg: wired iff its three presence keys are set; any unset key
  * makes it dark. With all three set, a custody max above the run TTL is a
- * refusal (custody-max-exceeds-run-ttl), never dark (FR-017). Total: the
- * custody max and the run TTL arrive parsed (CustodyMaxSeconds,
- * RecordTtlSeconds), so nothing here re-parses them or can find them invalid.
+ * refusal (custody-max-exceeds-run-ttl), never dark (FR-017).
  */
 const planDelegationLeg = (config: LegConfig): Planned<DelegationLeg> => {
   const presence = both(
@@ -294,7 +273,6 @@ const planDelegationLeg = (config: LegConfig): Planned<DelegationLeg> => {
     return ok({ kind: "dark", missing });
   }
   const [[keys, apps], scope] = presence.value;
-  // Config parsed both into their brands, so the only custody fault left is a max above the run TTL.
   const maxSec = custodySecondsOf(config.DELEGATED_CUSTODY_MAX_SEC, config.HITL_RUN_TTL_SEC);
   if (!maxSec.ok) return err([maxSec.error]);
   return ok({ kind: "wired", keys, maxSec: maxSec.value, clients: nonEmptySetOf(apps), scope });
@@ -320,14 +298,13 @@ const planDirectory = (
   return parts.ok ? ok({ model: "app-registration", tenant, agents: parts.value[1] }) : parts;
 };
 
-/** The keys the directory is planned from, beside the tenant and the identities. */
 export type DirectoryConfig = Pick<LegConfig, "AGENT_CLIENT_MAP" | "ENTRA_IDENTITY_MODEL" | "ENTRA_AGENT_BLUEPRINTS">;
 
 /**
  * The Entra directory a configured Entra leg holds: every agent client a DAG
  * maps, with its own identity, and its own blueprint under agent-id; or every
- * identity fault (AS-013, AS-033). The one planner of the directory: the
- * boot's Entra leg and agent onboarding (ADR-0109) both read it here. Pure.
+ * identity fault (AS-013, AS-033). Shared by the boot's Entra leg and agent
+ * onboarding (ADR-0109).
  */
 export const planEntraDirectory = (
   config: DirectoryConfig,
@@ -343,7 +320,6 @@ export const planEntraDirectory = (
   );
 };
 
-/** A configured Entra leg (tenant and identities both set): wired, or every fault it has. */
 const planConfiguredEntraLeg = (
   config: LegConfig,
   tenant: EntraTenantId,
@@ -371,7 +347,7 @@ const planEntraLeg = (config: LegConfig): Planned<EntraLeg> => {
  * Plan every authority leg from the parsed configuration, or refuse it with
  * every identity fault (AS-013, AS-033, FR-019): a configured Entra leg that is
  * incomplete or inconsistent, and the removed ENTRA_CLIENT_ID in any leg state.
- * A partial or absent leg is not a fault: it is dark. Pure.
+ * A partial or absent leg is not a fault: it is dark.
  */
 export const planAuthorityLegs = (
   config: LegConfig,
@@ -391,7 +367,7 @@ export type DelegationAnswer =
   | { readonly kind: "delegating"; readonly leg: DelegatingEntraLeg }
   | { readonly kind: "unavailable"; readonly missing: NonEmptyArray<DelegationUnavailableKey> };
 
-/** The one parse of "does this host delegate": the dark Entra leg's keys, else the dark delegation leg's. */
+/** "Does this host delegate": if not, the dark Entra leg's keys, else the dark delegation leg's. */
 export const delegationOf = (entra: EntraLeg): DelegationAnswer => {
   if (entra.kind === "dark") return { kind: "unavailable", missing: entra.missing };
   const { delegation } = entra;
@@ -400,7 +376,7 @@ export const delegationOf = (entra: EntraLeg): DelegationAnswer => {
 };
 
 /**
- * INV-5: the ONE source of the audience a delegated Entra user token must
+ * INV-5: the one source of the audience a delegated Entra user token must
  * carry: the agent's own blueprint under agent-id, the agent's own app id
  * under app-registration. Either way the audience is the agent's alone, so a
  * user token presented for one agent is never one another agent can spend.
@@ -437,7 +413,7 @@ export const delegatedOverridesFault = (
     : { kind: "delegation-required-by-override", capabilities: [first, ...rest], missing: delegation.missing };
 };
 
-/** THE dark-leg rule: minting is wired iff both legs are; dark names every missing key of both, Keycloak's first. */
+/** The dark-leg rule: minting is wired iff both legs are; dark names every missing key of both, Keycloak's first. */
 export const mintLegsOf = (legs: AuthorityLegs): MintLegs => {
   const { keycloak, entra } = legs;
   if (keycloak.kind === "unwired") {
@@ -457,7 +433,7 @@ export const brokeringOf = (realmIssuer: string | undefined, legs: AuthorityLegs
   realmIssuer === undefined ? { kind: "unbrokered" } : { kind: "brokered", catalog, entra: legs.entra };
 
 /**
- * The ONE boot warning of an unbrokered host (no REALM_JWT_ISSUER) naming
+ * The boot warning of an unbrokered host (no REALM_JWT_ISSUER) naming
  * every set ENTRA_* and DELEGATED_* key, and CAPABILITY_AUTHORITY, it
  * ignores, or `undefined` when none is set (NFR-020). Keys only, never a value
  * (NFR-014).
@@ -474,11 +450,9 @@ export const unbrokeredIdentityWarning = (config: Pick<HostConfig, UnbrokeredIgn
 };
 
 /**
- * The ONE boot warning naming every dark leg by the keys that would wire it
- * (and a dark Entra leg's ignored keys), or `undefined` when every leg,
- * delegation included, is wired (NFR-020). Keys only, never a value (NFR-014).
- * Each leg names exactly its absent keys (keycloakMissingOf, #73), so every
- * key it names is one to set.
+ * The boot warning naming every dark leg by the keys that would wire it (and a
+ * dark Entra leg's ignored keys), or `undefined` when every leg, delegation
+ * included, is wired (NFR-020). Keys only, never a value (NFR-014).
  */
 export const unwiredLegsWarning = (legs: AuthorityLegs): string | undefined => {
   const { keycloak, entra } = legs;

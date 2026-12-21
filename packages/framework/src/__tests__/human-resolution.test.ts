@@ -386,4 +386,24 @@ describe("handleHumanResponse — pending reviews", () => {
       }
     }
   });
+
+  it("fails with node-crash 'missing humanReview prompt' when the next pending review node has no prompt", () => {
+    const ctx = mkCtx({
+      waves: [[N("a"), N("b")]],
+      outputs: nodeMap([["a", "A"], ["b", "B"]]),
+      activeNodeIds: nodeSet(["a", "b"]),
+      humanReviewNodeIds: new Set([N("a"), N("b")]),
+      humanReviewPrompts: new Map([[N("a"), nonEmptyString("r")]]),
+      nodeById: nodeMap([
+        ["a", mkNodeDef("a", { humanReview: { prompt: "r" } })],
+        ["b", mkNodeDef("b", { humanReview: { prompt: "r" } })],
+      ]),
+      dag: { id: D("test"), nodes: [], edges: [] } as unknown as DagDef,
+    });
+    const result = handleHumanResponse(mkAwaitingHuman("a", { pendingReviews: ["b"] }), { kind: "approve" }, ctx);
+    expect(result.state).toMatchObject({
+      kind: "failed",
+      error: { kind: "node-crash", nodeId: N("b"), message: expect.stringContaining("missing humanReview prompt") },
+    });
+  });
 });

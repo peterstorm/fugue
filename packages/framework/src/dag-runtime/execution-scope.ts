@@ -12,21 +12,14 @@ export type ExecuteMappedChild = (
 ) => Promise<Result<unknown, FrameworkError>>;
 
 /**
- * Root-owned fan resources (AD-7, ADR-0086 root authority), built once per
- * root run from the root-validated base context and the operator cap:
- *   - `budget` is READ only — spend and headroom snapshots feed projection;
- *     dispatch and spend authority stay with the root (FR-012). `null` means
- *     the run has no budget capability, which projects as unbudgeted.
+ * Root-owned fan resources (AD-7, ADR-0086), built once per root run:
+ *   - `budget` is read only: snapshots feed projection, spend authority stays
+ *     with the root (FR-012); `null` projects as unbudgeted.
  *   - `cap` is the host FAN_CHILD_CONCURRENCY_MAX (FR-030).
  *   - `logger` carries the visible clamp warning (FR-033).
- *   - `tagSpan` is the telemetry sink for the map node's active span
- *     (FR-060). It is a port, not an OTel import, because the fan shell
- *     (`run-mapped-fan.ts`) deliberately imports no OpenTelemetry (SC-006
- *     boundary rule); the root binds it to the active span, tests to a plain
- *     recorder. Callers
- *     treat it as best-effort: it never decides a fan outcome.
- * A map node's `requires` stays `["checkpointer"]`: budget is a fan resource
- * the root lends, not a capability the node demands.
+ *   - `tagSpan` is a best-effort telemetry port for the map node's span
+ *     (FR-060), so the fan shell imports no OpenTelemetry (SC-006).
+ * Budget is lent by the root, not demanded: a map's `requires` stays `["checkpointer"]`.
  */
 export type FanRuntime = Readonly<{
   budget: BudgetCapability | null;

@@ -8,9 +8,6 @@
  * String() and template literals, and the inspect hook Bun.inspect,
  * console.log and node:util share) yields "[redacted]". The instance and its
  * prototype are frozen, so no rendering can be patched afterwards.
- *
- * revealSecret is the only reader. Its callers are the Entra form-body
- * builders, the custody cipher's seal and the user-token verifier.
  */
 
 import type { RedactedSecret } from "./run-authority-contract.js";

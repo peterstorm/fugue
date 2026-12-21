@@ -1,20 +1,10 @@
 /**
- * Redis-backed spend ledger — the adapter that survives process death.
+ * Redis-backed spend ledger, durable across process death.
  *
- * Appends are one atomic `MULTI`/`EXEC` owned by the Redis adapter. The
- * transaction queues every unpriced-model hash marker first, then nonzero
- * numeric sums cost-first (`micros`, `tokens`, `calls`), then one retention
- * refresh when `ttlSec` is configured. Marker and values share one key, so split-read/expiry races and
- * standalone append command paths are unrepresentable.
- *
- * Concurrent appends use a locally serialized WATCH/read/MULTI/EXEC loop.
- * Serialization prevents commands sharing this connection from consuming one
- * another's WATCH state; WATCH still detects cross-process writers, and a null
- * EXEC retries from a fresh read. A process crash can still lose every
- * provider-settled append not acknowledged before death, and
- * a thrown/failed transaction acknowledgement is ambiguous. This adapter
- * returns one typed append failure and never claims that values committed or
- * retries an additive delta that may already have committed.
+ * Each append is one MULTI/EXEC on one hash key (markers, nonzero sums, then the
+ * TTL refresh), serialized locally and WATCH-guarded against other processes;
+ * a null EXEC retries from a fresh read. A failed acknowledgement is ambiguous,
+ * so an append failure is returned typed and the additive delta is never retried.
  *
  * @satisfies FR-B-006 — spend is durable per runId
  */
@@ -30,16 +20,9 @@ import { buildSpendKey } from "../domain/cache-keys.js";
 import { spendOfHash } from "../domain/spend-record.js";
 
 /**
- * The Redis surface a ledger needs, proven present at CONSTRUCTION.
- *
- * `hGetAll`/`appendSpend` are optional on `RedisPort` so unrelated fakes stay
- * valid. Parsing them once here — rather than null-checking per call — means the
- * missing-capability case is decided in ONE place, and the resulting error
- * names exactly which methods are absent.
- *
- * A missing capability is a construction-time downgrade signal. The sole
- * caller (`createNodeContextForDag`) logs it and selects the in-process ledger
- * rather than turning a metering configuration gap into an outage.
+ * The Redis surface a ledger needs, proven present at construction (the methods
+ * are optional on `RedisPort`). A missing one makes the caller fall back to the
+ * in-process ledger rather than fail.
  */
 export type SpendLedgerRedis = {
   readonly hGetAll: NonNullable<RedisPort["hGetAll"]>;
@@ -49,16 +32,9 @@ export type SpendLedgerRedis = {
   >;
 };
 
-/**
- * Narrow a `RedisPort` to the ledger surface, or say exactly what is missing.
- *
- * Parse, don't validate: the returned value is proof the methods exist, so the
- * adapter below never re-checks.
- */
+/** Narrow a `RedisPort` to the ledger surface, or say exactly what is missing. */
 export const spendLedgerRedis = (redis: RedisPort): Result<SpendLedgerRedis, HostError> => {
-  // The DIAGNOSTIC is derived from this list; the GUARD below is not, and
-  // cannot be. TypeScript will not narrow optional methods from a computed
-  // `missing` array, so the explicit guard earns the assertion-free return.
+  // TypeScript cannot narrow from the computed `missing`, hence the explicit guard too.
   const required = [
     ["hGetAll", redis.hGetAll],
     ["appendSpend", redis.appendSpend],
@@ -90,28 +66,14 @@ export interface RedisSpendLedgerDeps {
   readonly tenant: TenantId;
   readonly dagId: DagId;
   /**
-   * How long a run's spend record outlives its last write.
-   *
-   * Bounded for the same reason the checkpoint is: a run that finished and will
-   * never resume must not keep a key forever. Refreshed on every append, so the
-   * TTL measures idleness rather than age — a long-parked run that resumes
-   * keeps its record as long as it stays active.
-   *
-   * ABSENT means no expiry, matching the checkpoint writer beside it: a
-   * deployment that configured no checkpoint TTL has said it wants durable
-   * state kept, and a spend record that expired while its checkpoint survived
-   * would resume the run with a refilled budget — the exact bug this closes.
+   * Idle lifetime of a run's spend record, refreshed on every append. Absent
+   * means no expiry, matching the checkpoint: a spend record that expired while
+   * its checkpoint survived would resume the run with a refilled budget.
    */
   readonly ttlSec?: number;
 }
 
-/**
- * A Redis-backed `SpendLedgerPort` for one tenant + DAG.
- *
- * Constructed per NodeContext, like the namespaced cache and checkpoint writer
- * beside it, so the tenant and DAG namespace is bound once rather than passed
- * to every call.
- */
+/** A Redis-backed `SpendLedgerPort` for one tenant + DAG, built per NodeContext. */
 export const createRedisSpendLedger = (deps: RedisSpendLedgerDeps): SpendLedgerPort => {
   const { redis, tenant, dagId, ttlSec } = deps;
   const key = (runId: RunId): string => buildSpendKey(tenant, dagId, runId);
@@ -152,8 +114,6 @@ export const createRedisSpendLedger = (deps: RedisSpendLedgerDeps): SpendLedgerP
         });
       } catch (error) {
         const message = safeErrorMessage(error);
-        // Same producer as `read`'s catch above, so both boundary-throw paths
-        // build an identically frozen error.
         return err(internalInvariantViolated(
           `SpendLedgerRedis.appendSpend threw across the port boundary: ${message}`,
           { operation: "spend-ledger append", error: message },

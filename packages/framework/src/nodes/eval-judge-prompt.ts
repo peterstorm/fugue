@@ -1,13 +1,8 @@
 /**
- * Prompt assembly for eval-judge nodes.
- *
- * Three-layer structure:
- * 1. System frame (framework-owned) — output format, scoring instructions
- * 2. Rubric (user-owned) — criteria definitions, from prompts or inline
- * 3. Instance (runtime) — actual input/output being evaluated
+ * Prompt assembly for eval-judge nodes, in three layers: the framework-owned
+ * system frame, the user-owned rubric, and the runtime input/output instance.
  */
 
-/** The fixed system frame that instructs the judge on output format. */
 export const JUDGE_SYSTEM_FRAME = `You are a quality evaluation judge. You will receive an input that was given to a system, and the output it produced. Evaluate the output against the provided rubric criteria.
 
 You MUST respond with valid JSON matching this exact schema:
@@ -26,10 +21,7 @@ Scoring rules:
 
 import type { EvalJudgeRubric } from "../types/eval-judge.js";
 
-/**
- * Generate a default rubric from a list of criteria names. Used when the
- * judge config supplies no `rubric` field.
- */
+/** The rubric used when the judge config supplies none. */
 export const generateDefaultRubric = (criteria: readonly string[], threshold: number): string => {
   const lines = criteria.map(
     (c) => `- ${c}: Scores 1.0 if fully met, 0.0 if entirely absent. Fails below ${threshold}.`,
@@ -38,13 +30,8 @@ export const generateDefaultRubric = (criteria: readonly string[], threshold: nu
 };
 
 /**
- * Resolve the rubric from config + context. The tagged `rubric` discriminant
- * makes template vs inline a parse-don't-validate choice. When omitted, the
- * default rubric is generated from `criteria`.
- *
- * Template lookups fall back to the default if `ctx.prompts` is absent or the
- * id is unknown — the fallback is logged elsewhere; here we just decide which
- * string to use.
+ * Resolve the rubric: a template (falling back to the default when `ctx.prompts`
+ * is absent or the id unknown), inline text, or the default from `criteria`.
  */
 export const resolveRubric = (
   opts: {
@@ -63,9 +50,6 @@ export const resolveRubric = (
   return generateDefaultRubric(opts.criteria, opts.threshold);
 };
 
-/**
- * Assemble the full user message for the judge LLM call.
- */
 export const assembleJudgeUserMessage = (rubric: string, input: unknown, output: unknown): string => {
   const inputStr = typeof input === "string" ? input : JSON.stringify(input, null, 2);
   const outputStr = typeof output === "string" ? output : JSON.stringify(output, null, 2);

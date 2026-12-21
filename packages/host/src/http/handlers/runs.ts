@@ -1,35 +1,13 @@
 /**
  * HITL run handlers (ADR-0060):
- *   GET  /runs/:runId          — poll a run's status (LC-2: queued/running/
- *                                suspended/awaiting-reauthorization/reauthorized/
- *                                completed/failed), a suspended run's review block
- *                                stating the principal its gated step acts as, and
- *                                an awaiting run's block stating what its initiator
- *                                presents (the audience with the delegating leg's
- *                                tenant and scope, Entra's claims challenge when
- *                                it refused with one, the header and the endpoint)
- *                                until when. The async counterpart to the
- *                                synchronous run response.
- *   POST /runs/:runId/approve  — one approval attempt at the run's current gate
- *                                (FR-028): the service stores the whole decision,
- *                                approver included (first writer wins), audits the
- *                                attempt and wakes the run. Body:
- *                                { decision: "approve" | "reject" |
- *                                  "approve-with-edit" | "reroute", ... }.
- *   POST /runs/:runId/delegation — the initiator's re-authorization of a run
- *                                awaiting it (AD-13): the delegated token in
- *                                X-Fugue-Delegated-Authorization; 202, a
- *                                run-authority-refused refusal (a refused
- *                                on-behalf-of naming its claims challenge in
- *                                details.refusal.claims, ADR-0111), or 409
- *                                run-not-awaiting-reauthorization.
+ *   GET  /runs/:runId            — poll a run's LC-2 status.
+ *   POST /runs/:runId/approve    — one approval attempt at the current gate (FR-028).
+ *   POST /runs/:runId/delegation — the initiator's re-authorization (AD-13).
  *
- * Authorization mirrors run submission: the caller's identity must be able to
- * access the immutable owning team captured on the run at durable acceptance.
- * Later DAG reassignment or removal cannot change historical-run access. The
- * status poll checks it here; an approval hands the caller's identity to the
- * service, which authorizes it against the run it loads and answers a refused
- * approver `unauthorized` (audited, nothing written), refused 403 here.
+ * Authorization uses the immutable owning team captured on the run at durable
+ * acceptance, so later DAG reassignment or removal cannot change access to a
+ * historical run. The poll checks it here; approval and re-authorization are
+ * authorized by the service against the run it loads.
  */
 
 import { requireAuthIdentity, callerTeamLabel } from "./dag-access.js";
@@ -52,6 +30,7 @@ import type {
 } from "../../domain/delegated-custody-contract.js";
 import type { ApprovalAnswer, HitlRunService } from "../../hitl/service.js";
 import type { RunView } from "../../hitl/types.js";
+import { isJsonObject } from "../../hitl/json-object.js";
 import type { LogPort } from "../../ports.js";
 import { DELEGATED_AUTHORIZATION_HEADER, parseDelegatedTokenHeader } from "../delegated-token-header.js";
 import type { RouteStep } from "../route-step.js";
@@ -63,31 +42,22 @@ interface RunsHandlerDeps {
   readonly logger?: LogPort;
 }
 
-/** A parked refusal's claims challenge (ADR-0111), the challenge `parseClaimsChallenge` wrote; none for a custody reason or a refusal that named none. */
+/** A parked refusal's claims challenge (ADR-0111); none for a custody reason. */
 const parkedClaimsOf = (status: AwaitingReauthorizationStatus): ClaimsChallenge | undefined =>
   status.reason === "refused" ? status.claims : undefined;
 
 /**
- * What the initiator's token must carry, as the awaiting block states it: a
- * named audience as the expected `aud` GUID beside the delegating leg's
- * `tenant` and `scope`, the same values the DAG manifest's `required` block
- * publishes, and the parked refusal's `claims` challenge when it named one, so
- * a browser client can request the token from this block alone; a gap as its
- * own `{kind}` under `audience`, naming no tenant, scope or claims: there is
- * no token to step up.
+ * What the initiator's token must carry: the same `aud`/`tenant`/`scope` the
+ * manifest's `required` block publishes plus any `claims` challenge, so a
+ * browser client can request the token from this block alone. A gap names no
+ * tenant, scope or claims: there is no token to step up.
  */
 const presentedAudience = (answer: DelegatedAudienceAnswer, claims: ClaimsChallenge | undefined): Readonly<Record<string, unknown>> =>
   answer.kind === "audience"
     ? { audience: answer.audience, tenant: answer.tenant, scope: answer.scope, ...claimsField(claims) }
     : { audience: answer };
 
-/**
- * What to present and until when, as the `GET /runs/:runId` awaiting block
- * states it (AS-034): `until` in epoch ms and the window; open, what the token
- * must carry (`presentedAudience`: the audience with its tenant, scope and any
- * claims challenge, or the gap), the header and the endpoint; closed, nothing
- * to present, no challenge either.
- */
+/** AS-034: `until` (epoch ms) and the window; a closed window presents nothing, no challenge either. */
 const presentedView = (view: ReauthorizationView, claims: ClaimsChallenge | undefined): Readonly<Record<string, unknown>> =>
   view.window === "open"
     ? {
@@ -99,13 +69,10 @@ const presentedView = (view: ReauthorizationView, claims: ClaimsChallenge | unde
       }
     : { until: view.until, window: view.window };
 
-/** An awaiting run's view: the variant of `RunView` that carries what to present (runViewOf issues it for every awaiting record, each holding a delegated authority). */
 type AwaitingRunView = Extract<RunView, { readonly reauthorization: ReauthorizationView }>;
 
-/** Every other run's view: its status is any LC-2 state but awaiting-reauthorization. */
 type UnparkedRunView = Exclude<RunView, AwaitingRunView>;
 
-/** An awaiting run's block: the node, capability and reason from its status, then what to present (with the status's claims challenge, if any) and until when. */
 const awaitingStatusView = ({ record: { status }, reauthorization }: AwaitingRunView): Readonly<Record<string, unknown>> => ({
   status: "awaiting-reauthorization",
   reauthorization: {
@@ -133,28 +100,21 @@ const unparkedStatusView = ({ record, executesAs }: UnparkedRunView): Readonly<R
     .exhaustive();
 
 /**
- * A failed run's `error` block, as the sync run response would say it (#59):
- * `discloseFrameworkError` decides, so a server fault reads the generic
- * message with no details (its detail was logged once, when the run settled
- * failed), and a settled answer keeps its caller-facing line and details.
+ * Disclosed as the sync run response would: a server fault reads the generic
+ * message with no details (its detail was logged when the run settled failed).
  */
 const failedRunError = (error: FrameworkError): FailedRunError => {
   const { message, details } = discloseFrameworkError(error);
   return { kind: error.kind, message, ...(details !== undefined ? { details } : {}) };
 };
 
-/** A failed run's `error` block: its kind and what the disclosure lets the caller read. */
 type FailedRunError = {
   readonly kind: FrameworkError["kind"];
   readonly message: string;
   readonly details?: FrameworkErrorDetails;
 };
 
-/**
- * A run's status block, chosen by the view's discriminant (`record.status.kind`):
- * awaiting-reauthorization is the arm that carries what to present; every other
- * LC-2 state is unparked. Exhaustive, so a new status must pick its arm.
- */
+/** Exhaustive, so a new status must pick its arm. */
 const statusBlockOf = (view: RunView): Readonly<Record<string, unknown>> =>
   match(view)
     .with({ record: { status: { kind: "awaiting-reauthorization" } } }, awaitingStatusView)
@@ -184,7 +144,6 @@ const forbidden = (c: Context<HostEnv>, identity: AuthIdentity, { record }: RunV
     { dagId: record.dagId },
   );
 
-/** The route's run id and the authenticated caller. */
 type RunCaller = { readonly runId: RunId; readonly identity: AuthIdentity };
 
 const loadRunCaller = (c: Context<HostEnv>): RouteStep<RunCaller> => {
@@ -197,13 +156,9 @@ const loadRunCaller = (c: Context<HostEnv>): RouteStep<RunCaller> => {
 };
 
 /**
- * THE one rendering of a service error on these routes, through
- * `discloseHostError`: a server fault (a store outage, an internal invariant
- * breach) answers its status with the generic message, never its internal
- * text (the service logged it); a caller-facing error keeps its curated
- * message. A refused re-authorization is answered by the shared
- * `runAuthorityRefusedResponse`, as run-dag answers one: its refusal's status
- * with `details: {refusal}`, and the IN-28 operator line at 500 or above.
+ * The one rendering of a service error on these routes: a server fault answers
+ * the generic message, never its internal text (the service logged it). A
+ * refused re-authorization goes through the shared `runAuthorityRefusedResponse`.
  */
 const hostErrorResponse = (c: Context<HostEnv>, error: HostError, runId: RunId, logger: LogPort | undefined): Response => {
   if (error.kind === "run-authority-refused") return runAuthorityRefusedResponse(c, error.refusal, { runId }, logger);
@@ -225,13 +180,6 @@ export const createGetRunHandler = (deps: RunsHandlerDeps) =>
     return successResponse(c, statusView(view));
   };
 
-// ── Approval body parsing ────────────────────────────────────────────────────
-
-/** A JSON object off the wire: an array, `null` or a scalar is not one. */
-const isJsonObject = (body: unknown): body is Readonly<Record<string, unknown>> =>
-  typeof body === "object" && body !== null && !Array.isArray(body);
-
-/** Parse the request body into a `HumanAction`, or a human-readable error. */
 const parseDecision = (body: unknown): Result<HumanAction, string> => {
   if (!isJsonObject(body)) return err("body must be a JSON object");
 
@@ -248,7 +196,6 @@ const parseDecision = (body: unknown): Result<HumanAction, string> => {
         : err("reject requires a string 'reason'"))
     .with("reroute", () => {
       if (typeof body.targetNodeId !== "string") return err("reroute requires a string 'targetNodeId'");
-      // Parse the target through the smart constructor — the body is untrusted.
       const target = tryNodeId(body.targetNodeId);
       if (!target.ok) return err(target.error);
       return ok({
@@ -273,12 +220,6 @@ const parseDecisionBody = async (c: Context<HostEnv>, runId: RunId): Promise<Rou
     : { ok: false, response: errorResponse(c, 400, "invalid-decision", parsed.error, { runId }) };
 };
 
-/**
- * The response to a decided attempt. Accepted and duplicate answer 200 with
- * the outcome and the principal the gated step acts as; not-pending is a 409
- * naming the run's status; unauthorized is a 403 naming the caller's team
- * label and the run's owner; an unknown run is a 404.
- */
 const approvalResponse = (c: Context<HostEnv>, runId: RunId, identity: AuthIdentity, answer: ApprovalAnswer): Response =>
   match(answer)
     .returnType<Response>()
@@ -306,10 +247,7 @@ export const createApproveRunHandler = (deps: RunsHandlerDeps) =>
     const action = await parseDecisionBody(c, runId);
     if (!action.ok) return action.response;
 
-    // One attempt at the run's CURRENT suspended gate, authorized by the
-    // service against the run's owning team: an unknown run is run-unknown, one
-    // parked at no gate has nothing pending (not-pending), and a caller the
-    // owning team does not admit is unauthorized (audited, nothing written).
+    // A caller the owning team does not admit is `unauthorized`: audited, nothing written.
     const recorded = await hitl.recordApproval(runId, {
       channel: "http",
       identity,
@@ -319,18 +257,11 @@ export const createApproveRunHandler = (deps: RunsHandlerDeps) =>
     return recorded.ok ? approvalResponse(c, runId, identity, recorded.value) : hostErrorResponse(c, recorded.error, runId, deps.logger);
   };
 
-// ── Re-authorization (AD-13) ─────────────────────────────────────────────────
-
 /**
- * POST /runs/:runId/delegation: the initiator's re-authorization of a run
- * parked awaiting it (AD-13, FR-027). The caller's identity and the
- * X-Fugue-Delegated-Authorization header (parsed here, verified by the
- * service) go to the service, which audits the call and answers it: 202
- * `{ok: true}` once the run is re-authorized and woken; a refusal per
- * `hostErrorResponse`; 409 `run-not-awaiting-reauthorization` for
- * a run that is unknown, not awaiting, or re-authorized by another
- * presentation first. Only the run's recorded initiator can be accepted, so
- * no owner-team check precedes the service's.
+ * AD-13, FR-027: the header is parsed here and verified by the service. 409
+ * `run-not-awaiting-reauthorization` covers an unknown run, one not awaiting,
+ * and one re-authorized by another presentation first. Only the recorded
+ * initiator can be accepted, so no owner-team check precedes the service's.
  */
 export const createReauthorizeRunHandler = (deps: RunsHandlerDeps) =>
   async (c: Context<HostEnv>): Promise<Response> => {

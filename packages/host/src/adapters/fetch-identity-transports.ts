@@ -1,10 +1,7 @@
 /**
- * The production identity transports: what the host composes when
- * `HostDeps.identityTransports` is unset. The token endpoints ride the
- * form-POST fetch transport (fetch-http-post.ts), Graph the Graph fetch
- * transport (fetch-graph-http.ts), and Entra's signing keys the JWKS transport
- * below. Each resolves on a settled HTTP response and rejects on a transport
- * fault, which the adapters above them map to `unreachable`.
+ * The production identity transports, composed when `HostDeps.identityTransports`
+ * is unset. Each resolves on a settled HTTP response and rejects on a transport
+ * fault, which the adapters above map to `unreachable`.
  */
 
 import type { IdentityTransports, JwksTransport } from "../domain/run-authority-contract.js";
@@ -13,7 +10,6 @@ import type { LogPort } from "../ports.js";
 import { createFetchGraphHttp } from "./fetch-graph-http.js";
 import { createFetchHttpPost } from "./fetch-http-post.js";
 
-/** A response body as JSON, or `undefined` when it is not JSON. */
 const jsonBodyOf = (text: string): { readonly json: unknown } | undefined => {
   try {
     return { json: JSON.parse(text) };
@@ -23,13 +19,9 @@ const jsonBodyOf = (text: string): { readonly json: unknown } | undefined => {
 };
 
 /**
- * Entra's signing-key endpoint over `fetch`. Settles on a response whose body
- * is JSON, at any status (the key-set reader judges a non-200). Rejects on a
- * transport fault, the caller's abort, or a body that is not JSON: an HTML
- * captive-portal or proxy page, even under a 200, means the key endpoint was
- * not reached. Read as an empty key set it would refuse a valid token as a
- * bad signature, blaming the token; as a rejection it is answered as the
- * outage it is, and logged.
+ * Settles on a JSON body at any status (the key-set reader judges a non-200).
+ * A non-JSON body, e.g. a captive-portal page under a 200, rejects and is logged:
+ * read as an empty key set it would blame a valid token for a bad signature.
  */
 const fetchJwksTransport =
   (logger: LogPort): JwksTransport =>
@@ -49,11 +41,6 @@ const fetchJwksTransport =
     return { status: res.status, json: body.json };
   };
 
-/**
- * The production identity transports. The signing-key transport also rejects,
- * logged on `logger`, on a response body that is not JSON; the Graph transport
- * logs each non-2xx answer's upstream code and message on `logger`.
- */
 export const fetchIdentityTransports = (logger: LogPort): IdentityTransports => ({
   realmToken: createFetchHttpPost(),
   entraToken: createFetchHttpPost(),

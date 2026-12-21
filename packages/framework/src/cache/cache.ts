@@ -1,5 +1,3 @@
-// Cache interface + InMemoryCache for testing
-
 import type { z } from "zod";
 import type { Result } from "../types/result.js";
 import type { FrameworkError } from "../types/errors.js";
@@ -14,17 +12,16 @@ const schemaMismatchError = (key: string, message: string): FrameworkError => ({
 
 export interface Cache {
   /**
-   * Get a cached value, validated against the provided schema.
-   * Returns `ok(null)` on miss. Returns `err({ kind: "cache-error", operation: "get-schema-mismatch" })`
-   * when the key exists but fails schema validation (e.g. after a deploy changes the schema).
-   * Callers who want fall-through-to-recompute on drift should match on that specific error.
+   * Get a cached value validated against `schema`: `ok(null)` on miss, and a
+   * `cache-error` with operation `get-schema-mismatch` when the stored value no
+   * longer fits (e.g. after a deploy); match on it to recompute on drift.
    */
   get<T>(key: string, schema: z.ZodType<T>): Promise<Result<T | null, FrameworkError>>;
   set<T>(key: string, value: T, ttlSec: number): Promise<Result<void, FrameworkError>>;
 }
 
 interface InMemoryCacheOpts {
-  /** Injectable clock; defaults to `Date.now`. Tests can supply a stub for deterministic TTL assertions. */
+  /** Injectable clock; defaults to `Date.now`. */
   readonly now?: () => number;
 }
 
@@ -38,9 +35,7 @@ export class InMemoryCache implements Cache {
   }
 
   private readClock(operation: "get" | "set", key: string): Result<number, FrameworkError> {
-    // The clock is a hostile seam: a throwing clock must surface as a typed
-    // cache-error, never a raw rejection, and a non-finite now must not make
-    // the TTL comparison silently meaningless.
+    // A throwing or non-finite clock surfaces as a typed cache-error.
     try {
       const nowMs = this.now();
       return Number.isFinite(nowMs)
@@ -73,9 +68,7 @@ export class InMemoryCache implements Cache {
   }
 
   async set<T>(key: string, value: T, ttlSec: number): Promise<Result<void, FrameworkError>> {
-    // Mirror `get`'s guard: serialization and the clock are hostile seams and
-    // `set` documents `Result<void, FrameworkError>` — a cyclic value or a
-    // throwing clock must be a typed cache-error, never a raw rejection.
+    // A cyclic value or a throwing clock is a typed cache-error, never a rejection.
     let json: string;
     try {
       json = JSON.stringify(value);

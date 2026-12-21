@@ -1,19 +1,14 @@
 // estimator — the per-child cost estimate projection multiplies (AD-5, FR-046).
 //
-// Percentiles are NEAREST-RANK over each axis's sample multiset: the value at
-// rank ⌈p/100 · n⌉ of the ascending samples. That always returns an OBSERVED
-// integer — never a fractional MicroUsd. It is NOT guaranteed to be at or
-// above the linearly interpolated percentile; the conservatism comes from the
-// `largest-seen` fallback below PERCENTILE_MIN_SAMPLES and from choosing p90 /
-// p95. `largest-seen` is the 100th percentile, i.e. the per-axis maximum M
-// (FR-018).
+// Percentiles are nearest-rank (rank ⌈p/100 · n⌉ of the ascending samples), so
+// they always return an observed integer, never a fractional MicroUsd. They are
+// not guaranteed to reach the interpolated percentile; the conservatism comes
+// from the `largest-seen` fallback and the choice of p90 / p95. `largest-seen`
+// is the per-axis maximum M (FR-018).
 //
-// Below PERCENTILE_MIN_SAMPLES samples a percentile has too little data to
-// mean anything, so it falls back to `largest-seen`, and `applied` reports the
-// estimator ACTUALLY used — the refusal and the projection event carry it.
-// Seeded samples (AD-11) count toward the threshold like any other.
-//
-// Functional core: pure, no I/O.
+// Below PERCENTILE_MIN_SAMPLES samples (seeded ones count, AD-11) a percentile
+// falls back to `largest-seen`, and `applied` reports the estimator actually used.
+// Pure.
 
 import { match } from "ts-pattern";
 import type { FanEstimator, SpendSample } from "../../types/fan-scheduling.js";

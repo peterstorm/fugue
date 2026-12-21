@@ -1,11 +1,8 @@
 /**
- * The readers every HostError snapshot parser shares: a snapshot is an
- * untrusted, already-copied value crossing the throwing HTTP seam, so each
- * field is read through one of these, never cast. Pure.
- *
- * host-error.ts parses the HostError kinds with them, and
- * run-authority-refusal.ts the run-authority refusal and identity faults a
- * HostError carries, so the two read a snapshot by one set of rules.
+ * The readers every HostError snapshot parser shares (host-error.ts and
+ * run-authority-refusal.ts): a snapshot is an untrusted, already-copied value
+ * crossing the throwing HTTP seam, so each field is read through one of these,
+ * never cast. Pure.
  */
 
 import type { NonEmptyArray } from "./run-authority-contract.js";
@@ -30,9 +27,7 @@ export const hasExactOwnStringKeys = (
 /**
  * Rebuild a branded id from an untrusted wire value through its own smart
  * constructor — the only way a brand is minted at this authority boundary, so
- * an erased brand cannot be forged. Shared by every id parser so a change to
- * the rule (say, rejecting a non-string differently) cannot be remembered at
- * one and forgotten at another.
+ * an erased brand cannot be forged.
  */
 export const parseBranded = <B>(
   parse: (raw: string) => { readonly ok: true; readonly value: B } | { readonly ok: false },

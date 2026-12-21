@@ -1,22 +1,8 @@
-// defineDag — the only sanctioned path from authored input to runtime DagDef.
-//
-// Calling defineDag at module load:
-//   - validates structural soundness (edge endpoints reference known nodes,
-//     else-totality, output reachability, edge uniqueness, predicate
-//     well-formedness),
-//   - throws DagDefinitionError on invalid input — the stack points at the
-//     DAG file, surfacing the error at boot, not on the first request,
-//   - brands the result so `runDag` / `runDagStateful` / `compileDagToMachine`
-//     accept it. Hand-rolled object literals typed `DagDef` are type-rejected.
-//
-// Idiomatic shape: zod.parse / JSON.parse — throw on invalid static config.
-//
-// Two overloads:
-//   - record shape (`Record<NodeId, NodeDef>`) gives literal-typed edges
-//     and outputNodeId at edit time. Preferred for new code.
-//   - array shape (`readonly NodeDef[]`) preserves legacy ergonomics; edges
-//     stay `string`-typed at edit time, but module-load validation is the
-//     same. Useful for tests and dynamic constructions.
+// defineDag — the only sanctioned path from authored input to a branded
+// runtime DagDef. Called at module load, it validates structural soundness and
+// throws DagDefinitionError, so an unsound DAG fails at boot, not on the first
+// request. The record shape gives literal-typed edges at edit time; the array
+// shape (`defineDagFromArray`) is for tests and dynamic constructions.
 
 import type {
   DagDef,
@@ -44,41 +30,23 @@ export class DagDefinitionError extends Error {
   }
 }
 
-/**
- * Validate a DAG and return a branded `DagDef`. Throws `DagDefinitionError`
- * on invalid input.
- *
- * `<const Nodes>` infers the literal record so `edges[].from` / `edges[].to`
- * and `outputNodeId` are constrained to known node ids at edit time.
- */
-/**
- * Both entry points fail the same way — a shape violation is an authoring
- * error, thrown rather than returned, because a malformed DAG has no valid
- * runtime. Sharing the unwrap keeps the two from drifting to different error
- * types or swallowing one of them.
- */
+/** Both entry points throw the same authoring error: a malformed DAG has no valid runtime. */
 const orThrow = (id: string, result: ReturnType<typeof validateDagShape>): DagDef => {
   if (!result.ok) throw new DagDefinitionError(id, result.error);
   return result.value;
 };
 
+/**
+ * Validate a DAG and return a branded `DagDef`; throws `DagDefinitionError`.
+ * `<const Nodes>` constrains edge endpoints and `outputNodeId` to known ids.
+ */
 export const defineDag = <const Nodes extends NodesRecord>(
   input: DagDefInput<Nodes>,
-): DagDef => {
-  // Drop the literal-typed `Nodes` constraint at this single seam so
-  // `validateDagShape` operates on the base type. Edit-time constraints from
-  // `DagDefInput<Nodes>` were already enforced at the call site.
-  return orThrow(input.id, validateDagShape(input as DagDefInput));
-};
+): DagDef => orThrow(input.id, validateDagShape(input as DagDefInput));
 
 /**
- * First node id under which the array carries two DIFFERENT definitions.
- *
- * Re-listing the SAME node is legitimate and load-bearing: `defineRouter` names
- * one shared target from several cases, and collapsing those to one entry is
- * exactly right. Two different definitions under one id is the authoring error
- * — `Object.fromEntries` would keep only the last and drop the other in
- * silence.
+ * First node id carrying two different definitions. Re-listing the same node
+ * is legitimate (`defineRouter` shares targets across cases).
  */
 const firstCollidingNodeId = (
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches the array-shape variance leak
@@ -94,12 +62,7 @@ const firstCollidingNodeId = (
   return undefined;
 };
 
-/**
- * Convenience for tests / dynamic constructions: convert an array of nodes
- * (variance-leaked via `any`) into a record keyed by `node.id`, then call
- * `defineDag`. Edge endpoints stay `string`-typed at edit time — use the
- * record overload directly when you want literal-typed edges.
- */
+/** Array-shaped `defineDag` for tests and dynamic constructions; edges stay `string`-typed. */
 export const defineDagFromArray = (input: {
   readonly id: string;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- variance leak intentional
@@ -112,10 +75,7 @@ export const defineDagFromArray = (input: {
   /** Stamped by shape helpers (defineLinearDag, …); absent for raw array use. */
   readonly provenance?: DagDef["provenance"];
 }): DagDef => {
-  // An id collision is unrepresentable in the record shape but not in an array,
-  // and `Object.fromEntries` would keep only the last definition and drop the
-  // other with no diagnostic. This module promises the error "at boot, not on
-  // the first request", so the collapse has to fail here, before it happens.
+  // `Object.fromEntries` would silently keep only the last colliding definition.
   const collidingId = firstCollidingNodeId(input.nodes);
   if (collidingId !== undefined) {
     return orThrow(input.id, err({

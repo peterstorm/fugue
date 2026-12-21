@@ -5,23 +5,15 @@
 //   source ┤   ...           (→ join, if provided)
 //          └─→ branch[N-1]
 //
-// Edges are derived: source→each branch, and (if `join` is provided) each
-// branch→join. `outputNodeId` is the join when present, otherwise the last
-// branch in the array — matching the rule "if a DAG omits outputNodeId, the
-// runtime picks the last active node," but explicit is better than implicit.
-//
-// Sugar over `defineDagFromArray`. Same module-load validation, same brand.
+// `outputNodeId` is the join when present, otherwise the last branch. Sugar
+// over `defineDagFromArray`.
 
 import type { DagDef, DagProvenance } from "../types/dag.js";
 import type { EvalJudgeNodeDef } from "../nodes/eval-judge.js";
 import { defineDagFromArray } from "./define-dag.js";
 import { dagInputEdgeFor } from "./dag-input-edge.js";
 
-/**
- * Fan-out branches must be non-empty. The tuple type makes the empty-array
- * case a compile error rather than a runtime throw.
- */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any -- variance leak intentional
+/** Fan-out branches; the tuple makes an empty list a compile error. */
 export type NonEmptyNodeList = readonly [
   DagDef["nodes"][number],
   ...DagDef["nodes"][number][],
@@ -29,10 +21,8 @@ export type NonEmptyNodeList = readonly [
 
 export interface FanOutDagConfig {
   readonly id: string;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- variance leak intentional
   readonly source: DagDef["nodes"][number];
   readonly branches: NonEmptyNodeList;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- variance leak intentional
   readonly join?: DagDef["nodes"][number];
   readonly evalJudges?: readonly EvalJudgeNodeDef[];
   readonly defaultRetryLimit?: number;
@@ -72,13 +62,11 @@ export const defineFanOut = (
   const sourceId = config.source.id as string;
   const joinNode = config.join;
 
-  // source → each branch
   const sourceEdges = config.branches.map((branch) => ({
     from: sourceId,
     to: branch.id as string,
   }));
 
-  // each branch → join, if join present
   const joinEdges = joinNode
     ? config.branches.map((branch) => ({
         from: branch.id as string,
@@ -97,8 +85,6 @@ export const defineFanOut = (
   return defineDagFromArray({
     id: config.id,
     nodes,
-    // The source is the entry: feed it the request via a `$input` edge unless
-    // it is itself a source node (consumes nothing).
     edges: [...dagInputEdgeFor(config.source), ...sourceEdges, ...joinEdges],
     outputNodeId,
     evalJudges: config.evalJudges,

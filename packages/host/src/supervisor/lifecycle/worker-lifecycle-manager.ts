@@ -1,33 +1,15 @@
 /**
- * Worker lifecycle MANAGER — the imperative-shell ORCHESTRATOR that composes the
- * pure lifecycle ADT (`worker-lifecycle.ts`), the `SpawnPort` / `ProcManagePort`
- * (`bun-spawn-adapter.ts`), the Redis `WorkerRegistry` (`worker-registry-redis.ts`),
- * a UDS liveness probe, and the tenant registry into a single
- * `WorkerLifecyclePort` the supervisor injects (multi-tenant spec FR-014/015/019/020, SC-006).
+ * Worker lifecycle manager: the shell composing the pure ADT
+ * (`worker-lifecycle.ts`), the pure decisions (`worker-lifecycle-decisions.ts`),
+ * the spawn/proc ports, the Redis `WorkerRegistry`, a UDS probe and the tenant
+ * registry into the `WorkerLifecyclePort` (multi-tenant spec FR-014/015/019/020,
+ * SC-006). It performs only the I/O and threads pure states through the
+ * `WorkerTable`; every transition takes the injected clock.
  *
- * DESIGN (functional core / imperative shell):
- *   - ALL state-transition DECISIONS live in the pure ADT (`requestWorker`,
- *     `workerLive`, `touch`, `idleEvict`, `beginDrain`, `crash`,
- *     `adoptLive`, the `isIdleEvictable` / `occupiesSlot` queries); the manager's
- *     own decisions (crash-restart budget, durable record, re-adoption, stop
- *     signals) live in the pure `worker-lifecycle-decisions.ts`. This module only
- *     performs the I/O (spawn / signal / probe / Redis write) and threads the
- *     resulting pure states through the per-tenant `WorkerTable`.
- *     (NOTE: the ADT's `restart` transition EXISTS but is deliberately NOT used
- *     here — see RESTART-AT-CAP in `onCrash` below: we delete the crashed entry
- *     and re-enter via `requestWorker` so the cap admission check runs first.)
- *   - It NEVER calls `Date.now()` (repo ban) — every transition is fed the
- *     injected `clock()`.
- *   - It is FAIL-CLOSED + per-tenant CONTAINED: any spawn/probe/registry failure
- *     for one tenant surfaces as that tenant's `worker-unavailable` (503) and
- *     never touches another tenant's entry (multi-tenant spec FR-015, AD-8).
- *
- * SECURITY (multi-tenant spec FR-004 one-tenant-one-socket): the udsPath a worker binds is a PURE
- * function of its `TenantId` (`workerSocketPath(udsDir, tenant)`), derived HERE —
- * never taken from arbitrary input — so a worker can only ever own its own socket.
- *
- * SECURITY (multi-tenant spec FR-005 reference-only): the spawn forwards the tenant's `secretsRef`
- * REFERENCE only; this module never dereferences a secret.
+ * Fail-closed and contained: any failure for one tenant is that tenant's
+ * `worker-unavailable` and never touches another entry (FR-015, AD-8). The socket
+ * path derives from the `TenantId` alone (FR-004), and only the secrets
+ * reference is forwarded (FR-005).
  */
 
 import { match } from "ts-pattern";
@@ -57,64 +39,38 @@ import type { AppliedAclCredential } from "../secrets/redis-acl-provisioner.js";
 import type { SpawnPort, ProcManagePort, WorkerLifecyclePort, WorkerHandle, EnsuredWorker } from "./spawn-port.js";
 import type { WorkerRegistry, WorkerRecord, UdsLivenessProbe } from "./worker-registry-redis.js";
 
-// ── Tenant config view the lifecycle needs ──────────────────────────────────
-
-/**
- * The per-tenant spawn inputs the lifecycle sources from the tenant registry.
- * This is the AUTHORITATIVE source of `eagerPin` (AD-7, C3) — never defaulted.
- * Kept as a narrow injected view so the manager depends only on what it needs
- * (and can be faked without the whole Redis registry). The env-bound fields
- * (`dagsRoot`, `maxQueuedRuns`, `extraEnv`) are documented on `SpawnEnvSources`.
- */
+/** The authoritative source of `eagerPin` (AD-7, C3), never defaulted. */
 export interface TenantSpawnConfig extends SpawnEnvSources {
   readonly secretsRef: SecretsRef;
   readonly eagerPin: boolean;
 }
 
-/**
- * Read-only view over the tenant registry the lifecycle consults for spawn config
- * + the authoritative `eagerPin`. Returns `undefined` for an unknown/deregistered
- * tenant (fail-closed: the lifecycle refuses to spawn one it cannot configure).
- */
+/** `undefined` for an unknown/deregistered tenant, which is then never spawned. */
 export interface TenantSpawnConfigView {
   readonly spawnConfigFor: (tenant: TenantId) => TenantSpawnConfig | undefined;
 }
 
-// ── Manager config + deps ────────────────────────────────────────────────────
-
 export interface WorkerLifecycleConfig {
-  /** Directory under which `<tenant>.sock` lives (`WORKER_UDS_DIR`). */
+  /** `WORKER_UDS_DIR`. */
   readonly udsDir: string;
-  /** Absolute path to the worker entrypoint (`worker-main.ts`). */
   readonly workerEntry: string;
-  /** Idle TTL (ms) after which a non-pinned live worker is idle-evictable. */
   readonly idleEvictMs: number;
-  /** Per-worker V8 heap cap (MB), AD-9. Unset → no explicit cap. */
+  /** AD-9. */
   readonly heapCapMb?: number;
-  /** Upper bound on simultaneously-slotted workers (spawning/live/draining). Unset → no cap. */
+  /** Cap on slotted workers (spawning/live/draining). Unset → no cap. */
   readonly maxLiveWorkers?: number;
-  /** Bounded wait (ms) for a freshly-spawned worker's UDS to become reachable. */
   readonly spawnReadyTimeoutMs: number;
-  /** Poll interval (ms) while waiting for UDS readiness. */
   readonly spawnReadyPollMs: number;
   /**
-   * Per-tenant crash-loop budget: max AUTOMATIC respawns (driven by `onCrash`)
-   * for one tenant within `restartWindowMs` before the manager gives up the
-   * auto-restart. Mirrors the supervisor-process budget (`thin-init`). A tenant
-   * whose worker boots-then-crashes-fast cannot pin a core. The budget is
-   * WINDOW-based (NOT reset when the worker reaches `live`): a worker that reaches
-   * `live` briefly each cycle still counts toward the budget — recovery happens by
-   * the sliding window expiring (a tenant healthy for > `restartWindowMs` resets on
-   * its next crash). Request-driven spawns are not budgeted (rate-limited by arrival).
+   * Max automatic respawns per tenant within `restartWindowMs`, so a
+   * boots-then-crashes worker cannot pin a core. Window-based, not reset on
+   * `live`. Request-driven spawns are not budgeted.
    */
   readonly maxRestartsPerWindow: number;
-  /** Sliding window (ms) for `maxRestartsPerWindow`. */
   readonly restartWindowMs: number;
   /**
-   * How long (ms) after its drain began a still-running draining worker is
-   * hard-stopped by the liveness sweep (`drainOverdue`). Longer than the
-   * worker's own drain bound (`DRAIN_TIMEOUT_MS`) plus its shutdown teardown,
-   * so a cooperating worker always exits first.
+   * When the liveness sweep hard-stops a still-draining worker. Longer than
+   * `DRAIN_TIMEOUT_MS` plus teardown, so a cooperating worker exits first.
    */
   readonly drainKillAfterMs: number;
 }
@@ -123,85 +79,49 @@ interface WorkerLifecycleDeps {
   readonly spawn: SpawnPort;
   readonly proc: ProcManagePort;
   readonly registry: WorkerRegistry;
-  /** UDS liveness probe — "is the worker bound to `udsPath` answering?". */
   readonly probe: UdsLivenessProbe;
-  /** Authoritative tenant spawn config (secretsRef + eagerPin). */
   readonly tenants: TenantSpawnConfigView;
   /**
-   * The pure worker-lifecycle ADT, injectable so tests can force an ADT
-   * invariant violation (e.g. a `beginDrain` rejection on a confirmed-live
-   * worker) WITHOUT a process-global `mock.module` — bun 1.3.x module mocks
-   * are not reliably restorable and leak into other test files sharing the
-   * worker process (worker-lifecycle.test.ts failed intermittently with the
-   * manager test's fixture error). Production callers omit it: the real ADT
-   * is bound.
+   * Injectable so tests can force an ADT invariant violation without
+   * `mock.module`, whose mocks leak across test files in bun 1.3.x.
    */
   readonly lifecycle?: WorkerLifecycleAdt;
   /**
-   * OPTIONAL per-tenant Redis-ACL provisioner (ADR-0067, AD-6). When wired (gated
-   * by `SUPERVISOR_REDIS_ACL_ENABLED`), `lazySpawn` mints a FRESH scoped ACL
-   * credential per spawn and injects it into the worker's env so the worker
-   * authenticates to Redis as its OWN per-tenant user (`~fugue:<tenant>:*`,
-   * NOPERM-enforced) instead of the shared default user. Fail-closed: a
-   * provisioning error refuses the spawn (`worker-unavailable`). The minted
-   * password transits ONLY the spawn env — the supervisor keeps no copy and never
-   * logs it. Unset → no provisioning (worker uses the shared `REDIS_URL`
-   * credential; today's behaviour, zero regression).
+   * Per-tenant Redis ACL (ADR-0067, AD-6; `SUPERVISOR_REDIS_ACL_ENABLED`): a fresh
+   * scoped credential per spawn, passed only through spawn env. A provisioning
+   * error refuses the spawn. Unset → the worker uses the shared `REDIS_URL`.
    */
   readonly provisionRedisAcl?: (tenant: TenantId) => Promise<Result<AppliedAclCredential, HostError>>;
-  /** Injected clock — NEVER Date.now (repo ban). */
   readonly clock: () => number;
   readonly config: WorkerLifecycleConfig;
   readonly logger: LogPort;
 }
 
-/** The pure worker-lifecycle ADT module shape (`worker-lifecycle.ts`). */
 export type WorkerLifecycleAdt = typeof import("./worker-lifecycle.js");
-
-// ── Manager ──────────────────────────────────────────────────────────────────
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-/**
- * One manager's collaborators plus its per-instance state. Every lifecycle step
- * below takes this context explicitly. The collaborators are the injected deps
- * verbatim, so a new dependency is declared only once; all per-tenant mutable
- * state lives behind the `WorkerTable` and the two concurrency guards.
- */
+/** The injected deps plus per-instance state, passed explicitly to every step. */
 type LifecycleCtx = Omit<WorkerLifecycleDeps, "lifecycle"> & LifecycleState;
 
-/** The per-instance half of `LifecycleCtx`: the bound ADT plus the owned state. */
 interface LifecycleState {
   readonly lifecycle: WorkerLifecycleAdt;
-  /** Per-tenant worker state, exit-watcher marks and restart budgets. */
   readonly workers: WorkerTable;
   /**
-   * Cold-spawn coalescing, one flight per tenant. `lazySpawn` reserves the
-   * `spawning` slot synchronously but then awaits the spawn; two concurrent
-   * first-requests for the same cold tenant would otherwise BOTH spawn a process
-   * onto the same `workerSocketPath` (UDS bind contention, double-charged slot,
-   * an orphaned process). Every spawn source joins the in-flight spawn instead.
+   * One spawn flight per tenant, joined by every spawn source (cold request,
+   * crash restart); otherwise two would bind the same socket and orphan one.
    */
   readonly spawns: SingleFlight<TenantId, Result<EnsuredWorker, HostError>>;
   /**
-   * Serializes `livenessSweep` so two overlapping ticks cannot both detect the
-   * same dead adopted worker and drive `onCrash` twice (the second `crash` from a
-   * `spawning`/`crashed` phase would drop the respawning entry). A tick that
-   * overlaps a slow sweep is SKIPPED with an empty result rather than joined —
-   * liveness detection is not latency-critical.
+   * Overlapping sweeps would drive `onCrash` twice and drop the respawning
+   * entry; an overlapping tick is skipped, not joined.
    */
   readonly livenessSweeps: SkipIfRunning<readonly TenantId[]>;
 }
 
 /**
- * Send one signal, surfacing a GENUINE failure at the severity the stop plan
- * gave it.
- *
- * `proc.signal` returns `ok` for ESRCH (already-dead) — the Bun adapter treats a
- * vanished pid as success — so a `!ok` here is a REAL failure (EPERM, invalid
- * signal, unexpected throw). The kill itself stays best-effort (we never abort
- * control flow), but a failure MUST be observable: `orphan-risk` at `error`,
- * `best-effort` at `warn` (see `SignalFailureSeverity`).
+ * ESRCH is already `ok`, so a `!ok` is a real failure. The kill never aborts
+ * control flow but is logged at the plan's severity.
  */
 const signalWorker = async (ctx: LifecycleCtx, tenant: TenantId, pid: number, step: SignalStep): Promise<void> => {
   const r = await ctx.proc.signal(pid, step.sig);
@@ -217,25 +137,14 @@ const signalWorker = async (ctx: LifecycleCtx, tenant: TenantId, pid: number, st
     .exhaustive();
 };
 
-/** Send a stop's signals in order, each awaited before the next (`stopPlan`). */
 const stopWorker = async (ctx: LifecycleCtx, tenant: TenantId, pid: number, reason: StopReason): Promise<void> => {
   for (const step of stopPlan(reason)) await signalWorker(ctx, tenant, pid, step);
 };
 
 /**
- * Persist a record derived from a live/draining pure state.
- *
- * Returns the write outcome instead of swallowing it: the registry record is
- * the ONLY channel through which a restarted supervisor can rediscover a
- * worker. `reconcileReadopt` rebuilds the in-memory map exclusively from
- * `registry.reconcileReadopt()` — there is no independent scan of live pids or
- * bound sockets — so a record that never lands makes its worker invisible to
- * BOTH readoption and `evict` while it stays alive and bound to the tenant's
- * UDS, still holding that tenant's credentials. The two call sites have
- * genuinely different obligations here, so the decision belongs to them, not
- * to a `warn` inside this helper.
- *
- * A phase with no durable record (anything but live/draining) is a no-op success.
+ * The outcome is returned, not swallowed: the record is the only way a restarted
+ * supervisor rediscovers a worker, and the two callers handle a failure
+ * differently.
  */
 const persistRecord = async (ctx: LifecycleCtx, state: WorkerState): Promise<Result<void, HostError>> => {
   const record = workerRecordOf(state);
@@ -243,25 +152,27 @@ const persistRecord = async (ctx: LifecycleCtx, state: WorkerState): Promise<Res
   return ctx.registry.put(record);
 };
 
-/** Remove a tenant's registry record (best-effort). */
 const removeRecord = async (ctx: LifecycleCtx, tenant: TenantId): Promise<void> => {
   const r = await ctx.registry.remove(tenant);
   if (!r.ok) ctx.logger.warn("[worker-lifecycle] registry remove failed (continuing)", { tenant });
 };
 
+/** A draining worker exited: land `drainComplete`, then free the slot and the record. */
+const completeDrain = async (
+  ctx: LifecycleCtx,
+  tenant: TenantId,
+  draining: WorkerState,
+  invariantMessage: string,
+): Promise<void> => {
+  const done = ctx.lifecycle.drainComplete(draining, ctx.clock());
+  if (!done.ok) ctx.logger.error(invariantMessage, { tenant });
+  ctx.workers.release(tenant);
+  await removeRecord(ctx, tenant);
+};
+
 /**
- * Abandon a spawn in progress: forget the map entry, then SIGKILL the process
- * we started.
- *
- * ONE definition for `lazySpawn`'s abort branches (UDS never came up, the
- * `spawning` entry vanished under us, the `workerLive` transition was rejected,
- * the registry write failed). Deleting the entry BEFORE signalling is
- * load-bearing: the crash-exit watcher keys on "is the map entry still THIS
- * incarnation?", so a deliberate abort SIGKILL must not be readable as a crash
- * and trigger a respawn.
- *
- * `reason` says whether a registry record may exist for this spawn — which is
- * what makes a FAILED kill orphan-risk (see `stopPlan`).
+ * The entry is released before signalling: the exit watcher keys on "is the
+ * entry still this incarnation?", so a deliberate kill must not read as a crash.
  */
 const abortSpawn = async (
   ctx: LifecycleCtx,
@@ -275,20 +186,10 @@ const abortSpawn = async (
 };
 
 /**
- * Immediate revoke of a running worker: forget it, drop its registry record,
- * then SIGTERM+SIGKILL back-to-back with NO intervening wait.
- *
- * ONE definition for `evict` (multi-tenant spec FR-029 / NFR-012) and
- * `idleEvictSweep` (AD-7), which are the same teardown with different triggers.
- * This is deliberately NOT graceful — that is `drain()`'s job (SIGTERM only,
- * terminal cleanup deferred to `drainComplete` on actual exit). SIGTERM is the
- * polite first signal; SIGKILL guarantees the slot is reclaimed even if the
- * worker ignores it, so the live-worker count (FR-033) cannot under-count.
- * Both are idempotent on a dead pid.
- *
- * Entry and record are removed FIRST (same crash-watcher reason as
- * `abortSpawn`), which is exactly why a failed SIGKILL is orphan-risk: the slot
- * reads as reclaimed while a process may still hold the UDS.
+ * Immediate revoke for `evict` (multi-tenant spec FR-029 / NFR-012) and idle
+ * eviction (AD-7): forget entry and record first (as in `abortSpawn`), then
+ * SIGTERM+SIGKILL with no wait, so the live-worker count (FR-033) cannot
+ * under-count. Graceful stop is `drain`.
  */
 const hardStopAndForget = async (
   ctx: LifecycleCtx,
@@ -301,10 +202,8 @@ const hardStopAndForget = async (
   await stopWorker(ctx, tenant, pid, "hard-stop");
 };
 
-/** Wait, bounded, for a worker's UDS to become reachable via the probe. */
 const waitForUds = async (ctx: LifecycleCtx, record: WorkerRecord): Promise<boolean> => {
   const deadline = ctx.clock() + ctx.config.spawnReadyTimeoutMs;
-  // Always probe at least once.
   for (;;) {
     let alive = false;
     try {
@@ -322,14 +221,7 @@ const waitForUds = async (ctx: LifecycleCtx, record: WorkerRecord): Promise<bool
   }
 };
 
-// ── Spawn path ───────────────────────────────────────────────────────────────
-
-/**
- * Spawn admission: refuse at the live-worker ceiling (T9 count primitive), and
- * refuse a tenant with no active spawn config (fail closed). A tenant whose
- * worker still holds its socket is refused by the reservation itself
- * (`WorkerTable.reserve`).
- */
+/** A tenant whose worker still holds its socket is refused later, by `WorkerTable.reserve`. */
 const admitSpawn = (ctx: LifecycleCtx, tenant: TenantId): Result<TenantSpawnConfig, HostError> => {
   const { config, logger } = ctx;
   if (config.maxLiveWorkers !== undefined && ctx.workers.liveCount() >= config.maxLiveWorkers) {
@@ -339,21 +231,13 @@ const admitSpawn = (ctx: LifecycleCtx, tenant: TenantId): Result<TenantSpawnConf
 
   const spawnCfg = ctx.tenants.spawnConfigFor(tenant);
   if (spawnCfg === undefined) {
-    // No active config → cannot configure a worker. Fail closed.
     logger.warn("[worker-lifecycle] no spawn config for tenant — refusing", { tenant });
     return err(workerUnavailable(tenant));
   }
   return ok(spawnCfg);
 };
 
-/**
- * Per-tenant Redis ACL (ADR-0067): when provisioning is wired, mint a FRESH
- * scoped credential so the worker connects to Redis as its own
- * `~fugue:<tenant>:*` user; `undefined` when provisioning is not wired. The
- * password is local to this call (and the spawn env) — never retained or logged
- * here. On a provisioning failure we RELEASE the reserved slot and fail closed
- * (no worker spawned).
- */
+/** `undefined` when provisioning is not wired. A failure releases the reserved slot. */
 const provisionAclCredential = async (
   ctx: LifecycleCtx,
   tenant: TenantId,
@@ -369,11 +253,6 @@ const provisionAclCredential = async (
   return err(workerUnavailable(tenant));
 };
 
-/**
- * Build the worker's per-tenant spawn env overrides: provision the ACL
- * credential (I/O), then compose the env purely (`composeSpawnEnv` — DAG root,
- * HITL ceiling and credential laid over the tenant's own `extraEnv`).
- */
 const buildSpawnEnv = async (
   ctx: LifecycleCtx,
   tenant: TenantId,
@@ -383,7 +262,7 @@ const buildSpawnEnv = async (
   return cred.ok ? ok(composeSpawnEnv(spawnCfg, cred.value)) : cred;
 };
 
-/** Start the worker process; a failure releases the reserved slot and fails closed. */
+/** A failure releases the reserved slot. */
 const spawnWorkerProcess = async (
   ctx: LifecycleCtx,
   tenant: TenantId,
@@ -394,16 +273,14 @@ const spawnWorkerProcess = async (
   const { config } = ctx;
   const spawnResult = await ctx.spawn.spawn({
     tenant,
-    secretsRef: spawnCfg.secretsRef, // REFERENCE only (multi-tenant spec FR-005).
+    secretsRef: spawnCfg.secretsRef, // reference only (multi-tenant spec FR-005)
     workerEntry: config.workerEntry,
     udsPath,
     ...(config.heapCapMb !== undefined ? { heapCapMb: config.heapCapMb } : {}),
     ...(extraEnv !== undefined ? { extraEnv } : {}),
   });
   if (!spawnResult.ok) {
-    // Surface the UNDERLYING spawn cause (ENOMEM/ENOENT/fork-limit, in the
-    // adapter's HostError) so an operator can see WHY a worker won't start —
-    // the returned worker-unavailable (503) mapping is unchanged.
+    // Log the underlying cause (ENOMEM/ENOENT/fork limit); the caller sees 503.
     ctx.logger.error("[worker-lifecycle] spawn failed — worker-unavailable (contained)", {
       tenant,
       error: formatHostError(spawnResult.error),
@@ -414,10 +291,7 @@ const spawnWorkerProcess = async (
   return spawnResult;
 };
 
-/**
- * Wait (bounded) for the worker's UDS to come up, then land the pure
- * spawning → live transition. Any failure aborts the spawn (kills the process).
- */
+/** Any failure aborts the spawn and kills the process. */
 const markWorkerLive = async (
   ctx: LifecycleCtx,
   tenant: TenantId,
@@ -437,15 +311,12 @@ const markWorkerLive = async (
   const ready = await waitForUds(ctx, probeRecord);
   if (!ready) {
     logger.warn("[worker-lifecycle] worker UDS did not become ready in time — killing + worker-unavailable", { tenant, pid: handle.pid });
-    // No live slot/registry record was ever taken for this incarnation.
     return abortSpawn(ctx, tenant, handle.pid, "abort-unannounced-spawn");
   }
 
-  // Pure transition spawning → live.
   const current = ctx.workers.get(tenant);
   if (current === undefined || current.phase !== "spawning") {
-    // The entry was concurrently replaced (e.g. an evict) — fail closed for
-    // this request rather than resurrect a stale spawn.
+    // Replaced concurrently (e.g. an evict): never resurrect a stale spawn.
     logger.warn("[worker-lifecycle] spawning state vanished before workerLive — refusing", { tenant });
     return abortSpawn(ctx, tenant, handle.pid, "abort-unannounced-spawn");
   }
@@ -459,12 +330,9 @@ const markWorkerLive = async (
 };
 
 /**
- * FAIL CLOSED: a live worker with no durable registry record is a permanent
- * split-brain — a supervisor restart could neither readopt nor evict it,
- * while it keeps holding the tenant's UDS and credentials. Since the record
- * is unwritable, the only state we can still guarantee is "no worker": tear
- * this incarnation down and surface worker-unavailable, so the next request
- * retries a clean spawn instead of routing to an unrecoverable orphan.
+ * A live worker without a record is a permanent split-brain: a restarted
+ * supervisor could neither readopt nor evict it while it holds the tenant's
+ * socket and credentials. So an unwritable record tears the worker down.
  */
 const persistLiveOrAbort = async (
   ctx: LifecycleCtx,
@@ -482,16 +350,9 @@ const persistLiveOrAbort = async (
 };
 
 /**
- * React to a spawned worker's exit, ONLY if the map entry is still THIS
- * incarnation (same pid), then branch on phase:
- *   - `live`     → an UNEXPECTED exit is a crash; drive `onCrash` (respawn, AD-8).
- *   - `draining` → the worker was SIGTERM'd by `drain` and has now stopped; that
- *     is the EXPECTED end of a graceful drain (multi-tenant spec FR-017), NOT a crash — drive the
- *     pure `drainComplete` transition (→ terminal `evicted`), free the slot and
- *     remove the record. It must NOT be misread as a crash and respawned.
- * The pid+phase guard is REQUIRED so a deliberate evict/idle-evict (which DELETES
- * the entry BEFORE its SIGKILL) is seen here as `undefined`/non-matching and so
- * triggers NEITHER path (no spurious restart).
+ * Only for the same incarnation (pid), so a deliberate evict, which releases the
+ * entry first, triggers nothing. A `live` exit is a crash (AD-8); a `draining`
+ * exit is the expected end of a drain (multi-tenant spec FR-017), never respawned.
  */
 const handleSpawnedWorkerExit = async (
   ctx: LifecycleCtx,
@@ -502,14 +363,7 @@ const handleSpawnedWorkerExit = async (
   const cur = ctx.workers.get(tenant);
   if (cur === undefined) return;
   if (cur.phase === "draining" && cur.pid === pid) {
-    // Graceful drain completed (multi-tenant spec FR-017): land the pure draining → evicted
-    // transition, then drop the entry + record to release the slot. No respawn.
-    const done = ctx.lifecycle.drainComplete(cur, ctx.clock());
-    if (!done.ok) {
-      ctx.logger.error("[worker-lifecycle] drainComplete rejected on draining exit (invariant)", { tenant });
-    }
-    ctx.workers.release(tenant);
-    await removeRecord(ctx, tenant);
+    await completeDrain(ctx, tenant, cur, "[worker-lifecycle] drainComplete rejected on draining exit (invariant)");
     return;
   }
   if (cur.phase === "live" && cur.pid === pid) {
@@ -517,19 +371,11 @@ const handleSpawnedWorkerExit = async (
   }
 };
 
-/**
- * EXIT WATCHER (multi-tenant spec FR-014/FR-015/FR-017/AD-8): `handle.exited` is the ONLY exit
- * signal for a worker THIS process spawned. NOTE: `drain` (unlike evict) keeps
- * the entry as `draining` so the slot stays counted until the worker truly exits;
- * the drainComplete branch in `handleSpawnedWorkerExit` is what frees it.
- */
+/** `handle.exited` is the only exit signal for a worker this process spawned (multi-tenant spec FR-014/FR-015). */
 const watchWorkerExit = (ctx: LifecycleCtx, tenant: TenantId, handle: WorkerHandle): void => {
-  ctx.workers.markWatched(tenant); // this incarnation is watcher-covered (sticky).
+  ctx.workers.markWatched(tenant);
   void handle.exited.then((code) => handleSpawnedWorkerExit(ctx, tenant, handle.pid, code)).catch((error) => {
-    // This is the terminal promise boundary for every watcher effect,
-    // including graceful-drain registry removal. It must not throw even when
-    // the logger is broken, or the catch itself would create an unhandled
-    // rejection and lose the tenant attribution it exists to preserve.
+    // The terminal promise boundary: must not throw even with a broken logger.
     try {
       ctx.logger.error("[worker-lifecycle] exit watcher threw", {
         tenant,
@@ -541,31 +387,19 @@ const watchWorkerExit = (ctx: LifecycleCtx, tenant: TenantId, handle: WorkerHand
   });
 };
 
-/**
- * Lazy-spawn a tenant's worker to `live` (AD-7). Fail-closed + contained:
- * returns a `worker-unavailable(tenant)` HostError on any failure and leaves
- * the map either empty or with a terminal entry for THIS tenant only.
- */
+/** Lazy spawn (AD-7). Any failure is this tenant's `worker-unavailable` and touches no other entry. */
 const lazySpawn = async (ctx: LifecycleCtx, tenant: TenantId): Promise<Result<EnsuredWorker, HostError>> => {
   const admitted = admitSpawn(ctx, tenant);
   if (!admitted.ok) return admitted;
   const spawnCfg = admitted.value;
 
-  // multi-tenant spec FR-004: the socket is a PURE function of the TenantId, derived here.
+  // The socket derives from the TenantId alone (multi-tenant spec FR-004).
   const udsPath = workerSocketPath(ctx.config.udsDir, tenant);
 
-  // CLAIM THE `spawning` SLOT NOW (multi-tenant spec FR-033) — synchronously, AFTER the admission
-  // check above and BEFORE any `await`. `requestWorker` yields a `spawning` state
-  // that `occupiesSlot` counts, so the check-then-reserve pair is atomic on Bun's
-  // single thread. The single-flight only dedupes the SAME tenant; concurrent
-  // FIRST requests for DISTINCT cold tenants each run their own `lazySpawn`, so if
-  // the slot were claimed only AFTER the awaited ACL provisioning in `buildSpawnEnv`,
-  // all of them would read the same pre-commit `liveCount()`, all pass the cap
-  // and all overshoot it (`liveCount()` is the SOLE multi-tenant spec FR-033
-  // enforcer). Reserving here closes that TOCTOU; every failure path (in the
-  // helpers called below) releases this slot fail-closed. The reservation is
-  // refused while the tenant's current worker still holds its one socket
-  // (FR-004): a request during a drain waits for the drain's exit.
+  // Reserve synchronously, before any await, so check-then-reserve is atomic on
+  // Bun's single thread (multi-tenant spec FR-033): distinct cold tenants would
+  // otherwise all read the same `liveCount()` across the ACL await and overshoot
+  // the cap. Every later failure releases the slot.
   const claim = ctx.workers.reserve(ctx.lifecycle.requestWorker(tenant, spawnCfg.eagerPin, ctx.clock()));
   if (claim.kind === "blocked") {
     ctx.logger.warn("[worker-lifecycle] tenant's worker still holds its socket — refusing a replacement until it exits", {
@@ -591,40 +425,20 @@ const lazySpawn = async (ctx: LifecycleCtx, tenant: TenantId): Promise<Result<En
   return ok({ udsPath });
 };
 
-/**
- * SINGLE-FLIGHT spawn: coalesce concurrent spawn intents for the SAME tenant
- * onto one in-flight `lazySpawn` so the worker is started exactly once (no
- * double-spawn on the shared UDS — bind contention, double-charged slot, an
- * orphan). The single-flight lives at the SPAWN SEAM (not in one caller) so EVERY
- * spawn source shares it: a cold first request (`ensureWorker`) and a crash
- * auto-restart (`onCrash`) racing for the same tenant collapse to one spawn.
- */
 const spawnSingleFlight = (ctx: LifecycleCtx, tenant: TenantId): Promise<Result<EnsuredWorker, HostError>> =>
   ctx.spawns.run(tenant, () => lazySpawn(ctx, tenant));
 
 const ensureWorker = async (ctx: LifecycleCtx, tenant: TenantId): Promise<Result<EnsuredWorker, HostError>> => {
   const existing = ctx.workers.get(tenant);
   if (existing !== undefined && existing.phase === "live") {
-    // Touch (refresh idle clock) and route to the existing socket.
     const touched = ctx.lifecycle.touch(existing, ctx.clock());
     if (touched.ok) ctx.workers.replace(touched.value);
     return ok({ udsPath: existing.udsPath });
   }
-  // No live worker → lazy spawn, coalesced single-flight. A crashed/evicted
-  // entry is replaced; a draining one refuses the reservation until it exits.
   return spawnSingleFlight(ctx, tenant);
 };
 
-// ── Crash handling ───────────────────────────────────────────────────────────
-
-/**
- * CRASH-LOOP BUDGET (resilience): before auto-respawning, charge this tenant's
- * restart budget within a SLIDING window. If exhausted, GIVE UP the automatic
- * restart — a worker that boots-then-crashes-fast would otherwise hot-loop
- * onCrash→lazySpawn and pin a core. The tenant stays unavailable; the budget is
- * request-independent, so a future request can still lazy-spawn (rate-limited by
- * arrival), and the window resets once the tenant stops crashing for windowMs.
- */
+/** On give-up the tenant stays unavailable until a request lazy-spawns it. */
 const chargeRestartBudget = (ctx: LifecycleCtx, tenant: TenantId): "restart" | "give-up" => {
   const { config } = ctx;
   const now = ctx.clock();
@@ -647,15 +461,9 @@ const onCrash = async (
 ): Promise<Result<void, HostError>> => {
   const { logger } = ctx;
   const current = ctx.workers.get(tenant);
-  if (current === undefined) {
-    // Nothing to crash (already gone). Idempotent no-op success — contained.
-    return ok(undefined);
-  }
-  // Pure crash transition (valid from live/draining). Contained to THIS tenant.
+  if (current === undefined) return ok(undefined);
   const crashed = ctx.lifecycle.crash(current, exitCode, ctx.clock());
   if (!crashed.ok) {
-    // Not in a crashable phase (spawning/crashed/evicted) — drop the entry so a
-    // fresh request lazy-spawns. Still contained to this tenant.
     logger.warn("[worker-lifecycle] crash from non-crashable phase — dropping entry", { tenant, phase: current.phase });
     ctx.workers.release(tenant);
     await removeRecord(ctx, tenant);
@@ -664,68 +472,41 @@ const onCrash = async (
   ctx.workers.replace(crashed.value);
   await removeRecord(ctx, tenant);
 
-  // Restart ONLY this tenant's worker (AD-8/multi-tenant spec FR-015): re-run the spawn
-  // path. Sync runs fail-fast (the crash already surfaced as 503 to in-flight callers);
-  // HITL durability is handled by existing checkpoint machinery (AD-8).
+  // Restart only this tenant's worker (AD-8, multi-tenant spec FR-015).
   if (chargeRestartBudget(ctx, tenant) === "give-up") {
-    // Leave the entry deleted; no auto-respawn.
     ctx.workers.release(tenant);
     return ok(undefined);
   }
 
-  // RESTART-AT-CAP (multi-tenant spec FR-015): we DELETE the crashed entry before respawning
-  // rather than pre-setting `spawning` via `restart(...)`. lazySpawn's admission
-  // check counts `spawning` (occupiesSlot) against SUPERVISOR_MAX_LIVE_WORKERS,
-  // so a pre-set `spawning` would make the crashing tenant count its OWN
-  // restarting slot and get refused at the cap — exactly when containment
-  // matters. By removing the record first, lazySpawn re-enters `spawning` via
-  // `requestWorker` AFTER the admission check passes. The crashed tenant is
-  // replacing itself, so its restart must not be blocked by the cap.
+  // Restart at the cap: release the entry first so the admission check does not
+  // count the tenant's own restarting slot against SUPERVISOR_MAX_LIVE_WORKERS.
   ctx.workers.release(tenant);
-  // Respawn via the SAME single-flight as `ensureWorker`: a crash racing an inbound
-  // request for this tenant collapses to ONE spawn (no double-spawn on the shared UDS).
   const respawn = await spawnSingleFlight(ctx, tenant);
   if (!respawn.ok) {
     logger.warn("[worker-lifecycle] restart respawn failed — tenant remains unavailable until next request", { tenant });
-    // lazySpawn already cleaned up the entry; a subsequent request retries.
   }
   return ok(undefined);
 };
 
-// ── Drain / evict ────────────────────────────────────────────────────────────
-
 const drain = async (ctx: LifecycleCtx, tenant: TenantId): Promise<Result<void, HostError>> => {
   const { logger } = ctx;
   const current = ctx.workers.get(tenant);
-  if (current === undefined || current.phase !== "live") {
-    // Nothing live to drain — idempotent no-op success.
-    return ok(undefined);
-  }
-  // `current` was just confirmed `phase === "live"`, so `beginDrain` MUST yield a
-  // `draining` state — its ok value hardcodes `phase: "draining"` (worker-lifecycle.ts),
-  // so a non-`draining` ok is unrepresentable and the guard collapses to the
-  // `!draining.ok` arm. A rejection here is a real ADT INVARIANT VIOLATION — NOT
-  // the legitimate "nothing live to drain" no-op above — so it must surface loudly
-  // rather than masquerade as success (mirrors the `workerLive` "transition
-  // rejected (invariant)" logging).
+  if (current === undefined || current.phase !== "live") return ok(undefined);
+  // A rejection for a confirmed-live worker is an ADT invariant violation, not
+  // the no-op above, so it surfaces as worker-unavailable.
   const draining = ctx.lifecycle.beginDrain(current, ctx.clock());
   if (!draining.ok) {
     logger.error("[worker-lifecycle] beginDrain rejected for a confirmed-live worker (invariant)", {
       tenant,
       error: draining.error.message,
     });
-    // A confirmed-live worker that cannot begin draining is a real invariant
-    // violation — surface it as a worker-unavailable rather than silent success.
     return err(workerUnavailable(tenant));
   }
   const next = draining.value;
   ctx.workers.replace(next);
-  // Best-effort by design, unlike the spawn path: the draining record is
-  // TRANSITIONAL. The worker has already been SIGTERM'd, and its exit drives
-  // `drainComplete` → `removeRecord`. A failed write leaves the prior `live`
-  // record behind; a restart re-adopts it as live and the liveness probe
-  // prunes it once the worker is gone. Killing the worker here to force
-  // consistency would discard the in-flight work `drain` exists to preserve.
+  // Best-effort, unlike the spawn path: the draining record is transitional, and
+  // killing the worker to force consistency would discard the in-flight work the
+  // drain exists to preserve. A stale `live` record is pruned after exit.
   const persistedDrain = await persistRecord(ctx, next);
   if (!persistedDrain.ok) {
     logger.warn(
@@ -733,8 +514,6 @@ const drain = async (ctx: LifecycleCtx, tenant: TenantId): Promise<Result<void, 
       { tenant, error: formatHostError(persistedDrain.error) },
     );
   }
-  // Signal the worker to stop accepting new work (SIGTERM). In-flight work
-  // finishes; the crash/exit path drives the terminal transition.
   await stopWorker(ctx, tenant, next.pid, "drain");
   return ok(undefined);
 };
@@ -742,13 +521,9 @@ const drain = async (ctx: LifecycleCtx, tenant: TenantId): Promise<Result<void, 
 const evict = async (ctx: LifecycleCtx, tenant: TenantId): Promise<Result<void, HostError>> => {
   const current = ctx.workers.get(tenant);
   if (current === undefined) return ok(undefined);
-  // Capture the pid (in the narrowed branch so the union widening never loses
-  // the field) for the deliberate stop signals.
   await hardStopAndForget(ctx, tenant, lifecycleAdt.holdsProcess(current) ? current.pid : undefined);
   return ok(undefined);
 };
-
-// ── Re-adoption ──────────────────────────────────────────────────────────────
 
 const reconcileReadopt = async (
   ctx: LifecycleCtx,
@@ -757,13 +532,11 @@ const reconcileReadopt = async (
   if (!result.ok) return err(result.error);
   const adoptedTenants: TenantId[] = [];
   for (const { record } of result.value.adopted) {
-    // Authoritative eagerPin from the tenant registry (C3); a drained worker
-    // stays draining and the liveness sweep finalises it on exit.
+    // Registry eagerPin is authoritative (C3).
     ctx.workers.replace(adoptedState(record, ctx.tenants.spawnConfigFor(record.tenant)?.eagerPin, ctx.clock()));
     adoptedTenants.push(record.tenant);
   }
-  // Prune dead in-memory entries the registry pruned (defensive — the map is
-  // freshly empty on a supervisor restart, but a re-run must drop stale ones).
+  // The table is empty after a restart, but a re-run must drop stale entries.
   for (const tenant of result.value.pruned) {
     const cur = ctx.workers.get(tenant);
     if (cur !== undefined && !lifecycleAdt.holdsProcess(cur)) ctx.workers.release(tenant);
@@ -771,13 +544,6 @@ const reconcileReadopt = async (
   return ok({ adopted: adoptedTenants, pruned: result.value.pruned });
 };
 
-// ── Sweeps ───────────────────────────────────────────────────────────────────
-
-/**
- * Idle-evict sweep (AD-7): evict every idle-evictable live worker, RESPECTING
- * eager-pin (the pure `isIdleEvictable` query is false for pinned workers).
- * Exposed for the supervisor to call on a timer. Returns the evicted tenants.
- */
 const idleEvictSweep = async (ctx: LifecycleCtx): Promise<readonly TenantId[]> => {
   const { lifecycle, config } = ctx;
   const now = ctx.clock();
@@ -788,8 +554,7 @@ const idleEvictSweep = async (ctx: LifecycleCtx): Promise<readonly TenantId[]> =
   for (const tenant of candidates) {
     const state = ctx.workers.get(tenant);
     if (state === undefined || state.phase !== "live") continue;
-    // Re-confirm via the pure transition (it re-checks eager-pin + TTL); a
-    // pinned worker returns err here and is skipped (AD-7).
+    // Re-confirm after the awaits above.
     const result = lifecycle.idleEvict(state, config.idleEvictMs, ctx.clock());
     if (!result.ok) continue;
     await hardStopAndForget(ctx, tenant, state.pid);
@@ -798,11 +563,7 @@ const idleEvictSweep = async (ctx: LifecycleCtx): Promise<readonly TenantId[]> =
   return evicted;
 };
 
-/**
- * Probe a candidate pid. `undefined` means INCONCLUSIVE: a probe that throws must
- * NOT synthesize a crash off a failed liveness check (that could kill a healthy
- * worker) — the caller skips it and the next tick re-checks.
- */
+/** `undefined` is inconclusive: a throwing probe must not synthesize a crash for a healthy worker. */
 const probeAlive = async (ctx: LifecycleCtx, tenant: TenantId, pid: number): Promise<boolean | undefined> => {
   try {
     return await ctx.proc.isAlive(pid);
@@ -816,32 +577,19 @@ const probeAlive = async (ctx: LifecycleCtx, tenant: TenantId, pid: number): Pro
   }
 };
 
-/**
- * Finalise one RE-ADOPTED worker the sweep found dead. Re-fetches the CURRENT
- * state to branch on phase AND guard against a concurrent transition/replacement:
- * only THIS dead incarnation is finalised. Returns whether it was handled.
- */
+/** Only this dead incarnation is finalised; a concurrent replacement is left alone. */
 const finalizeDeadAdoptedWorker = async (ctx: LifecycleCtx, tenant: TenantId, pid: number): Promise<boolean> => {
   const { logger } = ctx;
   const cur = ctx.workers.get(tenant);
   if (cur === undefined || !lifecycleAdt.holdsProcess(cur) || cur.pid !== pid) return false;
   if (cur.phase === "draining") {
-    // A RE-ADOPTED draining worker (no exited watcher) has now exited — that
-    // is the EXPECTED end of a graceful drain (multi-tenant spec FR-017), NOT a crash. Mirror
-    // the spawned-worker exit watcher: land the pure `drainComplete` (→
-    // terminal `evicted`), free the slot + record, and DO NOT restart it
-    // (a worker SIGTERM'd to drain must not be resurrected).
+    // The expected end of a drain (multi-tenant spec FR-017), never restarted.
     logger.info("[worker-lifecycle] re-adopted draining worker has exited — drain complete (no restart)", { tenant, pid });
-    const done = ctx.lifecycle.drainComplete(cur, ctx.clock());
-    if (!done.ok) {
-      logger.error("[worker-lifecycle] drainComplete rejected on draining liveness-death (invariant)", { tenant });
-    }
-    ctx.workers.release(tenant);
-    await removeRecord(ctx, tenant);
+    await completeDrain(ctx, tenant, cur, "[worker-lifecycle] drainComplete rejected on draining liveness-death (invariant)");
     return true;
   }
   logger.warn("[worker-lifecycle] re-adopted worker is dead (no exited watcher) — driving crash/restart", { tenant, pid });
-  // `null` exit code: a re-parented worker has no observable exit code.
+  // A re-parented worker has no observable exit code.
   const r = await onCrash(ctx, tenant, null);
   if (!r.ok) {
     logger.error("[worker-lifecycle] onCrash for dead re-adopted worker failed", { tenant, error: formatHostError(r.error) });
@@ -850,7 +598,7 @@ const finalizeDeadAdoptedWorker = async (ctx: LifecycleCtx, tenant: TenantId, pi
 };
 
 const sweepAdoptedWorkers = async (ctx: LifecycleCtx): Promise<readonly TenantId[]> => {
-  // Snapshot candidates first: only adopted (non-watched) live/draining workers.
+  // Only re-adopted (unwatched) workers; watched ones have an exit watcher.
   const candidates: Array<{ tenant: TenantId; pid: number }> = [];
   for (const [tenant, state] of ctx.workers.snapshot()) {
     if (ctx.workers.isWatched(tenant)) continue;
@@ -866,12 +614,8 @@ const sweepAdoptedWorkers = async (ctx: LifecycleCtx): Promise<readonly TenantId
 };
 
 /**
- * Hard-stop every draining worker past its kill deadline (`drainOverdue`),
- * watched or re-adopted alike. A drain that never ends would otherwise keep
- * its tenant unavailable forever: the draining worker holds the tenant's one
- * socket, so no replacement may be reserved until it exits. Entry and record
- * go first (`hardStopAndForget`), so a watched worker's eventual exit reads as
- * a deliberate stop, never a crash.
+ * Watched or re-adopted alike: a draining worker holds the tenant's one socket,
+ * so a drain that never ends would block its replacement forever.
  */
 const stopOverdueDrains = async (ctx: LifecycleCtx): Promise<readonly TenantId[]> => {
   const now = ctx.clock();
@@ -892,28 +636,9 @@ const stopOverdueDrains = async (ctx: LifecycleCtx): Promise<readonly TenantId[]
 };
 
 /**
- * Liveness sweep (multi-tenant spec FR-014/FR-015, SC-006): the crash-detection SAFETY NET for
- * RE-ADOPTED workers. A worker spawned by THIS process carries a `handle.exited`
- * crash watcher (`markWatched`); a worker re-adopted across a supervisor
- * restart (`adoptLive`) does NOT — its process was re-parented, so we never own
- * its handle and have no `exited` promise to await. Without this sweep a
- * re-adopted worker that later crashes (OOM, AD-9) would go undetected: the entry
- * stays `live`, `ensureWorker` keeps routing to the dead socket, and the tenant
- * is wedged at 503 forever (an eager-pinned re-adopted worker is never
- * idle-evicted either, so it never recovers).
- *
- * For every `live`/`draining` worker NOT covered by an exited watcher, probe
- * `proc.isAlive(pid)`; a dead pid drives the normal `onCrash` path (contained
- * crash → budgeted auto-restart). Watched tenants are skipped so this never
- * double-fires `onCrash` against a crash the watcher already handles. Serialized
- * via `livenessSweeps` so overlapping ticks cannot both drive `onCrash` (an
- * overlapping tick is skipped and returns `[]`).
- *
- * The same tick first hard-stops any drain past its kill deadline
- * (`stopOverdueDrains`), the only exit for a worker that ignores its SIGTERM.
- * Exposed for the supervisor to drive on a timer (the binary owns the schedule).
- * Returns the tenants whose worker this sweep finalised: overdue drains
- * hard-stopped, then re-adopted workers detected dead.
+ * Without this, a re-adopted worker that later crashes would stay `live` and its
+ * tenant would be wedged at 503 forever (an eager-pinned one is never
+ * idle-evicted either). See `WorkerLifecyclePort.livenessSweep`.
  */
 const livenessSweep = (ctx: LifecycleCtx): Promise<readonly TenantId[]> =>
   ctx.livenessSweeps.run(async () => [...(await stopOverdueDrains(ctx)), ...(await sweepAdoptedWorkers(ctx))], []);
@@ -935,8 +660,6 @@ export const createWorkerLifecycle = (deps: WorkerLifecycleDeps): WorkerLifecycl
     onCrash: (tenant, exitCode) => onCrash(ctx, tenant, exitCode),
     reconcileReadopt: () => reconcileReadopt(ctx),
     liveWorkerCount: () => ctx.workers.liveCount(),
-    // `idleEvictSweep` / `livenessSweep` are part of the typed WorkerLifecyclePort
-    // (spawn-port.ts) — the supervisor binary drives each on a timer. No cast needed.
     idleEvictSweep: () => idleEvictSweep(ctx),
     livenessSweep: () => livenessSweep(ctx),
   };

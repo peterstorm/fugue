@@ -1,29 +1,14 @@
 /**
- * Content filter for trace span data.
- *
- * A ContentFilter transforms arbitrary string content before it is attached
- * to OTel span events. The canonical use-case is PII scrubbing: content is
- * included in traces for debugging but sensitive patterns (emails, phones,
- * credit cards, etc.) are replaced with placeholder tokens.
- *
- * When `null`/`undefined`, content is fully redacted.
- * When set to `IDENTITY_FILTER`, content passes through unmodified.
+ * Content filters transform string content before it is attached to span
+ * events, typically scrubbing PII. No filter (`null`/`undefined`) fully redacts;
+ * `IDENTITY_FILTER` passes content through.
  */
 
-// ---------------------------------------------------------------------------
-// Type
-// ---------------------------------------------------------------------------
-
-// Re-export the type from its canonical home in `types/`.
 export type { ContentFilter } from "../types/content-filter.js";
 import type { ContentFilter } from "../types/content-filter.js";
 
 /** Pass-through filter — includes content unmodified. */
 export const IDENTITY_FILTER: ContentFilter = (s) => s;
-
-// ---------------------------------------------------------------------------
-// Built-in PII scrubber
-// ---------------------------------------------------------------------------
 
 /** Patterns matched by the built-in PII scrubber. Order matters — more specific patterns first. */
 const PII_PATTERNS: readonly { regex: RegExp; replacement: string }[] = [
@@ -43,10 +28,8 @@ const PII_PATTERNS: readonly { regex: RegExp; replacement: string }[] = [
 ];
 
 /**
- * Built-in PII scrubber. Applies regex-based pattern matching to replace
- * common PII patterns with placeholder tokens. Not exhaustive — for
- * production environments handling medical/financial data, consider a
- * purpose-built NER-based scrubber.
+ * Built-in regex PII scrubber. Not exhaustive — for medical/financial data,
+ * consider a purpose-built NER-based scrubber.
  */
 export const piiScrubber: ContentFilter = (content: string): string => {
   let result = content;
@@ -56,29 +39,11 @@ export const piiScrubber: ContentFilter = (content: string): string => {
   return result;
 };
 
-/**
- * Compose multiple content filters left-to-right.
- * `composeFilters(a, b)` applies `a` first, then `b`.
- */
+/** Compose filters left-to-right: `composeFilters(a, b)` applies `a` first. */
 export const composeFilters = (...filters: ContentFilter[]): ContentFilter =>
   (content: string) => filters.reduce((acc, f) => f(acc), content);
 
-// ---------------------------------------------------------------------------
-// Resolution helper
-// ---------------------------------------------------------------------------
-
-/**
- * Resolve the effective content filter from context fields.
- *
- * Returns `null` when content should be fully redacted (no filter available).
- * Callers wanting raw content set `contentFilter: IDENTITY_FILTER`; callers
- * wanting PII scrubbing set `contentFilter: piiScrubber` (or compose).
- */
+/** The effective content filter, or `null` when content should be fully redacted. */
 export const resolveContentFilter = (opts: {
   contentFilter?: ContentFilter | null;
-}): ContentFilter | null => {
-  if (opts.contentFilter !== undefined && opts.contentFilter !== null) {
-    return opts.contentFilter;
-  }
-  return null;
-};
+}): ContentFilter | null => opts.contentFilter ?? null;

@@ -1,8 +1,6 @@
 /**
- * HostState — discriminated union modeling the host lifecycle.
- *
- * All transition functions are PURE — no side effects, no mutations.
- * Invalid transitions return a Result.Err with a TransitionError.
+ * HostState — the host lifecycle ADT. Transitions are pure; an invalid one
+ * returns a TransitionError.
  *
  * @satisfies FR-001 — Supports sync cycle states (syncing → ready)
  * @satisfies NFR-012 — Sync failures transition to degraded, not crash; existing DAGs preserved
@@ -13,12 +11,6 @@ import type { Result, GitSha } from "@fuguejs/framework";
 import { ok, err } from "@fuguejs/framework";
 import type { Registry } from "./registry.js";
 
-// ── Transition Error ───────────────────────────────────────────────────────
-
-/**
- * Error returned when an invalid state transition is attempted.
- * Kept local to this module — callers can widen to HostError at boundaries.
- */
 export interface TransitionError {
   readonly kind: "invalid-transition";
   readonly from: HostState["phase"] | `degraded:${DegradedReason}`;
@@ -33,18 +25,9 @@ export const invalidTransition = (from: HostState["phase"] | `degraded:${Degrade
   message: `Invalid state transition: cannot move from "${from}" to "${to}"`,
 });
 
-// ── State ADT ──────────────────────────────────────────────────────────────
-
 export type DegradedReason = "redis-disconnected" | "sync-failed" | "no-dags-loaded";
 
-/**
- * Host lifecycle state ADT.
- *
- * `lastSyncSha` is always a real GitSha in every state that carries one: those
- * states are only reachable after the initial sync (bootComplete) has produced a
- * SHA. "Never synced" is represented by the `booting` state having no sha field —
- * not by an empty-string sentinel.
- */
+/** "Never synced" is `booting`, which has no sha; every later state carries a real GitSha. */
 export type HostState =
   | { readonly phase: "booting"; readonly startedAt: number }
   | { readonly phase: "syncing"; readonly registry: Registry; readonly syncStartedAt: number; readonly lastSyncSha: GitSha; readonly lastSuccessfulSyncAt: number }
@@ -53,19 +36,12 @@ export type HostState =
   | { readonly phase: "draining"; readonly registry: Registry; readonly drainStartedAt: number; readonly inflightCount: number }
   | { readonly phase: "stopped" };
 
-// ── Constructors ───────────────────────────────────────────────────────────
-
 export const booting = (now: number): HostState => ({
   phase: "booting",
   startedAt: now,
 });
 
-// ── Transitions (pure) ─────────────────────────────────────────────────────
-
-/**
- * Boot complete: host has performed initial sync and loaded DAGs.
- * Valid from: booting
- */
+/** Initial sync done. Valid from: booting */
 export const bootComplete = (
   state: HostState,
   registry: Registry,
@@ -83,16 +59,13 @@ export const bootComplete = (
   });
 };
 
-/**
- * Sync started: host is polling git for new commits.
- * Valid from: ready, degraded
- */
+/** Valid from: ready, degraded */
 export const syncStarted = (
   state: HostState,
   now: number,
 ): Result<HostState, TransitionError> =>
   match(state)
-    .with({ phase: "ready" }, (s) =>
+    .with({ phase: "ready" }, { phase: "degraded" }, (s) =>
       ok({
         phase: "syncing" as const,
         registry: s.registry,
@@ -101,25 +74,12 @@ export const syncStarted = (
         lastSuccessfulSyncAt: s.lastSyncAt,
       }),
     )
-    .with({ phase: "degraded" }, (s) =>
-      ok({
-        phase: "syncing" as const,
-        registry: s.registry,
-        syncStartedAt: now,
-        lastSyncSha: s.lastSyncSha,
-        lastSuccessfulSyncAt: s.lastSyncAt,
-      }),
+    .with({ phase: "booting" }, { phase: "syncing" }, { phase: "draining" }, { phase: "stopped" }, (s) =>
+      err(invalidTransition(s.phase, "syncing")),
     )
-    .with({ phase: "booting" }, (s) => err(invalidTransition(s.phase, "syncing")))
-    .with({ phase: "syncing" }, (s) => err(invalidTransition(s.phase, "syncing")))
-    .with({ phase: "draining" }, (s) => err(invalidTransition(s.phase, "syncing")))
-    .with({ phase: "stopped" }, (s) => err(invalidTransition(s.phase, "syncing")))
     .exhaustive();
 
-/**
- * Sync completed successfully: new registry loaded from git.
- * Valid from: syncing
- */
+/** Valid from: syncing */
 export const syncCompleted = (
   state: HostState,
   registry: Registry,
@@ -137,11 +97,7 @@ export const syncCompleted = (
   });
 };
 
-/**
- * Sync failed: could not pull from git or load DAGs.
- * Valid from: syncing
- * Preserves existing registry — NFR-012.
- */
+/** Valid from: syncing. Preserves the existing registry (NFR-012). */
 export const syncFailed = (
   state: HostState,
   now: number,
@@ -159,43 +115,25 @@ export const syncFailed = (
   });
 };
 
-/**
- * Begin graceful drain: stop accepting new requests, wait for inflight to complete.
- * Valid from: ready, degraded, syncing
- */
+/** Valid from: ready, degraded, syncing */
 export const beginDrain = (
   state: HostState,
   inflightCount: number,
   now: number,
 ): Result<HostState, TransitionError> =>
   match(state)
-    .with({ phase: "ready" }, (s) => ok({
+    .with({ phase: "ready" }, { phase: "degraded" }, { phase: "syncing" }, (s) => ok({
       phase: "draining" as const,
       registry: s.registry,
       drainStartedAt: now,
       inflightCount,
     }))
-    .with({ phase: "degraded" }, (s) => ok({
-      phase: "draining" as const,
-      registry: s.registry,
-      drainStartedAt: now,
-      inflightCount,
-    }))
-    .with({ phase: "syncing" }, (s) => ok({
-      phase: "draining" as const,
-      registry: s.registry,
-      drainStartedAt: now,
-      inflightCount,
-    }))
-    .with({ phase: "booting" }, (s) => err(invalidTransition(s.phase, "draining")))
-    .with({ phase: "draining" }, (s) => err(invalidTransition(s.phase, "draining")))
-    .with({ phase: "stopped" }, (s) => err(invalidTransition(s.phase, "draining")))
+    .with({ phase: "booting" }, { phase: "draining" }, { phase: "stopped" }, (s) =>
+      err(invalidTransition(s.phase, "draining")),
+    )
     .exhaustive();
 
-/**
- * Drain complete: all inflight requests finished, host can stop.
- * Valid from: draining
- */
+/** Valid from: draining */
 export const drainComplete = (
   state: HostState,
 ): Result<HostState, TransitionError> => {
@@ -205,10 +143,7 @@ export const drainComplete = (
   return ok({ phase: "stopped" as const });
 };
 
-/**
- * Redis connection lost.
- * Valid from: ready, syncing
- */
+/** Valid from: ready, syncing */
 export const redisDied = (
   state: HostState,
   now: number,
@@ -234,16 +169,14 @@ export const redisDied = (
         lastSyncAt: s.lastSuccessfulSyncAt,
       }),
     )
-    .with({ phase: "booting" }, (s) => err(invalidTransition(s.phase, "degraded")))
-    .with({ phase: "degraded" }, (s) => err(invalidTransition(s.phase, "degraded")))
-    .with({ phase: "draining" }, (s) => err(invalidTransition(s.phase, "degraded")))
-    .with({ phase: "stopped" }, (s) => err(invalidTransition(s.phase, "degraded")))
+    .with({ phase: "booting" }, { phase: "degraded" }, { phase: "draining" }, { phase: "stopped" }, (s) =>
+      err(invalidTransition(s.phase, "degraded")),
+    )
     .exhaustive();
 
 /**
- * Redis connection recovered.
- * Valid from: degraded (with reason redis-disconnected)
- * Restores lastSyncSha/lastSyncAt from the degraded state — avoids forcing unnecessary resync.
+ * Valid from: degraded with reason redis-disconnected. Restores lastSyncSha and
+ * lastSyncAt from the degraded state, so no resync is forced.
  */
 export const redisRecovered = (
   state: HostState,
@@ -262,31 +195,14 @@ export const redisRecovered = (
   });
 };
 
-// ── Queries ────────────────────────────────────────────────────────────────
-
-/**
- * Extract the registry from any state that has one.
- * Booting and stopped states have no registry.
- */
 export const getRegistry = (state: HostState): Registry | undefined =>
   match(state)
-    .with({ phase: "booting" }, () => undefined)
-    .with({ phase: "stopped" }, () => undefined)
-    .with({ phase: "ready" }, (s) => s.registry)
-    .with({ phase: "syncing" }, (s) => s.registry)
-    .with({ phase: "degraded" }, (s) => s.registry)
-    .with({ phase: "draining" }, (s) => s.registry)
+    .with({ phase: "booting" }, { phase: "stopped" }, () => undefined)
+    .with({ phase: "ready" }, { phase: "syncing" }, { phase: "degraded" }, { phase: "draining" }, (s) => s.registry)
     .exhaustive();
 
-/**
- * Check if the host is in a state that can serve requests.
- */
 export const canServeRequests = (state: HostState): boolean =>
   match(state)
-    .with({ phase: "ready" }, () => true)
-    .with({ phase: "degraded" }, () => true)
-    .with({ phase: "syncing" }, () => true)
-    .with({ phase: "booting" }, () => false)
-    .with({ phase: "draining" }, () => false)
-    .with({ phase: "stopped" }, () => false)
+    .with({ phase: "ready" }, { phase: "degraded" }, { phase: "syncing" }, () => true)
+    .with({ phase: "booting" }, { phase: "draining" }, { phase: "stopped" }, () => false)
     .exhaustive();

@@ -3,32 +3,20 @@
  * what Entra holds, plan, and in apply mode write the plan and read again
  * until the plan is empty.
  *
- *   - check: nothing is written; a directory that disagrees is `drifted`,
- *     naming the plan. A delegating `--all` run only checks the agents it
- *     plans as offboarding: withdrawing a delegation takes `--offboard`.
- *   - apply: the plan is written in order. After it, and after any write
- *     that may have landed or may land shortly, the directory is read and
- *     planned again (reconcile, never retry blind): a lost answer, a
- *     throttle or an outage (429, 5xx), or Entra still replicating a scope
- *     just written and refusing a reference to it (400, 404, 409 or 412).
- *     Up to `settleAttempts` such rounds, each after a settle, until the plan
- *     is empty (`applied`). A write refused any other way stops this agent
- *     at once (`failed`, naming what was written); rounds run out with the
- *     plan still unwritten (`failed`) or written and not yet visible
- *     (`unsettled`). Every write is one of a plan made against a fresh read,
- *     so a change that landed is planned again only while a read lags it,
- *     and then its write sets what Entra already holds, or is refused as
- *     lag and reconciled. The scope id a creation names is drawn once per
- *     agent, so a creation planned again is the same creation. A write
- *     that may have landed without saying so (no answer, or a 5xx) is
- *     reported as `unanswered` until a fresh read shows Entra agreeing,
- *     which proves it (or a later write) landed; a change whose read before
- *     its write failed sent nothing.
+ *   - check: nothing is written; a disagreeing directory is `drifted`. A
+ *     delegating `--all` run only checks agents planned as offboarding:
+ *     withdrawing a delegation takes `--offboard`.
+ *   - apply: after the plan, and after any write that may have landed (a lost
+ *     answer, 429/5xx, or replication lag answered as 400/404/409/412), the
+ *     directory is read and planned again (reconcile, never retry blind), up
+ *     to `settleAttempts` rounds. Any other refusal stops the agent
+ *     (`failed`); rounds running out leave it `failed` or `unsettled`. The
+ *     scope id a creation names is drawn once per agent, so a creation planned
+ *     again is the same creation. A write that may have landed silently is
+ *     `unanswered` until a fresh read shows Entra agreeing.
  *
- * The command checks the admin token before each agent and reads the Azure
- * CLI's again, so a long --all run never starts an agent on a token about to
- * expire; a token GRAPH_ACCESS_TOKEN gives that expires mid-run stops the run
- * before the next agent, naming the agents not reached.
+ * The admin token is checked (and the Azure CLI's re-read) before each agent,
+ * so a long --all run never starts an agent on a token about to expire.
  */
 
 import { err, ok, type Result } from "@fuguejs/framework";

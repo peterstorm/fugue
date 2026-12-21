@@ -1,15 +1,7 @@
-// The PURE decision core of the durable filesystem FreshnessIndex — the
-// ADR-0079 rules that decide what a write means, with no filesystem, no lock
-// and no clock of its own.
-//
-// `freshness-index.ts` is the imperative shell around this: it resolves the
-// digest path, takes the per-digest lock, reads and atomically replaces bytes,
-// and maps failures onto the public port surface. The split mirrors the
-// `checkpointer.ts` → `checkpointer-codec.ts` template already used by this
-// subsystem, and gives the highest-risk parity logic in the file backend
-// (score monotonicity, the Redis reverse-binary equal-score tie order, the lazy
-// 24h TTL, and the strict singleton codec) a test surface that needs no temp
-// directory.
+// The pure decision core of the durable filesystem FreshnessIndex (ADR-0079):
+// score monotonicity, the Redis equal-score tie order, the lazy 24h TTL and the
+// strict singleton codec, testable without a temp directory. The shell
+// (`freshness-index.ts`) owns paths, the lock and the bytes.
 //
 // Imports no Node built-ins (FR-041).
 
@@ -37,13 +29,7 @@ import { safeErrorMessage } from "../types/safe-error.js";
 
 export const TTL_MS = FRESHNESS_TTL_SECONDS * 1000;
 
-/**
- * THE expiry rule for freshness entries — "stale when age exceeds the
- * 24-hour TTL" (FR-032) — in ONE place (round-23 cs-5). Both
- * `selectLatestWrite` (lazy supersede on record) and `decideConflict`
- * (lazy supersede on conflict check) previously re-encoded
- * `age > TTL_MS`; any future change to the rule now has a single home.
- */
+/** The freshness expiry rule: stale when age exceeds the 24-hour TTL (FR-032). */
 export const isExpired = (writtenAtMs: number, nowMs: number): boolean =>
   nowMs - writtenAtMs > TTL_MS;
 
@@ -93,13 +79,10 @@ const isNonEmptyString = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0;
 
 /**
- * ONE encoding of the witness-field acceptance domain (kind ∈ closed
- * WitnessKind union, non-empty resource, non-empty value) shared by the
- * three boundary parsers. `afterResource` lets the strict stored-entry
- * reader interpose its digest/content resource agreement between the
- * resource and value gates, preserving its pre-helper gate order exactly.
+ * The witness-field domain shared by the boundary parsers. `afterResource`
+ * lets the stored-entry reader check resource agreement before the value gate.
  */
-export const parseWitnessFields = (
+const parseWitnessFields = (
   raw: Readonly<{ kind: unknown; resource: unknown; value: unknown }>,
   label: string,
   afterResource?: (resource: string) => string | null,
@@ -140,64 +123,58 @@ const snapshotWriteIdentity = (
   newWitness: identity.newWitness,
 });
 
-/** Snapshot each accessor-backed event field once before validating any value. */
+/** Snapshot each accessor-backed event field once. */
 const snapshotWriteEvent = (event: Record<string, unknown>): RawWriteSnapshot => ({
   type: event.type,
   ...snapshotWriteIdentity(event),
   succeededAtMs: event.succeededAtMs,
 });
 
-/** Snapshot each accessor-backed witness field once before validation. */
+/** Snapshot each accessor-backed witness field once. */
 const snapshotWitness = (value: Record<string, unknown>): RawWitnessSnapshot => ({
   kind: value.kind,
   resource: value.resource,
   value: value.value,
 });
 
-/** Boundary/snapshotting parser: untrusted getters and proxy traps run while snapshotting; post-snapshot validation and construction are deterministic. */
+/** Parse a snapshotted logical-write identity (its witness is snapshotted here). */
+const parseWriteIdentity = (
+  raw: RawWriteIdentitySnapshot,
+): Result<FreshnessWriteIdentity, string> => {
+  if (!isBoundaryIdString(raw.runId)) return err("runId does not match the framework ID boundary");
+  if (!isBoundaryIdString(raw.nodeId)) return err("nodeId does not match the framework ID boundary");
+  if (!Number.isSafeInteger(raw.executionEpoch) || (raw.executionEpoch as number) < 0) {
+    return err("executionEpoch must be a non-negative safe integer");
+  }
+  if (!isPlainRecord(raw.newWitness)) return err("newWitness must be an object");
+  const parsedWitness = parseWitnessFields(snapshotWitness(raw.newWitness), "newWitness");
+  if (!parsedWitness.ok) return parsedWitness;
+  return ok({
+    runId: __brandRunId(raw.runId),
+    nodeId: __brandNodeId(raw.nodeId),
+    executionEpoch: __brandFreshnessExecutionEpoch(raw.executionEpoch as number),
+    newWitness: __brandWitness(parsedWitness.value),
+  });
+};
+
+/** Getters and proxy traps run only while snapshotting; the rest is deterministic. */
 export const prepareFreshnessWrite = (
   event: unknown,
 ): Result<PreparedFreshnessWrite, string> => {
   if (!isPlainRecord(event)) return err("write event must be an object");
   const rawEvent = snapshotWriteEvent(event);
-
   if (rawEvent.type !== "write-attempted") {
     return err('write event type must be exactly "write-attempted"');
   }
-  if (!isBoundaryIdString(rawEvent.runId)) {
-    return err("runId does not match the framework ID boundary");
-  }
-  if (!isBoundaryIdString(rawEvent.nodeId)) {
-    return err("nodeId does not match the framework ID boundary");
-  }
-  if (!Number.isSafeInteger(rawEvent.executionEpoch) || (rawEvent.executionEpoch as number) < 0) {
-    return err("executionEpoch must be a non-negative safe integer");
-  }
-  if (!isPlainRecord(rawEvent.newWitness)) {
-    return err("newWitness must be an object");
-  }
-
-  const rawWitness = snapshotWitness(rawEvent.newWitness);
-  const parsedWitness = parseWitnessFields(rawWitness, "newWitness");
-  if (!parsedWitness.ok) return parsedWitness;
+  const identity = parseWriteIdentity(rawEvent);
+  if (!identity.ok) return identity;
   if (!isFiniteNumber(rawEvent.succeededAtMs)) {
     return err("succeededAtMs must be finite");
   }
-
-  const identity: FreshnessWriteIdentity = {
-    runId: __brandRunId(rawEvent.runId),
-    nodeId: __brandNodeId(rawEvent.nodeId),
-    executionEpoch: __brandFreshnessExecutionEpoch(rawEvent.executionEpoch as number),
-    newWitness: __brandWitness({
-      kind: parsedWitness.value.kind,
-      resource: parsedWitness.value.resource,
-      value: parsedWitness.value.value,
-    }),
-  };
   return ok({
-    resource: parsedWitness.value.resource,
-    ...identity,
-    writeKey: freshnessWriteKey(identity),
+    resource: identity.value.newWitness.resource,
+    ...identity.value,
+    writeKey: freshnessWriteKey(identity.value),
     succeededAtMs: rawEvent.succeededAtMs,
   });
 };
@@ -207,40 +184,18 @@ export const prepareFreshnessWriteIdentity = (
   identity: unknown,
 ): Result<FreshnessWriteIdentity & { readonly writeKey: string }, string> => {
   if (!isPlainRecord(identity)) return err("write identity must be an object");
-  const raw = snapshotWriteIdentity(identity);
-  if (!isBoundaryIdString(raw.runId)) return err("runId does not match the framework ID boundary");
-  if (!isBoundaryIdString(raw.nodeId)) return err("nodeId does not match the framework ID boundary");
-  if (!Number.isSafeInteger(raw.executionEpoch) || (raw.executionEpoch as number) < 0) {
-    return err("executionEpoch must be a non-negative safe integer");
-  }
-  if (!isPlainRecord(raw.newWitness)) return err("newWitness must be an object");
-  const parsedWitness = parseWitnessFields(snapshotWitness(raw.newWitness), "newWitness");
-  if (!parsedWitness.ok) return parsedWitness;
-  const parsed: FreshnessWriteIdentity = {
-    runId: __brandRunId(raw.runId),
-    nodeId: __brandNodeId(raw.nodeId),
-    executionEpoch: __brandFreshnessExecutionEpoch(raw.executionEpoch as number),
-    newWitness: __brandWitness(parsedWitness.value),
-  };
-  return ok({ ...parsed, writeKey: freshnessWriteKey(parsed) });
+  const parsed = parseWriteIdentity(snapshotWriteIdentity(identity));
+  if (!parsed.ok) return parsed;
+  return ok({ ...parsed.value, writeKey: freshnessWriteKey(parsed.value) });
 };
 
-/** Boundary/snapshotting parser: untrusted getters and proxy traps run while snapshotting; post-snapshot validation and construction are deterministic. */
+/** Getters and proxy traps run only while snapshotting; the rest is deterministic. */
 export const parseConditionedOn = (value: unknown): Result<ConditionedOnSnapshot, string> => {
   if (!isPlainRecord(value)) return err("conditionedOn must be an object");
-  const rawWitness = snapshotWitness(value);
-  const parsedWitness = parseWitnessFields(rawWitness, "conditionedOn");
-  if (!parsedWitness.ok) return parsedWitness;
-  return ok({
-    kind: parsedWitness.value.kind,
-    resource: parsedWitness.value.resource,
-    value: parsedWitness.value.value,
-  });
+  return parseWitnessFields(snapshotWitness(value), "conditionedOn");
 };
 
-/** Exact Redis member bytes used solely for equal-score winner parity —
- * delegated to the port-owned grammar (`freshnessMemberKey`) so the file
- * backend can never drift from the Redis adapter's member tuple (ADR-0079). */
+/** Exact Redis member bytes, used only for equal-score winner parity (ADR-0079). */
 export const serializeRedisFreshnessMember = (entry: FreshnessWriteIdentity): string =>
   freshnessMemberKey(
     entry.runId,
@@ -281,10 +236,7 @@ export const parseStoredFreshnessEntry = (
     return err("entry must contain exactly the ADR-0079 singleton fields");
   }
 
-  // `raw` is `JSON.parse` output — no getters, traps, or stateful accessors
-  // (unlike the caller-owned objects the `snapshot*` helpers guard) — so the
-  // exact-key gate above is the single shape fact; read the fields directly
-  // instead of mirroring them into a shadow record.
+  // `JSON.parse` output has no accessors, so no snapshot is needed.
   const { writtenAtMs, runId, nodeId, executionEpoch, newWitness, succeededAtMs, acknowledgedWriteKeys } = raw;
   if (!isFiniteNumber(writtenAtMs)) return err("writtenAtMs must be finite");
   if (!isBoundaryIdString(runId)) return err("runId does not match the framework ID boundary");
@@ -323,11 +275,7 @@ export const parseStoredFreshnessEntry = (
     runId: __brandRunId(runId),
     nodeId: __brandNodeId(nodeId),
     executionEpoch: __brandFreshnessExecutionEpoch(executionEpoch as number),
-    newWitness: __brandWitness({
-      kind: parsedWitness.value.kind,
-      resource: parsedWitness.value.resource,
-      value: parsedWitness.value.value,
-    }),
+    newWitness: __brandWitness(parsedWitness.value),
   };
   const writeKey = freshnessWriteKey(identity);
   if (!acknowledgedWriteKeys.includes(writeKey)) {
@@ -335,11 +283,11 @@ export const parseStoredFreshnessEntry = (
   }
 
   return ok({
-    writtenAtMs: writtenAtMs,
+    writtenAtMs,
     resource: parsedWitness.value.resource,
     ...identity,
     writeKey,
-    succeededAtMs: succeededAtMs,
+    succeededAtMs,
     acknowledgedWriteKeys,
   });
 };

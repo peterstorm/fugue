@@ -2,10 +2,9 @@
 export type AbortClassification = "timeout" | "abort" | "other";
 
 /**
- * Distinguish this package's timeout from caller/foreign cancellation.
- * Timeout wins when both facts are present so a signal-respecting fetch that
- * rejects with `AbortError` after our `abort(Error("timeout"))` remains
- * retriable exactly as before.
+ * Distinguish this package's timeout from caller/foreign cancellation. Timeout
+ * wins when both are present, so a fetch that rejects with `AbortError` after
+ * our `abort(Error("timeout"))` stays retriable.
  */
 export const classifyAbort = (
   signal: AbortSignal | undefined,

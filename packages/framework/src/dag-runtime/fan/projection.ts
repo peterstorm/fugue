@@ -1,10 +1,9 @@
 // projection — may the fan dispatch another child? (AD-4, FR-011, FR-013)
 //
-// Headroom-native: it reads only the host's `Remaining` ADT, never ceilings
-// from config. `remainingChildren` = width − successfully completed, so it
-// counts in-flight slots and the slot about to start. Their partial spend is
-// therefore counted twice — once inside the host's projected spend, once in
-// `remainingChildren × estimate` — which is deliberate and conservative.
+// Reads only the host's `Remaining` ADT, never ceilings from config.
+// `remainingChildren` = width − completed, so in-flight slots' partial spend is
+// counted twice (in the host's spend and in `remainingChildren × estimate`) —
+// deliberately conservative.
 //
 // Per headroom kind:
 //   unbudgeted        never refuses; no axis is projected
@@ -12,11 +11,8 @@
 //   unpriced (usd)    refuse when observedAtLeast + remainingChildren × estimate
 //   unknown-usage       > ceiling.limit, flagged lowerBound (so the known
 //                       bound alone breaching refuses)
-// The first breached axis in ceiling (headroom) order is reported. A null
-// budget is the caller's `{ kind: "unbudgeted" }`: reading the budget is the
-// shell's I/O, not this module's.
-//
-// Functional core: pure, no I/O.
+// The first breached axis in ceiling order is reported. Reading the budget is
+// the shell's I/O; a null budget arrives as `{ kind: "unbudgeted" }`. Pure.
 
 import { match } from "ts-pattern";
 import type { CeilingHeadroom, Remaining } from "../../types/budget-capability.js";

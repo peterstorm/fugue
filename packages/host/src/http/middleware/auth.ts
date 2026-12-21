@@ -1,44 +1,10 @@
 /**
- * Bearer token authentication middleware — team-scoped + user (OIDC) inbound.
- *
- * Three-path resolution, in the ACTUAL code order (admin → JWT → team):
- * 1. Admin token (env var) — constant-time check, no Redis, full access.
- * 2. fugue-platform OIDC JWT — entered only for a token that is NOT `fug_`-shaped
- *    AND is JWT-shaped, with a verifier configured. Signature verified via the
- *    INJECTED JWKS verifier, then pure claim validation (iss=realm,
- *    aud=fugue-host, exp>now, a GUID `entra_oid`/`entra_tid`). On success the
- *    identity is `{ kind: "user", sub, azp, entra, canRunDag }` (FR-306/307,
- *    built by `realmUserIdentityOf`) — `canRunDag`
- *    carries the wiring site's REQUIRED `authorizeUserRun` policy
- *    (`RealmJwtDeps`), the inbound run-gate decision for this user. FAIL
- *    CLOSED — never falls through to the team path on failure.
- * 3. Team token (`fug_`-shaped) — hash → Redis lookup → scoped access.
- *
- * This module is the Hono shell only. Every step it shares with the
- * supervisor's listener (`authenticate-identity.ts`) has ONE framework-neutral
- * owner in `../auth-resolution.ts`: `constantTimeEqual` for path 1,
- * `isJwtShape` + `authenticateRealmJwt` + `logRealmJwtFailure` for path 2,
- * `resolveTeamGrant` for path 3. Each listener only shapes the owner's typed
- * answer into its response; here, a Hono `Response`.
- *
- * DISCRIMINATING JWT vs OPAQUE (fail-safe ordering):
- *   - The admin path is tried FIRST and is byte-unchanged. The admin token is an
- *     arbitrary high-entropy string, never JWT-shaped.
- *   - A token is treated as a JWT only if it is NOT the admin token, does NOT
- *     have the `fug_` team-token shape (`isTeamTokenShape`), AND matches the JWT
- *     compact-serialization shape: three non-empty base64url segments separated
- *     by dots (`a.b.c`). The `fug_` exclusion is enforced in code (not merely
- *     implied by today's token alphabet), so a `fug_` token is ALWAYS resolved by
- *     the team store, never the JWT path (review I5). This is a structural
- *     pre-filter only — the signature verifier remains authoritative; a
- *     structurally-JWT token still 401s unless the signature AND claims pass.
- *
- * Health/readiness probes are excluded (registered before this middleware in the router).
- * Sets `authIdentity` on Hono context for downstream authorization checks.
- *
- * Trust model: admin token (env) is root of trust; team tokens are hashed and
- * resolved via Redis; user JWTs are verified against the realm JWKS (injected).
- * See packages/host/docs/auth.md for full design.
+ * Bearer authentication middleware, the Hono shell over `../auth-resolution.ts`.
+ * Order: admin token (constant-time) → realm OIDC JWT (FR-306/307; only for a
+ * JWT-shaped, non-`fug_` token with a verifier wired; fail closed, never
+ * falling through to the team path) → `fug_` team token via the store.
+ * Sets `authIdentity`. Routes registered before it (probes, Bot endpoint) are
+ * unauthenticated. See packages/host/docs/auth.md.
  */
 
 import type { Context, Next } from "hono";
@@ -59,118 +25,51 @@ import {
   resolveTeamGrant,
 } from "../auth-resolution.js";
 
-// ---------------------------------------------------------------------------
-// Realm JWT verifier port (signature verification — INJECTED, never hardcoded)
-// ---------------------------------------------------------------------------
-// The port and its error type are DOMAIN types: the pure claim validator
-// (`domain/jwt-validation.ts`) consumes the port, and adapters implement it, so
-// the middleware shell imports them rather than owning them. They live in
-// `domain/auth.ts` and are re-exported here because every dep bundle that wires
-// the realm-JWT path names the verifier and its error together.
+// Domain types re-exported for the sites that wire the middleware's deps.
 export type { JwtVerifyError, VerifyRealmJwt } from "../../domain/auth.js";
-
-// ---------------------------------------------------------------------------
-// Middleware deps
-// ---------------------------------------------------------------------------
-
-// The JWT path's dep group is a DOMAIN type, owned beside the pure
-// `realmUserIdentityOf` it feeds (`domain/jwt-validation.ts`); re-exported here
-// because every wiring site that builds the middleware's deps names it.
 export type { RealmJwtDeps } from "../../domain/jwt-validation.js";
+export type { AuthEnv } from "../env.js";
 
 export interface AuthMiddlewareDeps {
-  /** The admin token from ADMIN_TOKEN env var */
+  /** ADMIN_TOKEN */
   readonly adminToken: string;
-  /** Token store for resolving team tokens */
   readonly tokenStore: TokenStorePort;
-  /** Optional logger for diagnosing auth failures */
   readonly logger?: import("../../ports.js").LogPort;
-  /**
-   * The JWT inbound path: verifier + iss/aud policy as one inseparable group.
-   * When omitted, the JWT path is disabled and a JWT-shaped token simply falls
-   * through to a 401 (no signature can be verified → fail closed).
-   */
+  /** Omitted: a JWT-shaped token falls through to a 401 (fail closed). */
   readonly realmJwt?: RealmJwtDeps;
-  /**
-   * Injected clock returning UNIX SECONDS, for `exp` checks (purity/testability).
-   * When omitted, the wall clock (`Date.now()/1000`) is used.
-   */
+  /** UNIX-seconds clock for `exp` checks; defaults to wall clock. */
   readonly now?: () => number;
 }
 
-// ---------------------------------------------------------------------------
-// Middleware factory
-// ---------------------------------------------------------------------------
-
-// Both Hono context shapes live in `env.js`; re-exported here for the
-// middleware's own test call sites.
-export type { AuthEnv } from "../env.js";
-
-/**
- * The shared bearer-challenge 401. ONE encoding (round-38 cs-18) of the
- * status + `WWW-Authenticate` pair the header-shape rejections all owe the
- * caller: a challenge omitted from one of them would leave a client unable to
- * tell it should retry with credentials.
- */
+/** The 401 every header-shape rejection owes, with its `WWW-Authenticate: Bearer` challenge. */
 const bearerChallenge = (c: Context, message: string): Response =>
   errorResponse(c, 401, "unauthorized", message, {
     headers: { "WWW-Authenticate": "Bearer" },
   });
 
-/**
- * THE one 503 for an auth INFRASTRUCTURE failure (verifier throw, JWKS outage,
- * key rotation). Sharing it keeps the client-facing text uniformly free of the
- * server-side reason — which is logged, never returned — so no site can start
- * leaking why authentication is unavailable.
- */
+/** The one 503 for an auth infrastructure failure: the reason is logged, never returned. */
 const authServiceUnavailable = (c: Context): Response =>
   errorResponse(c, 503, "auth-service-unavailable",
     "Authentication service temporarily unavailable");
 
 /**
- * THE one 401 for a token that was PRESENT but did not verify. Distinct from
- * `bearerChallenge` (header-shape problems, plain `Bearer` challenge): a
- * presented-but-invalid token owes the `invalid_token` error code so a client
- * knows to re-authenticate rather than merely add credentials.
+ * A presented token that did not verify owes `invalid_token`, so the client
+ * re-authenticates rather than merely adding credentials.
  */
 const invalidBearerToken = (c: Context, message = "Invalid bearer token"): Response =>
   errorResponse(c, 401, "unauthorized", message, {
     headers: { "WWW-Authenticate": "Bearer error=\"invalid_token\"" },
   });
 
-/** Parse the `Authorization` header into the bearer token, or the 401 to return. */
 const parseBearerToken = (c: Context): Result<string, Response> => {
   const authHeader = c.req.header("Authorization");
-
-  if (!authHeader) {
-    return err(bearerChallenge(c, "Missing Authorization header"));
-  }
-
-  if (!authHeader.startsWith("Bearer ")) {
-    return err(bearerChallenge(c, "Authorization header must use Bearer scheme"));
-  }
-
-  const token = authHeader.slice(7); // "Bearer ".length
-
-  if (token.length === 0) {
-    return err(bearerChallenge(c, "Empty bearer token"));
-  }
+  if (!authHeader) return err(bearerChallenge(c, "Missing Authorization header"));
+  if (!authHeader.startsWith("Bearer ")) return err(bearerChallenge(c, "Authorization header must use Bearer scheme"));
+  const token = authHeader.slice("Bearer ".length);
+  if (token.length === 0) return err(bearerChallenge(c, "Empty bearer token"));
   return ok(token);
 };
 
-// ---------------------------------------------------------------------------
-// The realm-JWT path — the owner (`authenticateRealmJwt`) lives in
-// auth-resolution.ts; this shell maps its typed failure to a Response
-// ---------------------------------------------------------------------------
-
-/**
- * Path 2: fugue-platform OIDC JWT — first-class inbound mode (FR-306).
- * FAIL CLOSED: a JWT-shaped token that reaches here must be fully verified and
- * validated; it never falls through to the team path on failure. Verifier
- * infrastructure failure → 503; a rejected signature → the invalid-token 401;
- * failed claims → the invalid-token 401 with `unauthorizedMessageOf` (generic,
- * except the missing principal's claim names).
- */
 const resolveJwtIdentity = async (
   c: Context,
   deps: AuthMiddlewareDeps,
@@ -190,15 +89,7 @@ const resolveJwtIdentity = async (
   );
 };
 
-// ---------------------------------------------------------------------------
-// The team-token path — the owner (`resolveTeamGrant`) lives in
-// auth-resolution.ts; this shell maps its answer to a Response
-// ---------------------------------------------------------------------------
-
-/**
- * Path 3: Team token, resolved by `resolveTeamGrant` (which logs any store
- * failure). Store unavailable → 503; no grant → the invalid-token 401.
- */
+/** `resolveTeamGrant` logs any store failure. */
 const resolveTeamIdentity = async (
   c: Context,
   deps: AuthMiddlewareDeps,
@@ -211,24 +102,18 @@ const resolveTeamIdentity = async (
 };
 
 /**
- * Whether the token takes the JWT path. Only entered for a token that (a) a
- * verifier is configured for, (b) does NOT have the `fug_` team-token shape,
- * and (c) matches the JWT compact serialization. The `!isTeamTokenShape` guard
- * makes the documented contract load-bearing rather than incidental (review
- * I5): generated `fug_` tokens are base64url + dot-free so are never
- * JWT-shaped today, but a future `fug_` token containing two dots would
- * otherwise route to the JWT path and 401 instead of the team store.
+ * The `!isTeamTokenShape` guard keeps a `fug_` token on the team store even if
+ * a future `fug_` token ever contained two dots.
  */
 const jwtPathFor = (deps: AuthMiddlewareDeps, token: string): RealmJwtDeps | undefined =>
   deps.realmJwt && !isTeamTokenShape(token) && isJwtShape(token) ? deps.realmJwt : undefined;
 
-/** Resolve a bearer token to an identity in the fixed order admin → JWT → team. */
+/** Fixed order: admin → JWT → team. */
 const resolveIdentity = async (
   c: Context,
   deps: AuthMiddlewareDeps,
   token: string,
 ): Promise<Result<AuthIdentity, Response>> => {
-  // Path 1: Admin token (constant-time, no Redis)
   if (constantTimeEqual(token, deps.adminToken)) {
     return ok({ kind: "admin" } satisfies AuthIdentity);
   }
@@ -239,17 +124,6 @@ const resolveIdentity = async (
   return resolveTeamIdentity(c, deps, token);
 };
 
-/**
- * Creates a Hono middleware that resolves bearer tokens to AuthIdentity.
- *
- * Resolution order (admin & team paths byte-unchanged for regression safety):
- * 1. Missing/malformed header → 401
- * 2. Admin token match (constant-time) → identity = admin
- * 3. JWT-shaped token + verifier configured → verify signature, validate claims
- *    → identity = user (or 401 invalid/expired/wrong-aud, 503 verifier infra)
- * 4. Hash token → Redis lookup → identity = team
- * 5. Not found → 401
- */
 export const createAuthMiddleware = (deps: AuthMiddlewareDeps) => {
   return async (c: Context, next: Next): Promise<Response | void> => {
     const bearer = parseBearerToken(c);

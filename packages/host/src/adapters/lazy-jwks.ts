@@ -1,38 +1,17 @@
 /**
- * Lazy, single-flight JWKS resolver caching with reset-on-failure.
+ * Lazy, single-flight JWKS resolver with reset-on-failure, shared by the JWT
+ * verifiers (Bot Framework `hitl/adapters/bot/verify.ts`, realm, Entra user token).
  *
- * Both JWT verifiers in this codebase — the Bot Framework one (`hitl/adapters/
- * bot/verify.ts`) and the Keycloak realm one (`realm-jwt-verifier.ts`) — need the
- * identical caching protocol around `jose.createRemoteJWKSet`, and each
- * hand-rolled it. The two are documented as deliberately mirroring each other,
- * which is exactly the argument for ONE definition rather than two copies kept in
- * sync by hand: they are supposed to be the same, so make them the same.
- *
- * Two properties make this more than a memo, and both are easy to lose in a copy:
- *
- *   - SINGLE FLIGHT: the PROMISE is cached, not the resolved value, so N
- *     concurrent requests arriving on a cold cache share one construction (and
- *     one metadata fetch) instead of stampeding the identity provider.
- *   - RESET ON FAILURE: a rejected build clears the cache, so a transient
- *     metadata outage is retried on the next call. Caching the rejected promise
- *     would wedge the verifier permanently — every subsequent token rejected for
- *     a network blip that has long since passed.
+ *   - Single flight: the promise is cached, so concurrent cold-cache requests share
+ *     one construction instead of stampeding the identity provider.
+ *   - Reset on failure: a rejected build clears the cache; caching the rejection
+ *     would wedge the verifier after a transient outage.
  */
 
-/**
- * A `jose` remote JWKS resolver, in the shape `jwtVerify` consumes.
- *
- * Typed structurally rather than importing `jose`'s type, because `jose` is a
- * dynamic import in both verifiers (it must not be pulled into the module graph
- * of a host that never verifies a JWT).
- */
+/** Typed structurally because `jose` is imported dynamically, kept out of hosts that never verify a JWT. */
 export type JwksResolver = (protectedHeader: unknown, token: unknown) => Promise<unknown>;
 
-/**
- * Wrap `build` so it runs at most once per successful result, and is retried
- * after a failure. The returned thunk never throws synchronously; a build
- * failure surfaces as a rejection the caller converts to its own typed error.
- */
+/** A build failure surfaces as a rejection; the thunk never throws synchronously. */
 export const lazyJwks = (build: () => Promise<JwksResolver>): (() => Promise<JwksResolver>) => {
   let pending: Promise<JwksResolver> | null = null;
   return () => {

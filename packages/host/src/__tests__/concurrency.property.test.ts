@@ -6,7 +6,6 @@
  * - Per-DAG current never goes negative
  * - Acquire N then release N returns to 0 global (no slot leaks)
  * - Acquire always fails at capacity
- * - hasCapacity is consistent with acquire result
  */
 
 import { describe, test, expect } from "bun:test";
@@ -18,9 +17,6 @@ import {
   withDagLimit,
   acquire,
   release,
-  globalUtilization,
-  dagUtilization,
-  hasCapacity,
   type ConcurrencyState,
   type AcquireToken,
 } from "../domain/concurrency.js";
@@ -137,54 +133,6 @@ describe("concurrency properties", () => {
     );
   });
 
-  test("hasCapacity is consistent with acquire result", () => {
-    fc.assert(
-      fc.property(
-        fc.integer({ min: 1, max: 20 }),
-        fc.integer({ min: 0, max: 20 }),
-        (max, fills) => {
-          let state = initConcurrency(max, max);
-          const id = dagId("test-dag");
-
-          const effectiveFills = Math.min(fills, max);
-          for (let i = 0; i < effectiveFills; i++) {
-            const result = acquire(state, id, i);
-            if (result.ok) state = result.value.state;
-          }
-
-          const capacity = hasCapacity(state, id);
-          const acquireResult = acquire(state, id, effectiveFills);
-
-          // hasCapacity should predict acquire success
-          expect(capacity).toBe(acquireResult.ok);
-        },
-      ),
-    );
-  });
-
-  test("globalUtilization is between 0 and 1", () => {
-    fc.assert(
-      fc.property(
-        fc.integer({ min: 1, max: 100 }),
-        fc.integer({ min: 0, max: 100 }),
-        (max, fills) => {
-          let state = initConcurrency(max, max);
-          const id = dagId("test-dag");
-          const effectiveFills = Math.min(fills, max);
-
-          for (let i = 0; i < effectiveFills; i++) {
-            const result = acquire(state, id, i);
-            if (result.ok) state = result.value.state;
-          }
-
-          const util = globalUtilization(state);
-          expect(util).toBeGreaterThanOrEqual(0);
-          expect(util).toBeLessThanOrEqual(1);
-        },
-      ),
-    );
-  });
-
   test("release never makes current go below zero", () => {
     fc.assert(
       fc.property(
@@ -238,7 +186,7 @@ describe("concurrency properties", () => {
 
           // Each DAG should be at capacity
           for (const id of dags) {
-            expect(hasCapacity(state, id)).toBe(false);
+            expect(acquire(state, id, 0).ok).toBe(false);
           }
 
           // Global should also be at capacity

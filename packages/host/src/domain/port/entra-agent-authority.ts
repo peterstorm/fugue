@@ -10,11 +10,8 @@
  *     credential in the response is dropped unread (write-once custody, D1).
  *
  * No implementation ever presents a client secret or a certificate (FR-012),
- * and none answers a failed delegation with app authority (FR-010).
- *
- * CT-2 declares the port and its result types once
- * (capability-authority-contract.ts); this module names the port and restates
- * nothing.
+ * and none answers a failed delegation with app authority (FR-010). Declared in
+ * CT-2 (capability-authority-contract.ts).
  */
 
 export type { EntraAgentAuthority } from "../capability-authority-contract.js";

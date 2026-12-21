@@ -1,46 +1,28 @@
 // Durable filesystem FreshnessIndex (FR-030..FR-032, ADR-0079/ADR-0080).
 //
-// ADR-0079 stores exactly one bounded latest-write singleton per resource:
+// One bounded latest-write singleton per resource:
 //
 //   <directory>/<sha256hex(resource)>.json
 //   { writtenAtMs, runId, nodeId, executionEpoch, newWitness, succeededAtMs,
 //     acknowledgedWriteKeys }
 //
-// Conflict history belongs to the event log; this index persists only the
-// latest conflict candidate plus a TTL-bounded logical-write acknowledgement
-// key set. The set cannot answer historical conflict queries; it exists so a
-// committed write remains recognizable after a newer write supersedes it.
-// Writes for one digest are serialized, compared, and atomically replaced. While the current singleton is within
-// TTL, a lower succeededAtMs cannot overwrite a newer singleton; an expired
-// singleton is replaced by any incoming write (lazy supersede,
-// `selectLatestWrite`). Equal scores use Redis's reverse unsigned-binary
-// member ordering, making the winner deterministic regardless of arrival
-// order. Every successful recordWrite refreshes writtenAtMs (Redis EXPIRE
-// parity), including a stale write that loses the comparison. Readers therefore see
-// either the complete previous singleton or the complete replacement, never a
-// partial record. Expiry is evaluated lazily; there is no sweep or physical GC.
+// Conflict history belongs to the event log; the TTL-bounded acknowledgement
+// key set only keeps a committed write recognizable after a newer one
+// supersedes it. Writes per digest are locked, compared (`selectLatestWrite`:
+// a lower succeededAtMs cannot overwrite a live singleton; equal scores use
+// Redis's member ordering) and atomically replaced. Every successful
+// recordWrite refreshes writtenAtMs (Redis EXPIRE parity), even a losing one.
+// Expiry is lazy.
 //
-// The resource is intentionally unbounded by the port and is never a path
-// component: only its sha256 digest reaches the filename. Persisted bytes pass
-// through a strict singleton codec and a digest/content resource check.
-// Corrupt singletons fail all three port methods closed (typed cache-error naming
-// the corrupt record — parity with the Redis twin's undecodable-member
-// verdict, ADR-0025); logger, filesystem, clock, and hostile runtime-accessor
-// failures become typed freshness cache-errors. No raw exception crosses
-// any port method.
+// Only the resource's digest reaches the filename. A corrupt singleton fails
+// all three port methods closed with a permanent `cache-error` (parity with
+// the Redis twin, ADR-0025); no raw exception crosses the port.
 //
-// Symlink policy — a DELIBERATE divergence from the file checkpointer: the
-// digest-addressed singletons are read with plain `readFileSync`, which
-// FOLLOWS symlinks, while the checkpointer's `verifyExistingFile`/
-// `verifyDirectory` lstat-verify every path component as a non-symlink under a
-// canonical base anchor. The asymmetry is sound because the filename here is
-// not caller-controlled path material — only the sha256 digest is — so the
-// caller's `directory` is the sole trust boundary and a symlink inside that
-// operator-owned directory is operator-controlled material. The checkpointer,
-// by contrast, addresses files with arbitrary caller-supplied composite node
-// keys, where a symlink is an in-band attack vector. The write side matches
-// the read side: `atomicWriteFile`'s rename REPLACES a symlink at the digest
-// path rather than writing through it (pinned in the symlink tests).
+// Symlink policy — a deliberate divergence from the file checkpointer: reads
+// use plain `readFileSync`, which follows symlinks. The filename is a digest,
+// not caller-controlled path material, so the operator-owned `directory` is
+// the only trust boundary. `atomicWriteFile`'s rename replaces a symlink at the
+// digest path rather than writing through it.
 
 import { mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -115,22 +97,10 @@ const cacheFailure = (
   );
 
 /**
- * The public freshness surface for a thrown/returned failure (ADR-0080,
- * mirroring the journal's `appendEvent` re-tag at its public boundary):
- *
- * - a typed failure whose operation is in the CLOSED lock-protocol set
- *   (`acquireFileLock` / `withFileLock` / `releaseFileLock` /
- *   `stealStaleFileLock` — atomic.ts internals) is RE-TAGGED to this
- *   operation: the lock's internal mechanics must not name the caller's
- *   port call. The re-tag preserves the inner `failureClass` (inferred from
- *   the wrapped cache-error) and the full diagnostic chain — the
- *   `withFileLock` diagnostic names the lock path and carries the primary
- *   body failure (e.g. the `atomicWriteFile` commit error) nested inside;
- * - any OTHER typed failure already carries its own operation (this port's
- *   operation, or a body-internal one such as `keyDigest`) and rides through
- *   unchanged — re-wrapping it would double-nest the diagnostic and drop
- *   the class;
- * - anything not yet typed is wrapped as this operation's failure.
+ * The public surface for a failure (ADR-0080, as the journal's `appendEvent`):
+ * a lock-protocol failure is re-tagged to this port operation (keeping its
+ * class and nested diagnostic), any other typed failure rides through, and
+ * anything untyped is wrapped.
  */
 const surfaceFailure = (
   operation: FreshnessOperation,
@@ -140,10 +110,7 @@ const surfaceFailure = (
   if (
     isFrameworkError(error) &&
     error.kind === "cache-error" &&
-    // The public `cache-error.operation` is deliberately `string`-typed for
-    // adapter compatibility; narrowing to the closed `FileOperation`
-    // vocabulary at this file-backend boundary (boundary-error.ts contract)
-    // makes the set-membership test unrepresentable-misspelling safe.
+    // `cache-error.operation` is `string` for adapter compatibility.
     LOCK_PROTOCOL_OPERATIONS.has(error.operation as FileOperation)
   ) {
     return fileOperationError(
@@ -165,10 +132,8 @@ const corruptRecordContext = (
   `directory=${JSON.stringify(resolve(directory))} recordPath=${JSON.stringify(resolve(recordPath))} digest=${digest} reason=${reason}`;
 
 /**
- * Read the stored singleton for `recordWrite` under the lock: `null` when the
- * record is absent (ENOENT only), the parsed entry otherwise. Every failure is
- * THROWN, not returned — the lock body signals failure by throwing so
- * `withFileLock`'s release-failure arbitration preserves the primary verdict.
+ * Read the stored singleton under the lock: `null` only on ENOENT. Failures are
+ * thrown so `withFileLock` keeps them primary over a release failure.
  */
 const readCurrentFreshnessEntry = (
   directory: string,
@@ -177,14 +142,10 @@ const readCurrentFreshnessEntry = (
   resourceDigest: string,
 ): StoredFreshnessEntry | null => {
   try {
-    // Follows symlinks deliberately — module header, "Symlink policy".
     const text = readFileSync(recordPath, "utf-8");
     const parsed = parseStoredFreshnessEntry(text, resource);
     if (!parsed.ok) {
-      // Deterministic fail-closed (ADR-0079): the corrupted bytes reproduce the
-      // same rejection on every retry — retrying can neither clear them nor
-      // make the write safe. The PERMANENT verdict stays primary (journal
-      // appendEvent parity).
+      // Deterministic fail-closed (ADR-0079): retrying cannot clear corrupt bytes.
       throw cacheFailure(
         "freshness:recordWrite",
         resourceDigest,
@@ -195,16 +156,9 @@ const readCurrentFreshnessEntry = (
     }
     return parsed.value;
   } catch (error) {
-    // A TYPED rejection thrown above (the deterministic corrupt-record verdict)
-    // rides through unchanged — only raw fs throws get the ENOENT probe + class
-    // inference. Re-wrapping the typed verdict would drop its pinned permanent
-    // class (journal parity).
     if (isFrameworkError(error)) throw error;
     const codeProbe = probeErrorCode(error);
     if (!isMissingPathProbe(codeProbe)) {
-      // Arbitrary non-ENOENT read failures also signal by throwing so the
-      // primary failure (with its inferred failureClass) survives a
-      // simultaneous release failure.
       throw cacheFailure("freshness:recordWrite", resourceDigest, error, codeProbe);
     }
     return null;
@@ -212,18 +166,9 @@ const readCurrentFreshnessEntry = (
 };
 
 /**
- * Freshness-index factory options (the port itself lives in
- * `types/freshness.ts`).
- *
- * Corrupt-singleton semantics (ADR-0079/ADR-0025): a stored freshness entry
- * that fails the strict codec fails `findConflict` CLOSED — a typed
- * `cache-error` naming the corrupt record, exactly like `recordWrite`'s
- * deterministic fail-closed branch. This is Redis twin parity (the Redis
- * adapter withholds the conflict verdict on an undecodable latest member) and
- * the caller's ADR-0025 contract: proceeding without conflict detection
- * would allow undetectable stale writes, so "cannot read the latest write"
- * must never read as "verified no conflict". The corrupted file is never
- * silently replaced by a stale write.
+ * Factory options. A corrupt singleton fails `findConflict` closed
+ * (ADR-0079/ADR-0025): "cannot read the latest write" must never read as
+ * "verified no conflict".
  */
 export interface FileFreshnessIndexOptions {
   /** Clock stamping writes and evaluating the lazy 24h TTL. */
@@ -243,19 +188,10 @@ const createFileFreshnessIndexUnchecked = (
   if (!isFileBackendPathString(directory)) {
     throw new TypeError(`directory must be a non-empty NUL-free string, got ${safeDiagnosticRender(directory)}`);
   }
-  // The public options grammar is clock-only. Focused tests opt into the
-  // implementation hook through a non-barrel factory below; production callers
-  // cannot couple to atomic-write temp-path mechanics.
+  // The public grammar is clock-only; only the test factory admits the hook.
   const now = parseFileFactoryClock(opts, allowTestHooks ? ["atomicWriteFileHooks"] : []);
 
-  /**
-   * Clock read + representability gate shared by the write stamp and both
-   * lazy-TTL queries (`hasRecordedWrite` / `findConflict`). Rejections are
-   * code-constructed and deterministic — a throwing or non-finite injected
-   * clock fails identically on every retry — so they are pinned "permanent".
-   * The checkpointer backends consolidate the same guard shape in their own
-   * `readClock` helpers; the invariant is the guard shape, not a site count.
-   */
+  /** Guarded clock read; a throwing or non-finite clock is deterministic, so "permanent". */
   const readClock = (
     operation:
       | "freshness:recordWrite"
@@ -267,9 +203,6 @@ const createFileFreshnessIndexUnchecked = (
     try {
       const nowMs = now();
       if (!isFiniteNumber(nowMs)) {
-        // Deterministic: a non-finite injected clock fails identically on
-        // every retry — pin "permanent" like the other code-constructed
-        // invariant rejections.
         return err(
           cacheFailure(
             operation,
@@ -282,9 +215,6 @@ const createFileFreshnessIndexUnchecked = (
       }
       return ok(nowMs);
     } catch (error) {
-      // Deterministic: a throwing injected clock fails identically on
-      // every retry — pin "permanent" like the sibling clock sites
-      // (journal appendEvent, checkpointer setMeta/load).
       return err(
         cacheFailure(
           operation,
@@ -324,10 +254,6 @@ const createFileFreshnessIndexUnchecked = (
           return ok(undefined);
         });
       } catch (error) {
-        // Public-surface ride-through + lock-protocol re-tag (ADR-0080 —
-        // `surfaceFailure`, mirroring the journal's `appendEvent` re-tag):
-        // lock-protocol operations name THIS port call, other typed
-        // failures keep their own operation, untyped throws are wrapped.
         return err(surfaceFailure("freshness:recordWrite", digest, error));
       }
     },
@@ -403,14 +329,9 @@ const createFileFreshnessIndexUnchecked = (
       try {
         const parsedWitness = parseConditionedOn(conditionedOn);
         if (!parsedWitness.ok) {
-          // Deterministic: the same conditioned-on value reproduces the
-          // identical rejection on every retry — pin "permanent" like the
-          // recordWrite twin's code-constructed rejections.
           return err(cacheFailure("freshness:findConflict", null, parsedWitness.error, undefined, "permanent"));
         }
         if (!isFiniteNumber(sinceMs)) {
-          // Deterministic: a non-finite sinceMs fails identically on every
-          // retry — pin "permanent" like the recordWrite twin.
           return err(cacheFailure("freshness:findConflict", null, "sinceMs must be finite", undefined, "permanent"));
         }
 
@@ -418,12 +339,8 @@ const createFileFreshnessIndexUnchecked = (
         const recordPath = join(directory, `${digest}.json`);
         let text: string;
         try {
-          // Follows symlinks deliberately — module header, "Symlink policy".
           text = readFileSync(recordPath, "utf-8");
         } catch (error) {
-          // Absence is ENOENT ONLY — a missing singleton means "no recent
-          // write", every other read failure fails closed (parity with
-          // recordWrite's non-ENOENT handling).
           if (isMissingPathError(error)) return ok(null);
           const codeProbe = probeErrorCode(error);
           return err(cacheFailure("freshness:findConflict", digest, error, codeProbe));
@@ -431,12 +348,6 @@ const createFileFreshnessIndexUnchecked = (
 
         const parsed = parseStoredFreshnessEntry(text, parsedWitness.value.resource);
         if (!parsed.ok) {
-          // Deterministic fail-closed (ADR-0079/ADR-0025): a corrupt singleton
-          // reproduces the same rejection on every read, and an unreadable
-          // latest write is NOT a verified no-conflict verdict — the caller
-          // must abort the wave rather than proceed without conflict
-          // detection (parity with the Redis adapter's undecodable-member
-          // rejection and with recordWrite's corrupt branch above).
           return err(
             cacheFailure(
               "freshness:findConflict",
@@ -460,8 +371,6 @@ const createFileFreshnessIndexUnchecked = (
           ),
         );
       } catch (error) {
-        // Public-surface ride-through + lock-protocol re-tag — the
-        // recordWrite twin (ADR-0080, `surfaceFailure`).
         return err(surfaceFailure("freshness:findConflict", digest, error));
       }
     },

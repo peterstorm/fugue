@@ -2,29 +2,21 @@
  * Microsoft Graph as the agent onboarding directory (ADR-0109): reads what
  * Entra holds for a target, and writes one OnboardingChange at a time.
  *
- * Applications (a blueprint is one) and a blueprint's inheritable permissions
- * go through Graph beta, the version that serves Agent ID objects; service
- * principals and delegated permission grants through v1.0. A beta
+ * Applications and inheritable permissions go through Graph beta (it serves
+ * Agent ID objects); service principals and grants through v1.0. A beta
  * pre-authorization names its scopes `permissionIds` (v1.0:
- * `delegatedPermissionIds`); both are read, and beta's is written.
+ * `delegatedPermissionIds`); both are read, beta's is written.
  *
- * Every answer is parsed, never cast: ids into their brands (a GUID, or a
- * grant's base64url id), so every id this module puts in a URL is one Graph
- * issued in that form. A 2xx body this module cannot read is `unreadable`
- * (a collection the read selects and Graph leaves out among them: read as
- * empty, writing it back would drop what it holds), an error status
- * `refused` (with Graph's error code and message), and a transport fault, a
- * timeout or a body cut short `unreachable`. Paged reads follow
- * `@odata.nextLink` only within the Graph origin, and no redirect is followed
- * (one is a transport fault), so the token is never sent elsewhere. The
- * bearer token is sent in the Authorization header only; no fault or line
- * carries it.
+ * Ids are parsed into their brands, so every id put in a URL is one Graph
+ * issued in that form. A 2xx body that cannot be read is `unreadable` (a
+ * selected collection Graph leaves out among them: read as empty, writing it
+ * back would drop what it holds). Paged reads follow `@odata.nextLink` only
+ * within the Graph origin and no redirect is followed, so the bearer token is
+ * never sent elsewhere; no fault or line carries it.
  *
- * Graph replaces a collection whole, so a change to the scopes, the
- * pre-authorizations or the required access reads the application first and
- * writes the collection back merged: the managed part set (the scope over the
- * one with its id, keeping its other properties; preAuthorizedWith;
- * requiredAccessWith), everything else exactly as read just before the write.
+ * Graph replaces a collection whole, so a collection change reads the
+ * application first and writes it back merged: the managed part set,
+ * everything else exactly as read just before the write.
  */
 
 import { err, ok, type Result } from "@fuguejs/framework";
@@ -57,7 +49,6 @@ import type { GraphAdminToken } from "../domain/onboard-agent-command.js";
 import type { DirectoryFault, DirectoryRequest, EntraOnboardingDirectory } from "../domain/port/entra-onboarding-directory.js";
 import type { CapabilityResource, EntraApplicationObjectId, EntraServicePrincipalId } from "../domain/run-authority-contract.js";
 
-/** The minimal `fetch` surface this adapter uses, injected for network-free tests. */
 export type AdminFetch = (
   url: string,
   init: {
@@ -333,7 +324,6 @@ const inheritableOf = async (graph: Graph, application: EntraApplicationObjectId
   return ok(inheritable);
 };
 
-/** The fields of an application onboarding reads, and writes back merged. */
 const APPLICATION_FIELDS = "$select=id,identifierUris,api,requiredResourceAccess";
 
 const observe = (graph: Graph) => async (target: OnboardingTarget): Promise<Result<ObservedDirectory, DirectoryFault>> => {
@@ -454,7 +444,6 @@ const apply = (graph: Graph) => async (target: OnboardingTarget, change: Onboard
   return written.ok ? ok(undefined) : written;
 };
 
-/** The Graph-backed onboarding directory. */
 export const createGraphOnboardingDirectory = (deps: GraphOnboardingDeps): EntraOnboardingDirectory => {
   const graph = graphOf(deps);
   return { observe: observe(graph), apply: apply(graph) };

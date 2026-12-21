@@ -27,6 +27,7 @@ import type { WriteAttemptedEvent } from "../types/events.js";
 import type {
   FreshnessIndex,
   FreshnessWriteIdentity,
+  Witness,
   WriteEntry,
   WitnessKind,
 } from "../types/freshness.js";
@@ -103,17 +104,14 @@ export class RedisFreshnessIndex implements FreshnessIndex {
     }
   }
 
-  // Run the atomic ZADD + EXPIRE script, loading it on first use. A NOSCRIPT
-  // reply (server flushed its script cache) falls back to inline EVAL and
-  // re-primes the SHA on the next call. The three strings travel as one
-  // record — they are one write's key/score/member, not interchangeable
-  // positional values.
+  // Load the script on first use; a NOSCRIPT reply (flushed script cache)
+  // falls back to inline EVAL with the same arguments and re-primes the SHA.
   private async runRecordWriteScript(write: {
     readonly key: string;
     readonly score: string;
     readonly member: string;
   }): Promise<void> {
-    const { key, score, member } = write;
+    const args = [write.key, write.score, write.member, String(FRESHNESS_TTL_SECONDS)] as const;
     if (!this.scriptSha) {
       this.scriptSha = (await this.redis.script(
         "LOAD",
@@ -121,25 +119,11 @@ export class RedisFreshnessIndex implements FreshnessIndex {
       )) as string;
     }
     try {
-      await this.redis.evalsha(
-        this.scriptSha,
-        1,
-        key,
-        score,
-        member,
-        String(FRESHNESS_TTL_SECONDS),
-      );
+      await this.redis.evalsha(this.scriptSha, 1, ...args);
     } catch (e) {
       if (!(e instanceof Error && e.message.includes("NOSCRIPT"))) throw e;
       this.scriptSha = null;
-      await this.redis.eval(
-        RECORD_WRITE_SCRIPT,
-        1,
-        key,
-        score,
-        member,
-        String(FRESHNESS_TTL_SECONDS),
-      );
+      await this.redis.eval(RECORD_WRITE_SCRIPT, 1, ...args);
     }
   }
 
@@ -191,17 +175,14 @@ export class RedisFreshnessIndex implements FreshnessIndex {
   }
 
   async findConflict(
-    conditionedOn: import("../types/freshness.js").Witness,
+    conditionedOn: Witness,
     sinceMs: number,
   ): Promise<Result<WriteEntry | null, FrameworkError>> {
     const { resource, value: conditionedOnValue } = conditionedOn;
     const key = KEY_PREFIX + resource;
 
     try {
-      // Get the LATEST write (highest score) since `sinceMs`. Only the most
-      // recent write matters — older writes may have values that were
-      // subsequently superseded. ZREVRANGEBYSCORE returns descending order;
-      // LIMIT 0 1 gives us just the latest.
+      // Only the latest write since `sinceMs` matters; older ones may be superseded.
       const members = await this.redis.zrevrangebyscore(
         key,
         "+inf",
@@ -218,14 +199,8 @@ export class RedisFreshnessIndex implements FreshnessIndex {
         const score = Number(members[1]!);
         const decoded = decodeMember(memberStr);
         if (decoded === null) {
-          // Fail closed (ADR-0025): the LATEST write's member is undecodable
-          // (partial write, out-of-band mutation, format change). This index
-          // exists to detect stale writes; an unreadable latest member is not
-          // a verified no-conflict verdict — the caller must abort the wave
-          // rather than proceed without conflict detection. Deterministic:
-          // the same bytes reproduce the same rejection, so pin "permanent"
-          // like the sibling verdicts. onFailure keeps the failure surface
-          // observable to the port's instrumentation.
+          // Fail closed (ADR-0025): an unreadable latest member is not a
+          // verified no-conflict verdict. Deterministic, so "permanent".
           this.onFailure(new Error(`undecodable freshness member for resource '${resource}'`));
           return err({
             kind: "cache-error",

@@ -1,18 +1,11 @@
 // spend-window — one fan child's measured spend (AD-3, FR-018's M).
 //
-// The shell samples the run-wide `budget.spent()` at slot start (before
-// `executeChild`) and at slot settle (after `saveNode`); the child's sample is
-// the per-axis delta of that LIFETIME WINDOW. `BudgetCapability` is run-wide,
-// so under concurrency a child's own cost is unobservable — but the window
-// delta is never LESS than the child's true settled cost (sibling spend inside
-// the window only adds to it), and it is exact at concurrency 1. Projection
-// fed with it can therefore only refuse earlier, and every bound stated
-// against M (the per-axis maximum of these samples over the fan, including
-// drain completions and seeded samples) is no weaker against true spend.
-//
-// A replayed index produces NO sample: it spent nothing in this run.
-//
-// Functional core: pure, no I/O.
+// The shell samples the run-wide `budget.spent()` before `executeChild` and
+// after `saveNode`; the sample is the per-axis delta of that window. Under
+// concurrency a child's own cost is unobservable, but the delta is never less
+// than it (sibling spend only adds) and exact at concurrency 1, so projection can
+// only refuse earlier and every bound against M stays sound. A replayed index
+// produces no sample. Pure.
 
 import type { SpendSample } from "../../types/fan-scheduling.js";
 import { costFloor, microUsd, type Spend } from "../../types/spend.js";

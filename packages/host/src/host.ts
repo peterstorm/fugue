@@ -1,22 +1,10 @@
 /**
- * Host — top-level imperative shell wiring all subsystems together.
- *
- * This is the IMPERATIVE SHELL. It holds the live state shared with the
+ * Host: the shell wiring every subsystem. It keeps the live state shared with
  * subsystems (`HostRuntime`) apart from the resources boot acquires
- * (`HostResources`, one ownership cell each) and wires everything:
- * - Receives SharedInfra from the injected HostDeps (the entrypoint constructs
- *   it; this file only destructures and threads it)
- * - Creates the live state cells (HostState, ConcurrencyState, CircuitBreaker map)
- * - Wires sync loop → registry swap + circuit breaker force-reset
- * - Wires HTTP router → read current state
- * - Shuts down on `HostInstance.shutdown`: stop sync loop + Redis probe →
- *   draining state → await in-flight drain → close server → stopped (see
- *   `performShutdown`)
+ * (`HostResources`, one ownership cell each).
  *
- * It never touches the process: no process-wide listener, no exit. The binary
- * entrypoint (`main.ts`, `worker-main.ts`) boots it through `bootOwningProcess`
- * over `realProcessSignalPort`, which wires SIGTERM/SIGINT to `shutdown` and
- * exits, so a test or an embedder that boots a host keeps its own process.
+ * It never touches the process; the binaries boot it through `bootOwningProcess`,
+ * so a test or embedder keeps its own process.
  *
  * @satisfies FR-060 — Host MUST exit cleanly on SIGTERM after draining in-flight requests
  * @satisfies NFR-020 — Host MUST log startup/shutdown lifecycle events
@@ -115,20 +103,9 @@ const capabilityCleanupErrors = (
 ): readonly Error[] => failures.map((failure) =>
   new Error(`Capability '${failure.name}' failed to close during ${context}: ${failure.error}`));
 
-// ── Constants ────────────────────────────────────────────────────────────────
-
 /**
- * The UNSET-tenant fallback. When `createHost` is called WITHOUT a `tenant`
- * (the single-tenant entrypoint / main.ts, FR-035), every per-tenant key is
- * scoped under this one constant tenant, `default`, so all keys live
- * consistently under `fugue:default:`. A worker (T6) passes its resolved
- * `Tenant.id`, which then becomes `routedTenant` instead of this fallback.
- *
- * Built once through the canonical `tenantId` smart constructor (the SINGLE
- * `TenantId` source, `domain/tenant.ts`). `"default"` trivially satisfies
- * `TENANT_ID_REGEX` (`{1,64}`, no `:`/glob), so the Left branch is unreachable
- * — we throw on it as an internal invariant rather than widen the API with an
- * unsafe constructor just for this constant.
+ * The routed tenant when `createHost` gets none (single-tenant, FR-035): keys
+ * live under `fugue:default:`. Built through `tenantId`; the Left is unreachable.
  */
 const DEFAULT_TENANT_ID: TenantId = (() => {
   const r = tenantId("default");
@@ -140,11 +117,6 @@ const DEFAULT_TENANT_ID: TenantId = (() => {
   return r.value;
 })();
 
-// ── Types ──────────────────────────────────────────────────────────────────
-
-/**
- * External dependencies injected into the host — enables testing.
- */
 export interface HostDeps {
   readonly config: HostConfig;
   readonly git: GitPort;
@@ -153,61 +125,30 @@ export interface HostDeps {
   readonly sharedInfra: SharedInfra;
   readonly logger: SyncLogger;
   /**
-   * Queue backend for the durable HITL run engine (ADR-0060). Constructed by
-   * the binary (BullMQ over Redis) and injected so the host stays testable with
-   * an in-memory backend. HITL requires BOTH this queue backend AND a notifier
-   * transport (TEAMS_WEBHOOK_URL or the Bot Framework BOT_APP_ID/BOT_APP_PASSWORD
-   * pair); absent either, HITL is off and a `humanReview` DAG is refused with 501.
+   * For the durable HITL engine (ADR-0060). HITL needs this and a notifier
+   * transport; absent either, a `humanReview` DAG is refused with 501.
    */
   readonly queueBackend?: QueueBackend;
   /**
-   * The identity subsystem's network edges (realm and Entra token endpoints,
-   * Entra signing keys, Graph), the ONLY seam a test or embedder substitutes in
-   * the run-authority wiring. UNSET uses the fetch transports
-   * (`fetchIdentityTransports`). Everything above the transports is composed by
-   * `composeRunAuthorityWiring` and cannot be replaced.
+   * The identity subsystem's network edges: the only substitutable seam in the
+   * run-authority wiring. Unset → `fetchIdentityTransports`.
    */
   readonly identityTransports?: IdentityTransports;
   /**
-   * A capability catalog arriving as data (AS-009, FR-005), parsed once at
-   * boot by `loadCapabilityCatalog` exactly as the code catalog is. UNSET
-   * boots with the code catalog `CAPABILITY_CATALOG`; a set value that does
-   * not parse (an entry without an authority mode, a mode outside
-   * `app | delegated`, or not a record at all, `null` included) refuses the
-   * boot with `capability-catalog-invalid` naming every offending capability.
-   * There is no fallback to the code catalog. CAPABILITY_AUTHORITY, when set,
-   * is applied over it (ADR-0108). The parsed catalog is the one the
-   * capability gate classifies every requirement against.
+   * A catalog as data (AS-009, FR-005), parsed like the code catalog. Unset →
+   * `CAPABILITY_CATALOG`; a set value that does not parse (`null` included)
+   * refuses boot, never falling back. CAPABILITY_AUTHORITY applies over it
+   * (ADR-0108).
    */
   readonly capabilityCatalog?: unknown;
-  /** Called during graceful shutdown to clean up infrastructure (e.g., close Redis). */
+  /** Infrastructure cleanup on shutdown (e.g. close Redis). */
   readonly onShutdown?: () => Promise<void>;
-  /**
-   * The tenant this host is bound to (T6, FR-007). When provided, every
-   * per-tenant Redis key/ACL namespace (`fugue:<tenant>:*`) is scoped to THIS
-   * tenant instead of the constant `default`. The worker entrypoint
-   * (`worker-main.ts`) passes its resolved `Tenant.id`.
-   *
-   * OPTIONAL — UNSET preserves the legacy single-tenant `createHost` behaviour
-   * (FR-035 extend-not-replace): keys live under `fugue:default:` exactly as
-   * before. main.ts does not pass it.
-   */
+  /** The worker's tenant (FR-007), scoping `fugue:<tenant>:*`. Unset → `default` (FR-035). */
   readonly tenant?: TenantId;
-  /**
-   * HTTP listener bind mode (T6). DEFAULT (unset) = bind a TCP port
-   * (`config.PORT`) — the legacy `createHost`/main.ts path, unchanged.
-   *
-   * `{ unix: path }` = bind a Unix-domain socket instead (the worker path,
-   * FR-001/FR-007): the worker serves on its per-tenant socket and the
-   * supervisor reverse-proxies inbound HTTP to it. After bind the socket is
-   * chmod'd 0600 so only the supervisor + worker (same uid) can reach it.
-   */
+  /** Unset → TCP `config.PORT`. `{ unix }` → the worker's 0600 socket (FR-001/FR-007). */
   readonly bind?: { readonly unix: string };
 }
 
-/**
- * Running host instance — exposes control handles for testing/shutdown.
- */
 export interface HostInstance {
   readonly getState: () => HostState;
   readonly getConcurrency: () => ConcurrencyState;
@@ -218,9 +159,8 @@ export interface HostInstance {
 }
 
 /**
- * Stop a listener acquired before a later bind-finalization failure (notably
- * UDS chmod). The returned diagnostic is evidence that the listener may still
- * be live; logging is secondary and can never interrupt the remaining cleanup.
+ * Stop a listener after a later bind-finalization failure (UDS chmod). A returned
+ * diagnostic means the listener may still be live.
  */
 export const stopBoundServerAfterBindFailure = (
   server: { readonly stop: () => void } | undefined,
@@ -233,7 +173,6 @@ export const stopBoundServerAfterBindFailure = (
     return undefined;
   } catch (error) {
     const diagnostic = safeErrorMessage(error);
-    // The returned HostError remains the authoritative cleanup diagnostic.
     logWithoutThrowing(logger, "error",
       "Failed to stop HTTP server after bind finalization failure — listener may still be live",
       { bind: bindDescription, error: diagnostic });
@@ -241,15 +180,7 @@ export const stopBoundServerAfterBindFailure = (
   }
 };
 
-// ── Identity topology warnings ────────────────────────────────────────────
-
-/**
- * Operability: a scope POLICY is configured but the host brokers nothing
- * (`REALM_JWT_ISSUER` unset), so the policy is silently inert — every
- * `requires` resolves against the static base context, unguarded by the
- * per-node gate the operator evidently intended. Surface it once.
- * Defensive `?? {}`: hand-built test configs may bypass the zod default.
- */
+/** `?? {}`: hand-built test configs may bypass the zod default. */
 const warnInertScopePolicy = (config: HostConfig, logger: SyncLogger): void => {
   if (Object.keys(config.AGENT_CLIENT_SCOPES ?? {}).length > 0) {
     logger.warn(
@@ -259,12 +190,6 @@ const warnInertScopePolicy = (config: HostConfig, logger: SyncLogger): void => {
   }
 };
 
-/**
- * Operability warning for a brokered host: an empty scope policy means every
- * mint fails closed (safe but surprising). Surface it once at boot so a
- * misconfigured realm policy is diagnosable from the logs rather than from a
- * wall of per-mint refusals.
- */
 const warnEmptyScopePolicy = (config: HostConfig, logger: SyncLogger): void => {
   if (Object.keys(config.AGENT_CLIENT_SCOPES ?? {}).length === 0) {
     logger.warn(
@@ -274,12 +199,8 @@ const warnEmptyScopePolicy = (config: HostConfig, logger: SyncLogger): void => {
 };
 
 /**
- * The boot warnings of the wiring's identity topology, read from the wiring's
- * own `brokering` and `legs` (never re-planned here, IN-21). An unbrokered
- * host warns once naming every set ENTRA_* and DELEGATED_* key it ignores
- * (NFR-020) and once if a scope policy is inert; a brokered host warns once
- * naming the keys that would wire each dark leg (AD-3), and once if its scope
- * policy is empty.
+ * Read from the wiring's own `brokering` and `legs`, never re-planned (IN-21):
+ * ignored identity keys (NFR-020), dark legs (AD-3), an inert or empty scope policy.
  */
 const warnIdentityTopology = (config: HostConfig, wiring: Pick<RunAuthorityWiring, "legs" | "brokering">, logger: SyncLogger): void => {
   if (wiring.brokering.kind === "unbrokered") {
@@ -293,25 +214,10 @@ const warnIdentityTopology = (config: HostConfig, wiring: Pick<RunAuthorityWirin
   if (unwiredWarning !== undefined) logger.warn(unwiredWarning);
 };
 
-// ── HITL notifier transport selection (ADR-0060) ──────────────────────────
-
 /**
- * The boot-time HITL notifier transport selection (ADR-0060) — the pure
- * AUTHORITY seam. Exported so the selection logic (config → transport, Bot
- * precedence over webhook, the derived approval base URL, and the
- * `BOT_APP_ID`-without-password classification) is testable without booting a
- * full host — the sibling seam to `fetchIdentityTransports`.
- *
- * Precedence: the Bot Framework in-Teams transport requires the COMPLETE
- * `BOT_APP_ID` + `BOT_APP_PASSWORD` pair and wins when both transports are
- * configured; `TEAMS_WEBHOOK_URL` selects the link-out webhook transport
- * (with the explicit or `http://localhost:<PORT>`-defaulted approval base
- * URL) — a complete webhook therefore beats an INCOMPLETE bot pair, the
- * pre-extraction chain's order, preserved; a lone `BOT_APP_ID` (password
- * missing) classifies as disabled/bot-password-missing — the
- * lowest-precedence arm, surfaced only when no webhook is configured, which
- * is exactly when the shell emits its single boot warning; neither configures
- * no transport (HITL stays off).
+ * HITL notifier transport (ADR-0060). Precedence: a complete Bot Framework pair,
+ * then `TEAMS_WEBHOOK_URL` (so a complete webhook beats an incomplete bot pair),
+ * then a lone `BOT_APP_ID` (disabled, warned once), then unconfigured.
  */
 export type HitlNotifierSelection =
   | {
@@ -323,8 +229,7 @@ export type HitlNotifierSelection =
   | {
       readonly kind: "webhook";
       readonly webhookUrl: string;
-      /** Resolved approval base — explicit `HITL_APPROVAL_BASE_URL` or the
-       * `http://localhost:<PORT>` default. */
+      /** `HITL_APPROVAL_BASE_URL`, else `http://localhost:<PORT>`. */
       readonly approvalBaseUrl: string;
     }
   | {
@@ -339,8 +244,6 @@ export const selectHitlNotifierTransport = (
   >,
 ): HitlNotifierSelection => {
   if (config.BOT_APP_ID !== undefined && config.BOT_APP_PASSWORD !== undefined) {
-    // Parse-don't-validate: lift the pair into ONE narrowed selection so the
-    // shell never needs a non-null assertion on the bot credentials.
     return {
       kind: "bot-framework",
       appId: config.BOT_APP_ID,
@@ -361,31 +264,22 @@ export const selectHitlNotifierTransport = (
   return { kind: "disabled", reason: "unconfigured" };
 };
 
-// ── Host Factory ───────────────────────────────────────────────────────────
-
-/** Stops the periodic HITL reconciliation sweep and awaits any in-flight one. */
 export interface HitlReconciliationHandle {
-  /** Stop scheduling further sweeps. Idempotent. */
+  /** Idempotent. */
   readonly stop: () => void;
-  /** Resolve once the sweep currently in flight (if any) has finished. */
+  /** Resolves once the in-flight sweep, if any, finishes. */
   readonly settle: () => Promise<void>;
 }
 
 type TeamsBotHandle = (input: { authHeader: string | undefined; activity: unknown }) => Promise<BotResponse>;
 
-/** The durable run service + its queue worker + the reconciliation sweep. */
 interface DurableRunEngine {
   readonly service: HitlRunService;
   readonly worker: WorkerHandle;
   readonly reconciliation: HitlReconciliationHandle;
 }
 
-/**
- * Everything the HITL durable run engine contributes to a booted host. A run
- * service exists only together with its running worker and reconciliation
- * sweep, so "service without worker" cannot be represented. The notifier and
- * conversation store are consumed while wiring and are not part of the result.
- */
+/** A run service exists only with its running worker and sweep. */
 export type HitlWiring =
   | { readonly kind: "disabled" }
   | {
@@ -395,36 +289,21 @@ export type HitlWiring =
       readonly teamsBotHandle: TeamsBotHandle | undefined;
     };
 
-/** The notifier (and, for the Bot Framework transport, its conversation store) a selection yields. */
 interface NotifierWiring {
   readonly notifier: HumanReviewNotifierPort | undefined;
   readonly conversations: ConversationStorePort | undefined;
 }
 
-/**
- * The host's HITL wiring inputs: the composition's (`HitlWiringArgs`), plus
- * the boot logger and the injected queue backend, absent when the embedder
- * wired none (HITL off). The composition itself takes the backend as a
- * required argument, so its absence is decided here, once.
- */
+/** The composition requires a queue backend, so its absence is decided here, once. */
 type HostHitlArgs = HitlWiringArgs & {
   readonly logger: LogPort;
   readonly queueBackend: QueueBackend | undefined;
 };
 
-/**
- * Build the notifier for the selected transport. Exhaustive over the selection
- * union: a fourth transport cannot be added without the compiler demanding its
- * wiring here.
- */
 const buildHitlNotifier = (selection: HitlNotifierSelection, args: HostHitlArgs): NotifierWiring =>
   match(selection)
     .with({ kind: "bot-framework" }, (bot): NotifierWiring => {
-      // SECURITY (FR-013 / SC-001): the HITL conversation store is bound to the
-      // `routedTenant` so every `fugue:<tenant>:hitl:*` key is scoped under that
-      // tenant's Redis ACL. `routedTenant` is the worker's resolved `Tenant.id`
-      // when one is injected, falling back to the constant `default` only in the
-      // single-tenant `createHost`/main.ts path where no tenant is passed (FR-035).
+      // Bound to `routedTenant`, so every HITL key falls under its ACL (FR-013 / SC-001).
       const { sharedInfra } = args;
       const conversations = createRedisConversationStore(sharedInfra.redis, args.routedTenant, sharedInfra.logger);
       const connector = createBotConnector(
@@ -448,7 +327,7 @@ const buildHitlNotifier = (selection: HitlNotifierSelection, args: HostHitlArgs)
       args.logger.warn("BOT_APP_ID is set but BOT_APP_PASSWORD is not — Bot Framework transport disabled");
       return { notifier: undefined, conversations: undefined };
     })
-    // Nothing configured at all is a silent, expected outcome — HITL is opt-in.
+    // Silent: HITL is opt-in.
     .with({ kind: "disabled", reason: "unconfigured" }, (): NotifierWiring => ({
       notifier: undefined,
       conversations: undefined,
@@ -456,14 +335,9 @@ const buildHitlNotifier = (selection: HitlNotifierSelection, args: HostHitlArgs)
     .exhaustive();
 
 /**
- * Durable queue delivery is a wakeup optimization, not the ownership source.
- * Reconcile once AFTER the worker exists (restart recovery), then periodically
- * for direct enqueue failures. Never overlap sweeps; one active-index walk is
- * sufficient because every wakeup is idempotent at processRun + lock seams.
- *
- * The sweep's in-flight promise is owned by the closure that creates it, so
- * teardown asks the returned handle to `stop()`/`settle()` rather than reaching
- * into its state.
+ * Queue delivery is only a wakeup, not the ownership source: reconcile once after
+ * the worker exists (restart recovery), then periodically for failed enqueues.
+ * Sweeps never overlap; every wakeup is idempotent at processRun.
  */
 const startHitlReconciliation = async (
   service: HitlRunService,
@@ -482,8 +356,7 @@ const startHitlReconciliation = async (
           });
         }
       } catch (error) {
-        // Adapter contracts are no-throw, but lifecycle supervision must remain
-        // total if a non-conforming dependency rejects unexpectedly.
+        // Contracts are no-throw, but supervision stays total if one rejects.
         logWithoutThrowing(logger, "error", "HITL active-run reconciliation threw", {
           error: safeErrorMessage(error),
         });
@@ -504,7 +377,6 @@ const startHitlReconciliation = async (
   };
 };
 
-/** Compose the run service, start its queue worker, and start reconciling. */
 const startDurableRunEngine = async (
   args: HostHitlArgs,
   queueBackend: QueueBackend,
@@ -517,11 +389,7 @@ const startDurableRunEngine = async (
   return { service, worker, reconciliation };
 };
 
-/**
- * Connect the selected transport's inbound side and log which transport is live.
- * The in-Teams transport also needs its inbound endpoint: verify the Bot
- * Framework token, then dispatch button clicks to the run service.
- */
+/** Log the live transport; the in-Teams one also gets its inbound endpoint. */
 const connectInboundTransport = (
   selection: HitlNotifierSelection,
   args: HostHitlArgs,
@@ -531,8 +399,7 @@ const connectInboundTransport = (
   const { config, sharedInfra, logger } = args;
   if (selection.kind === "bot-framework" && conversations !== undefined) {
     const verify = createBotTokenVerifier({ appId: selection.appId });
-    // FR-041: the approver-team map is parsed once, here; a key that names no
-    // approver (not an Entra object id, or a duplicate) is logged at boot.
+    // FR-041: parsed once; a key naming no approver is logged at boot.
     const approvers = parseApproverTeams(config.HITL_APPROVER_TEAMS);
     for (const rejected of approvers.rejected) logger.warn(describeRejectedApproverKey(rejected));
     logger.info("HITL durable run engine enabled (Bot Framework in-Teams transport)");
@@ -542,13 +409,9 @@ const connectInboundTransport = (
           verify,
           hitl: service,
           conversations,
-          // FR-041: authorize the Teams approver against the immutable owning
-          // team persisted on the run, at parity with the HTTP path.
+          // FR-041: authorized against the run's persisted owning team, as over HTTP.
           approverTeams: approvers.approvers,
-          // FR-041 (confidentiality routing): on `conversationUpdate` map the
-          // Teams team `aadGroupId` to a fugue team so the captured reference is
-          // stored per team and the notifier routes that team's cards to its own
-          // channel. Unmapped → default reference only.
+          // FR-041: routes each team's cards to its own channel.
           teamChannels: config.HITL_TEAM_CHANNELS,
           logger: sharedInfra.logger,
         },
@@ -556,10 +419,6 @@ const connectInboundTransport = (
       );
   }
   if (selection.kind === "webhook") {
-    // The webhook branch is the only other selection that reaches here: a
-    // `disabled` selection never defines a notifier. Name the resolved approval
-    // base in the boot log and flag the DERIVED `http://localhost:<PORT>` default,
-    // whose card Review deep-link is unreachable outside the host machine.
     logger.info(
       `HITL durable run engine enabled (Teams webhook transport) — approval base ${selection.approvalBaseUrl}` +
         (config.HITL_APPROVAL_BASE_URL === undefined
@@ -571,17 +430,8 @@ const connectInboundTransport = (
 };
 
 /**
- * Wire the HITL durable run engine (ADR-0060).
- *
- * Enabled when a notifier transport is configured (Bot Framework cards, or the
- * webhook smoke-test) AND a queue backend is wired. HITL DAGs (those declaring
- * `humanReview`) run on this durable queue and park for human review; non-HITL
- * DAGs keep the synchronous inline path. Bot Framework (in-Teams buttons) takes
- * precedence over the webhook (link-out) when both are configured
- * (`selectHitlNotifierTransport`).
- *
- * `getHostState` is a thunk, not a value: the executor resolves DAGs through the
- * registry at RUN time, long after boot, and must see the current state.
+ * The HITL durable run engine (ADR-0060): enabled with a notifier transport and
+ * a queue backend. `humanReview` DAGs run on it and park; others stay inline.
  */
 const wireHitlRunEngine = async (args: HostHitlArgs): Promise<HitlWiring> => {
   const { config, logger, queueBackend } = args;
@@ -599,16 +449,12 @@ const wireHitlRunEngine = async (args: HostHitlArgs): Promise<HitlWiring> => {
   return { kind: "enabled", engine, teamsBotHandle };
 };
 
-/** The router's view of HITL: the run service and the inbound Teams handler, when enabled. */
 const routerHitlDeps = (hitl: HitlWiring): Pick<RouterDeps, "hitl" | "teamsBot"> =>
   match(hitl)
     .with({ kind: "enabled" }, (enabled) => ({ hitl: enabled.engine.service, teamsBot: enabled.teamsBotHandle }))
     .with({ kind: "disabled" }, () => ({ hitl: undefined, teamsBot: undefined }))
     .exhaustive();
 
-// ── Host shell state ─────────────────────────────────────────────────────
-
-/** A live, replaceable value shared between the host and the subsystems it wires. */
 export interface Cell<T> {
   readonly get: () => T;
   readonly set: (value: T) => void;
@@ -619,37 +465,26 @@ const cell = <T>(initial: T): Cell<T> => {
   return { get: () => current, set: (value) => { current = value; } };
 };
 
-/**
- * The live state the host shares with the router, the sync loop, the Redis
- * probe and the drain: read and replaced while the host serves.
- */
 export interface HostRuntime {
   readonly hostState: Cell<HostState>;
   readonly concurrency: Cell<ConcurrencyState>;
   readonly circuitBreakers: Map<DagId, CircuitState>;
 }
 
-/** The HTTP listener as the host exposes it. */
 type BoundServer = { port: number; stop: () => void };
 
-/**
- * Every resource boot acquires, one ownership cell each. Teardown and shutdown
- * reach a resource only by taking it, so each is released at most once.
- */
+/** Teardown reaches a resource only by taking it, so each is released at most once. */
 interface HostResources {
   readonly server: Owned<BoundServer>;
   readonly syncLoop: Owned<SyncLoopHandle>;
   readonly redisProbe: Owned<RedisProbeHandle>;
-  /** The connected capability handles, in dependency order. */
+  /** In dependency order. */
   readonly capabilities: Owned<readonly CapabilityHandle[]>;
-  /** The running HITL engine: its queue worker and reconciliation sweep, released together. */
   readonly hitl: Owned<DurableRunEngine>;
 }
 
-/** What boot holds before the HTTP server binds: all a pre-server teardown may release. */
 type AcquiredBeforeServer = Pick<HostResources, "hitl" | "capabilities">;
 
-/** A host's live state at boot: booting, the configured concurrency limits, no circuit breaker yet. */
 export const createHostRuntime = (config: HostConfig): HostRuntime => ({
   hostState: cell(booting(Date.now())),
   concurrency: cell(initConcurrency(config.MAX_GLOBAL_CONCURRENCY, config.DEFAULT_DAG_CONCURRENCY)),
@@ -664,12 +499,9 @@ const createHostResources = (): HostResources => ({
   hitl: owned(),
 });
 
-// ── Capability connection + readiness ────────────────────────────────────
-
 /**
- * Connect External Capabilities (ADR-0051). Topologically sort handles so
- * dependencies connect first, then connect all. Failure here aborts boot — a
- * missing capability at runtime is worse than a clean boot failure.
+ * Dependencies connect first (ADR-0051). A failure aborts boot: a missing
+ * capability at runtime is worse than a clean boot failure.
  */
 const connectCapabilities = async (deps: HostDeps): Promise<Result<readonly CapabilityHandle[], HostError>> => {
   const { sharedInfra, logger } = deps;
@@ -683,10 +515,7 @@ const connectCapabilities = async (deps: HostDeps): Promise<Result<readonly Capa
   const sortedHandles = sortResult.value;
   const connectResult = await connectAll(sortedHandles, logger);
   if (!connectResult.ok) {
-    // Boot aborts — close the handles that already connected so a
-    // crash-loop boot doesn't leak pools/sockets on every restart. Cleanup
-    // failures remain subordinate to, but cannot disappear behind, the
-    // authoritative connect failure.
+    // Close what connected so a crash-loop boot does not leak pools/sockets.
     const prefixCleanup = await closeAll(connectResult.error.connected, logger);
     return err(bootAbortWithCleanup(connectResult.error.error, [
       ...capabilityCleanupErrors(
@@ -700,7 +529,6 @@ const connectCapabilities = async (deps: HostDeps): Promise<Result<readonly Capa
   return ok(sortedHandles);
 };
 
-/** Transition to ready; a rejected transition aborts boot after closing the connected capabilities. */
 const markHostReady = async (
   deps: HostDeps,
   runtime: HostRuntime,
@@ -710,9 +538,6 @@ const markHostReady = async (
 ): Promise<Result<void, HostError>> => {
   const readyResult = bootComplete(runtime.hostState.get(), registry, sha, Date.now());
   if (!readyResult.ok) {
-    // Capabilities already connected — close them before aborting boot so a
-    // crash-loop boot doesn't leak pools/sockets (same guarantee as the
-    // connect-failure path).
     const cleanupFailures = connected.length > 0
       ? await closeAll(connected, deps.logger)
       : [];
@@ -730,25 +555,11 @@ const markHostReady = async (
   return ok(undefined);
 };
 
-// ── Inbound identity + router wiring ─────────────────────────────────────
-
 /**
- * Inbound user (OIDC) JWT path (FR-020/021/022/023, SC-005).
- * Wired LIVE as ONE inseparable group (verifier + iss/aud policy + run-auth
- * policy) exactly when the realm issuer is configured (`REALM_JWT_ISSUER`).
- * Grouping makes "verifier wired but user-run authorization undecided"
- * UNREPRESENTABLE — `RealmJwtDeps.authorizeUserRun` is REQUIRED (AD-5/FR-021),
- * so constructing the group forces the decision here.
- *
- * The authorization decision is STATELESS (FR-022): it tests the run's
- * DAG-owning team against the user's VERIFIED `teams` claim — no per-request
- * datastore lookup. A user whose `teams` does not include the DAG's team is
- * denied (SC-005), and that denial happens in `canAccessDag` BEFORE any
- * concurrency/slot acquisition in the run path (run-dag.ts).
- *
- * When `REALM_JWT_ISSUER` is unset the group is `undefined`: the JWT path is
- * disabled and a JWT-shaped token fails closed (no signature can be verified →
- * 401). The admin and opaque `fug_` team-token paths are untouched (FR-023).
+ * The user JWT path (FR-020..023, SC-005), wired as one group so a verifier
+ * without a run-authorization decision is unrepresentable (AD-5). Authorization
+ * is stateless (FR-022): the DAG's team against the verified `teams` claim.
+ * Without `REALM_JWT_ISSUER` a JWT-shaped token fails closed (401).
  */
 const buildRealmJwtDeps = (config: HostConfig): RealmJwtDeps | undefined =>
   config.REALM_JWT_ISSUER !== undefined
@@ -761,30 +572,16 @@ const buildRealmJwtDeps = (config: HostConfig): RealmJwtDeps | undefined =>
         }),
         expectedIss: config.REALM_JWT_ISSUER,
         expectedAud: config.REALM_JWT_AUDIENCE,
-        // FR-021/FR-022: stateless team-membership check against the verified
-        // token's `teams`. NOT defaultable to `() => true` (AD-5) — that would
-        // be an allow-all grant consuming any team's concurrency/budget.
+        // Never defaultable to `() => true` (AD-5): an allow-all grant.
         authorizeUserRun: (user: AuthenticatedUser, dagTeam: Team): boolean =>
           user.teams.includes(dagTeam),
       }
     : undefined;
 
 /**
- * Assemble the router dependencies: the host's one router composition.
- * Exported so a test that serves a host's routes over its own wiring and HITL
- * composition (the unbrokered acceptance host) crosses this production
- * assembly instead of a hand-written copy that could drift from it.
- *
- * SECURITY (FR-013 / US2 / SC-001): the token store is bound to the
- * `routedTenant` so every `fugue:<tenant>:tokens:*` / `fugue:<tenant>:teams:*`
- * key is scoped under that tenant's Redis ACL. `routedTenant` is the worker's
- * resolved `Tenant.id` when injected, falling back to the constant `default`
- * only in the single-tenant `createHost`/main.ts path (FR-035).
- *
- * The fugue-platform OIDC (`user`) inbound path is the grouped `realmJwt` dep
- * (JWKS verifier + iss/aud policy + the REQUIRED `authorizeUserRun` policy,
- * AD-5), built from the config: when `REALM_JWT_ISSUER` is unset it is absent
- * and the JWT path is disabled (fail-closed).
+ * The host's one router composition, exported so the acceptance host crosses it
+ * rather than a drifting copy. The token store is bound to `routedTenant`, so
+ * its keys fall under that tenant's ACL (FR-013 / US2 / SC-001).
  */
 export const buildRouterDeps = (
   deps: Pick<HostDeps, "config" | "sharedInfra" | "logger">,
@@ -809,8 +606,7 @@ export const buildRouterDeps = (
       get: (id) => runtime.circuitBreakers.get(id) ?? initCircuit(Date.now()),
       set: (id, s) => { runtime.circuitBreakers.set(id, s); },
     },
-    // One wiring per host: admission and the sync bracket the route runs
-    // under are the same instance the HITL composition holds.
+    // The same wiring instance the HITL composition holds.
     admitRunAuthority: wiring.admitRunAuthority,
     runAuthority: wiring.lifecycle,
     createContext: createRunContextFactory(sharedInfra, routedTenant),
@@ -830,9 +626,7 @@ export const buildRouterDeps = (
       clock: Date.now,
       generateRandomBytes: () => crypto.getRandomValues(new Uint8Array(32)),
     },
-    // Read through a thunk, not by value: capabilities are connected before this
-    // router is built, but teardown takes them. Capturing them by value would
-    // freeze the diagnostic at the boot-time list.
+    // A thunk: teardown takes the capabilities after the router is built.
     capabilityHealthDeps: { getHandles: getCapabilities },
     logger,
     // The manifest publishes from the boot values admission reads (IN-21).
@@ -840,8 +634,6 @@ export const buildRouterDeps = (
     agentClientMap: config.AGENT_CLIENT_MAP,
   };
 };
-
-// ── Teardown (shared by boot abort and shutdown) ─────────────────────────
 
 /** Records each teardown failure (logged, never thrown) so every later step still runs. */
 interface TeardownRecorder {
@@ -857,10 +649,6 @@ const createTeardownRecorder = (logger: LogPort): TeardownRecorder => {
     failures.push(new Error(`${message}: ${diagnostic}`, { cause: error }));
     logWithoutThrowing(logger, "error", message, { error: diagnostic });
   };
-  // Async counterpart of `ShutdownRecorder.attempt`: each teardown step
-  // must record its own failure and let EVERY later resource still be
-  // attempted, so no step may propagate. Hand-rolling the try/catch per step
-  // is how one of them would eventually be written without the fence.
   const attempt = async (message: string, effect: () => unknown): Promise<void> => {
     try {
       await effect();
@@ -871,11 +659,7 @@ const createTeardownRecorder = (logger: LogPort): TeardownRecorder => {
   return { failures, recordFailure, attempt };
 };
 
-/**
- * Stop server-owned reconciliation, then close the HITL worker. The engine is
- * taken before either operation, so teardown remains idempotent even when a
- * non-conforming port throws. Every later resource is still attempted.
- */
+/** The engine is taken first, so teardown stays idempotent even if a port throws. */
 const stopHitlEngine = async (
   hitl: Owned<DurableRunEngine>,
   rec: TeardownRecorder,
@@ -917,24 +701,10 @@ const closeCapabilityHandles = async (
 };
 
 /**
- * Tear down everything acquired after the HTTP server, in reverse acquisition
- * order: server-owned reconciliation → HITL worker → capabilities →
- * infrastructure (`deps.onShutdown`).
- *
- * ONE definition shared by the boot-abort path and `shutdown()`, so the two
- * cannot drift. It guarantees:
- *   - Guarded logging + `safeErrorMessage`. A broken logger, or a hostile
- *     thrown value whose `toString` throws, must never abort the remaining
- *     teardown — the resource leak that would cause is worse than the lost
- *     log line.
- *   - Every `closeAll` failure is surfaced per capability, so a capability
- *     that fails to close leaves a record of WHICH one.
- *
- * Stopping the server is deliberately NOT part of this: the two callers stop
- * it differently on purpose (`shutdown` fences `server.stop()` and continues;
- * the boot-abort path uses `stopBoundServerAfterBindFailure`, whose failure
- * string is folded into the returned error). Callers stop the server, then
- * call this.
+ * Reverse acquisition order: HITL engine → capabilities → `onShutdown`. Shared
+ * by boot abort and shutdown so they cannot drift. No failure, not even a broken
+ * logger, aborts the remaining teardown. Callers stop the server first, each in
+ * its own way.
  */
 const teardownAfterServerStop = async (
   deps: HostDeps,
@@ -945,8 +715,7 @@ const teardownAfterServerStop = async (
   await stopHitlEngine(resources.hitl, rec, context);
   await closeCapabilityHandles(resources.capabilities, deps.logger, rec, context);
 
-  // Captured so the closure keeps the narrowing — a property access would
-  // need a non-null assertion here, which the type rules rule out.
+  // Captured so the closure keeps the narrowing.
   const onShutdown = deps.onShutdown;
   if (onShutdown) {
     await rec.attempt(
@@ -957,26 +726,13 @@ const teardownAfterServerStop = async (
   return rec.failures;
 };
 
-// ── HTTP server ──────────────────────────────────────────────────────────
-
 type FetchHandler = (req: Request) => Response | Promise<Response>;
 
 /**
- * Worker-side tenant-header verification (defense-in-depth, FR-007).
- * The PRIMARY per-tenant boundary is the 0600 socket: a request arriving on
- * this worker's UDS is, by construction, for this worker's tenant. As a cheap
- * SECONDARY check, when the platform-internal `FUGUE_SUPERVISOR_HMAC_KEY` is set
- * AND this host is in UDS/worker mode, verify the supervisor-signed
- * `X-Fugue-Tenant` header against the routed tenant before dispatch and REJECT
- * every non-`ok` outcome (absent / malformed / tenant-mismatch / bad-signature)
- * fail-CLOSED. The supervisor is the sole signer (it strips any client value),
- * so a request reaching here without a valid header for THIS tenant did not
- * transit the supervisor and must not be served.
- *
- * When the key is UNSET we skip verification entirely and serve `app.fetch`
- * unchanged — preserving the legacy single-tenant/TCP path (FR-035). The
- * verification is also skipped on the TCP path even if a key is set, since the
- * signed-header contract only applies to the supervisor→worker UDS hop.
+ * Worker-side tenant-header check (FR-007), secondary to the 0600 socket. With
+ * an HMAC key in UDS mode, every non-`ok` outcome is rejected: the supervisor is
+ * the sole signer, so a request without a valid header did not transit it.
+ * Skipped without a key or on TCP (FR-035).
  */
 const createFetchHandler = (
   app: { readonly fetch: FetchHandler },
@@ -988,10 +744,7 @@ const createFetchHandler = (
   return (req: Request): Response | Promise<Response> => {
     const outcome = verifyTenantHeader(hmacKey, routedTenant, req.headers.get(TENANT_HEADER_NAME) ?? undefined);
     if (outcome.kind !== "ok") {
-      // 401 for absent/malformed (no usable principal proof); 403 for a
-      // present-but-wrong principal (tenant-mismatch / bad-signature) —
-      // the request authenticated as the wrong/forged tenant. Never name
-      // another tenant; the worker only knows its own routed tenant.
+      // 401: no usable proof. 403: a wrong or forged principal.
       const status = outcome.kind === "absent" || outcome.kind === "malformed" ? 401 : 403;
       deps.logger.warn("[worker] rejected request — tenant-header verification failed (fail-closed)", {
         tenant: routedTenant,
@@ -1006,14 +759,6 @@ const createFetchHandler = (
   };
 };
 
-/**
- * Bind the listener. Two bind modes (FR-001/FR-035 extend-not-replace):
- *   - DEFAULT (`unixPath` unset): bind a TCP port — the legacy main.ts path.
- *   - `unixPath`: bind a per-tenant Unix-domain socket (the worker, T6). It is
- *     NOT an inbound public listener; the supervisor reverse-proxies inbound
- *     HTTP to it. After bind the socket is chmod'd 0600 so only the supervisor
- *     + worker (same uid) can reach it (FR-007 socket isolation).
- */
 const listen = (
   config: HostConfig,
   unixPath: string | undefined,
@@ -1026,13 +771,9 @@ const listen = (
 };
 
 /**
- * Lock the socket down to the owning uid BEFORE announcing readiness. NOTE:
- * `Bun.serve` binds the socket as soon as it returns, so there is a brief
- * window between bind and this chmod where the path exists at the default
- * umask — the chmod closes it before readiness is announced, and the parent
- * `WORKER_UDS_DIR` perms + the HMAC `X-Fugue-Tenant` check (when configured)
- * backstop that window. A chmod failure is a fail-closed boot abort: an
- * un-restricted tenant socket is worse than a clean boot failure (FR-007).
+ * Before readiness is announced. Between bind and chmod the socket has the
+ * default umask; the parent dir perms and the HMAC header check backstop that
+ * window. A chmod failure aborts boot (FR-007).
  */
 const restrictSocket = async (unixPath: string | undefined): Promise<void> => {
   if (unixPath === undefined) return;
@@ -1041,14 +782,8 @@ const restrictSocket = async (unixPath: string | undefined): Promise<void> => {
 };
 
 /**
- * Boot abort after a bind/chmod failure. Tear down everything already acquired
- * before returning the error, mirroring the happy-path shutdown ORDER
- * (server → HITL worker → capabilities).
- * CRITICAL (FR-007): `Bun.serve` binds the socket as soon as it returns, so a
- * chmod failure AFTER a successful bind reaches here with the server LISTENING at
- * the default umask. Stop it (and the already-started HITL worker) explicitly —
- * depending only on the OPTIONAL `onShutdown` would otherwise leave a
- * mis-permissioned tenant socket listening, worse than a clean boot failure.
+ * A chmod failure arrives with the server already listening at the default umask
+ * (FR-007), so it is stopped explicitly before the usual teardown.
  */
 const abortBootAfterBindFailure = async (
   deps: HostDeps,
@@ -1079,11 +814,6 @@ const abortBootAfterBindFailure = async (
   ]));
 };
 
-/**
- * Make the security posture observable at boot: whether the worker-side
- * tenant-header check is enforcing (key set + UDS mode) or relying on socket
- * isolation alone (FR-007 defense-in-depth).
- */
 const logHeaderVerificationPosture = (deps: HostDeps, routedTenant: TenantId): void => {
   if (deps.bind?.unix === undefined) return;
   deps.logger.info(
@@ -1094,27 +824,15 @@ const logHeaderVerificationPosture = (deps: HostDeps, routedTenant: TenantId): v
   );
 };
 
-/**
- * The routed tenant's team-token store under the host's digest posture
- * (ADR-0113): the one construction both the router and the boot report use.
- */
+/** The one construction the router and the boot report share (ADR-0113). */
 const routedTokenStore = (deps: Pick<HostDeps, "config" | "sharedInfra">, routedTenant: TenantId) =>
   createRedisTokenStore(tokenStoreRedisOf(deps.sharedInfra.redis), routedTenant, tokenDigestPostureOf(deps.config), deps.sharedInfra.logger);
 
-/**
- * Make the team-token store's digest posture observable at boot, with the
- * census of this tenant's records (ADR-0113). An unkeyed store is a warning
- * on a worker, whose Redis the supervisor shares with every tenant, and
- * information on a single-tenant host.
- */
+/** An unkeyed store warns on a worker (shared Redis) and informs on a single-tenant host. */
 const logTokenStorePosture = async (deps: HostDeps, routedTenant: TenantId): Promise<void> => {
   await reportTokenStoreAtBoot(routedTokenStore(deps, routedTenant), deps.logger, deps.bind?.unix === undefined ? "info" : "warn");
 };
 
-/**
- * Bind the listener and lock it down. A failure tears down the resources
- * already acquired (HITL engine, capabilities) before returning the error.
- */
 const bindHttpServer = async (
   deps: HostDeps,
   resources: AcquiredBeforeServer,
@@ -1126,8 +844,7 @@ const bindHttpServer = async (
   const bindDesc = unixPath !== undefined ? `unix socket ${unixPath}` : `port ${config.PORT}`;
   const fetchHandler = createFetchHandler(app, deps, routedTenant);
 
-  // `| undefined` is type-honest: `Bun.serve` may throw before assigning (a bind
-  // failure), and the catch below must be able to ask "did we bind?".
+  // `Bun.serve` may throw before assigning; the catch must ask "did we bind?".
   let bunServer: { stop: () => void; port?: number } | undefined;
   try {
     bunServer = listen(config, unixPath, fetchHandler);
@@ -1135,19 +852,14 @@ const bindHttpServer = async (
   } catch (e) {
     return abortBootAfterBindFailure(deps, resources, bunServer, bindDesc, e);
   }
-  // The catch above returns on any bind/chmod failure, so reaching here means the
-  // server is bound and `bunServer` is assigned.
   const listening = bunServer;
-  // A UDS server has no TCP port; report 0 so the handle stays well-typed
-  // without claiming a port the worker is not listening on.
+  // A UDS server has no port; report 0.
   const port = listening?.port ?? (unixPath !== undefined ? 0 : config.PORT);
   logger.info(`HTTP server listening on ${bindDesc}`);
   logHeaderVerificationPosture(deps, routedTenant);
   await logTokenStorePosture(deps, routedTenant);
   return ok({ port, stop: () => listening?.stop() });
 };
-
-// ── Sync loop + Redis liveness probe ─────────────────────────────────────
 
 const startHostSyncLoop = (
   deps: HostDeps,
@@ -1178,12 +890,7 @@ const startHostSyncLoop = (
   );
 };
 
-/**
- * Redis Liveness Probe. Drives the redis-disconnected degraded state after boot.
- * Transitions are attempted on every tick and applied only when valid (redisDied
- * is valid from ready/syncing; redisRecovered only from degraded:redis-disconnected),
- * so the edge-vs-level distinction is handled by the pure state machine, not here.
- */
+/** Transitions are attempted every tick; the pure state machine decides edge vs level. */
 const startHostRedisProbe = (deps: HostDeps, runtime: HostRuntime): RedisProbeHandle => {
   const { logger } = deps;
   const { hostState } = runtime;
@@ -1198,8 +905,7 @@ const startHostRedisProbe = (deps: HostDeps, runtime: HostRuntime): RedisProbeHa
           hostState.set(result.value);
           logger.warn("Redis liveness probe failed — host degraded (redis-disconnected)");
         } else if (current.phase !== "degraded") {
-          // Already-degraded is the expected no-op; any other rejection is a real
-          // state-machine surprise worth surfacing (mirrors the sync-callbacks pattern).
+          // Already degraded is the expected no-op.
           logger.warn("redisDied transition unexpectedly rejected", {
             currentPhase: current.phase,
             error: result.error.message,
@@ -1226,8 +932,6 @@ const startHostRedisProbe = (deps: HostDeps, runtime: HostRuntime): RedisProbeHa
   );
 };
 
-// ── Shutdown ─────────────────────────────────────────────────────────────
-
 /** Records each shutdown failure so the host still completes every step. */
 interface ShutdownRecorder {
   readonly failures: unknown[];
@@ -1253,7 +957,6 @@ const createShutdownRecorder = (logger: LogPort): ShutdownRecorder => {
   return { failures, recordFailure, attempt };
 };
 
-/** Stop the sync loop and the Redis liveness probe (each taken before it is stopped). */
 const stopBackgroundLoops = (
   resources: Pick<HostResources, "syncLoop" | "redisProbe">,
   rec: ShutdownRecorder,
@@ -1269,7 +972,7 @@ const stopBackgroundLoops = (
   }
 };
 
-/** Begin draining and wait (bounded by `DRAIN_TIMEOUT_MS`) for in-flight requests to finish. */
+/** Bounded by `DRAIN_TIMEOUT_MS`. */
 const drainInflightRequests = async (
   deps: HostDeps,
   runtime: HostRuntime,
@@ -1294,7 +997,7 @@ const drainInflightRequests = async (
   }
 };
 
-/** Land the stopped transition, report, and throw if any step failed. */
+/** Throws if any step failed. */
 const completeShutdown = (deps: HostDeps, runtime: HostRuntime, rec: ShutdownRecorder): void => {
   const { logger } = deps;
   const stoppedResult = drainComplete(runtime.hostState.get());
@@ -1331,7 +1034,7 @@ const performShutdown = async (deps: HostDeps, runtime: HostRuntime, resources: 
   completeShutdown(deps, runtime, rec);
 };
 
-/** The idempotent shutdown: every caller shares ONE in-flight shutdown. */
+/** Every caller shares one in-flight shutdown. */
 const createShutdown = (
   deps: HostDeps,
   runtime: HostRuntime,
@@ -1344,15 +1047,7 @@ const createShutdown = (
   };
 };
 
-// ── Host factory ─────────────────────────────────────────────────────────
-
-/**
- * The boot capability catalog, parsed once (AS-009, FR-005): the data catalog
- * the embedder hands, else the code catalog `CAPABILITY_CATALOG` through the
- * same parser, with the deployment's CAPABILITY_AUTHORITY applied when set
- * (ADR-0108). A refusal names every offending capability. `undefined` alone
- * selects the code catalog: a `null` data catalog is refused, never replaced.
- */
+/** See `HostDeps.capabilityCatalog`. Only `undefined` selects the code catalog. */
 export const bootCapabilityCatalog = (
   deps: Pick<HostDeps, "capabilityCatalog">,
   overrides?: AuthorityOverridesSource,
@@ -1360,14 +1055,9 @@ export const bootCapabilityCatalog = (
   loadCapabilityCatalog(deps.capabilityCatalog === undefined ? CAPABILITY_CATALOG : deps.capabilityCatalog, overrides);
 
 /**
- * The host's one run-authority wiring (AS-013, AS-033, FR-019), in boot order:
- * the capability catalog, then `composeRunAuthorityWiring` over it, the shared
- * Redis, the routed tenant and the identity transports (`HostDeps.identityTransports`,
- * else `fetchIdentityTransports`). The first refusal is the boot's: a catalog
- * refusal as itself, every identity fault as `identity-config-invalid`. The
- * wiring plans the legs and builds the one `BrokeringNow` (IN-21); the host
- * reads both from it, plans nothing itself, and warns once about the composed
- * topology (`warnIdentityTopology`).
+ * The host's one run-authority wiring (AS-013, AS-033, FR-019). The first refusal
+ * is the boot's; identity faults become `identity-config-invalid`. The wiring
+ * plans the legs (IN-21); the host plans nothing.
  */
 const bootRunAuthorityWiring = (deps: HostDeps, routedTenant: TenantId): Result<RunAuthorityWiring, HostError> => {
   const catalog = bootCapabilityCatalog(deps, deps.config.CAPABILITY_AUTHORITY);
@@ -1381,7 +1071,6 @@ const bootRunAuthorityWiring = (deps: HostDeps, routedTenant: TenantId): Result<
     transports: deps.identityTransports ?? fetchIdentityTransports(deps.logger),
     logger: sharedInfra.logger,
     tracer: sharedInfra.tracer,
-    // Identity audit records are structured lines on the host's log channel.
     audit: sharedInfra.logger,
     now: () => epochMsOf(Date.now()),
   });
@@ -1390,10 +1079,7 @@ const bootRunAuthorityWiring = (deps: HostDeps, routedTenant: TenantId): Result<
   return wiring;
 };
 
-/**
- * Fold per-DAG concurrency limits from the loaded registry into the limiter (FR-051).
- * Without this, every DAG would silently collapse to DEFAULT_DAG_CONCURRENCY.
- */
+/** Without this every DAG would collapse to DEFAULT_DAG_CONCURRENCY (FR-051). */
 const foldRegistryConcurrency = (concurrency: Cell<ConcurrencyState>, registry: Registry): void => {
   concurrency.set(reconcileDagLimits(
     concurrency.get(),
@@ -1403,8 +1089,7 @@ const foldRegistryConcurrency = (concurrency: Cell<ConcurrencyState>, registry: 
 
 const logHostBooted = (boundPort: number, registry: Registry, logger: SyncLogger): void => {
   logger.info("Host fully booted and ready to serve requests", {
-    // The bound handle's port (0 in UDS/worker mode); a UDS listener's own port
-    // is `undefined` and would log a misleading absent port on the boot line.
+    // 0 in UDS mode, rather than the listener's own `undefined`.
     port: boundPort,
     dagCount: registry.dags.size,
   });
@@ -1429,22 +1114,14 @@ const hostInstanceOf = (
 });
 
 /**
- * Create and boot the Fugue host.
- *
- * This is the imperative shell — it constructs mutable state, wires subsystems,
- * and manages lifecycle, in a fixed order: startup → capability catalog → run-authority wiring →
- * capabilities → ready → HITL → router → HTTP server → sync loop → Redis probe.
- * Signal handling is the entrypoint's (`bootOwningProcess`), not the host's.
- * A capability catalog or identity topology refusal stops the boot before any
- * capability connects, any route is built or any socket is bound. The one
- * wiring feeds both the router (admission and the sync bracket) and the HITL
- * composition, so a HITL run's start-time custody is visible to its resumed executor.
+ * Boot order: startup → catalog → run-authority wiring → capabilities → ready →
+ * HITL → router → server → sync loop → Redis probe. A catalog or identity
+ * refusal stops boot before anything connects or binds. One wiring feeds both
+ * the router and HITL, so a run's start-time custody is visible on resume.
  */
 export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, HostError>> => {
   const { config, git, loader, redis, sharedInfra, logger } = deps;
 
-  // The per-tenant Redis key/ACL namespace: a worker passes its resolved `Tenant.id`; the
-  // legacy single-tenant entrypoint (and main.ts) omit it for the `default` namespace (FR-035).
   const routedTenant: TenantId = deps.tenant ?? DEFAULT_TENANT_ID;
   const runtime = createHostRuntime(config);
   const resources = createHostResources();

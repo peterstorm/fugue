@@ -27,10 +27,8 @@ import {
 import type { DirectoryFault } from "./port/entra-onboarding-directory.js";
 import type { Brand, EntraTenantId, NonEmptyArray } from "./run-authority-contract.js";
 
-/** Report only, or write and verify. */
 export type OnboardingMode = "check" | "apply";
 
-/** What the operator asked the command to do. */
 export type OnboardCommand =
   | { readonly kind: "help" }
   | { readonly kind: "onboard"; readonly selection: OnboardingSelection; readonly mode: OnboardingMode; readonly intent: OnboardingIntent };
@@ -152,12 +150,11 @@ const claimsOf = (token: string): AdminClaims | undefined => {
 };
 
 /**
- * Check, without verifying its signature (Graph does), that the token is a
- * Graph token issued by `tenant` and valid for at least ADMIN_TOKEN_MARGIN_S
- * after `now`: writing another tenant's directory with a stray `az login`
- * must not happen, nor, normally, an agent's run that stops halfway when the
- * token expires.
- * The one builder of GraphAdminToken.
+ * The one builder of GraphAdminToken. Checks, without verifying the signature
+ * (Graph does), that the token is a Graph token issued by `tenant` and valid
+ * for at least ADMIN_TOKEN_MARGIN_S after `now`: a stray `az login` must not
+ * write another tenant's directory, nor an agent's run normally stop halfway
+ * on expiry.
  */
 export const checkAdminToken = (token: string, tenant: EntraTenantId, now: Date): Result<GraphAdminToken, AdminTokenRefusal> => {
   const claims = claimsOf(token);
@@ -230,7 +227,7 @@ export type OnboardingOutcome =
 const graphAnswer = (status: number, code: string | undefined, message: string | undefined): string =>
   `Graph answered ${status}${code === undefined ? "" : ` ${code}`}${message === undefined ? "" : `: ${message}`}`;
 
-export const describeDirectoryFault = (fault: DirectoryFault): string =>
+const describeDirectoryFault = (fault: DirectoryFault): string =>
   match(fault)
     .with({ kind: "refused" }, (f) => `could not ${f.operation}: ${graphAnswer(f.status, f.code, f.message)}`)
     .with({ kind: "unreadable" }, (f) => `could not ${f.operation}: Graph's answer was unreadable (${f.why})`)

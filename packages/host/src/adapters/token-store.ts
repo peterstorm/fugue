@@ -1,17 +1,13 @@
 /**
  * Token Store adapters — in-memory (tests) and Redis (production).
  *
- * Implements TokenStorePort for team token persistence. The store takes the
- * raw token and owns its digest scheme (ADR-0113): the token is digested under
+ * The store owns its digest scheme (ADR-0113): the raw token is digested under
  * the host's TokenDigestPosture, bound to the store's tenant, and never stored.
  *
- * SECURITY INVARIANT (load-bearing for AD-4 / US2 / SC-001):
- *   EVERY key is tenant-prefixed `fugue:<tenant>:…`. A per-tenant Redis ACL user
- *   is scoped to `~fugue:<tenant>:*`; that scoping is only SOUND if no key here
- *   escapes the tenant prefix. The Redis store is constructed bound to ONE
- *   `TenantId`, so a single store instance can only ever read/write its own
- *   tenant's token & team keys — a compromised worker holding tenant A's store
- *   physically cannot name tenant B's keys.
+ * Security invariant (AD-4 / US2 / SC-001): every key is tenant-prefixed
+ *   `fugue:<tenant>:…`. The per-tenant Redis ACL is scoped to `~fugue:<tenant>:*`,
+ *   which is only sound if no key escapes the prefix. A store is bound to one
+ *   `TenantId`, so a worker holding tenant A's store cannot name tenant B's keys.
  *
  * Redis key layout (per tenant):
  *   fugue:<tenant>:tokens:<digest>  →  JSON TokenGrant  (lookup by digest — hot path)
@@ -24,7 +20,7 @@
  *   copy of the token's record may still sit under, so revocation deletes them
  *   all.
  *
- * DUAL READ AND MIGRATE ON USE (ADR-0113):
+ * Dual read and migrate on use (ADR-0113):
  *   `resolve` reads every digest the posture reads, in parallel (a known and an
  *   unknown token cost the same reads), and takes the first hit in lookup
  *   order. A hit under an older digest is moved to the active one: one guarded
@@ -34,21 +30,18 @@
  *   concurrent first uses commit once. A move never fails a request: its
  *   failures are logged and the token still authenticates.
  *
- * REVOCATION UNDER A CONCURRENT MOVE:
+ * Revocation under a concurrent move:
  *   `revoke` deletes the token records a team record names, then deletes the
  *   team record only if it still holds the bytes it read (`compareAndDelete`).
  *   A move that committed in between changed it, so revoke reads it again and
  *   repeats; a revoke that deleted the old token record first makes the move's
  *   guard fail. Either way no token record outlives its team.
  *
- * WHY A TEAM-INDEX SET (and NOT `SCAN fugue:<tenant>:teams:*`):
- *   The per-tenant Redis ACL DENIES `scan`/`randomkey`/`dbsize`/`keys`. Key-pattern
- *   ACLs do NOT reliably scope keyspace-enumeration commands across Redis/Valkey
- *   versions, so a scoped `SCAN` could leak other tenants' key names (see
- *   `supervisor/secrets/redis-acl.ts`). `listTeams` instead reads ONE key — the
- *   per-tenant index SET `fugue:<tenant>:teams-index` via `SMEMBERS` — which the
- *   key ACL DOES constrain (it is under `~fugue:<tenant>:*`). The index is kept in
- *   sync: `SADD` on store, `SREM` on revoke.
+ * Why a team-index set and not `SCAN fugue:<tenant>:teams:*`:
+ *   the per-tenant ACL denies `scan`/`randomkey`/`dbsize`/`keys`, because key-pattern
+ *   ACLs do not reliably scope keyspace enumeration across Redis/Valkey versions
+ *   (see `supervisor/secrets/redis-acl.ts`). `listTeams` reads one ACL-scoped key,
+ *   `fugue:<tenant>:teams-index`, via `SMEMBERS`: `SADD` on store, `SREM` on revoke.
  */
 
 import { ok, err } from "@fuguejs/framework";
@@ -99,23 +92,12 @@ export const tokenStoreRedisOf = (redis: RedisPort): TokenStoreRedis => {
   return redis as TokenStoreRedis;
 };
 
-// ── Redis Key Prefixes (tenant-scoped) ──────────────────────────────────────
-//
-// The prefixes are derived from the bound `TenantId`, so every key a store
-// instance emits is forced under `fugue:<tenant>:`. There is no code path that
-// builds a token/team key without a tenant.
-
 const tokenKeyPrefix = (tenant: TenantId): string => `fugue:${tenant}:tokens:`;
 const teamKeyPrefix = (tenant: TenantId): string => `fugue:${tenant}:teams:`;
 
 const tokenKey = (tenant: TenantId, digest: TokenDigest): string => `${tokenKeyPrefix(tenant)}${digestKeySuffix(digest)}`;
 const teamKey = (tenant: TenantId, team: string): string => `${teamKeyPrefix(tenant)}${team}`;
 
-/**
- * The per-tenant team-index SET key. A single key (under `~fugue:<tenant>:*`, so
- * the ACL scopes it) holding every provisioned team name — read with `SMEMBERS`
- * so `listTeams` never needs a denied keyspace-enumeration command.
- */
 const teamsIndexKey = (tenant: TenantId): string => `fugue:${tenant}:teams-index`;
 
 /** Token and team records never expire: they live until revoked. */
@@ -250,7 +232,7 @@ type TeamRecordRead =
   | { readonly kind: "present"; readonly json: string; readonly record: StoredTeamRecord }
   | { readonly kind: "corrupt"; readonly reason: string };
 
-/** A team record a migration is decided over, with its exact bytes, which the move guards on. */
+/** A team record a migration is decided over, with the exact bytes the move guards on. */
 type OwningTeamRecord = StoredTeamRecord & { readonly json: string };
 
 /** A token record found by `resolve`: the digest it is under and its exact bytes. */
@@ -261,14 +243,7 @@ type RevokePass = "revoked" | "changed";
 
 // ── In-Memory Adapter (tests) ──────────────────────────────────────────────
 
-/**
- * In-memory token store for unit and integration tests.
- * No Redis required. Exposes internal state for test assertions.
- *
- * It keys grants by the token itself: a digest is the Redis adapter's
- * concern, and no caller can observe the difference. It has no digest census:
- * it digests nothing.
- */
+/** In-memory token store for tests. Keys grants by the raw token: digests are the Redis adapter's concern. */
 export const createInMemoryTokenStore = (
   seed: ReadonlyArray<{ team: string; token: TeamTokenShaped; grant: TokenGrant }> = [],
 ): TokenStorePort & { readonly _grants: ReadonlyMap<string, { token: TeamTokenShaped; grant: TokenGrant }> } => {
@@ -311,15 +286,7 @@ export const createInMemoryTokenStore = (
 
 // ── Redis Adapter (production) ─────────────────────────────────────────────
 
-/**
- * Redis-backed token store for production, bound to one tenant and one digest
- * posture.
- *
- * listTeams reads the per-tenant team-index SET (`SMEMBERS`) — NOT `SCAN`, which
- * the per-tenant ACL denies (keyspace enumeration is not reliably ACL-scoped).
- * store uses SETNX for atomic team claim — race-free under concurrency — then
- * adds the team to the index SET; revoke removes it.
- */
+/** Redis-backed token store, bound to one tenant and one digest posture. */
 export const createRedisTokenStore = (
   redis: TokenStoreRedis,
   tenant: TenantId,
@@ -344,8 +311,6 @@ export const createRedisTokenStore = (
    * census both depend on it).
    */
   const readIndexedTeamRecords = async (operation: string): Promise<Result<readonly StoredTeamRecord[], HostError>> => {
-    // Read the per-tenant team-index SET (ONE key the ACL scopes) — NOT SCAN,
-    // which the per-tenant ACL denies.
     const indexResult = await redis.sMembers(teamsIndexKey(tenant));
     if (!indexResult.ok) {
       return err(redisUnavailable(operation));
@@ -354,12 +319,9 @@ export const createRedisTokenStore = (
     for (const team of indexResult.value) {
       const read = await readTeamRecord(team);
       if (!read.ok) {
-        // A failed read is not an absent key. Returning the records collected
-        // so far would misrepresent an incomplete listing as complete.
         return err(redisUnavailable(`${operation}: failed reading team '${team}'`));
       }
       if (read.value.kind === "absent") {
-        // An index member without its durable record is persistence drift.
         reportTokenStore(logger, "warn", "[token-store] Team index points at missing team record — refusing partial listing", {
           team,
         });
@@ -462,9 +424,7 @@ export const createRedisTokenStore = (
    * a token record this pass did not delete, so the caller reads it again.
    */
   const revokePresent = async (team: string, json: string, record: StoredTeamRecord): Promise<Result<RevokePass, HostError>> => {
-    // Remove the team from the enumeration index FIRST so listTeams() stops
-    // reporting it even if a subsequent key delete fails (fail toward "not
-    // listed" rather than leaving a dangling index member).
+    // Unlist first, so a later failed delete fails toward "not listed".
     const indexResult = await redis.sRem(teamsIndexKey(tenant), team);
     if (!indexResult.ok) {
       return err(redisUnavailable("token-revoke-index"));
@@ -491,9 +451,7 @@ export const createRedisTokenStore = (
     }
     return match(read.value)
       .with({ kind: "absent" }, async (): Promise<Result<RevokePass, HostError>> => {
-        // Idempotent — revoking a non-existent team is fine. Still SREM the
-        // enumeration index so a stale member (e.g. left by a prior partial
-        // failure) self-heals and never reappears in listTeams().
+        // Idempotent. Still SREM so a stale index member self-heals.
         const indexResult = await redis.sRem(teamsIndexKey(tenant), team);
         return indexResult.ok ? ok("revoked") : err(redisUnavailable("token-revoke-index"));
       })
@@ -543,23 +501,19 @@ export const createRedisTokenStore = (
 
     store: async (team, token, grant) => {
       const [digest] = tokenDigestsOf(posture, tenant, token);
-      // Atomic check-and-set: claim the team slot via SETNX to prevent races.
-      // Two concurrent store() calls for the same team: exactly one wins.
+      // SETNX claims the team: of two concurrent stores exactly one wins.
       const teamJson = serializeTeamRecord(teamRecordOf(digest, grant));
       const claimResult = await redis.setNx(teamKey(tenant, team), teamJson);
       if (!claimResult.ok) {
         return err(redisUnavailable("token-store-claim"));
       }
       if (!claimResult.value) {
-        // Another request already claimed this team
         return err(teamAlreadyExists(team));
       }
 
-      // Team slot claimed — now store token → grant mapping
       const grantJson = JSON.stringify(grant);
       const tokenSetResult = await redis.set(tokenKey(tenant, digest), grantJson);
       if (!tokenSetResult.ok) {
-        // Rollback: delete the team index we just claimed
         const rollbackResult = await redis.del(teamKey(tenant, team));
         if (!rollbackResult.ok) {
           reportTokenStore(logger, "error", "[token-store] CRITICAL: Failed to rollback team claim — team slot is occupied but token is not stored", {
@@ -570,10 +524,8 @@ export const createRedisTokenStore = (
         return err(redisUnavailable("token-store-set"));
       }
 
-      // Add the team to the enumeration index SET so listTeams() (SMEMBERS) sees
-      // it without a denied SCAN. Done AFTER the durable writes so the index never
-      // names a team whose keys do not exist. A failure here rolls back both keys
-      // to keep the index, team key, and token key consistent (fail-closed).
+      // Indexed after the durable writes, so the index never names a team whose
+      // keys do not exist; a failure rolls both keys back (fail-closed).
       const indexResult = await redis.sAdd(teamsIndexKey(tenant), team);
       if (!indexResult.ok) {
         const tokenRollback = await redis.del(tokenKey(tenant, digest));

@@ -1,23 +1,13 @@
 /**
  * The token-store keyring (FUGUE_TOKEN_STORE_KEYS, ADR-0113): the keys the
- * team-token store digests tokens under, and the only TokenStoreKeyring
- * builder. Pure.
+ * team-token store digests tokens under, in the custody keyring's grammar. The
+ * active kid's key digests every write; every other kid's is still read, so a
+ * rotation adds a kid, switches `active`, and drops the old kid once no record
+ * needs it (the boot census says when).
  *
- * `{ "active": "<kid>", "keys": { "<kid>": "<base64 of 32 bytes>" } }`, the
- * custody keyring's grammar. The active kid's key digests every record the
- * store writes; every other kid's key is still read, so a rotation adds a kid,
- * switches `active`, and drops the old kid once no record needs it (the boot
- * census says when).
- *
- * A kid is part of every Redis key written under it
- * (`fugue:<tenant>:tokens:hmac-sha256:<kid>:<hex>`), so its grammar is narrow:
- * 1 to 32 of `A-Z a-z 0-9 _ -`, never `:`. A diagnostic names kids, never key
- * material.
- *
- * The brand's invariant (every key 32 bytes, the active kid one of them, every
- * kid in its grammar) holds for the keyring's whole life: the keyring is frozen
- * and its keys are a copying view (frozen-collections.ts), as the custody
- * keyring's are.
+ * A kid is part of every Redis key written under it, so it never holds `:`. A
+ * diagnostic names kids, never key material. The keyring is frozen and its keys
+ * are a copying view, so the brand's invariant holds for its whole life.
  */
 
 import { err, ok } from "@fuguejs/framework";
@@ -33,30 +23,23 @@ const KID_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 
 declare const __kidBrand: unique symbol;
 
-/** A token-store key id, in KID_PATTERN's grammar; minted only by parseTokenStoreKid. */
 export type TokenStoreKid = string & { readonly [__kidBrand]: "TokenStoreKid" };
 
-/** `raw` as a kid, or why it is not one. Names the kid: a kid is not secret. */
+/** Names the kid: a kid is not secret. */
 export const parseTokenStoreKid = (raw: string): Result<TokenStoreKid, string> =>
   KID_PATTERN.test(raw) ? ok(raw as TokenStoreKid) : err(`'${raw}' is not a token-store kid (1-32 of A-Z a-z 0-9 _ -)`);
 
 declare const __keyringBrand: unique symbol;
 
-/**
- * FUGUE_TOKEN_STORE_KEYS parsed; built only by parseTokenStoreKeyring, which
- * freezes it. `activeKey` is the active kid's key, carried beside it so no
- * reader looks the active kid up in `keys`.
- */
+/** `activeKey` is carried beside the active kid so no reader looks it up in `keys`. */
 export type TokenStoreKeyring = {
   readonly active: TokenStoreKid;
   readonly activeKey: Uint8Array;
   readonly keys: ReadonlyMap<TokenStoreKid, Uint8Array>;
 } & { readonly [__keyringBrand]: "TokenStoreKeyring" };
 
-/** The keyring as FUGUE_TOKEN_STORE_KEYS spells it: the active kid and every kid's base64 key. */
 export type TokenStoreKeyringShape = { readonly active: string; readonly keys: Readonly<Record<string, string>> };
 
-/** The only TokenStoreKeyring builder. Names kids, never key material. */
 export const parseTokenStoreKeyring = (shape: TokenStoreKeyringShape): Result<TokenStoreKeyring, string> => {
   const keys = new Map<TokenStoreKid, Uint8Array>();
   const badKids: string[] = [];

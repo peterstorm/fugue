@@ -1,7 +1,5 @@
-// createBullMQBackend — QueueBackend adapter over BullMQ Queue/Worker
-// Validates inputs, wraps BullMQ jobs as JobLike, manages worker lifecycle
-// bullmq is imported only by queue-bullmq/**; ioredis is additionally imported by the
-// three named Redis adapter files (see the check-imports.ts Enforces list)
+// createBullMQBackend — QueueBackend adapter over BullMQ Queue/Worker.
+// bullmq is imported only by queue-bullmq/** (check-imports.ts).
 
 import { Queue, Worker } from "bullmq";
 import type { ConnectionOptions } from "bullmq";
@@ -18,20 +16,13 @@ import type {
 } from "../queue/types.js";
 import { adaptBullMQJob } from "./job.js";
 import { queueHandleOver } from "./queue-handle.js";
-import { fwLogger } from "../logger.js";
+import { logFrameworkWithoutThrowing } from "../logger.js";
 import { safeErrorMessage } from "../types/safe-error.js";
-
-// ---------------------------------------------------------------------------
-// Internal helpers
-// ---------------------------------------------------------------------------
 
 /** Redis connection inputs accepted by the BullMQ infrastructure adapter. */
 type ConnectionInput = string | { readonly host: string; readonly port: number };
 
-/**
- * Parse the supported Redis URL surface once, retaining every connection
- * setting ioredis/BullMQ need: credentials, selected database, and TLS.
- */
+/** Parse a Redis URL, keeping credentials, database and TLS. */
 export const __parseConnection = (connection: ConnectionInput): RedisOptions => {
   if (typeof connection !== "string") return connection;
 
@@ -55,19 +46,13 @@ export const __parseConnection = (connection: ConnectionInput): RedisOptions => 
   };
 };
 
-/** Error-event handlers exist to contain failures; logging cannot reopen them. */
-const logErrorWithoutThrowing = (message: string, error: unknown): void => {
-  try {
-    fwLogger().error(message, error);
-  } catch {
-    // Infrastructure event remains contained even when diagnostics fail.
-  }
-};
+/** Error-event handlers contain failures; a throwing logger cannot reopen them. */
+const logErrorWithoutThrowing = (message: string, error: unknown): void =>
+  logFrameworkWithoutThrowing("error", message, error);
 
 /**
- * Invoke a user failure handler inside a promise boundary. Deferring the call
- * is load-bearing: `Promise.resolve(handler())` evaluates `handler()` first, so
- * a synchronous throw would escape before the rejection handler exists.
+ * Invoke a user failure handler inside a promise boundary. Deferred, because
+ * `Promise.resolve(handler())` would let a synchronous throw escape.
  */
 export const __dispatchFailureHandler = (
   handler: () => Promise<void> | void,
@@ -80,23 +65,14 @@ export const __dispatchFailureHandler = (
     });
 };
 
-// ---------------------------------------------------------------------------
-// createBullMQBackend
-// ---------------------------------------------------------------------------
-
-/**
- * ONE positive-integer range guard for the two option fields that carry one
- * (round-38 cs-14). Both are counts BullMQ would otherwise accept as `0`,
- * `1.5` or `NaN` and then behave undefinedly on, so both fail loudly at the
- * call that supplied them.
- */
+/** BullMQ would accept `0`, `1.5` or `NaN` for these counts and misbehave. */
 const assertPositiveInteger = (field: string, value: number | undefined): void => {
   if (value !== undefined && (!Number.isInteger(value) || value < 1)) {
     throw new RangeError(`${field} must be a finite integer >= 1, got ${value}`);
   }
 };
 
-// Use `any` for BullMQ internals — the public API is typed via QueueHandle<S, C>
+// `any` for BullMQ internals; the public API is typed via QueueHandle<S, C>.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyQueue = Queue<any, any, string>;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -104,7 +80,7 @@ type AnyWorker = Worker<any>;
 
 /** Shared connection plus every queue/worker, so `close()` can wait on all of them. */
 interface BullBackendState {
-  /** Shared ioredis connection used by adaptBullMQJob for XADD/XRANGE. */
+  /** Shared ioredis connection for adaptBullMQJob's XADD/XRANGE. */
   readonly redis: Redis;
   readonly bullConnection: ConnectionOptions;
   readonly eventLogOpts: EventLogOpts | undefined;
@@ -125,13 +101,8 @@ const openQueue = (state: BullBackendState, name: string, opts: QueueOpts | unde
         : undefined,
   });
 
-  // Attach the default queue error listener: BullMQ re-emits failures of the
-  // Queue's INTERNAL connection (a separate ioredis instance, since
-  // `bullConnection` is a plain {host, port}) as an "error" event on the
-  // Queue itself. An unhandled "error" event would crash the process with
-  // ERR_UNHANDLED_ERROR — the same hazard the shared-connection and Worker
-  // listeners defend against; log it instead (with the queue name for
-  // correlation).
+  // BullMQ re-emits its internal connection's failures as "error" on the Queue;
+  // unhandled, that crashes the process with ERR_UNHANDLED_ERROR.
   queue.on("error", (err) => {
     logErrorWithoutThrowing(`[BullMQ] Queue "${name}" error:`, err);
   });
@@ -139,16 +110,14 @@ const openQueue = (state: BullBackendState, name: string, opts: QueueOpts | unde
   return queue;
 };
 
-/** A producer's handle over a new queue the backend tracks for `close()`; the handle itself is `queueHandleOver`. */
+/** A producer's handle over a new queue the backend tracks for `close()`. */
 const createQueueOn = <S, C>(state: BullBackendState, name: string, opts?: QueueOpts): QueueHandle<S, C> => {
   assertPositiveInteger("defaultAttempts", opts?.defaultAttempts);
   return queueHandleOver<S, C>(openQueue(state, name, opts), name);
 };
 
-// Single `worker.on("failed")` listener with internal dispatch.
-// Eliminates double-invocation and ordering dependencies from the prior
-// dual-listener pattern. Handlers are read at failure time, so ones
-// registered after the worker starts still fire.
+// One "failed" listener dispatching to the handler lists, read at failure
+// time so handlers registered after start still fire.
 const dispatchWorkerFailures = (
   worker: AnyWorker,
   name: string,
@@ -209,8 +178,7 @@ const createWorkerOn = <S, C>(
   );
   state.workers.add(worker);
 
-  // Attach default worker error listener so internal worker errors don't crash
-  // the process when callers have not registered an onError handler.
+  // Without a listener, an internal worker error would crash the process.
   worker.on("error", (err) => {
     logErrorWithoutThrowing("[BullMQ] Worker internal error:", err);
   });
@@ -254,9 +222,7 @@ const closeBackend = async (state: BullBackendState): Promise<void> => {
   if (state.closed) return;
   state.closed = true;
 
-  // Collect partial-close failures into a single AggregateError rather
-  // than swallowing them at `warn` level — without this, half-failed
-  // shutdowns are indistinguishable from clean ones at the call site.
+  // Partial failures surface as one AggregateError, so a half-failed shutdown is visible.
   const errors: Error[] = [];
 
   // Close workers first so in-flight jobs settle before queues go away.
@@ -268,8 +234,7 @@ const closeBackend = async (state: BullBackendState): Promise<void> => {
   errors.push(...closeFailures("Queue", queueResults));
   state.queues.clear();
 
-  // ioredis: quit() flushes pending commands then closes; falls back to
-  // disconnect() if the client is already in an end state.
+  // quit() flushes pending commands, then closes; skipped once the client has ended.
   try {
     if (state.redis.status !== "end") await state.redis.quit();
   } catch (e) {
@@ -289,12 +254,10 @@ const closeBackend = async (state: BullBackendState): Promise<void> => {
 };
 
 /**
- * Creates a `QueueBackend` backed by BullMQ (Queue + Worker).
+ * A `QueueBackend` over BullMQ (FR-045, FR-047).
  *
- * @param connection  Redis connection: URL string or `{ host, port }` object.
+ * @param connection  Redis URL or `{ host, port }`.
  * @param eventLogOpts  Options for the per-job Redis Stream event log (AD-3).
- *
- * FR-045, FR-047
  */
 export function createBullMQBackend(
   connection: ConnectionInput,
@@ -302,7 +265,6 @@ export function createBullMQBackend(
 ): QueueBackend {
   const redisConnection = __parseConnection(connection);
 
-  // Shared ioredis connection used by adaptBullMQJob for XADD/XRANGE
   const redis = new Redis({
     ...redisConnection,
     maxRetriesPerRequest: null,
@@ -310,8 +272,7 @@ export function createBullMQBackend(
     lazyConnect: false,
   });
 
-  // default error listener: an unhandled ioredis "error" rejection would crash
-  // the process; log it instead
+  // An unhandled ioredis "error" would crash the process.
   redis.on("error", (err) => {
     logErrorWithoutThrowing("[BullMQ] Shared Redis connection error:", err);
   });

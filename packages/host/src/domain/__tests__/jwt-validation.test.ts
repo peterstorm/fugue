@@ -17,8 +17,8 @@ import {
   parseRealmSubject,
   realmUserIdentityOf,
 } from "../jwt-validation.js";
-import type { AuthenticatedUser, RealmJwtDeps, SignatureVerifiedClaims } from "../jwt-validation.js";
-import { markTeam, type Team } from "../auth.js";
+import type { RealmJwtDeps } from "../jwt-validation.js";
+import { markTeam, type AuthenticatedUser, type SignatureVerifiedClaims, type Team } from "../auth.js";
 import { unwrap } from "./fixtures.js";
 
 const EXPECTED_ISS = "https://kc.example.com/realms/fugue-platform";

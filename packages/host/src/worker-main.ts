@@ -1,28 +1,13 @@
 /**
- * @fuguejs/host — WORKER entry point (T6, AD-1).
+ * @fuguejs/host — the worker binary (AD-1): `createHost` bound to exactly one
+ * tenant (FR-007), serving on its 0600 socket `/run/fugue/<tenant>.sock`. The
+ * supervisor spawns it with `TENANT_ID` + `FUGUE_SECRETS_REF` and is the only
+ * public listener (FR-001).
  *
- * A worker is `createHost` bound to EXACTLY ONE tenant (FR-007), serving on that
- * tenant's per-tenant Unix-domain socket (`/run/fugue/<tenant>.sock`, 0600). The
- * supervisor (T7) spawns it with `TENANT_ID` + `FUGUE_SECRETS_REF` in the env and
- * reverse-proxies inbound HTTP to its socket. This is NOT a public listener
- * (FR-001): the single public listener is the supervisor's.
- *
- * Bootstrap sequence (fail-CLOSED at every step — a half-wired worker must never
- * boot, since it would hold the wrong/absent tenant's authority):
- *   1. parse env → bound tenant (`tenantId(TENANT_ID)`) + secrets ref
- *      (`markSecretsRef(FUGUE_SECRETS_REF)`).
- *   2. resolve the tenant's secrets INSIDE this process via the env-file
- *      `SecretsSource` (the SOLE site that carries dereference authority — the
- *      supervisor structurally lacks it, FR-005/FR-006, SC-002).
- *   3. merge resolved secrets OVER the worker's base env, then `parseHostConfig`.
- *   4. `createHost` bound to this tenant, binding the per-tenant UDS (chmod 0600).
- *   5. register the process signal handlers: SIGTERM/SIGINT drain the host, then exit.
- *   6. any failure → log the STEP + reason (never a secret VALUE) and exit 1.
- *
- * This file has side effects (secret read, Redis connect, git clone, UDS bind,
- * process-wide signal handlers, process.exit). It is NOT re-exported from the
- * library surface — only the pure `buildWorkerBootstrap` planner below is, so
- * the wiring is unit-testable without binding a real socket.
+ * Every step fails closed, since a half-wired worker would hold the wrong
+ * tenant's authority. Secrets are resolved inside this process, the only site
+ * with dereference authority (FR-005/FR-006, SC-002), merged over the base env,
+ * then parsed. A failure logs the step and reason, never a value, and exits 1.
  *
  * @satisfies FR-007 — one worker, one tenant; one tenant's config/secrets/state.
  * @satisfies FR-031 — the tenant's secrets are resolved only inside this worker.
@@ -61,17 +46,7 @@ import type { ObservabilityRuntime } from "./adapters/observability.js";
 import { bootOwningProcess } from "./lifecycle/signals.js";
 import type { LogPort } from "./ports.js";
 
-// ── Pure bootstrap planner (functional core — unit-testable, no I/O) ──────────
-
-/**
- * The fully-resolved plan a worker boots from: the bound tenant principal id,
- * the validated host config, and the UDS path to bind. Returned by
- * `buildWorkerBootstrap` so the env→tenant→secrets→config→socket pipeline is
- * testable end-to-end WITHOUT touching Redis, git, or a real socket.
- *
- * NOTE: `config` carries the resolved secrets merged in — it is SENSITIVE; the
- * caller MUST NOT log it.
- */
+/** `config` carries the resolved secrets: never log it. */
 interface WorkerBootstrap {
   readonly tenant: TenantId;
   readonly secretsRef: SecretsRef;
@@ -80,19 +55,10 @@ interface WorkerBootstrap {
 }
 
 /**
- * Defense-in-depth (mirrors the TENANT_ID rebind guard in `buildWorkerBootstrap`):
- * a secrets source MUST NOT override env vars the SUPERVISOR force-injects into
- * the spawn env. The merge layers resolved secrets OVER the base env, so an
- * own-key in the secrets file would win over a supervisor-injected value. We forbid:
- *   - WORKER_UDS_DIR: overriding it moves the worker's bound socket off the
- *     supervisor's proxy/probe target — `waitForUds` times out, the worker is
- *     SIGKILLed, and the tenant goes 503 (self-DoS).
- *   - FUGUE_REDIS_ACL_USERNAME / FUGUE_REDIS_ACL_PASSWORD: the supervisor mints
- *     and injects the per-tenant ACL credential (ADR-0067); a secrets file that
- *     rebound it could connect the worker to Redis as a different (or unscoped)
- *     user, tampering with the isolation handoff channel. Reject outright so the
- *     credential channel is tamper-evident, parallel to WORKER_UDS_DIR.
- * Reject such a file rather than silently honour a forbidden override.
+ * Supervisor-injected spawn env a secrets file must not override (secrets win
+ * the merge): `WORKER_UDS_DIR` would move the socket off the supervisor's target
+ * (self-DoS), and the ACL credential (ADR-0067) could connect the worker as a
+ * different or unscoped user.
  */
 const FORBIDDEN_SECRET_OVERRIDES = [
   "WORKER_UDS_DIR",
@@ -113,24 +79,9 @@ const rejectForbiddenSecretOverrides = (resolved: ResolvedSecrets): Result<void,
 };
 
 /**
- * PURE: turn the worker's raw env + a (already-constructed) `SecretsSource` into
- * a validated `WorkerBootstrap`, or a fail-closed `HostError`.
- *
- * Steps, each fail-closed:
- *   1. `TENANT_ID` present + shape-valid → branded `TenantId` (no `:`/glob).
- *   2. `FUGUE_SECRETS_REF` present → branded `SecretsRef`.
- *   3. resolve the ref via the injected source (any read/parse error → Left).
- *   4. merge resolved secrets OVER the base env (so a tenant's secret can
- *      satisfy e.g. `ANTHROPIC_API_KEY`), then `parseHostConfig`.
- *   5. compute the per-tenant UDS path from `WORKER_UDS_DIR`.
- *
- * The merge layers resolved secrets ON TOP of the worker's own env: secrets win
- * over a baseline env value for the same key (the secrets file is the tenant's
- * authoritative source). Secret VALUES never appear in any returned error.
- *
- * The injected `SecretsSource` is the DEPENDENCY SEAM: production passes the
- * env-file adapter; tests pass an in-memory stub — so this whole pipeline is
- * exercised with plain data, no filesystem.
+ * env → tenant → secrets → config → socket path, each step fail-closed. Resolved
+ * secrets win over the base env (so a tenant's secret can satisfy e.g.
+ * `ANTHROPIC_API_KEY`); no error carries a secret value.
  */
 export const buildWorkerBootstrap = (
   env: Record<string, string | undefined>,
@@ -156,16 +107,13 @@ export const buildWorkerBootstrap = (
   const overrideCheck = rejectForbiddenSecretOverrides(resolved.value);
   if (!overrideCheck.ok) return overrideCheck;
 
-  // Merge resolved secrets OVER the base env. `parseHostConfig` then validates
-  // the union. Secret-VALUE non-leakage is upheld upstream by `parseHostConfig`
-  // (its errors name the offending KEY, never the value), not by this merge line.
-  const merged: Record<string, string | undefined> = { ...env, ...(resolved.value as ResolvedSecrets) };
+  // `parseHostConfig` errors name the key, never the value.
+  const merged: Record<string, string | undefined> = { ...env, ...resolved.value };
   const configResult = parseHostConfig(merged);
   if (!configResult.ok) return configResult;
   const config = configResult.value;
 
-  // Re-assert the tenant matches the config-parsed TENANT_ID (defense-in-depth:
-  // a secrets file MUST NOT be able to rebind the worker to a different tenant).
+  // A secrets file must not rebind the worker to another tenant.
   if (config.TENANT_ID !== rawTenant) {
     return err({
       kind: "config-invalid",
@@ -181,22 +129,13 @@ export const buildWorkerBootstrap = (
   });
 };
 
-// ── Redis Connectivity ─────────────────────────────────────────────────────
-// The ioredis adapter is SHARED with `main.ts` (see `adapters/redis-connectivity.ts`);
-// the worker only supplies the optional per-tenant ACL credential (ADR-0067).
-
-// ── Main (imperative shell) ────────────────────────────────────────────────────
-
 const bootstrapOrExit = (logger: LogPort): WorkerBootstrap => {
-  // Step 1-4 (pure planning): env → tenant → secrets → config → socket path.
-  // The env-file SecretsSource is constructed HERE — the sole site that carries
-  // filesystem-read authority (FR-005, SC-002).
+  // The only construction of a SecretsSource (FR-005, SC-002).
   logger.info("Worker bootstrap: resolving tenant + secrets...");
   const secretsSource = createEnvFileSecretsSource();
   const bootstrapResult = buildWorkerBootstrap(process.env as Record<string, string | undefined>, secretsSource);
   if (!bootstrapResult.ok) {
-    // formatHostError names the step/reason; the env-file adapter never puts a
-    // secret VALUE into its error, so this is safe to log.
+    // Safe to log: the adapter never puts a value in its error.
     logger.error(`Worker bootstrap failed: ${formatHostError(bootstrapResult.error)}`);
     process.exit(1);
   }
@@ -210,10 +149,7 @@ const resolveAclCredentialOrExit = (
   tenant: TenantId,
   logger: LogPort,
 ): RedisAclCredential | undefined => {
-  // ADR-0067: if the supervisor injected a per-tenant ACL credential, connect as
-  // that scoped user (NOPERM-enforced isolation). The all-or-nothing pairing
-  // invariant lives in `parseAclCredential` (a half-injected credential fails
-  // CLOSED rather than connecting unscoped).
+  // ADR-0067: a half-injected credential fails closed in `parseAclCredential`.
   const aclResult = parseAclCredential(config.FUGUE_REDIS_ACL_USERNAME, config.FUGUE_REDIS_ACL_PASSWORD);
   if (!aclResult.ok) {
     logger.error(`Worker bootstrap failed: ${formatHostError(aclResult.error)}`, {
@@ -235,12 +171,9 @@ const connectWorkerRedisOrExit = async (
   tenant: TenantId,
   logger: LogPort,
 ): Promise<RedisConnectivityBundle> => {
-  // Step 5: Redis connectivity (fail-closed).
   const aclCredential = resolveAclCredentialOrExit(config, tenant, logger);
   const redisResult = await createRedisConnectivity(config.REDIS_URL, aclCredential);
   if (!redisResult.ok) {
-    // Carry { tenant } so this fail-closed exit is attributable in a multi-tenant
-    // log stream, consistent with the ACL-failure log above.
     logger.error(`Redis connectivity failed: ${formatHostError(redisResult.error)}`, { tenant });
     process.exit(1);
   }
@@ -260,17 +193,13 @@ const serveWorkerHost = async (
   observability: ObservabilityRuntime,
 ): Promise<void> => {
   const { tenant, config, socketPath } = bootstrap;
-  // The SAME runtime wiring as the single-tenant entry (`main.ts`) — see
-  // `buildRuntimeDeps`. Log lines carry the tenant so capability selection is
-  // attributable per worker.
+  // The same runtime wiring as `main.ts`, with the tenant on its log lines.
   const { sharedInfra, git, loader } = await buildRuntimeDeps(config, redis.redis, logger, observability, { tenant });
 
   const queueBackend = await createHitlQueueBackend(config, logger);
 
-  // Step 6: createHost bound to THIS tenant, serving on the per-tenant UDS.
-  // Step 7: once booted, this binary owns the process — SIGTERM/SIGINT (the
-  // supervisor's eviction, the pod's shutdown broadcast) drain the host, then
-  // exit (FR-060); an uncaught exception or unhandled rejection exits 1.
+  // Once booted this binary owns the process: SIGTERM/SIGINT (eviction, pod
+  // shutdown) drain then exit (FR-060); an uncaught exception exits 1.
   const owned = await bootOwningProcess(
     () =>
       createHost({
@@ -316,11 +245,8 @@ const main = async () => {
   }
 };
 
-// Execute main only when this file is the process entrypoint — never when a
-// test imports the pure `buildWorkerBootstrap` planner (which would otherwise
-// dial Redis and bind a socket). `process.argv[1]` is the invoked script path;
-// matching it against this module's basename keeps the guard NodeNext-CJS-safe
-// (no `import.meta.main`, which does not typecheck under CJS output).
+// Run only as the entrypoint, never when a test imports `buildWorkerBootstrap`.
+// `import.meta.main` does not typecheck under CJS output.
 const invokedScript = process.argv[1] ?? "";
 if (invokedScript.endsWith("worker-main.ts") || invokedScript.endsWith("worker-main.js")) {
   main().catch((e) => {

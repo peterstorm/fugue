@@ -66,14 +66,9 @@ export const safeDiagnosticRender = (value: unknown): string => {
 };
 
 /**
- * Total, non-truncated rendering for diagnostics that carry a KNOWN string
- * (a file path, a request id): JSON-escaped, so quotes, backslashes, and
- * control characters cannot break the surrounding message, with NO length
- * cap — `safeDiagnosticRender`'s 60-char cap exists for arbitrary untrusted
- * values and would truncate legal-but-long paths in exactly the rare branch
- * where the full name is the diagnostic. A string is a `JSON.stringify`
- * domain with no `toJSON` hook, so the encode itself cannot throw; the guard
- * keeps this module's total-fallback discipline.
+ * JSON-escaped, untruncated rendering of a known string (a file path, a
+ * request id), where `safeDiagnosticRender`'s 60-char cap would cut the very
+ * name that is the diagnostic.
  */
 export const safeDiagnosticString = (value: string): string => {
   try {
@@ -84,12 +79,7 @@ export const safeDiagnosticString = (value: string): string => {
   }
 };
 
-/**
- * Total human message for an arbitrary caught value. A string-valued
- * `message` is preferred, but reading it is itself guarded. Coercion and
- * object-tag fallbacks are independently guarded before the constant final
- * fallback is returned.
- */
+/** Total human message for an arbitrary caught value, preferring a string `message`. */
 export const safeErrorMessage = (error: unknown): string => {
   if (typeof error === "string") return error;
 
@@ -113,12 +103,7 @@ export const safeErrorMessage = (error: unknown): string => {
   return safelyStringCoerce(error) ?? UNPRINTABLE_ERROR;
 };
 
-/**
- * Total stack extraction for an arbitrary caught value. Stack is optional
- * diagnostic data: primitives, absent/non-string stacks, throwing getters,
- * Proxy traps, and revoked Proxies all produce `undefined` rather than
- * replacing the primary failure with a diagnostic throw.
- */
+/** Total stack extraction; anything but a readable string stack yields `undefined`. */
 export const safeErrorStack = (error: unknown): string | undefined => {
   if (!((typeof error === "object" && error !== null) || typeof error === "function")) {
     return undefined;
@@ -157,23 +142,14 @@ export const probeErrorCode = (error: unknown): ErrorCodeProbe => {
 };
 
 /**
- * ONE encoding of the absence question: is this caught value a Node-style
- * ENOENT? Every file-backend site that treats ENOENT as "the path does not
- * exist" (rather than as a failure) routes through this predicate; a bare
- * `code === "ENOENT"` check or an `existsSync` pre-probe elsewhere is a
- * parallel copy that can drift (an EACCES/ENOTDIR swallowed as absence is
- * the drift this prevents). Total: a hostile caught value can never throw.
- *
- * Sites that already hold an `ErrorCodeProbe` (the single-probe discipline
- * forbids a second `probeErrorCode` on the same caught value) use
- * `isMissingPathProbe` instead — the same ENOENT-only rule, probe-form.
+ * Is this caught value a Node-style ENOENT ("the path does not exist")? The
+ * one encoding of that question, so EACCES/ENOTDIR are never swallowed as
+ * absence. Sites already holding a probe use `isMissingPathProbe`.
  */
-export const isMissingPathError = (error: unknown): boolean => {
-  const probe = probeErrorCode(error);
-  return isMissingPathProbe(probe);
-};
+export const isMissingPathError = (error: unknown): boolean =>
+  isMissingPathProbe(probeErrorCode(error));
 
-/** Probe-accepting form of `isMissingPathError` (see above). */
+/** Probe-accepting form of `isMissingPathError`. */
 export const isMissingPathProbe = (
   probe: ErrorCodeProbe,
 ): probe is { readonly kind: "code"; readonly code: "ENOENT" } =>

@@ -1,6 +1,4 @@
-// Shared emit helper — dispatches an ObserverEvent through the NodeContext's
-// observer. The observer field always has a value (defaults to NoopObserver
-// via makeNodeContext), so no null-check is needed.
+// Dispatch an ObserverEvent through the NodeContext's (always present) observer.
 
 import type { NodeContext } from "../types/node.js";
 import type { ObserverEvent } from "../types/events.js";

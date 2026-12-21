@@ -85,17 +85,9 @@ export type MapNodeDef<I = unknown, ChildOut = unknown, O = unknown> =
       widthFrom: WidthFrom;
       maxWidth: MaxWidth;
       /**
-       * Authored, defaulted child concurrency and estimator (F1 PR-D, AD-8):
-       * the two knobs a fan admits and estimates its children with. The
-       * structure-only fingerprint excludes this field, so retuning a fan
-       * never invalidates its saved children (FR-051).
-       *
-       * Always present: both producers — `createMapNode` (`nodes/map.ts`) and
-       * `snapshotMapping` (`shared/validate-dag.ts`) — freeze a
-       * `parseFanScheduling` result here, so an author who declares nothing
-       * gets the defaults from that single defaults site (FR-001, FR-046) and
-       * consumers read this field directly. A mapping without it is a forgery,
-       * refused by the validator.
+       * Authored, defaulted child concurrency and estimator (AD-8), always a
+       * `parseFanScheduling` result. Excluded from the fingerprint, so
+       * retuning a fan never invalidates its saved children (FR-051).
        */
       scheduling: FanScheduling;
       /** Present only when the runtime issued the closed collect reducer/schema pair. */
@@ -130,18 +122,9 @@ export type ConsistentNodes<Nodes extends NodesRecord> = {
 };
 
 /**
- * Function-based predicate over a node's output with optional confidence
- * gating. Every predicate carries a human-readable label for evidence
- * recording and a `check` function that receives both the output and the
- * upstream confidence signal.
- *
- * When `minConfidence` is set, the framework short-circuits: if the
- * upstream confidence bucket is below `minConfidence` (per
- * `CONFIDENCE_ORDER`), the predicate is recorded as
- * `{ outcome: "below-min-confidence" }` and the check function is never
- * called.
- *
- * @see RouteEvidence for how predicate results are recorded.
+ * Predicate over a node's output, labelled for evidence recording. When the
+ * upstream confidence is below `minConfidence`, `check` is never called and
+ * the outcome is `below-min-confidence`.
  */
 export interface Predicate<T> {
   readonly label: string;
@@ -151,10 +134,7 @@ export interface Predicate<T> {
   readonly minConfidence?: ConfidenceBucket;
 }
 
-/**
- * Discriminated result from evaluating a predicate against a node's output.
- * Used in `RouteEvidence` and by the transition layer to detect predicate bugs.
- */
+/** The result of evaluating a predicate, recorded in `RouteEvidence`. */
 export type PredicateResult = {
   readonly predicateLabel: string;
   readonly predicateVersion: number;
@@ -166,23 +146,10 @@ export type PredicateResult = {
   | { readonly outcome: "threw"; readonly message: string }
 );
 
-// evaluatePredicate lives in `dag-runtime/routing.ts` where it belongs
-// (it contains business logic, not type definitions). Import from
-// `dag-runtime/routing.ts` directly.
 
 /**
- * Edge variants (runtime shape, after `defineDag` strips literal id types).
- *
- * Discriminated by `kind` — every variant carries an explicit tag so single-
- * field narrowing replaces the brittle `"when" in e && !("kind" in e)` checks
- * of earlier revisions. `EdgeDefInput` still accepts the implicit-unconditional
- * form for authoring; `defineDag` materializes `kind: "unconditional"` after
- * validation.
- *
- * NOTE: `when` is typed `Predicate<unknown>` at runtime because the DAG carries
- * heterogeneous node types. Authoring-time type safety is enforced by
- * `defineDag` (where `when` is checked against `OutputsByNodeId[F]`). Runtime
- * correctness is enforced by `evaluatePredicate`. This widening is intentional.
+ * Runtime edge shape, always tagged by `kind`. `when` is `Predicate<unknown>`
+ * because the DAG is heterogeneous; `defineDag` type-checks it at authoring.
  */
 export type EdgeDef =
   | { readonly from: NodeId; readonly to: NodeId; readonly kind: "unconditional" }
@@ -204,12 +171,7 @@ export const isDefaultEdge = (
 ): e is { readonly from: NodeId; readonly to: NodeId; readonly kind: "default" } =>
   e.kind === "default";
 
-/**
- * Raw edge input as accepted by `defineDag` / `defineDagFromArray` / authoring
- * call sites. Kind discriminants may be omitted on the unconditional and
- * conditional variants — the validator materializes the explicit kind. This
- * is the **input** shape; runtime code always sees the tagged `EdgeDef`.
- */
+/** Raw edge input; `kind` may be omitted on unconditional and conditional edges. */
 export type EdgeDefRawInput =
   | { readonly from: string; readonly to: string }
   | { readonly from: string; readonly to: string; readonly kind: "unconditional" }
@@ -217,35 +179,13 @@ export type EdgeDefRawInput =
   | { readonly from: string; readonly to: string; readonly kind: "conditional"; readonly when: Predicate<unknown> }
   | { readonly from: string; readonly to: string; readonly kind: "default" };
 
-
-// ---------------------------------------------------------------------------
-// DagDefInput — what authors construct, what `defineDag` accepts.
-//
-// `nodes` is a record keyed by node id. The record shape lets the type
-// system carry the literal union of ids, so `edges[].from` / `edges[].to`
-// and `outputNodeId` are constrained to known nodes at edit time. With
-// `defineDag<const Nodes>(...)`, TypeScript flags edge typos before the
-// runtime validator sees them.
-// ---------------------------------------------------------------------------
+// DagDefInput: `nodes` is keyed by id so `defineDag<const Nodes>` constrains
+// edge endpoints and `outputNodeId` to known nodes at edit time.
 
 /**
- * Edge variant *for authoring* — distributes over `Ids` for the conditional
- * branch so each edge's `when` is typed against the actual `from` node's
- * output. With `<const Nodes>` inference, `OutputsByNodeId` carries every
- * node's `O` (from `NodeDef<I, O, E>`), so a path typo in `when` fails to
- * compile.
- *
- * Authoring ergonomics: the unconditional form may omit `kind` (defineDag
- * materializes `kind: "unconditional"` after validation). The conditional
- * form may omit `kind` when `when` is supplied; defineDag materializes
- * `kind: "conditional"`.
- *
- * `DAG_INPUT` (`DagInputId`) is admissible as `from` on the unconditional
- * form only — it is the virtual source carrying the DAG request (C0). It is
- * never a valid `to`, and an `$input` edge is never conditional or default
- * (the validator rejects both). Because `DagInputId` is a distinct brand,
- * adding it to the union keeps real-node literal checking intact: a typo'd
- * `from` is still a compile error.
+ * Authoring edge: each conditional edge's `when` is typed against its `from`
+ * node's output. `DAG_INPUT` is admissible only as the `from` of an
+ * unconditional edge.
  */
 export type EdgeDefInput<
   Ids extends string,
@@ -271,37 +211,19 @@ export interface DagDefInput<Nodes extends NodesRecord = NodesRecord> {
   readonly evalJudges?: readonly EvalJudgeNodeDef[];
   /** Per-node retry limits — overrides `defaultRetryLimit` for a specific node. */
   readonly retryLimits?: { readonly [K in keyof Nodes]?: number };
-  /**
-   * Default retry limit applied to all nodes without an entry in `retryLimits`.
-   * When `0` (the default), nodes are not retried.
-   */
+  /** Retry limit for nodes without a `retryLimits` entry. Defaults to `0` (no retries). */
   readonly defaultRetryLimit?: number;
 }
 
-// ---------------------------------------------------------------------------
-// DagDef — branded, validated DagDefInput in the runtime-friendly array
-// shape. `validateDagShape` is the issuer; public constructors delegate to
-// that gate, so `runDag` / `runDagStateful` / `compileDagToMachine` can refuse
-// hand-rolled literals at the type level.
-// ---------------------------------------------------------------------------
+// DagDef: a validated DagDefInput in array shape, branded so only
+// `validateDagShape` issues it (derivations must re-enter that parser).
 
 declare const __dagValidated: unique symbol;
 
-/**
- * The closed set of DAG shapes the framework knows about — the single source of
- * truth. Both `DagProvenance` (below) and the CLI's `Shape` type
- * (`cli/new-templates.ts`, re-exporting this tuple) / scaffold-helper union
- * derive from it, so a new shape is added in exactly one place and the
- * projections cannot drift apart.
- */
+/** The closed set of DAG shapes; `DagProvenance` and the CLI's shape types derive from it. */
 export const DAG_SHAPES = ["linear", "fan-out", "diamond", "router", "sources"] as const;
 
-/**
- * Which constructor produced a `DagDef`. Shape helpers stamp their own name;
- * raw `defineDag` / `defineDagFromArray` leave it absent (treated as "manual").
- * Used by `fugue lint`'s shape-helper hint to avoid suggesting a helper for a
- * DAG that already used one.
- */
+/** Which shape helper produced a `DagDef`; absent for raw `defineDag`. */
 export type DagProvenance = (typeof DAG_SHAPES)[number];
 
 export interface DagDef {
@@ -319,8 +241,3 @@ export interface DagDef {
   readonly [__dagValidated]: true;
 }
 
-/**
- * `DagDef` construction is intentionally confined to `validateDagShape`.
- * Derivations such as retry overrides must re-enter that parser rather than
- * exporting an unchecked brand cast from the type module.
- */

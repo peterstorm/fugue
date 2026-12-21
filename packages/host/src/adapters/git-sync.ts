@@ -1,11 +1,6 @@
 /**
- * Git Sync — Port interface and Bun.spawn adapter.
- *
- * The GitPort interface is the boundary between the sync subsystem and git.
- * The BunGitAdapter implements it by shelling out to `git` via Bun.spawn.
- *
- * Dev mode: When `DAGS_LOCAL_PATH` is set, LocalGitAdapter reads the directory
- * directly and hashes file mtimes and sizes for SHA comparison.
+ * `GitPort` adapters: raw `git` via Bun.spawn, and a dev-mode (`DAGS_LOCAL_PATH`)
+ * adapter that hashes file mtimes and sizes in place of a SHA.
  *
  * @satisfies FR-001 — Poll git branch and detect new commits by comparing SHAs
  * @satisfies FR-005 — Run bun install if the lockfile (bun.lock / bun.lockb) changed between commits
@@ -18,17 +13,11 @@ import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
 import type { GitPort } from "../ports.js";
 
-
-// ── Bun.spawn Adapter ──────────────────────────────────────────────────────
-
 const DEFAULT_TIMEOUT_MS = 30_000;
 
 /**
- * How long a timed-out child gets after the initial SIGTERM before cleanup
- * escalates to SIGKILL. The timeout ERROR is never gated on this — the grace
- * window only bounds the background cleanup so a SIGTERM-ignoring child
- * (wedged git, D-state process) cannot turn the bounded timeout into an
- * unbounded hang.
+ * SIGTERM-to-SIGKILL grace for a timed-out child. The timeout error is never
+ * gated on it; it only bounds background cleanup of a SIGTERM-ignoring child.
  */
 const KILL_GRACE_MS = 2_000;
 
@@ -38,18 +27,14 @@ interface SpawnResult {
   readonly stderr: string;
 }
 
+const failureOf = (result: SpawnResult): string => result.stderr || `exit code ${result.exitCode}`;
+
 /**
- * Start bounded background cleanup without delaying delivery of a timeout error.
- * The caller retains operation-specific error construction; this helper owns the
- * shared SIGTERM → grace race → SIGKILL → stream-drain lifecycle.
+ * SIGTERM → grace race → SIGKILL → stream drain, in the background. Best-effort:
+ * the timeout error is already delivered, so a fault here is logged rather than
+ * escaping as an unhandled rejection.
  *
- * The whole cleanup is best-effort by design — the timeout error has ALREADY
- * been delivered when this runs — so a fault inside the IIFE (a rejecting
- * `drainStreams` under its `Promise<unknown>` contract, or a throwing
- * `forceKill`) must not escape as a process-level unhandled rejection with no
- * operator breadcrumb: terminal catch, logged, done.
- */
-/** @internal Exported for hostile child-exit promise regression tests. */
+ * @internal Exported for hostile child-exit promise regression tests. */
 export const cleanupTimedOutChild = (
   terminate: () => void,
   forceKill: () => void,
@@ -85,9 +70,8 @@ const runBoundedProcess = async (
   cwd: string | undefined,
   timeoutMs: number,
 ): Promise<SpawnResult | "timeout"> => {
-  // A package manager or git transport may spawn descendants. Give the command
-  // its own process group so timeout cleanup cannot leave those descendants
-  // holding sockets or stdio open after the direct child exits.
+  // Own process group, so timeout cleanup also reaches descendants (git
+  // transports, package managers) that would hold sockets or stdio open.
   const proc = Bun.spawn([...command], {
     cwd,
     stdout: "pipe",
@@ -135,10 +119,6 @@ const runBoundedProcess = async (
   return { exitCode: result, stdout: stdout.trim(), stderr: stderr.trim() };
 };
 
-/**
- * Execute a git command via Bun.spawn with timeout and stderr capture.
- * Returns exit code, stdout, stderr.
- */
 const spawnGit = async (
   args: readonly string[],
   cwd?: string,
@@ -162,10 +142,6 @@ const spawnGit = async (
   }
 };
 
-/**
- * Create a BunGitAdapter that shells out to the git binary.
- * All operations have configurable timeout and map errors to HostError.
- */
 export const createBunGitAdapter = (timeoutMs: number = DEFAULT_TIMEOUT_MS): GitPort => ({
   clone: async (url, target, opts) => {
     const args: string[] = ["clone"];
@@ -180,7 +156,7 @@ export const createBunGitAdapter = (timeoutMs: number = DEFAULT_TIMEOUT_MS): Git
       return err({
         kind: "git-clone-failed",
         url,
-        message: result.value.stderr || `exit code ${result.value.exitCode}`,
+        message: failureOf(result.value),
       });
     }
 
@@ -194,7 +170,7 @@ export const createBunGitAdapter = (timeoutMs: number = DEFAULT_TIMEOUT_MS): Git
     if (result.value.exitCode !== 0) {
       return err({
         kind: "git-pull-failed",
-        message: result.value.stderr || `exit code ${result.value.exitCode}`,
+        message: failureOf(result.value),
       });
     }
 
@@ -209,7 +185,7 @@ export const createBunGitAdapter = (timeoutMs: number = DEFAULT_TIMEOUT_MS): Git
       return err({
         kind: "git-spawn-failed",
         operation: "rev-parse HEAD",
-        message: result.value.stderr || `exit code ${result.value.exitCode}`,
+        message: failureOf(result.value),
       });
     }
 
@@ -226,9 +202,7 @@ export const createBunGitAdapter = (timeoutMs: number = DEFAULT_TIMEOUT_MS): Git
   },
 
   hasLockfileChanged: async (repoPath, fromSha, toSha) => {
-    // Bun ≥1.2 writes the text lockfile `bun.lock` by default; older repos
-    // carry the binary `bun.lockb`. Watch both — missing the text variant
-    // means dependency bumps never trigger reinstall and DAG imports break.
+    // Bun ≥1.2 writes the text `bun.lock`; older repos carry binary `bun.lockb`.
     const result = await spawnGit(
       ["diff", "--name-only", fromSha, toSha, "--", "bun.lock", "bun.lockb"],
       repoPath,
@@ -239,27 +213,19 @@ export const createBunGitAdapter = (timeoutMs: number = DEFAULT_TIMEOUT_MS): Git
     if (result.value.exitCode !== 0) {
       return err({
         kind: "git-pull-failed",
-        message: `diff check failed: ${result.value.stderr || `exit code ${result.value.exitCode}`}`,
+        message: `diff check failed: ${failureOf(result.value)}`,
       });
     }
 
-    // Non-empty stdout means at least one lockfile changed between the SHAs
     return ok(result.value.stdout.length > 0);
   },
 
   install: (repoPath) => runBunInstall(repoPath, timeoutMs),
 });
 
-// ── Local (Dev Mode) Adapter ───────────────────────────────────────────────
-
 /**
- * Create a local filesystem adapter for dev mode.
- * Skips clone/pull — reads directory directly.
- * currentSha returns a hash of file modification times and sizes.
- *
- * NOTE: The mtime hash uses a simplified djb2-like algorithm. Hash collisions
- * are possible (two different file states → same hash → sync skipped).
- * Acceptable for dev mode. Workaround: touch any .ts file to force different mtime.
+ * Dev mode: no clone/pull; `currentSha` is a djb2-like hash of mtimes and sizes.
+ * A collision skips a sync — acceptable for dev; touch a .ts file to force one.
  */
 export const createLocalGitAdapter = (): GitPort => ({
   clone: async () => ok(undefined),
@@ -275,7 +241,6 @@ export const createLocalGitAdapter = (): GitPort => ({
         const stat = Bun.file(`${repoPath}/${file}`);
         const size = stat.size;
         const lastModified = stat.lastModified;
-        // Simple djb2-like hash combining file modification times and sizes
         mtimeHash = ((mtimeHash << 5) - mtimeHash + lastModified + size) | 0;
       }
 
@@ -293,16 +258,11 @@ export const createLocalGitAdapter = (): GitPort => ({
   install: async () => ok(undefined),
 });
 
-// ── Bun Install ────────────────────────────────────────────────────────────
-
 /**
- * Run `bun install --frozen-lockfile` in the given directory.
+ * No `package.json` is a no-op success: a dependency-free dags repo must not
+ * block startup on `bun install` erroring.
  *
- * A directory without a `package.json` is a no-op success — a dags repo with
- * zero dependencies has nothing to install, and `bun install` erroring on it
- * must not block host startup.
- *
- * @satisfies FR-005 — Run bun install --frozen-lockfile when the lockfile has changed
+ * @satisfies FR-005
  */
 export const runBunInstall = async (
   cwd: string,
@@ -326,7 +286,7 @@ export const runBunInstall = async (
     if (result.exitCode !== 0) {
       return err({
         kind: "bun-install-failed",
-        message: result.stderr || `exit code ${result.exitCode}`,
+        message: failureOf(result),
       });
     }
     return ok(undefined);

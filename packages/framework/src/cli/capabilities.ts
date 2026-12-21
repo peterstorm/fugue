@@ -1,23 +1,10 @@
-// fugue capabilities — emit the framework's built-in capability catalogue as
-// JSON, plus the mechanism for obtaining custom (adapter-provided) ones.
-//
-// This complements `fugue describe <dag>` (which reports what a *specific* DAG
-// requires) by answering "what capability names are legal to put in a node's
-// `requires`, and what does each inject into `ctx`?". The built-in set is
-// sourced from `BUILTIN_CAPABILITY_KEYS` / `BUILTIN_CAPABILITY_INFO` so it can
-// never drift from the registry.
-//
-// Pure and synchronous — never prints, never exits. The bin entry
-// (`bin/fugue.ts`) handles I/O. All output is stable JSON.
+// fugue capabilities — the built-in capability catalogue (derived from the
+// registry, so it cannot drift) plus how to obtain adapter-provided ones.
+// Pure; the bin entry does the I/O.
 
 import { BUILTIN_CAPABILITY_KEYS, BUILTIN_CAPABILITY_INFO } from "../types/node.js";
 import type { CapabilitiesResult } from "./types.js";
 
-/**
- * Build the capability catalogue. The built-in list is derived from the
- * registry's single source of truth; the `custom` block explains how to obtain
- * the rest (adapter packages + module augmentation + host wiring).
- */
 export const runCapabilities = (): CapabilitiesResult => ({
   ok: true,
   builtin: BUILTIN_CAPABILITY_KEYS.map((name) => ({

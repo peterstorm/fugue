@@ -1,11 +1,6 @@
 /**
- * parseJsonObject — tolerantly parse an HTTP response body string as a JSON
- * OBJECT. An empty body, a non-JSON body (e.g. an HTML 502 page), or a JSON
- * non-object (array/scalar) all collapse to `{}`, so the caller classifies the
- * response by STATUS and a malformed body never has to become a transport
- * reject. Pure. Shared by both live transports (`fetch-http-post.ts` form-POST
- * and `fetch-graph-http.ts` Graph) so the one parser has a single owner and the
- * two cannot drift.
+ * A response body as a JSON object; empty, non-JSON (an HTML 502 page) or
+ * non-object bodies become `{}`, so callers classify by status.
  */
 export const parseJsonObject = (body: string): Record<string, unknown> => {
   const trimmed = body.trim();

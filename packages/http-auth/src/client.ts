@@ -1,17 +1,11 @@
 /**
- * Authenticated REST client for `@fuguejs/http-auth`.
+ * Authenticated REST client for `@fuguejs/http-auth`: injects the managed
+ * bearer token, validates every response with Zod, maps failures like the
+ * framework's HTTP capability (timeout/network/408/429/5xx → `transient`;
+ * invalid JSON/other 4xx/schema mismatch → non-retriable `node-crash`), and on
+ * a `401` invalidates, re-mints and retries exactly once.
  *
- * Wraps the injected fetch seam with:
- * - automatic injection of the managed bearer token as `Authorization: Bearer …`
- * - Zod validation of every response body (`Result`, never throws)
- * - FrameworkError mapping mirroring the framework's built-in HTTP capability
- *   (timeout/network/408/429/5xx → `transient`; invalid JSON/other 4xx/schema
- *   mismatch → non-retriable `node-crash`)
- * - a single `401` retry: on a `401` from any verb, the token is invalidated,
- *   re-minted, and the original request retried exactly once.
- *
- * NFR-010: the token is read from the provider per request and placed only in
- * the outbound header — it is never logged nor returned from any method.
+ * NFR-010: the token goes only into the outbound header — never logged nor returned.
  */
 
 import type { z } from "zod";
@@ -20,32 +14,19 @@ import { ok, err, nodeId, frameworkError } from "@fuguejs/framework";
 import type { TokenProvider, FetchLike } from "./auth.js";
 import { classifyAbort } from "./abort-classification.js";
 import { isRetriableHttpStatus } from "./http-status.js";
-export { isRetriableHttpStatus } from "./http-status.js";
 
 const CLIENT_NODE_ID = nodeId("http-auth-client");
 
-// ---------------------------------------------------------------------------
-// Request options & capability surface
-// ---------------------------------------------------------------------------
-
-/** Options for an authenticated request without a body (GET/DELETE). */
+/** Options for GET/DELETE. */
 export interface AuthedRequestOpts<T> {
-  /** Zod schema the response body is validated against. */
   readonly schema: z.ZodType<T>;
-  /** Extra headers merged over the configured defaults (per-call override). */
+  /** Merged over the configured defaults. */
   readonly headers?: Readonly<Record<string, string>>;
-  /** Per-call timeout in ms; falls back to the client default. */
+  /** Falls back to the client default. */
   readonly timeoutMs?: number;
 }
 
-/**
- * Options for an authenticated request WITH a JSON body (POST/PUT/PATCH). The
- * body/no-body split is modelled exactly once, here: `body` is a first-class
- * field of the body-verb opts (not bolted on at the method signature). It is
- * optional because a body verb with no payload is legitimate (e.g. a `POST`
- * that signals an action), but it lives on this type alone so `get`/`delete`
- * cannot accept it and no unsafe cast is needed to read it.
- */
+/** Options for POST/PUT/PATCH; only these verbs can carry a `body`. */
 export interface AuthedBodyRequestOpts<T> extends AuthedRequestOpts<T> {
   /** The request payload; always JSON-stringified. Omit for a body-less action. */
   readonly body?: unknown;
@@ -53,13 +34,7 @@ export interface AuthedBodyRequestOpts<T> extends AuthedRequestOpts<T> {
   readonly contentType?: string;
 }
 
-/**
- * The capability nodes see on `ctx.authedHttp`. Every method returns `Result`
- * — no exception escapes — and auto-injects the managed bearer token. The
- * body/no-body distinction is carried by the opts types: `get`/`delete` take
- * `AuthedRequestOpts` (no `body`), `post`/`put`/`patch` take
- * `AuthedBodyRequestOpts` (with `body`).
- */
+/** What nodes see on `ctx.authedHttp`. Every method returns `Result`; nothing throws. */
 export interface AuthedHttpCapability {
   get<T>(path: string, opts: AuthedRequestOpts<T>): Promise<Result<T, FrameworkError>>;
   post<T>(path: string, opts: AuthedBodyRequestOpts<T>): Promise<Result<T, FrameworkError>>;
@@ -67,10 +42,6 @@ export interface AuthedHttpCapability {
   patch<T>(path: string, opts: AuthedBodyRequestOpts<T>): Promise<Result<T, FrameworkError>>;
   delete<T>(path: string, opts: AuthedRequestOpts<T>): Promise<Result<T, FrameworkError>>;
 }
-
-// ---------------------------------------------------------------------------
-// Pure helpers
-// ---------------------------------------------------------------------------
 
 /** Join base URL and path, treating an absolute `path` as already complete. */
 export const buildUrl = (baseUrl: string, path: string): string => {
@@ -118,19 +89,11 @@ const makeNodeCrashError = (message: string): FrameworkError => ({
 const requestOptionsContractError = (): FrameworkError =>
   makeNodeCrashError("Authenticated request options violated their runtime contract");
 
-/**
- * The raw outcome of a single fetch attempt, before token-refresh logic. We
- * surface `401` distinctly so the caller can decide to invalidate + retry,
- * rather than baking the retry into the low-level send.
- */
+/** One fetch attempt; `401` is surfaced distinctly so `execute` owns the retry. */
 type SendOutcome<T> =
   | { readonly tag: "ok"; readonly value: T }
   | { readonly tag: "unauthorized" }
   | { readonly tag: "error"; readonly error: FrameworkError };
-
-// ---------------------------------------------------------------------------
-// Client configuration
-// ---------------------------------------------------------------------------
 
 export interface AuthedClientConfig {
   readonly baseUrl: string;
@@ -144,18 +107,7 @@ interface AuthedClientDeps {
   readonly fetch: FetchLike;
 }
 
-// ---------------------------------------------------------------------------
-// Single send attempt (I/O isolated)
-// ---------------------------------------------------------------------------
-
-/**
- * The body payload for a single send. `body === undefined` means a body-less
- * request (GET/DELETE, or a body verb invoked with no payload); `contentType`
- * overrides the default `application/json` header. Extracted from
- * `AuthedBodyRequestOpts` at the (statically body-typed) call site so neither
- * `sendOnce` nor `execute` needs an unsafe cast to read body-only fields off
- * the no-body opts type.
- */
+/** `body === undefined` means a body-less request. */
 interface RequestBody {
   readonly body: unknown | undefined;
   readonly contentType?: string;
@@ -176,14 +128,9 @@ const serializeRequestBody = (body: unknown | undefined): Result<string | undefi
 };
 
 /**
- * A `TokenProvider` that throws has violated its Result contract. The caught
- * value is DELIBERATELY discarded rather than rendered into the message: a
- * provider mints credentials, so whatever it throws may carry one (a bearer in
- * a wrapped upstream response, a client secret echoed by a misconfigured SDK).
- * `client.test.ts` pins this — "normalizes a rejecting initial token lookup
- * into a secret-free Result" asserts the returned message does NOT contain the
- * provider's thrown text. The operation name is the one safe discriminator, so
- * it is carried; the cause is not. Do not "improve" this by echoing the error.
+ * A `TokenProvider` that throws violated its Result contract. The thrown value
+ * is deliberately discarded: a provider mints credentials, so it may carry one.
+ * Pinned by `client.test.ts`; do not echo the error.
  */
 const tokenProviderContractError = (operation: string): FrameworkError =>
   makeNodeCrashError(
@@ -254,9 +201,6 @@ const sendOnce = async <T>(
       // Drain best-effort for connection reuse, but never copy an authenticated
       // peer's response body into our error: it may echo the bearer token.
       await response.text().catch(() => "");
-      // 5xx, 429 (rate-limit) and 408 (request timeout) are the retriable HTTP
-      // signals → transient. Every other non-2xx (deterministic 4xx) is a
-      // non-retriable node-crash: retrying the same request would fail again.
       const message = `HTTP ${response.status} from ${method} ${target.label}`;
       if (isRetriableHttpStatus(response.status)) {
         return { tag: "error", error: makeTransientError(message, response.status) };
@@ -282,18 +226,11 @@ const sendOnce = async <T>(
     }
     return { tag: "ok", value: parsed.data };
   } catch (error: unknown) {
-    // Distinguish OUR timeout abort from a foreign cancellation. The abort
-    // reason on the controller's signal is the source of truth (a
-    // signal-respecting fetch rejects with that reason): our timeout aborts with
-    // `Error("timeout")`; an external cancel aborts with no/other reason.
     const abort = classifyAbort(controller?.signal, error);
-
-    // Our OWN timeout → transient: a slow endpoint should be retried.
     if (abort === "timeout") {
       return { tag: "error", error: makeTransientError(`HTTP request timed out after ${timeoutMs}ms: ${method} ${target.label}`) };
     }
-    // A non-timeout abort means the caller/node cancelled this request →
-    // non-retriable node-crash: auto-retrying cancelled work defeats the cancel.
+    // Auto-retrying cancelled work would defeat the cancel.
     if (abort === "abort") {
       return { tag: "error", error: makeNodeCrashError(`HTTP request cancelled: ${method} ${target.label}`) };
     }
@@ -308,11 +245,7 @@ const sendOnce = async <T>(
   }
 };
 
-/**
- * Execute a request with token injection and a single `401` retry: mint, send;
- * on `401` invalidate + re-mint + send once more. Any failure to mint a token
- * short-circuits to that error. No exception escapes.
- */
+/** Mint, send; on `401` invalidate, re-mint and send once more. No exception escapes. */
 const execute = async <T>(
   deps: AuthedClientDeps,
   method: string,
@@ -340,14 +273,10 @@ const execute = async <T>(
     const retry = await sendOnce(deps, method, target.value, second.value, payload, opts);
     if (retry.tag === "ok") return ok(retry.value);
     if (retry.tag === "error") return err(retry.error);
-    // A second consecutive 401 — surface as a non-retriable auth failure rather
-    // than looping. The credentials/token are not included (NFR-010).
     return err(makeNodeCrashError(`Authentication failed after token refresh: ${method} ${target.value.label} returned 401`));
   } catch {
-    // Request options are a public runtime boundary. A malformed JavaScript
-    // caller or hostile accessor must remain inside the Result channel, and its
-    // thrown text is deliberately discarded because it may contain a token or
-    // request payload.
+    // Request options are a public runtime boundary: a hostile accessor stays in
+    // the Result channel, and its thrown text (possibly a token or payload) is discarded.
     return err(requestOptionsContractError());
   }
 };
@@ -372,14 +301,9 @@ const executeBodyRequest = async <T>(
   }
 };
 
-// ---------------------------------------------------------------------------
-// Factory
-// ---------------------------------------------------------------------------
-
 /**
- * Build an `AuthedHttpCapability` over an injected token provider and fetch
- * seam. Exported for testing — `createHttpAuthAdapter` is the production entry
- * point that owns provider construction and lifecycle.
+ * Build an `AuthedHttpCapability` over an injected token provider and fetch.
+ * `createHttpAuthAdapter` is the production entry point.
  */
 export const createAuthedHttpClient = (deps: AuthedClientDeps): AuthedHttpCapability => ({
   get: <T>(path: string, opts: AuthedRequestOpts<T>) =>
@@ -393,5 +317,3 @@ export const createAuthedHttpClient = (deps: AuthedClientDeps): AuthedHttpCapabi
   delete: <T>(path: string, opts: AuthedRequestOpts<T>) =>
     execute(deps, "DELETE", path, NO_BODY, opts),
 });
-
-export { CLIENT_NODE_ID };

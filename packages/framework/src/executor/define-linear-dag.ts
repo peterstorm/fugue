@@ -1,10 +1,5 @@
-// defineLinearDag — convenience for the most common DAG shape: A → B → C → D.
-//
-// Edges are inferred from array order. The last node is the output. Saves
-// authors from writing N-1 edges for a linear pipeline.
-//
-// This is sugar over `defineDagFromArray`. Same module-load validation,
-// same branded result.
+// defineLinearDag — A → B → C → D, edges inferred from array order, the last
+// node the output. Sugar over `defineDagFromArray`.
 
 import type { DagDef } from "../types/dag.js";
 import type { EvalJudgeNodeDef } from "../nodes/eval-judge.js";
@@ -14,7 +9,6 @@ import { dagInputEdgeFor } from "./dag-input-edge.js";
 
 export interface LinearDagConfig {
   readonly id: string;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- variance leak intentional
   readonly nodes: DagDef["nodes"];
   readonly evalJudges?: readonly EvalJudgeNodeDef[];
   readonly defaultRetryLimit?: number;
@@ -23,9 +17,6 @@ export interface LinearDagConfig {
 
 /**
  * Define a linear DAG where nodes execute sequentially in array order.
- *
- * Equivalent to `defineDagFromArray` with edges `[0]→[1]→[2]→...→[N-1]`
- * and `outputNodeId` set to the last node.
  *
  * ```ts
  * const dag = defineLinearDag({
@@ -44,12 +35,8 @@ export const defineLinearDag = (config: LinearDagConfig): DagDef => {
     });
   }
 
-  // Edges come from ARRAY POSITION, so a node listed twice chains back into
-  // itself: `[A, B, C, A]` yields A→B, B→C, C→A — three distinct (from, to)
-  // pairs that pass the edge-uniqueness rule yet resolve through one collapsed
-  // node, forming a cycle. `topoSort` would not reject it until
-  // `compileDagToMachine` ran on the first request, so a linear chain refuses
-  // the repeat here regardless of whether the two entries are the same object.
+  // A repeated node forms a cycle (`[A, B, C, A]` → C→A) that passes edge
+  // uniqueness and would only surface on the first request; refuse it here.
   const repeated = config.nodes.find(
     (node, i) => config.nodes.findIndex((other) => other.id === node.id) !== i,
   );
@@ -68,8 +55,7 @@ export const defineLinearDag = (config: LinearDagConfig): DagDef => {
     to: config.nodes[i + 1]!.id as string,
   }));
 
-  // The first node is the entry: feed it the request via a `$input` edge
-  // (unless it's a source node that consumes nothing).
+  // The first node is the entry and gets the `$input` edge.
   const edges = [...dagInputEdgeFor(config.nodes[0]!), ...chainEdges];
 
   const lastNode = config.nodes[config.nodes.length - 1]!;

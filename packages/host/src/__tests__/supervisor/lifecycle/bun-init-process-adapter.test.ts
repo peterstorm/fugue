@@ -639,6 +639,37 @@ describe("createBunInitProcessAdapter (real spawn/exit/terminate)", () => {
     });
   });
 
+  test("with no logger, a supervisor signal failure still reaches stderr with its pid (off PID 1 the only drain signal)", async () => {
+    const failure = Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+    const adapter = createBunInitProcessAdapter({
+      supervisorEntry: "/irrelevant/main-supervisor.ts",
+      spawn: () => ({ pid: 4242, exited: new Promise<number | null>(() => {}) }),
+      kill: () => { throw failure; },
+    });
+    adapter.spawnSupervisor();
+
+    const { writes } = await withStderrCaptured(() => {
+      expect(() => adapter.beginTermination("SIGTERM")).not.toThrow();
+    });
+    const line = writes.find((w) => w.includes("failed to signal supervisor during termination"));
+    expect(line).toBeDefined();
+    expect(line).toContain('"pid":4242');
+    expect(line).toContain('"code":"EPERM"');
+  });
+
+  test("a throwing logger on a supervisor signal failure never escapes shutdown", async () => {
+    const adapter = createBunInitProcessAdapter({
+      supervisorEntry: "/irrelevant/main-supervisor.ts",
+      spawn: () => ({ pid: 4242, exited: new Promise<number | null>(() => {}) }),
+      kill: () => { throw Object.assign(new Error("operation not permitted"), { code: "EPERM" }); },
+    }, throwingLogger);
+
+    await withStderrCaptured(() => {
+      adapter.spawnSupervisor();
+      expect(() => adapter.beginTermination("SIGTERM")).not.toThrow();
+    });
+  });
+
   test("ESRCH from supervisor signalling is the silent already-exited case", () => {
     const { logger, logs } = capturingLogger();
     const adapter = createBunInitProcessAdapter({

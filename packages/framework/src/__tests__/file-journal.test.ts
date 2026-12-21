@@ -48,7 +48,8 @@ import {
   serializeFileCheckpoint,
   serializeFileEventRecord,
 } from "../file.js";
-import { journalCapacityError, rawCheckpointJson } from "../file/journal.js";
+import { rawCheckpointJson } from "../file/journal.js";
+import { journalCapacityError } from "../file/append-plan.js";
 import { asCacheError } from "./_cache-error-helpers.js";
 import { captureRejection, captureThrow } from "./_capture-helpers.js";
 import {

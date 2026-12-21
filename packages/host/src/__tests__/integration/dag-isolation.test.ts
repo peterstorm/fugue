@@ -16,14 +16,11 @@ import { noopTracer, dagId, runId as makeRunId, nodeId as makeNodeId, ok, isOk, 
 import type { RegisteredDag } from "../../domain/registry.js";
 import type { DagRegistration } from "../../domain/dag-registration.js";
 import {
-  buildCacheKey,
-  buildCheckpointKey,
-  cacheKeyPrefix,
-  checkpointKeyPrefix,
   createNamespacedCache,
   createNamespacedCheckpointWriter,
   createNodeContextForDag,
 } from "../../adapters/node-context-factory.js";
+import { buildCacheKey, buildCheckpointKey, cacheKeyPrefix, checkpointKeyPrefix } from "../../domain/cache-keys.js";
 import type { RedisPort, SharedInfra, LogPort } from "../../ports.js";
 import { tenantId } from "../../domain/tenant.js";
 import type { TenantId } from "../../domain/tenant.js";

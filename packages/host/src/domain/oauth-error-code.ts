@@ -1,12 +1,7 @@
-/**
- * The one guard of the closed OAuthErrorCode set (capability-authority-contract.ts):
- * pure. A token endpoint's `error` is wire data, carried only once this guard
- * holds; any other value is never carried.
- */
+/** The one guard of the closed OAuthErrorCode set: a token endpoint's `error` is carried only once it holds. */
 
 import type { OAuthErrorCode } from "./capability-authority-contract.js";
 
-/** Every code, listed once as itself: `satisfies` refuses a missing, an extra or a misspelt code. */
 const OAUTH_ERROR_CODES: ReadonlySet<unknown> = new Set(
   Object.values({
     invalid_request: "invalid_request",

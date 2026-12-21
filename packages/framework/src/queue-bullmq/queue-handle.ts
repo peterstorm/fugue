@@ -1,7 +1,6 @@
-// The producer's QueueHandle over a BullMQ queue, written against the narrow
-// slice of `Queue` it drives so the enqueue contract (a fresh run is stored
-// at the genesis ordinal, through `enqueuedJobData`) is pinned with a plain
-// fake queue and no Redis. Internal to queue-bullmq: no barrel re-exports it.
+// The producer's QueueHandle over the narrow slice of a BullMQ `Queue` it
+// drives, so the enqueue contract (a fresh run at genesis) is testable with a
+// plain fake and no Redis.
 
 import type { JobsOptions } from "bullmq";
 import type { EnqueueOpts, QueueHandle } from "../queue/types.js";
@@ -18,16 +17,12 @@ export type BullQueuePort = {
 export const queueHandleOver = <S, C>(queue: BullQueuePort, name: string): QueueHandle<S, C> => ({
   async enqueue(id: string, data: { state: S; context: C }, opts?: EnqueueOpts): Promise<void> {
     try {
-      // An enqueue is a fresh run at the genesis ordinal (enqueuedJobData).
       await queue.add(id, enqueuedJobData(data), {
         priority: opts?.priority,
         delay: opts?.delayMs,
         attempts: opts?.attempts,
+        // BullMQ dedups a jobId only while the original is waiting/delayed/active.
         jobId: opts?.jobId,
-        // Dedup: BullMQ rejects a duplicate jobId only while the original
-        // is still in waiting/delayed/active state. Once the original
-        // completes/fails and is removed (per BullMQ retention), a
-        // re-enqueue with the same jobId is accepted as a fresh job.
       });
     } catch (err) {
       throw new Error(

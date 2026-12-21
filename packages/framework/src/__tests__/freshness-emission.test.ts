@@ -1,6 +1,6 @@
 import { witness, witnessValue, RN, FE } from "./_freshness-helpers.js";
 import { afterEach, describe, it, expect } from "bun:test";
-import { emitFreshnessWitnessEvents } from "../dag-runtime/freshness-emission.js";
+import { emitFreshnessWitnessEvents, type FreshnessEmissionOutcome } from "../dag-runtime/freshness-emission.js";
 import { InMemoryFreshnessIndex, type FreshnessIndex } from "../dag-runtime/freshness-check.js";
 import { RecordingObserver } from "../observer/observer.js";
 import { nodeId, runId, dagId } from "../types/ids.js";
@@ -92,6 +92,17 @@ const makePostWaveCtx = (
   freshnessIndex,
   witnessAccumulator,
 });
+
+/** A fail-closed abort: a `node-crash` of the given retriability, reported as a node-error. */
+const expectAbortedCrash = (
+  result: FreshnessEmissionOutcome,
+  obs: RecordingObserver,
+  retriability: "retriable" | "non-retriable",
+): void => {
+  expect(result.kind).toBe("aborted");
+  if (result.kind === "aborted") expect(result.error).toMatchObject({ kind: "node-crash", retriability });
+  expect(obs.events.some((e) => e.type === "node-error")).toBe(true);
+};
 
 describe("emitFreshnessWitnessEvents", () => {
   it("emits witness-captured for reads node with extractWitness", async () => {
@@ -252,12 +263,8 @@ describe("emitFreshnessWitnessEvents", () => {
     const result = await emitFreshnessWitnessEvents(ctx, newOutputs, new Set());
 
     // Fail-closed: extractor failure aborts the wave
-    expect(result.kind).toBe("aborted");
-    if (result.kind === "aborted") {
-      expect(result.error.kind).toBe("node-crash");
-    }
+    expectAbortedCrash(result, obs, "non-retriable");
     expect(obs.events.filter((e) => e.type === "witness-captured")).toHaveLength(0);
-    expect(obs.events.some((e) => e.type === "node-error")).toBe(true);
   });
 
   it("preserves the fail-closed extractor result when error coercion and logging are hostile", async () => {
@@ -369,7 +376,7 @@ describe("emitFreshnessWitnessEvents", () => {
       new Set(),
     );
 
-    expect(result.kind).toBe("aborted");
+    expectAbortedCrash(result, obs, "retriable");
     expect(obs.events.some((event) => event.type === "write-attempted")).toBe(false);
     expect(obs.events.some((event) => event.type === "freshness-violation")).toBe(false);
   });
@@ -400,11 +407,7 @@ describe("emitFreshnessWitnessEvents", () => {
     const ctx = makePostWaveCtx([NID_WRITE], nodeMap as any, ctxWithOutput, obs, failingIndex);
     const result = await emitFreshnessWitnessEvents(ctx, newOutputs, new Set());
 
-    expect(result.kind).toBe("aborted");
-    if (result.kind === "aborted") {
-      expect(result.error.kind).toBe("node-crash");
-    }
-    expect(obs.events.some((e) => e.type === "node-error")).toBe(true);
+    expectAbortedCrash(result, obs, "retriable");
   });
 
   it("preserves witnessed partial progress when index diagnostics throw", async () => {
@@ -483,11 +486,7 @@ describe("emitFreshnessWitnessEvents", () => {
     const result = await emitFreshnessWitnessEvents(ctx, newOutputs, new Set());
 
     // Fail-closed: extractor failure aborts the wave
-    expect(result.kind).toBe("aborted");
-    if (result.kind === "aborted") {
-      expect(result.error.kind).toBe("node-crash");
-    }
-    expect(obs.events.some((e) => e.type === "node-error")).toBe(true);
+    expectAbortedCrash(result, obs, "non-retriable");
   });
 
   it("returns Err and synthesizes no freshness-violation when findConflict fails (fail-closed)", async () => {
@@ -516,11 +515,7 @@ describe("emitFreshnessWitnessEvents", () => {
     const ctx = makePostWaveCtx([NID_WRITE], nodeMap as any, ctxWithOutput, obs, failingIndex);
     const result = await emitFreshnessWitnessEvents(ctx, newOutputs, new Set());
 
-    expect(result.kind).toBe("aborted");
-    if (result.kind === "aborted") {
-      expect(result.error.kind).toBe("node-crash");
-    }
-    expect(obs.events.some((e) => e.type === "node-error")).toBe(true);
+    expectAbortedCrash(result, obs, "retriable");
     // A failed conflict check must NOT be reported as a freshness-violation.
     expect(obs.events.some((e) => e.type === "freshness-violation")).toBe(false);
   });

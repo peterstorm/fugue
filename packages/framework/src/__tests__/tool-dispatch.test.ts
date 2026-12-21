@@ -4,7 +4,7 @@ import { dispatchToolCall, dispatchToolCallsWithSpans } from "../llm/tool-dispat
 import type { ToolDef } from "../types/llm.js";
 import { tool } from "../llm/tools.js";
 import type { NodeContext } from "../types/node.js";
-import type { Tracer } from "../tracing/tracer.js";
+import type { Tracer } from "../types/tracer.js";
 import type { ToolCall } from "../llm/tool-dispatch.js";
 import { stubLlmClient } from "./_llm-mocks.js";
 import { testNodeContext } from "./_context-factories.js";

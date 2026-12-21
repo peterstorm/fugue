@@ -1,22 +1,12 @@
-// AuthoredDag — the authoring-direction DAG description (deterministic-core
-// convergence, Phase B1).
+// AuthoredDag: the DAG description an author (human or LLM) writes before code
+// exists, carrying intent `DescribedDag` cannot (per-node purpose, field-level
+// output specs, routing cases as data). `fugue new --from` turns it into code
+// deterministically; `fugue compose` lets an LLM edit only this JSON.
 //
-// `DescribedDag` is DERIVED from code (`fugue describe`); `AuthoredDag` is the
-// complementary representation an author (human or LLM) writes BEFORE code
-// exists. It carries intent `DescribedDag` cannot: per-node `purpose`,
-// field-level output specs, and routing cases as data.
-// `fugue new --from <authored.json>` turns it into code deterministically;
-// `fugue compose` lets an LLM edit ONLY this JSON —
-// the LLM never hand-writes `defineDag`.
-//
-// The schema is deliberately CLOSED: field types are a fixed union, routing
-// predicates are `{ field, equals }` on an enum — no expression language.
-// Everything here is Zod-parsed (parse, don't validate) and cross-checked
-// with `superRefine` so an `AuthoredDag` value that exists is buildable.
-// The exported `AuthoredDag` type is BRANDED: `parseAuthoredDag` /
-// `parseAuthoredDagJson` are the only producers, so every consumer
-// (codegen, gauntlet, scaffold writer) is guaranteed a value that already
-// passed every refinement — no structurally-shaped impostors.
+// The schema is closed: field types are a fixed union and routing predicates
+// are `{ field, equals }` on an enum, with no expression language. The branded
+// `AuthoredDag` is produced only by the parse entry points, so a value that
+// exists has passed every refinement and is buildable.
 
 import { match, P } from "ts-pattern";
 import { z } from "zod";
@@ -49,9 +39,8 @@ type DeepReadonly<T> =
           : T;
 
 /**
- * Keep recursive Zod parsing and owned freezing below the JavaScript call-stack
- * ceiling. Cycles are programmatic-only (not JSON), so they are refused at the
- * same wire boundary rather than entering recursive schemas.
+ * Keeps recursive Zod parsing and freezing below the call-stack ceiling.
+ * Cycles (programmatic input only) are refused at the same boundary.
  */
 const MAX_AUTHORED_VALUE_DEPTH = 64;
 
@@ -90,45 +79,18 @@ const authoredValueProblem = (raw: unknown): string | undefined => {
 // Field / schema specs (closed vocabulary)
 // ---------------------------------------------------------------------------
 
-// The lexical rules (KEBAB / KEBAB_IDENT / IDENT) are single-sourced in
-// `identifiers.ts` — the same copies `compose.ts` / `new.ts` arg parsing and
-// `authored-codegen.ts` key emission enforce. KEBAB_IDENT (first segment
-// starts with a letter) applies to node ids and the DAG name because they
-// feed codegen'd identifiers; team and case labels never become bare
-// identifiers, so plain KEBAB stays enough there.
-// `__proto__` as an object-literal key is a prototype SETTER, not a property:
-// a field named `__proto__` would silently vanish from every generated
-// `z.object({...})` / defaults / buildInput literal while passing the whole
-// gauntlet. Rejected at parse time — there is no safe emission for it.
+// `__proto__` as an object-literal key is a prototype setter, not a property:
+// the field would silently vanish from every generated literal while passing
+// the gauntlet. There is no safe emission for it.
 const FORBIDDEN_FIELD_NAMES: ReadonlySet<string> = new Set(["__proto__"]);
-// Free-text fields are interpolated into `//` comments by codegen — ANY JS
-// line terminator (\r, \n, U+2028, U+2029) would break out of the comment
-// into code position, so the schema rejects them all. SINGLE_LINE is
-// single-sourced in `identifiers.ts` alongside the LINE_TERMINATORS scrub
-// codegen's `comment()` applies as defense-in-depth — one character class,
-// so the two layers can never disagree on the set.
-// Free text also reaches generated PROMPT bodies (node purpose, enum values),
-// where the runtime's `interpolatePrompt` replaceAll-substitutes any literal
-// `{{field}}` matching a buildInput var — a purpose like "… {{text}} …" would
-// silently splice runtime input into the prompt while passing the whole
-// gauntlet. TEMPLATE_OPEN is single-sourced in `identifiers.ts` alongside the
-// TEMPLATE_OPENERS scrub codegen's `promptText()` applies as defense-in-depth
-// — one sequence, so the two layers can never disagree on it either.
+// The free-text refinements below are the schema layer; codegen's comment() /
+// promptText() scrubs with the matchers from `identifiers.ts` are the
+// defense-in-depth layer (see the rationale there).
 const NO_TEMPLATE_OPEN = {
   check: (s: string): boolean => !TEMPLATE_OPEN.test(s),
   message:
     "must not contain '{{' (the runtime prompt-placeholder opener — it would splice runtime input into the generated prompt)",
 } as const;
-// Free text also splices into `//` comments that sit BETWEEN the `@fugue-body`
-// integrity markers `structuralProjection` collapses before hashing. A purpose
-// or description carrying the literal `@fugue-body` token could inject a fake
-// start marker (excluding a node's id/schema/imports from the hash — structural
-// tampering undetected, fail-OPEN) or a fake end marker (breaking the hash the
-// moment a human implements the real placeholder body, fail-CLOSED). The schema
-// rejects the token everywhere. FUGUE_BODY_MARKER is single-sourced in
-// `identifiers.ts` alongside the FUGUE_BODY_MARKERS scrub codegen's `comment()`
-// / `promptText()` apply as defense-in-depth — one sequence, so the two layers
-// can never disagree on it.
 const NO_FUGUE_BODY_MARKER = {
   check: (s: string): boolean => !FUGUE_BODY_MARKER.test(s),
   message:
@@ -152,13 +114,7 @@ export interface SchemaSpec {
   readonly fields: readonly FieldSpec[];
 }
 
-/**
- * The free-text lexical policy, single-sourced: min(1) + SINGLE_LINE +
- * NO_TEMPLATE_OPEN + NO_FUGUE_BODY_MARKER refinements. Every free-text surface
- * (enum values, field descriptions, node purpose, DAG description) routes
- * through this factory so a new free-text surface cannot forget a scrub layer
- * and the 'must be a single line' message exists once.
- */
+/** The free-text policy every free-text surface routes through. */
 const freeText = () =>
   z
     .string()
@@ -169,9 +125,7 @@ const freeText = () =>
 
 const enumValue = freeText();
 
-// Recursive because an authored object field may itself be an array of
-// objects. The recursion is data-only and bounded by the JSON document; it
-// never admits executable schema source.
+// Recursive (arrays of objects); data-only, never executable schema source.
 const FieldTypeSchema: z.ZodType<FieldType, FieldType> = z.lazy(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("string") }).strict(),
@@ -231,12 +185,7 @@ const SchemaSpecSchema: z.ZodType<SchemaSpec, SchemaSpec> = schemaSpec();
 // Nodes
 // ---------------------------------------------------------------------------
 
-/**
- * A string field parsed into a branded value through ONE smart constructor.
- * Both kebab flavours below are this same transform — only the constructor and
- * the message differ — so the "parse, don't validate" step that makes a parsed
- * AuthoredDag PROOF for the name constructors in `identifiers.ts` exists once.
- */
+/** A string field parsed into a branded value through its smart constructor. */
 const brandedStringField = <T>(parse: (s: string) => T | null, message: string) =>
   z.string().transform((s, ctx) => {
     const parsed = parse(s);
@@ -247,16 +196,10 @@ const brandedStringField = <T>(parse: (s: string) => T | null, message: string) 
     return parsed;
   });
 
-/**
- * A KEBAB_IDENT string field, parsed into the branded `KebabIdent` — so every
- * id/name on a parsed AuthoredDag can safely become a bare identifier.
- */
+/** For ids and names that become bare identifiers. */
 const kebabIdentField = (message: string) => brandedStringField(parseKebabIdent, message);
 
-/**
- * A plain-KEBAB string field, parsed into the branded `Kebab` — used where the
- * value never becomes a bare identifier (team, router case labels).
- */
+/** For values that never become bare identifiers (team, case labels). */
 const kebabField = (message: string) => brandedStringField(parseKebab, message);
 
 const kebabIdentRule = (subject: string): string =>
@@ -267,20 +210,17 @@ const nodeId = kebabIdentField(kebabIdentRule("node id"));
 const nodePurpose = freeText();
 
 /**
- * The `output` slot for kinds that require one. Zod's default missing-key
- * message ("expected object, received undefined") names the shape but not the
- * RULE — the compose repair loop feeds parse problems to an LLM, so a missing
- * output must state which kinds require one and which kind omits it.
+ * Zod's default missing-key message names the shape but not the rule; the
+ * compose repair loop feeds problems to an LLM, so state which kinds need one.
  */
 const requiredOutput = schemaSpec(
   () => `output is required for ${OUTPUT_NODE_KINDS.join("/")} nodes — human-review and map nodes derive/forward output and omit it`,
 );
 
 /**
- * An ordinary node kind whose output spec is REQUIRED. Human-review forwards
- * its predecessor and map derives its collect output, so both are separate variants.
- * Generic so each variant keeps its literal `kind` (the discriminated-union
- * type stays precise: `Extract<AuthoredNode, { kind: "llm" }>` works).
+ * A node kind with a required output spec. Generic so each variant keeps its
+ * literal `kind`. Human-review (forwards its predecessor) and map (collect
+ * derives the schema) are separate variants without `output`.
  */
 const outputNode = <K extends string>(kind: K) =>
   z
@@ -288,16 +228,10 @@ const outputNode = <K extends string>(kind: K) =>
       id: nodeId,
       kind: z.literal(kind),
       purpose: nodePurpose,
-      /** Output field spec — required for each ordinary output-bearing kind. */
       output: requiredOutput,
     })
     .strict();
 
-/**
- * Output-bearing nodes share one variant family. Human-review omits `output`
- * because it forwards its predecessor; map omits it because collect derives
- * the schema. The discriminated union makes those dependencies parse-time facts.
- */
 const outputNodeVariants = [
   outputNode("fetch"),
   outputNode("transform"),
@@ -338,16 +272,12 @@ export type AuthoredChildNode = DeepReadonly<z.infer<typeof ChildNodeSchema>>;
 // Structure (one variant per DAG shape; mirrors the define* helpers)
 // ---------------------------------------------------------------------------
 
-// Structure references point at node ids, so they share the id's lexical rule
-// (KEBAB_IDENT, not plain KEBAB) — a ref like "2fast" can never resolve and
-// should be rejected with the precise lexical message rather than only the
-// unknown-node refinement.
+// Shares the node id's lexical rule, so an unresolvable ref like "2fast" gets
+// the precise lexical message rather than only the unknown-node refinement.
 const nodeRef = kebabIdentField(kebabIdentRule("node reference"));
 
 const RouterCaseSchema = z
   .object({
-    // Parsed into the branded `Kebab` (mirrors `team`'s treatment) — a parsed
-    // case label carries the proof the KEBAB rule passed, not a bare string.
     label: kebabField("case label must be kebab-case"),
     /** Closed predicate: classifier output `field` equals `equals`. */
     when: z.object({ field: z.string().regex(IDENT), equals: z.string().min(1) }).strict(),
@@ -396,15 +326,9 @@ const StructureSchema = structureSchema(2);
 const ChildStructureSchema = structureSchema(1);
 type AuthoredStructure = DeepReadonly<z.infer<typeof StructureSchema>>;
 
-// Compile-time proof that `StructureSchema`'s discriminated union covers exactly
-// the canonical `Shape` set (derived from the `DAG_SHAPES` tuple in
-// `types/dag.ts`). The `.exhaustive()` in `structureRefs` only fires when a
-// variant is ADDED to the union — it cannot force the union to COVER every
-// `Shape`. These two aliases close both directions, mirroring the
-// `_NoExtraShapes` backstop in `types.ts`: a new shape in `DAG_SHAPES` with no
-// `StructureSchema` variant makes it silently un-authorable, and a variant
-// naming a shape that isn't canonical would drift the authoring surface from
-// the schema — each resolves to `never` and fails at its own annotation.
+// Compile-time proof that `StructureSchema` covers exactly the canonical
+// `Shape` set, in both directions (`.exhaustive()` cannot force coverage): a
+// missing variant would make a shape silently un-authorable.
 type _StructureCoversShapes = Exclude<Shape, AuthoredStructure["shape"]> extends never ? true : never;
 type _StructureNoExtraShapes = Exclude<AuthoredStructure["shape"], Shape> extends never ? true : never;
 const _structureCoversShapes: _StructureCoversShapes = true;
@@ -413,18 +337,10 @@ void _structureCoversShapes;
 void _structureNoExtraShapes;
 
 /**
- * Node ids referenced by a structure, with the role each plays — in dependency
- * order (declarations precede use). Exported as the single source of the
- * structural walk: codegen's `structureOrder` derives its iteration order from
- * this same function, so the two can never disagree on a shape's node set.
- * `terminalRefs` is the shape-aware terminal half of the same walk — exported
- * for codegen's collect-config resolution (the map factory references the
- * terminal's emitted schema const), so both scopes agree on which node is the
- * terminal without a duplicated per-shape switch.
+ * Node ids referenced by a structure with the role each plays, in dependency
+ * order. The single structural walk: codegen derives its node order from it.
  */
 export const structureRefs = (s: AuthoredStructure): ReadonlyArray<readonly [KebabIdent, string]> =>
-  // `.exhaustive()` makes a newly-added shape a compile error here rather than
-  // a silent fall-through to `undefined`.
   match(s)
     .returnType<ReadonlyArray<readonly [KebabIdent, string]>>()
     .with({ shape: "linear" }, (linear) => linear.order.map((id, i) => [id, `order[${i}]`] as const))
@@ -475,6 +391,7 @@ function fieldTypeShape(type: FieldType): unknown {
 
 const schemaShape = (spec: SchemaSpec): string => JSON.stringify(canonicalFields(spec));
 
+/** The terminal half of the structural walk, shared with codegen's collect config. */
 export const terminalRefs = (structure: AuthoredStructure): readonly KebabIdent[] =>
   match(structure)
     .returnType<readonly KebabIdent[]>()
@@ -705,18 +622,14 @@ const GatherSchema = z.object({
 }).strict();
 
 /**
- * Render the offending authored value into a scheduling-field problem message.
- * AS-029 / AS-051: the authored-DAG load surface must name the invalid VALUE,
- * not just the rule — the compose repair loop and human authors both read
- * these problems. JSON rendering for values that have one;
- * `safeErrorMessage` for the rest (hostile/non-serializable input).
+ * AS-029 / AS-051: scheduling problems name the invalid value, not just the
+ * rule. `safeErrorMessage` covers values with no JSON form.
  */
 const renderSchedulingValue = (value: unknown): string => {
   const json = JSON.stringify(value);
   return json === undefined ? safeErrorMessage(value) : json;
 };
 
-/** The two authored scheduling fields' problem messages name field + value. */
 const schedulingProblem = (field: "childConcurrency" | "estimator") => {
   const expected = field === "childConcurrency"
     ? "a positive safe integer"
@@ -726,12 +639,9 @@ const schedulingProblem = (field: "childConcurrency" | "estimator") => {
 };
 
 /**
- * Authored fan scheduling (F1 PR-D, AD-8). The value domains here mirror
- * `parseFanScheduling` exactly (positive safe integer; the closed estimator
- * set) — the definition-time constructors in `nodes/map.ts` remain the single
- * parse authority and re-refuse anything forged past this schema. The error
- * messages name the field and the offending value (AS-029, AS-051); the issue
- * path carries the node position.
+ * Authored fan scheduling (AD-8). The domains mirror `parseFanScheduling`; the
+ * constructors in `nodes/map.ts` remain the parse authority and re-refuse
+ * anything forged past this schema.
  */
 const childConcurrencyField = z
   .number({ error: schedulingProblem("childConcurrency") })
@@ -768,10 +678,8 @@ const MapNodeSchema = z
   )
   .strict();
 
-// Listed explicitly in KIND_LIST order (the pinned vocabulary) — the numeric
-// indexing saved nothing on additions (a new kind must be added to both arrays
-// either way) and forced a reader to count indices; discriminated-union parsing
-// is by distinct literal discriminator, so the explicit list is behavior-neutral.
+// Array order fixes the kind order in the `node kind must be one of …`
+// message (pinned by tests).
 const authoredNodeVariants = [
   outputNode("fetch"),
   outputNode("transform"),
@@ -867,12 +775,6 @@ const BaseAuthoredDagSchema = z
   .strict();
 
 const AuthoredDagSchema = BaseAuthoredDagSchema.superRefine((dag, ctx) => {
-  // Identifier safety: every identifier codegen will emit for a node (const,
-  // schema const, fan-in const, llm factory) must avoid JS reserved words, the
-  // module's imports/fixed consts, the DAG-level names, and every OTHER node's
-  // generated identifiers. The gauntlet (codegen → import) would also catch
-  // these, but rejecting at parse time gives the author/LLM a precise message
-  // naming both sides instead of a duplicate-declaration SyntaxError.
   const moduleReserved = new Set([...RESERVED_IDENTIFIERS, ...dagLevelIdentifiers(dag.name)]);
   addIdentifierIssues(dag.nodes, ctx, { kind: "module", reserved: moduleReserved });
 
@@ -880,10 +782,8 @@ const AuthoredDagSchema = BaseAuthoredDagSchema.superRefine((dag, ctx) => {
   addGraphReferenceIssues(dag.nodes, s, ctx);
   addSourceRoleIssues(dag.nodes, s, ctx);
 
-  // LLM confidence: codegen injects the CONFIDENCE_BUCKET enum when absent.
-  // An EXPLICIT 'confidence' output field must be exactly that shape —
-  // anything else would clash with the framework's bucketed-confidence
-  // channel (`confidence(o.confidence, "self-reported-bucket")`).
+  // Codegen injects the CONFIDENCE_BUCKET enum when absent; an explicit field
+  // must match it or it clashes with the bucketed-confidence channel.
   for (const node of dag.nodes) {
     if (node.kind === "llm") {
       addLlmConfidenceIssue(
@@ -904,9 +804,7 @@ const AuthoredDagSchema = BaseAuthoredDagSchema.superRefine((dag, ctx) => {
     }
   }
 
-  // Root and child routers share one closed predicate policy. A human-review
-  // classifier has no output (and is illegal outside linear), so it reports
-  // the same precise missing-field problem through this resolver.
+  // A human-review classifier has no output, so it reports the missing-field problem.
   addRouterIssues(dag.nodes, s, outputSpecOf, ctx);
 
   for (const [index, node] of dag.nodes.entries()) {
@@ -936,14 +834,9 @@ const AuthoredDagSchema = BaseAuthoredDagSchema.superRefine((dag, ctx) => {
     }
   }
 })
-  // Canonicalize node order to the structure's dependency order (the order
-  // `structureRefs` walks — the same walk codegen's `structureOrder` uses),
-  // so two authored files differing only in `nodes` array order parse to the
-  // SAME value and therefore generate byte-identical scaffolds. Pure and
-  // total AFTER the refinements above: every node is referenced exactly once
-  // by the structure, so the reordering is a bijection. When refinements
-  // failed (unknown refs / duplicate roles) the parse is already a failure —
-  // the guards below only keep this transform throw-free on that dead path.
+  // Canonicalize node order to the structure's dependency order, so files
+  // differing only in `nodes` order generate byte-identical scaffolds. After
+  // the refinements every node is referenced exactly once (a bijection).
   .transform((dag) => ({
     ...dag,
     nodes: orderNodesByStructure(dag.nodes, dag.structure),
@@ -951,16 +844,9 @@ const AuthoredDagSchema = BaseAuthoredDagSchema.superRefine((dag, ctx) => {
   .transform(deepFreezeOwned)
   .brand<"AuthoredDag">();
 
-/**
- * BRANDED and deeply readonly: only the parse entry points issue this owned,
- * recursively frozen value after every refinement above has passed.
- */
+/** Branded and deeply frozen; issued only by the parse entry points. */
 export type AuthoredDag = z.infer<typeof AuthoredDagSchema>;
-/**
- * The unbranded wire shape — what an author (human, LLM, or test fixture)
- * writes BEFORE parsing. The only path from this to `AuthoredDag` is
- * `parseAuthoredDag`.
- */
+/** The unbranded wire shape an author writes before parsing. */
 export type AuthoredDagInput = z.input<typeof AuthoredDagSchema>;
 
 // ---------------------------------------------------------------------------

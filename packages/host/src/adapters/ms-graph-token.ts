@@ -1,33 +1,18 @@
 /**
- * Microsoft Graph app-only token provider (client credentials flow, v2.0
- * endpoint) for the `@fuguejs/ms-graph` adapter's `getAccessToken` seam.
+ * Microsoft Graph app-only token provider (client credentials, v2.0 endpoint)
+ * for the `@fuguejs/ms-graph` adapter's `getAccessToken` seam: fetch on
+ * demand, cache until shortly before expiry, single-flight so concurrent reads
+ * share one token request. No env, global fetch or wall clock unless defaulted.
  *
- * PURE functional core: no env, no global fetch, no wall clock — the host
- * entries (`main.ts` / `worker-main.ts`) read config; tests inject fakes. The
- * adapter ships no auth SDK and treats token acquisition/refresh policy as
- * the caller's choice; this module is that choice: fetch on demand, cache
- * until shortly before expiry, single-flight so N concurrent document reads
- * share ONE token request.
- *
- * Secrets never appear in errors or logs — failures carry the HTTP status and
- * endpoint host only (token-endpoint error bodies can echo the request,
- * including the client secret, back to the caller).
+ * Failures carry the HTTP status and endpoint host only: token-endpoint error
+ * bodies can echo the request, including the client secret.
  */
 
-/** The v2.0 token endpoint response shape. */
-interface TokenResponse {
-  readonly access_token: string;
-  /** Lifetime in seconds (v2.0). */
-  readonly expires_in?: number;
-}
-
-/** Minimal response slice the provider needs — tests inject a fake. */
 export interface TokenEndpointResponse {
   readonly status: number;
   json(): Promise<unknown>;
 }
 
-/** The global-fetch slice the provider calls. */
 export type TokenFetch = (
   url: string,
   init: {
@@ -42,25 +27,13 @@ export interface MsGraphTokenProviderConfig {
   readonly tenantId: string;
   readonly clientId: string;
   readonly clientSecret: string;
-  /**
-   * OIDC v2.0 token endpoint. Default:
-   * `https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/token`
-   * (override for sovereign clouds / tests).
-   */
+  /** Override for sovereign clouds / tests. */
   readonly tokenUrl?: string;
-  /**
-   * Graph resource scope. Default `https://graph.microsoft.com/.default` —
-   * when overriding the Graph base URL (sovereign cloud) the host entry
-   * derives the matching `<origin>/.default` scope.
-   */
+  /** A sovereign-cloud host entry derives the matching `<origin>/.default`. */
   readonly scope?: string;
-  /** Per-request timeout. Default 15000 ms. */
   readonly requestTimeoutMs?: number;
-  /** Refresh the token this many ms before its expiry. Default 60000. */
   readonly refreshLeadMs?: number;
-  /** Injected fetch. Default: global fetch. */
   readonly fetchImpl?: TokenFetch;
-  /** Injected clock (ms epoch). Default: Date.now. */
   readonly now?: () => number;
 }
 
@@ -76,13 +49,7 @@ interface CachedToken {
   readonly expiresAtMs: number;
 }
 
-/**
- * Create the `getAccessToken` callback for `createMsGraphAdapter`.
- *
- * Throws (never resolves with an empty string) on any acquisition failure —
- * the adapter maps a thrown error to a retriable `transient` FrameworkError,
- * which is the correct classification for token-endpoint flakiness.
- */
+/** Throws on any acquisition failure: the adapter maps a throw to a retriable `transient` FrameworkError. */
 export const createMsGraphTokenProvider = (
   config: MsGraphTokenProviderConfig,
 ): (() => Promise<string>) => {
@@ -118,10 +85,7 @@ export const createMsGraphTokenProvider = (
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch {
-      // Network errors are transport-controlled and may echo the exact form
-      // body, including percent-encoded credentials. Preserve only trusted
-      // endpoint context; representation-by-representation redaction is not a
-      // complete secret boundary.
+      // A transport error may echo the form body, credentials included: keep only the endpoint host.
       throw new Error(`MS Graph token request to ${endpointHost} failed`);
     }
     if (res.status !== 200) {
@@ -131,19 +95,17 @@ export const createMsGraphTokenProvider = (
     try {
       json = await res.json();
     } catch {
-      // Response-parser errors are endpoint-controlled and can echo the POST
-      // body. Preserve only trusted endpoint context at this secret boundary.
+      // A parser error can echo the POST body: keep only the endpoint host.
       throw new Error(`MS Graph token endpoint ${endpointHost} returned a non-JSON body`);
     }
-    const parsed = json as Partial<TokenResponse> | null;
-    const accessToken = typeof parsed?.access_token === "string" ? parsed.access_token : "";
+    const field = (key: string): unknown => (typeof json === "object" && json !== null ? Reflect.get(json, key) : undefined);
+    const rawToken = field("access_token");
+    const accessToken = typeof rawToken === "string" ? rawToken : "";
     if (accessToken.length === 0) {
       throw new Error(`MS Graph token endpoint ${endpointHost} returned no access_token`);
     }
-    const expiresInMs =
-      typeof parsed?.expires_in === "number" && Number.isFinite(parsed.expires_in)
-        ? parsed.expires_in * 1000
-        : FALLBACK_LIFETIME_MS;
+    const expiresIn = field("expires_in");
+    const expiresInMs = typeof expiresIn === "number" && Number.isFinite(expiresIn) ? expiresIn * 1000 : FALLBACK_LIFETIME_MS;
     cached = { accessToken, expiresAtMs: now() + expiresInMs };
     return accessToken;
   };
@@ -152,9 +114,7 @@ export const createMsGraphTokenProvider = (
     if (cached !== undefined && now() + refreshLeadMs < cached.expiresAtMs) {
       return cached.accessToken;
     }
-    // Single-flight: concurrent callers (e.g. the fan-in of nine fetch nodes)
-    // share one token request. A failure clears the in-flight guard but NOT
-    // the cache — a still-valid token stays usable until its expiry.
+    // A failure clears the in-flight guard but not the cache: a still-valid token stays usable.
     if (inflight !== undefined) return inflight;
     inflight = doFetch().finally(() => {
       inflight = undefined;

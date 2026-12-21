@@ -6,9 +6,7 @@
 // `check` verifies registry.json matches the prompt files without writing —
 //         the CI half of the workflow (exit 1 on any drift).
 //
-// The host validates the same contract at load time (a present registry.json
-// must match, fail-closed), so `sync` is how authors stay deployable after
-// editing a prompt: edit → `fugue prompts sync <dagDir>` → commit both files.
+// The host validates the same contract at load time, fail-closed.
 
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -20,20 +18,15 @@ export interface RegistryEntry {
   readonly hash: string;
 }
 
-/**
- * The registry entry a freshly scaffolded prompt gets: version 1.0.0 plus the
- * body's hash. Single-sourced here so every writer (`runPromptsSync`, the
- * `fugue new` scaffold batches) produces the same entry shape.
- */
+/** The registry entry a new prompt gets; shared by sync and the `fugue new` scaffold. */
 export const freshRegistryEntry = (body: string): RegistryEntry => ({
   version: "1.0.0",
   hash: computePromptHash(body),
 });
 
 /**
- * Canonical key order: raw UTF-16 codepoint comparison. NEVER `localeCompare`
- * — its answer depends on the host's ICU tables/locale, so two machines could
- * write byte-different registries for identical content.
+ * Canonical key order: raw UTF-16 codepoint comparison, never `localeCompare`
+ * (host-locale dependent, so two machines could write different bytes).
  */
 const codepointCompare = (a: string, b: string): number => {
   if (a < b) return -1;
@@ -42,11 +35,8 @@ const codepointCompare = (a: string, b: string): number => {
 };
 
 /**
- * The prompts/registry.json byte format: canonical 2-space JSON, keys in
- * codepoint order, plus a trailing newline. Single-sourced so scaffold writers
- * and `runPromptsSync` can never drift — a later `prompts sync`/`check` over a
- * scaffolded registry sees no spurious diff, and the same entries always
- * serialize to the same bytes regardless of insertion order or host locale.
+ * The prompts/registry.json byte format: 2-space JSON, keys in codepoint
+ * order, trailing newline. Shared by every writer so `check` sees no spurious diff.
  */
 export const serializeRegistry = (entries: Record<string, RegistryEntry>): string => {
   const sorted = Object.fromEntries(
@@ -57,10 +47,12 @@ export const serializeRegistry = (entries: Record<string, RegistryEntry>): strin
 
 type PromptStatus = "unchanged" | "added" | "bumped" | "removed";
 
+type PromptReport = { version: string; hash: string; status: PromptStatus };
+
 interface PromptsResult {
   readonly ok: boolean;
   readonly registryPath: string;
-  readonly prompts: Record<string, { version: string; hash: string; status: PromptStatus }>;
+  readonly prompts: Record<string, PromptReport>;
   readonly problems: readonly string[];
 }
 
@@ -80,17 +72,12 @@ const readPromptFiles = async (dagDir: string): Promise<ReadonlyMap<string, stri
   try {
     entries = await readdir(dir);
   } catch (e) {
-    // ONLY a missing prompts/ dir means "nothing to version". Any other errno
-    // (EACCES, EIO, ENOTDIR, …) means we could not SEE the prompt files —
-    // folding that into an empty map would let `runPromptsSync` mark every
-    // prompt removed and rewrite the registry to {} under ok: true. Rethrow;
-    // the callers fold it into their `{ ok: false, problems }` envelope.
+    // Only a missing dir means "nothing to version"; any other errno would
+    // otherwise let sync mark every prompt removed and rewrite the registry to {}.
     if ((e as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return map;
     throw e;
   }
-  // Codepoint order (matching `serializeRegistry`) so the iteration — and
-  // therefore every result/registry derived from it — is independent of the
-  // filesystem's readdir order.
+  // Codepoint order makes every derived result independent of readdir order.
   for (const entry of [...entries].sort(codepointCompare)) {
     if (!entry.endsWith(".txt")) continue;
     map.set(entry.slice(0, -4), await readFile(join(dir, entry), "utf-8"));
@@ -103,10 +90,8 @@ const readRegistry = async (registryPath: string): Promise<Record<string, Regist
   try {
     raw = await readFile(registryPath, "utf-8");
   } catch (e) {
-    // ONLY a missing registry.json means "no registry yet". Any other errno
-    // (EACCES, EIO, EISDIR, …) means the registry exists but could not be
-    // read — treating that as {} would silently discard the version history
-    // on the next sync. Rethrow; callers report through their envelope.
+    // Only a missing file means "no registry yet"; treating any other errno as
+    // {} would discard the version history on the next sync.
     if ((e as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return {};
     throw e;
   }
@@ -114,10 +99,7 @@ const readRegistry = async (registryPath: string): Promise<Record<string, Regist
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("registry.json must be an object keyed by prompt name");
   }
-  // Parse, don't validate-by-cast: each entry must be { version: string,
-  // hash: string } or `bumpPatch`/hash comparison would operate on junk —
-  // name the offending key so a hand-edited registry is fixable from the
-  // message alone.
+  // Name the offending key so a hand-edited registry is fixable from the message.
   for (const [name, entry] of Object.entries(parsed)) {
     const e = entry as { version?: unknown; hash?: unknown } | null;
     if (
@@ -135,15 +117,12 @@ const readRegistry = async (registryPath: string): Promise<Record<string, Regist
   return parsed as Record<string, RegistryEntry>;
 };
 
-type PromptReport = { version: string; hash: string; status: PromptStatus };
-
 interface PromptsInputs {
   readonly files: ReadonlyMap<string, string>;
   readonly existing: Record<string, RegistryEntry>;
 }
 
-// The error arm IS the command's finished `{ ok: false, problems }` envelope,
-// so a caller returns it as-is.
+// The error arm is the command's finished envelope; callers return it as-is.
 const unreadableResult = (registryPath: string, problem: string): Result<never, PromptsResult> =>
   err({ ok: false, registryPath, prompts: {}, problems: [problem] });
 
@@ -154,10 +133,6 @@ const loadPromptsInputs = async (
   registryPath: string,
   registryHint: string,
 ): Promise<Result<PromptsInputs, PromptsResult>> => {
-  // An unreadable prompts/ dir (EACCES/EIO/…, rethrown by readPromptFiles) is
-  // an environment failure, not "no prompts" — fold it into the envelope
-  // instead of syncing the registry down to {} (or flagging every registered
-  // prompt as missing) under a misleading verdict.
   let files: ReadonlyMap<string, string>;
   try {
     files = await readPromptFiles(dagDir);
@@ -165,10 +140,7 @@ const loadPromptsInputs = async (
     return unreadableResult(registryPath, `prompts/ unreadable: ${e instanceof Error ? e.message : String(e)}`);
   }
 
-  // A corrupt/unreadable registry must surface through the stdout-JSON envelope,
-  // not a raw stderr stack. Sync fails rather than silently overwrites so a
-  // hand-edited registry isn't clobbered (and its version history lost) without
-  // the operator knowing.
+  // Sync fails rather than overwrite a corrupt registry and lose its history.
   try {
     return ok({ files, existing: await readRegistry(registryPath) });
   } catch (e) {
@@ -179,17 +151,13 @@ const loadPromptsInputs = async (
   }
 };
 
-// Prompt names are filesystem-derived, so `existing[name]` for any
-// Object.prototype property name (`constructor`, `toString`, …) would read a
-// truthy non-entry through the prototype chain. Object.hasOwn admits own
-// entries only.
+// Prompt names are filesystem-derived: `existing["constructor"]` would read
+// through the prototype chain.
 const readRegistryEntry = (
   existing: Record<string, RegistryEntry>,
   name: string,
 ): RegistryEntry | undefined => (Object.hasOwn(existing, name) ? existing[name] : undefined);
 
-// Pure sync decision for one prompt file: the registry entry to write plus its
-// reported status.
 const syncPromptEntry = (
   text: string,
   prior: RegistryEntry | undefined,
@@ -200,15 +168,9 @@ const syncPromptEntry = (
   return { entry: prior, status: "unchanged" };
 };
 
-// Pure sync plan. `files` iterates in codepoint order already
-// (readPromptFiles), and `serializeRegistry` canonicalizes key order on write —
-// no locale-dependent sort anywhere on the path to registry bytes.
-//
-// Accumulate in Maps, NOT plain Records: prompt names are filesystem-derived,
-// so a prompt file named __proto__.txt would hit the object-literal prototype
-// setter (the entry silently vanishes from the written registry while sync
-// reports ok). Reads of `existing` go through `readRegistryEntry`;
-// Object.fromEntries at the serialization edge defines own properties only.
+// Accumulate in Maps, not Records: a prompt named __proto__.txt would hit the
+// object-literal prototype setter and silently vanish. Object.fromEntries at
+// the serialization edge defines own properties only.
 const planSync = (
   files: ReadonlyMap<string, string>,
   existing: Record<string, RegistryEntry>,
@@ -240,10 +202,7 @@ export const runPromptsSync = async (dagDir: string): Promise<PromptsResult> => 
 
   const { prompts, next } = planSync(files, existing);
 
-  // The write is an environment surface (ENOSPC/EACCES/EISDIR, …) — fold a
-  // throw into the `{ ok: false, problems }` envelope (mirrors `runNew`'s
-  // write batch) rather than crashing past the stdout-JSON contract, keeping
-  // the stack so the environment is debuggable from the outcome.
+  // Fold a write failure into the envelope, keeping the stack.
   try {
     if (files.size > 0 || Object.keys(existing).length > 0) {
       await writeFile(registryPath, serializeRegistry(Object.fromEntries(next)), "utf-8");
@@ -259,9 +218,8 @@ export const runPromptsSync = async (dagDir: string): Promise<PromptsResult> => 
   return { ok: true, registryPath, prompts: Object.fromEntries(prompts), problems: [] };
 };
 
-// Pure drift verdict (no writes): every way registry.json can disagree with the
-// prompt files, as problems, plus the per-prompt status for the files that are
-// registered. Maps and `readRegistryEntry` for the same reasons as `planSync`.
+// Every way registry.json can disagree with the prompt files, plus the status
+// of each registered file. Maps for the same reason as `planSync`.
 const checkRegistryDrift = (
   files: ReadonlyMap<string, string>,
   existing: Record<string, RegistryEntry>,

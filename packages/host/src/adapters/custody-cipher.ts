@@ -1,19 +1,15 @@
 /**
- * The custody cipher (CT-3's CustodyCipher): AES-256-GCM over WebCrypto, keyed
- * by the deployment's CustodyKeyring (DELEGATED_CUSTODY_KEYS).
+ * The custody cipher (CT-3's CustodyCipher): AES-256-GCM over WebCrypto, keyed by
+ * the CustodyKeyring (DELEGATED_CUSTODY_KEYS).
  *
- *   - seal encrypts under the keyring's active kid with a fresh 96-bit iv and
- *     the binding's canonical encoding (custodyAadOf) as additional
- *     authenticated data, and is the only SealedFor builder and the only place the refresh
- *     credential is revealed (FR-017, INV-3).
- *   - open decrypts under the record's own kid and the binding it is asked to
- *     open for. A binding differing in any field, any tampered iv or
- *     ciphertext byte, a non-canonical encoding and a kid the keyring no longer
- *     holds are all the one answer `unopenable`, which carries nothing.
+ *   - seal encrypts under the active kid with a fresh 96-bit iv and the binding's
+ *     canonical encoding (custodyAadOf) as AAD. It is the only SealedFor builder and
+ *     the only place the refresh credential is revealed (FR-017, INV-3).
+ *   - open decrypts under the record's own kid and the requested binding. A differing
+ *     binding field, tampered iv or ciphertext, non-canonical encoding or dropped kid
+ *     are all the one answer `unopenable`.
  *
- * Rotation: a new active kid seals every new record while the retired kids
- * stay in the keyring, opening the records sealed under them, until the
- * custody max has elapsed; a record whose kid was dropped is unopenable.
+ * Rotation: retired kids stay in the keyring until the custody max has elapsed.
  */
 
 import { err, ok } from "@fuguejs/framework";
@@ -32,9 +28,7 @@ const decoder = new TextDecoder();
 
 /**
  * Unpadded base64url that re-encodes to itself, else undefined. Buffer decodes
- * leniently (skipping foreign characters and padding, ignoring unused trailing
- * bits); the round-trip refuses every such text, so one byte string has one
- * accepted spelling.
+ * leniently; the round-trip gives one byte string one accepted spelling.
  */
 const decodeBase64url = (text: string): Uint8Array<ArrayBuffer> | undefined => {
   const bytes = new Uint8Array(Buffer.from(text, "base64url"));
@@ -63,25 +57,17 @@ const decryptOrUndefined = async (
   }
 };
 
-/** An AES-GCM key over a keyring's raw bytes: every key the keyring hands out is already a fresh copy, so it is imported as is. */
+/** The keyring hands out fresh copies, so the bytes are imported as is. */
 const aesKeyOf = (raw: Uint8Array<ArrayBuffer>): Promise<CryptoKey> =>
   crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
 
 export const createCustodyCipher = (keyring: CustodyKeyring): CustodyCipher => {
   /**
-   * Each kid's imported key, imported when the kid is first used and shared by
-   * every later seal or open under it, concurrent ones included (the pending
-   * import is what is held). Only kids the keyring holds are imported, so the
-   * cache never outgrows the keyring. A failed import is not kept: the next
-   * use imports again.
+   * The pending import per kid, shared by concurrent uses. Only kids the keyring
+   * holds are imported; a failed import is dropped and retried on next use.
    */
   const imported = new Map<string, Promise<CryptoKey>>();
 
-  /**
-   * `kid`'s imported key, its bytes read through the keyring's one lookup
-   * (keyOf) on a miss only. A kid the keyring does not hold imports nothing and
-   * answers undefined.
-   */
   const importedKeyOf = (kid: string): Promise<CryptoKey> | undefined => {
     const held = imported.get(kid);
     if (held !== undefined) return held;

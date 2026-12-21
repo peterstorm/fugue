@@ -1,19 +1,11 @@
-// wave-execution.ts — deep module for DAG wave dispatch.
+// wave-execution.ts — DAG wave dispatch. `executeWave` owns dispatching every
+// wave node, freshness witness emission and routing decisions, producing a
+// wave-done, node-parked or node-failed DagEvent. Human hooks and sleep/jitter
+// stay in the executor.
 //
-// Single entry point: `executeWave(waveIndex, machineCtx, config)`.
-// Owns the full lifecycle from "dispatch all wave nodes" through
-// "emit freshness witnesses and routing decisions" to "produce a
-// wave-done, node-parked or node-failed DagEvent".
-//
-// Callers (buildDagExecutor) pattern-match on DagPhase and call this
-// for `running`, `retrying` and `parked` states. Everything else (human hooks,
-// sleep/jitter) stays in the executor.
-//
-// Requirement → ADR cross-reference:
-//   FR-005  → ADR-0003 (event sourcing, checkpoint after every wave)
-//   FR-021  → ADR-0021 (single-path runtime, wave-based execution)
-//   FR-025  → ADR-0025 (freshness witness emission post-wave, fail-closed)
-//   FR-029  → ADR-0029 (routing decisions pre-computed by executor, carried on wave-done)
+// FR-005 → ADR-0003 (checkpoint after every wave); FR-021 → ADR-0021 (wave-based
+// runtime); FR-025 → ADR-0025 (post-wave witness emission, fail-closed);
+// FR-029 → ADR-0029 (routing decisions carried on wave-done).
 
 import type { DagDef } from "../types/dag.js";
 import type { ValidatedNodeContext } from "../types/node.js";
@@ -35,15 +27,12 @@ import { type FreshnessIndex } from "./freshness-check.js";
 import { emitFreshnessWitnessEvents } from "./freshness-emission.js";
 import type { Witness } from "../types/witness.js";
 import { waveFailureVerdict, type NodeFailure, type ParkOn } from "./park-verdict.js";
+import { nodeErrorEmitter, type PostWaveContext } from "./post-wave-context.js";
 
 /** Sentinel for wave-level invariant violations. */
 const WAVE_NODE_ID: NodeId = nodeId("__wave__");
 
-/**
- * THE one "which of this wave's outputs are new" computation, shared by every
- * failure branch that must carry succeeded siblings forward so a retry does not
- * re-execute their side effects.
- */
+/** This wave's new outputs, carried forward on failure so a retry does not re-run their side effects. */
 const carriedOutputs = (
   newOutputs: ReadonlyMap<NodeId, unknown>,
   alreadyInContext: ReadonlyMap<NodeId, unknown>,
@@ -61,11 +50,9 @@ const sizedOrUndefined = (
 ): ReadonlyMap<NodeId, unknown> | undefined => (outputs.size > 0 ? outputs : undefined);
 
 /**
- * The failed wave's event: `node-parked` or `node-failed` as the park policy
- * decides (`waveFailureVerdict`, AD-13, ADR 0096), carrying the succeeded
- * siblings' outputs. A failure the predicate threw on becomes a `node-crash`
- * there with no `node-error` emitted for it: the node already reported its own
- * failure, and the contract is one `node-error` per failing node.
+ * The failed wave's event, `node-parked` or `node-failed` per `waveFailureVerdict`
+ * (AD-13). A failure the predicate threw on becomes a `node-crash` with no extra
+ * `node-error`: the contract is one `node-error` per failing node.
  */
 const waveFailureEvent = (
   failures: readonly [NodeFailure, ...NodeFailure[]],
@@ -86,10 +73,6 @@ const waveFailureEvent = (
     .exhaustive();
 };
 
-// ---------------------------------------------------------------------------
-// WaveConfig — configuration object for executeWave
-// ---------------------------------------------------------------------------
-
 export interface WaveConfig {
   readonly dag: DagDef;
   readonly nodeMap: Map<NodeId, DagDef["nodes"][number]>;
@@ -98,41 +81,23 @@ export interface WaveConfig {
   readonly resumeCheckpoint?: Map<string, unknown>;
   readonly nowFn: () => number;
   readonly freshnessIndex: FreshnessIndex;
-  /** Per-invocation minting authority (broker + origin) — resolves each node's `requires` at dispatch. */
   readonly minting?: MintingAuthority;
   /**
-   * The run's park predicate (AD-13), in its `FrameworkError` form: the wave
-   * needs only the verdict, and the parked terminal re-narrows the persisted
-   * error to the caller's `P` through the same `parkVerdict`. Absent ⇒ nothing
-   * parks.
+   * The park predicate (AD-13) in its `FrameworkError` form: the wave needs only
+   * the verdict; the parked terminal re-narrows to the caller's `P`. Absent ⇒ nothing parks.
    */
   readonly parkOn?: ParkOn<FrameworkError>;
 }
-
-import { nodeErrorEmitter, type PostWaveContext } from "./post-wave-context.js";
 
 interface WaveResult {
   readonly event: DagEvent;
   readonly outcomes: readonly NodeSpanOutcome[];
 }
 
-// ---------------------------------------------------------------------------
-// executeWave — run all nodes in a wave concurrently; return wave-done, node-parked or node-failed
-// ---------------------------------------------------------------------------
-
 /**
- * Execute all active nodes in a wave concurrently, then:
- * 1. Collect outputs and detect failures
- * 2. Emit freshness witness events for reads/writes nodes
- * 3. Compute routing decisions for conditional out-edges
- * 4. Return wave-done (success), node-parked (every failure satisfied the run's
- *    park predicate, AD-13) or node-failed (the first non-parkable failure in
- *    WAVE ORDER — nodes run concurrently under Promise.all, so "first" is the
- *    earliest position in the wave array, not the earliest to fail in
- *    wall-clock time); see `waveFailureEvent`
- *
- * Returns both the event AND the per-node outcomes so the caller can fold
- * them into run-level meta without a callback.
+ * Execute all active nodes in a wave concurrently, then emit freshness witnesses
+ * and routing decisions. "First" failure means first in wave order, not wall-clock
+ * time. Returns the per-node outcomes too, for the caller's run-level meta.
  */
 export const executeWave = async (
   waveIndex: number,
@@ -141,7 +106,6 @@ export const executeWave = async (
 ): Promise<WaveResult> => {
   const { dag, nodeMap, nodeCtx, nowFn, freshnessIndex } = config;
 
-  // An out-of-bounds waveIndex is an invariant violation.
   if (waveIndex < 0 || waveIndex >= machineCtx.waves.length) {
     return outOfBoundsWave(waveIndex, machineCtx.waves.length);
   }
@@ -149,7 +113,6 @@ export const executeWave = async (
   const allWaveNodeIds = machineCtx.waves[waveIndex] ?? [];
   const waveNodeIds = allWaveNodeIds.filter((id) => machineCtx.activeNodeIds.has(id));
 
-  // Run all wave nodes concurrently
   const dispatch = waveDispatchOf(config, machineCtx);
   const settled = await Promise.all(waveNodeIds.map((nodeId) => dispatchWaveNode(dispatch, nodeId)));
 
@@ -158,12 +121,8 @@ export const executeWave = async (
 
   const [firstFailure, ...laterFailures] = failures;
   if (firstFailure !== undefined) {
-    // Deliberately NO co-failure re-emission: the contract is one `node-error`
-    // per failing node, emitted by the site that produced the error (including
-    // `node-not-found` in `missingNode` and input assembly in `runNodeShared`).
-    // Re-emitting here would make every observer keyed on `node-error`
-    // double-count a co-failed sibling. `dag-concurrent-wave-failure.test.ts`
-    // pins the exact per-node counts.
+    // No co-failure re-emission: one `node-error` per failing node, emitted where
+    // the error arose (pinned by dag-concurrent-wave-failure.test.ts).
     return {
       event: waveFailureEvent(
         [firstFailure, ...laterFailures],
@@ -177,9 +136,7 @@ export const executeWave = async (
   const postWaveCtx: WitnessingPostWaveContext = {
     waveNodeIds, nodeMap, nodeCtx, machineCtx,
     dagId: dag.id, nowFn, freshnessIndex,
-    // Durable resource→latest-witness projection. Freshness emission mutates
-    // this invocation-local copy; the resulting event moves it into the pure
-    // transition. `postWaveCtx` is its one owner.
+    // Invocation-local copy freshness emission mutates; the event moves it into the transition.
     witnessAccumulator: new Map(machineCtx.priorWitnesses),
   };
   return { event: await postWaveEvent(waveIndex, postWaveCtx, newOutputs), outcomes };
@@ -199,18 +156,13 @@ const outOfBoundsWave = (waveIndex: number, waveCount: number): WaveResult => {
   };
 };
 
-/** One wave node's settled dispatch. */
 interface SettledNode {
   readonly nodeId: NodeId;
   readonly result: Result<unknown, FrameworkError>;
   readonly outcome: NodeSpanOutcome;
 }
 
-/**
- * What every node of one wave is dispatched against. Prior-wave outputs are
- * read from `machineCtx.outputs`, which is immutable for the wave: concurrent
- * nodes cannot observe each other's results mid-execution.
- */
+/** Prior-wave outputs come from the immutable `machineCtx.outputs`, so concurrent nodes cannot observe each other. */
 interface WaveDispatch {
   readonly config: WaveConfig;
   readonly machineCtx: DagMachineContext;
@@ -222,13 +174,8 @@ const waveDispatchOf = (config: WaveConfig, machineCtx: DagMachineContext): Wave
   return {
     config,
     machineCtx,
-    /**
-     * THE `node-error` emission for the two failures `executeWave` itself
-     * produces — a wave naming an undefined node, and a thrown node defect its
-     * safety net catches. Everything else that can fail reports from inside
-     * `runNodeShared`. Reuses the shared node-error emission in
-     * `post-wave-context.ts` so every gate emits one event shape.
-     */
+    // For the two failures executeWave itself produces (missing node, thrown defect);
+    // everything else reports from inside `runNodeShared`.
     emitWaveNodeError: nodeErrorEmitter({ nodeCtx, nodeMap, dagId: dag.id, nowFn }),
   };
 };
@@ -236,7 +183,6 @@ const waveDispatchOf = (config: WaveConfig, machineCtx: DagMachineContext): Wave
 /** Dispatch one wave node. Total: a thrown node defect settles as an `Err`. */
 const dispatchWaveNode = async (dispatch: WaveDispatch, nodeId: NodeId): Promise<SettledNode> => {
   try {
-    // Skip nodes already successfully completed in this wave
     if (dispatch.machineCtx.outputs.has(nodeId)) return carriedNode(dispatch, nodeId);
 
     const node = dispatch.config.nodeMap.get(nodeId);
@@ -245,13 +191,8 @@ const dispatchWaveNode = async (dispatch: WaveDispatch, nodeId: NodeId): Promise
     return await runWaveNode(dispatch, nodeId, node);
   } catch (caught) {
     const frameworkError = asNodeFrameworkError(caught, nodeId);
-    // THE safety net for a thrown node defect, so it must itself be total.
-    // The emitter reads the clock as an ARGUMENT inside its own
-    // `bestEffort`: unfenced, a hostile clock would throw again HERE,
-    // escape this function and reject the `Promise.all` in `executeWave` —
-    // `executeWave` would reject instead of returning a `WaveResult`,
-    // discarding every already-completed sibling's output and re-running
-    // its side effects on the retry.
+    // The safety net must be total: the emitter fences the clock read, or a
+    // hostile clock would reject the Promise.all and discard completed siblings.
     dispatch.emitWaveNodeError(nodeId, messageOf(frameworkError), frameworkError);
     return {
       nodeId,
@@ -264,10 +205,7 @@ const dispatchWaveNode = async (dispatch: WaveDispatch, nodeId: NodeId): Promise
 /** A node an earlier attempt of this wave completed: its carried output, not a re-run. */
 const carriedNode = (dispatch: WaveDispatch, nodeId: NodeId): SettledNode => {
   const { nodeCtx, dag, nowFn } = dispatch.config;
-  // Fenced: `new Date(nowFn())` runs as an ARGUMENT, so a hostile clock
-  // throws before `emit`/`dispatchEvent` is entered. The carried output
-  // below is the authoritative outcome and must survive that (see
-  // `best-effort.ts` — a diagnostic never replaces a modeled result).
+  // Fenced: a hostile clock must not replace the carried output (best-effort.ts).
   bestEffort("executeWave", "node-skipped emission", () =>
     emit(nodeCtx, {
       type: "node-skipped",
@@ -293,11 +231,7 @@ const missingNode = (dispatch: WaveDispatch, nodeId: NodeId): SettledNode => {
     message: `node-not-found: ${nodeId}`,
     retriability: "non-retriable",
   };
-  // A wave naming a node the DAG does not define is an invariant
-  // violation (stale or corrupted persisted `DagMachineContext`) — the
-  // LAST failure a post-mortem should have to infer from an absence.
-  // Fenced like every sibling emission: the typed `Err` below is the
-  // authoritative outcome and a hostile clock must not replace it.
+  // Invariant violation (stale or corrupted persisted context): report it, never infer it from an absence.
   dispatch.emitWaveNodeError(nodeId, messageOf(notFound), notFound);
   return {
     nodeId,
@@ -343,35 +277,20 @@ const partitionSettled = (
   return { newOutputs, failures };
 };
 
-/** A post-wave context that owns the wave's witness accumulator. */
 type WitnessingPostWaveContext = PostWaveContext & { readonly witnessAccumulator: Map<string, Witness> };
 
-/**
- * The post-dispatch pipeline of a wave whose every node succeeded: freshness
- * witness emission (Phase 3), then routing decisions. The witnesses the
- * resulting event carries are read from `postWaveCtx.witnessAccumulator`, the
- * same map freshness emission fills — one name for one mutable value.
- */
+/** A fully succeeded wave: freshness witness emission, then routing decisions. */
 const postWaveEvent = async (
   waveIndex: number,
   postWaveCtx: WitnessingPostWaveContext,
   newOutputs: Map<NodeId, unknown>,
 ): Promise<DagEvent> => {
   const { machineCtx, waveNodeIds, witnessAccumulator } = postWaveCtx;
-  // A node is owed NO witness emission only when this executor has proof that
-  // its bookkeeping completed. A node-output checkpoint proves only that the
-  // node result was persisted: `runNodeShared` writes it BEFORE this post-wave
-  // step, so a crash in that window must resume the owed freshness work.
-  // Deliberately NOT `priorOutputs.has(id)` either: a node carried across a wave
-  // retry has an output but may still owe its witness (ADR-0025).
+  // Skip only nodes with proof their bookkeeping completed. An output checkpoint
+  // is written before this step, so a carried output may still owe its witness (ADR-0025).
   const skippedNodeIds = new Set<NodeId>(machineCtx.freshnessCompletedNodeIds);
-  const freshness = await emitFreshnessWitnessEvents(
-    postWaveCtx, newOutputs, skippedNodeIds,
-  );
-  // Record progress BEFORE branching: an abort's completed prefix must survive
-  // into the retry on exactly the same terms as a completed wave's. The set is
-  // carried as event data and folded by the pure transition; no executor-local
-  // mutation owns durable authority.
+  const freshness = await emitFreshnessWitnessEvents(postWaveCtx, newOutputs, skippedNodeIds);
+  // Record progress before branching: an abort's completed prefix must survive into the retry.
   const freshnessCompletedNodeIds = new Set(machineCtx.freshnessCompletedNodeIds);
   for (const id of freshness.witnessed) freshnessCompletedNodeIds.add(id);
   if (freshness.kind === "aborted") {
@@ -380,10 +299,7 @@ const postWaveEvent = async (
       type: "node-failed",
       nodeId: error.kind === "node-crash" ? error.nodeId : (waveNodeIds[0] ?? EXECUTOR_NODE_ID),
       error,
-      // Same carry as the in-dispatch failure path: every node in this wave
-      // already ran its side effect successfully, so a retry must not
-      // re-execute them. Freshness bookkeeping is what the retry re-attempts,
-      // and the durable completion set tells it which nodes still owe it.
+      // Every node already ran its side effect; the retry re-attempts only freshness bookkeeping.
       partialOutputs: sizedOrUndefined(carriedOutputs(newOutputs, machineCtx.outputs)),
       priorWitnesses: witnessAccumulator,
       freshnessCompletedNodeIds,
@@ -392,11 +308,7 @@ const postWaveEvent = async (
   return routedEvent(waveIndex, postWaveCtx, newOutputs, freshnessCompletedNodeIds);
 };
 
-/**
- * Routing decisions for a freshness-complete wave, then `wave-done`. The event
- * carries `postWaveCtx.witnessAccumulator` as its witnesses, read from the
- * context rather than passed beside it.
- */
+/** Routing decisions for a freshness-complete wave, then `wave-done`. */
 const routedEvent = (
   waveIndex: number,
   postWaveCtx: WitnessingPostWaveContext,
@@ -404,12 +316,8 @@ const routedEvent = (
   freshnessCompletedNodeIds: Set<NodeId>,
 ): DagEvent => {
   const carried = { priorWitnesses: postWaveCtx.witnessAccumulator, freshnessCompletedNodeIds };
-  const routing = emitRoutingDecisions(
-    postWaveCtx, newOutputs,
-  );
-  if (routing.earlyFailure) {
-    return { ...routing.earlyFailure, ...carried };
-  }
+  const routing = emitRoutingDecisions(postWaveCtx, newOutputs);
+  if (routing.earlyFailure) return { ...routing.earlyFailure, ...carried };
   return {
     type: "wave-done",
     wave: waveIndex,

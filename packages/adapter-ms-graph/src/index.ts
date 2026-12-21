@@ -1,48 +1,19 @@
 /**
- * @fuguejs/ms-graph — Microsoft Graph adapter for the generic `DocumentSource`
- * capability (`@fuguejs/document-source`).
- *
- * Reads files from SharePoint and OneDrive for nodes that declare
- * `requires: ["documents"]` and use `ctx.documents`. The port types
- * (`DocumentSource`, `FileRef`, `FileMeta`) live in `@fuguejs/document-source`
- * and are re-exported here for convenience.
- *
- * The capability is exactly two operations — `getContent` (bytes) and
- * `getMetadata`. Parsing `.xlsx`/`.csv` bytes into typed rows is a *separate*
- * pure transform in the functional core, not part of this capability.
- *
- * ## Usage
+ * @fuguejs/ms-graph — Microsoft Graph adapter for the `DocumentSource`
+ * capability (`@fuguejs/document-source`): reads SharePoint and OneDrive files
+ * for `ctx.documents`. The port types are re-exported here.
  *
  * ```ts
- * import { createMsGraphAdapter, sharePointPathRef } from "@fuguejs/ms-graph";
- *
- * // `getAccessToken` is the caller's MSAL / @azure/identity wiring
- * // (app-only client credentials). This adapter never bundles an auth SDK.
+ * // `getAccessToken` is the caller's MSAL / @azure/identity wiring (app-only
+ * // client credentials); this adapter bundles no auth SDK.
  * const docsHandle = createMsGraphAdapter({
  *   getAccessToken: () => credential.getToken("https://graph.microsoft.com/.default").then(t => t.token),
  * });
- *
- * // Register with the host:
- * const sharedInfra = { ..., capabilities: [docsHandle] };
- *
- * // In a node — the file location is known to the DAG, so no LLM tool is needed:
- * createFetchNode({
- *   id: "fetch-sheet",
- *   requires: ["documents"] as const,
- *   fetch: async (input, ctx) => {
- *     const ref = sharePointPathRef({
- *       siteHostname: "contoso.sharepoint.com",
- *       sitePath: "/sites/Finance",
- *       filePath: "/Reports/2026-Q2.xlsx",
- *     });
- *     return ctx.documents.getContent(ref);
- *   },
- * });
+ * // in a node:
+ * fetch: async (input, ctx) => ctx.documents.getContent(sharePointPathRef({
+ *   siteHostname: "contoso.sharepoint.com", sitePath: "/sites/Finance", filePath: "/Reports/2026-Q2.xlsx",
+ * })),
  * ```
- *
- * Importing this package (via `@fuguejs/document-source`) augments
- * `CapabilityRegistry` so `requires: ["documents"]` becomes valid and
- * `ctx.documents` is typed as `DocumentSource`.
  *
  * @satisfies ADR-0052 — Document-source capability (MS Graph adapter)
  * @satisfies ADR-0051 — Extensible capability registry
@@ -57,10 +28,8 @@ import { ok, err, nodeId, frameworkError, safeErrorMessage } from "@fuguejs/fram
 import type { DocumentSource, FileRef, FileMeta, ReadOpts } from "@fuguejs/document-source";
 import { unsupportedRefError, parseIsoUtc } from "@fuguejs/document-source";
 
-// Re-export the port surface so `@fuguejs/ms-graph` is a one-stop import.
-// `localPathRef` is re-exported for port-surface completeness only — this
-// adapter fails closed on the `localPath` variant (see `resolveUrls`); use
-// `@fuguejs/fs` to actually read local files.
+// `localPathRef` is re-exported for port-surface completeness only: this
+// adapter fails closed on `localPath`; use `@fuguejs/fs` for local files.
 export {
   sharePointPathRef,
   driveItemRef,
@@ -80,11 +49,7 @@ export type {
   IsoUtcTimestamp,
 } from "@fuguejs/document-source";
 
-// ---------------------------------------------------------------------------
-// Configuration
-// ---------------------------------------------------------------------------
-
-/** Minimal slice of the global `fetch` the adapter uses. Tests inject a fake. */
+/** The slice of the global `fetch` the adapter uses. */
 export type FetchLike = (
   url: string,
   init: {
@@ -95,39 +60,25 @@ export type FetchLike = (
   },
 ) => Promise<Response>;
 
-/** Configuration for the Microsoft Graph adapter. */
 export interface MsGraphAdapterConfig {
   /**
-   * Acquire a bearer token for the Microsoft Graph resource. This is the
-   * caller's auth wiring (MSAL / `@azure/identity`, app-only client
-   * credentials). Keeping it injected means this adapter ships no auth SDK and
-   * the token-cache/refresh policy stays the caller's choice.
+   * Bearer token for the Graph resource. Injected so the adapter ships no auth
+   * SDK and the token cache/refresh policy stays the caller's.
    */
   readonly getAccessToken: () => Promise<string>;
-  /** Per-request timeout in milliseconds. Default: 30000 (30s). */
+  /** Default: 30000. */
   readonly requestTimeoutMs?: number;
-  /**
-   * Graph base URL. Default: the global cloud. Override for sovereign clouds
-   * (e.g. `https://graph.microsoft.us`) or to point tests at a local server.
-   */
+  /** Default: the global cloud. Override for sovereign clouds (`https://graph.microsoft.us`) or tests. */
   readonly graphBaseUrl?: string;
-  /** Injected `fetch`, for testing. Defaults to the global `fetch`. */
+  /** Defaults to the global `fetch`. */
   readonly fetchImpl?: FetchLike;
 }
 
-// ---------------------------------------------------------------------------
-// Internals
-// ---------------------------------------------------------------------------
-
-/** Sentinel node ID for ms-graph capability errors. */
 const MS_GRAPH_NODE_ID = nodeId("ms-graph-capability");
 
 export const DEFAULT_GRAPH_BASE = "https://graph.microsoft.com/v1.0";
 export const DEFAULT_TIMEOUT_MS = 30_000;
 
-// Route through the canonical `frameworkError.transient` factory so the
-// `httpStatus` spread logic lives in exactly one place; this helper just pins
-// the ms-graph sentinel node id.
 const transientErr = (message: string, httpStatus?: number): FrameworkError =>
   frameworkError.transient(MS_GRAPH_NODE_ID, message, httpStatus);
 
@@ -144,11 +95,9 @@ const abortedErr = (url: string): FrameworkError => ({
 });
 
 /**
- * Map a Graph HTTP status to a `FrameworkError`. Auth-token expiry (401),
- * request-timeout (408), throttling (429), and server errors (5xx) are
- * `transient` (retriable); permission denials (403), missing files (404), and
- * other 4xx are non-retriable `node-crash`. Exported for testing — this
- * classification drives retry behaviour.
+ * 401 (token expiry), 408, 429 and 5xx are `transient`; 403, 404 and other 4xx
+ * are non-retriable `node-crash`. Exported for testing — this classification
+ * drives retry behaviour.
  */
 export const mapGraphStatus = (status: number, url: string): FrameworkError => {
   const where = url.split("?")[0];
@@ -158,11 +107,7 @@ export const mapGraphStatus = (status: number, url: string): FrameworkError => {
   return crashErr(`Graph ${status} for ${where}`);
 };
 
-
-/**
- * Encode a sharing URL into a Graph share token (`u!{base64url}`), per the
- * Graph `/shares` addressing scheme. Exported for testing.
- */
+/** Encode a sharing URL as a Graph `/shares` token (`u!{base64url}`). Exported for testing. */
 export const encodeShareUrl = (url: string): string => {
   const b64 = Buffer.from(url, "utf8").toString("base64");
   const b64url = b64.replace(/=+$/, "").replace(/\//g, "_").replace(/\+/g, "-");
@@ -170,10 +115,8 @@ export const encodeShareUrl = (url: string): string => {
 };
 
 /**
- * Resolve a `FileRef` to its Graph content + metadata URLs. Handles the three
- * MS Graph variants; any other variant (e.g. `localPath`, or a future foreign
- * provider) fails closed with an `unsupportedRefError` — the runtime half of
- * the ref↔adapter contract (ADR-0052). Exported for testing.
+ * Resolve a `FileRef` to its Graph content + metadata URLs; non-Graph variants
+ * fail closed (ADR-0052). Exported for testing.
  */
 export const resolveUrls = (
   ref: FileRef,
@@ -195,14 +138,11 @@ export const resolveUrls = (
     })
     .otherwise((r) => err(unsupportedRefError("ms-graph", r)));
 
-/** Shape of the Graph driveItem JSON the adapter relies on. */
 const DriveItemSchema = z.object({
   id: z.string(),
   name: z.string(),
   size: z.number().optional(),
-  // Validated as ISO 8601 here; re-normalised to canonical UTC via `parseIsoUtc`
-  // before it becomes `FileMeta.lastModified` (an `IsoUtcTimestamp`), so this
-  // adapter and the fs adapter can never disagree on timestamp format.
+  // Re-normalised to canonical UTC by `parseIsoUtc` in `toFileMeta`.
   lastModifiedDateTime: z.string().datetime({ offset: true }),
   eTag: z.string().optional(),
   file: z.object({ mimeType: z.string().optional() }).optional(),
@@ -228,18 +168,15 @@ const graphGet = async (
   opts: ReadOpts | undefined,
   timeoutMs: number,
 ): Promise<Result<Response, FrameworkError>> => {
-  // Fail fast on a caller signal that's already aborted — a non-retriable
-  // `aborted` (not a retriable `transient`), so the retry policy fast-fails it.
   if (opts?.signal?.aborted) return err(abortedErr(url));
   try {
     const res = await fetchImpl(url, {
       method: "GET",
       headers: { Authorization: `Bearer ${token}`, Accept: accept },
       signal: buildSignal(opts, timeoutMs),
-      // Graph `/content` 302-redirects to a pre-authenticated, short-lived
-      // download URL on a foreign storage host. Follow the redirect manually so
-      // the bearer token is NOT forwarded off the Graph origin — the redirect
-      // target is already authenticated via its signed query string.
+      // Graph `/content` 302-redirects to a short-lived pre-authenticated URL on
+      // a foreign storage host. Follow manually so the bearer token is not
+      // forwarded off the Graph origin; the target authenticates by its signed query.
       redirect: "manual",
     });
     if (res.status >= 300 && res.status < 400) {
@@ -259,21 +196,15 @@ const graphGet = async (
     if (!res.ok) return err(mapGraphStatus(res.status, url));
     return ok(res);
   } catch (e) {
-    // A caller-initiated cancel is terminal (non-retriable `aborted`); the
-    // adapter's own per-request timeout is a retriable `transient`. Both surface
-    // as an AbortError on the composed signal (`buildSignal`), so discriminate on
-    // the caller's *own* signal rather than the error name — retrying a timeout
-    // is correct, retrying a deliberate cancel is not.
+    // A caller cancel is terminal (`aborted`); the adapter's own timeout is a
+    // retriable `transient`. Both surface as AbortError on the composed signal,
+    // so discriminate on the caller's own signal, not the error name.
     if (opts?.signal?.aborted) return err(abortedErr(url));
     return err(transientErr(`Graph request failed for ${url.split("?")[0]}: ${safeErrorMessage(e)}`));
   }
 };
 
-// ---------------------------------------------------------------------------
-// Adapter Factory
-// ---------------------------------------------------------------------------
-
-/** Everything one Graph read needs; bundled so the per-method functions stay small. */
+/** Everything one Graph read needs. */
 type GraphReadContext = Readonly<{
   getAccessToken: () => Promise<string>;
   fetchImpl: FetchLike;
@@ -281,7 +212,7 @@ type GraphReadContext = Readonly<{
   timeoutMs: number;
 }>;
 
-/** The Accept header each Graph resource target requires — the two fixed pairs every caller passes. */
+/** The Accept header each Graph resource target requires. */
 const ACCEPT: Readonly<Record<"content" | "metadata", string>> = Object.freeze({
   content: "application/octet-stream",
   metadata: "application/json",
@@ -301,11 +232,9 @@ const fetchGraphResource = async (
   return graphGet(gctx.fetchImpl, urls.value[target], token.value, ACCEPT[target], opts, gctx.timeoutMs);
 };
 
-/** Pure mapping of a validated driveItem to the port's `FileMeta`. */
 const toFileMeta = (d: z.infer<typeof DriveItemSchema>): Result<FileMeta, FrameworkError> => {
   const lastModified = parseIsoUtc(d.lastModifiedDateTime);
-  // Unreachable in practice (zod already validated the datetime shape), but
-  // keeps the brand honest rather than casting an unvalidated string.
+  // Unreachable after zod's datetime check, but keeps the brand honest without a cast.
   if (!lastModified.ok) return lastModified;
   return ok({
     id: d.id,
@@ -353,12 +282,9 @@ const readMetadata = async (
 };
 
 /**
- * Create a Microsoft Graph `DocumentSource` capability handle.
- *
- * Lifecycle:
- * - `connect()`: acquires a token once to validate the auth wiring at boot.
- * - `close()`: no-op (no pooled resources; the token provider owns its cache).
- * - `healthCheck()`: re-acquires a token (liveness proxy for the auth path).
+ * A Microsoft Graph `DocumentSource` handle. `connect()` and `healthCheck()`
+ * acquire a token to prove the auth wiring; `close()` is a no-op (the token
+ * provider owns its cache).
  */
 export const createMsGraphAdapter = (config: MsGraphAdapterConfig): CapabilityHandle<"documents"> => {
   const gctx: GraphReadContext = {
@@ -384,9 +310,7 @@ export const createMsGraphAdapter = (config: MsGraphAdapterConfig): CapabilityHa
       }
     },
 
-    close: async () => {
-      // No pooled resources to drain; the injected token provider owns its cache.
-    },
+    close: async () => {},
 
     healthCheck: async (): Promise<Result<void, string>> => {
       try {
@@ -399,16 +323,9 @@ export const createMsGraphAdapter = (config: MsGraphAdapterConfig): CapabilityHa
   };
 };
 
-// ---------------------------------------------------------------------------
-// Path-resolving wrapper (opt-in, peterstorm/fugue#36)
-// ---------------------------------------------------------------------------
-
 /**
- * The path-resolving wrapper for tenants whose Graph backend rejects the
- * documented item-path URL forms tenant-wide (probed live — see
- * `path-resolving.ts` header). Opt-in: standard tenants keep
- * `createMsGraphAdapter`; the host selects this one via
- * `MSGRAPH_RESOLVE_PATHS` (see `@fuguejs/host` config).
+ * Opt-in wrapper for tenants whose Graph backend rejects item-path URLs
+ * (peterstorm/fugue#36); the host selects it via `MSGRAPH_RESOLVE_PATHS`.
  */
 export {
   createPathResolvingMsGraphAdapter,

@@ -1,50 +1,25 @@
 /**
- * CT-2 — Capability authority mint path: the acquisition types.
+ * CT-2 — Capability authority mint path: the acquisition types. Declarations only;
+ * every type is declared once here (CT-1's run-start types are imported, never redeclared).
  *
- * Declarations only: types, sealed unions and function signatures, no runtime
- * value. Every type here is declared once, in this file. The modules that build
- * or read these values import them from here and never redeclare them, the
- * realm-mint and Entra-authority ports included (AD-11's domain/port files
- * name these declarations; they do not restate them).
+ * A branded type is minted only by its owning module's builder, so holding one proves how it
+ * was built (the gate's two brands are enforced by the
+ * contract-brand-single-minter-capability-gate lint rule):
  *
- * What run start already needs of this contract is declared in CT-1 and
- * imported here, never redeclared: `RunMintingAuthority` (the one handle a
- * bracket mints through), `GraphTransport`, `AdmittedCapability` and
- * `BrokeredNamespaces`.
+ *   - federated-assertion.ts   FederatedAssertion (inspectFederatedAssertion)
+ *   - token-endpoint-error.ts  TransientStatus (classifyTokenEndpointError), reading AadstsCode
+ *                              through the framework's parseAadstsCode
+ *   - entra-token-endpoint.ts  AcquiredCredential, ExpiresInSec (the only reading of a 2xx)
+ *   - capability-gate.ts       ResourceAudience (audienceOfResource), GatedCapability (gateAdmitted)
+ *   - run-authority-wiring.ts  EntraIdentityRef (from mintLegsOf), AuditPort (from its audit channel)
+ *   - acquisition-fault.ts     frameworkErrorOf and runAuthorityRefusalOf, the two total projections
+ *   - capability-authority.ts  createCapabilityAuthority (forRun: the only RunMintingAuthority builder)
  *
- * A branded type is minted only by the builder its owning module exports, so
- * holding one is a proof of how it was built (for the gate's two brands the
- * contract-brand-single-minter-capability-gate lint rule refuses any other
- * cast, #73):
- *
- *   - federated-assertion.ts   FederatedAssertion (inspectFederatedAssertion: both grants
- *                              and the Entra-exchange audience proven before any Entra egress)
- *   - token-endpoint-error.ts  TransientStatus (classifyTokenEndpointError, the only reading
- *                              of an error response), and the AadstsCode it reads through the
- *                              framework's one builder, parseAadstsCode (#73)
- *   - entra-token-endpoint.ts  AcquiredCredential, ExpiresInSec (the only reading of a 2xx
- *                              Entra response)
- *   - capability-gate.ts       ResourceAudience (audienceOfResource) and GatedCapability
- *                              (gateAdmitted: a match on the admitted capability's resource
- *                              builds that resource's own GatedPairing, compiler-checked)
- *   - run-authority-wiring.ts  EntraIdentityRef (the EntraIdentityResolver it builds from
- *                              mintLegsOf: dark → unconfigured, wired → the directory's identity),
- *                              AuditPort (from its input's audit channel, never its logger)
- *   - acquisition-fault.ts     frameworkErrorOf and runAuthorityRefusalOf, the two total
- *                              projections, each applied in exactly one module
- *   - capability-authority.ts  createCapabilityAuthority (forRun: the only builder of a
- *                              RunMintingAuthority; the run-authority lifecycle its only caller)
- *
- * One acquisition-fault vocabulary, typed per path (AD-8): every acquisition
- * adapter returns only the subset of `AcquisitionFaultOf<H, R>` it can produce,
- * so the app path cannot receive a re-authorization fault and an unreachable
- * state is unrepresentable. No fault carries free text, by type: AADSTS codes,
- * closed configuration keys, admitted capabilities, a refused requirement's
- * name as the node declared it, closed reasons and classifier-minted transient
- * statuses only, so no credential material or response text can ride along
- * (FR-022, INV-3). INV-3's one bounded exception (ADR-0111): a delegated
- * grant's refusal may carry Entra's claims challenge, parsed and written out
- * again by `parseClaimsChallenge`, never its text.
+ * One acquisition-fault vocabulary, typed per path (AD-8): each adapter returns only the subset
+ * of `AcquisitionFaultOf<H, R>` it can produce. No fault carries free text, by type, so no
+ * credential material or response text can ride along (FR-022, INV-3). INV-3's one bounded
+ * exception (ADR-0111): a delegated grant's refusal may carry Entra's claims challenge, as
+ * re-serialized by `parseClaimsChallenge`, never its text.
  */
 
 import type {
@@ -87,14 +62,10 @@ import type {
 // ── Entra identities ─────────────────────────────────────────────────────────
 
 /**
- * The agent's own Entra identity, for exactly one identity model (AD-3).
- * `identity` is the Entra application every downstream credential is issued to:
- * the agent identity (agent-id, reached through the agent's own blueprint,
- * which the ref carries so the request, the cache key and the audit record
- * name the same one) or the agent's own app registration. Cache keys and audit
- * records name it.
- * Built only by the wiring's EntraIdentityResolver, from the parsed
- * EntraDirectory, so no capability or DAG definition ever sees the model.
+ * The agent's own Entra identity, for exactly one identity model (AD-3). `identity` is the
+ * application every downstream credential is issued to; agent-id also carries its blueprint so
+ * the request, cache key and audit record name the same one. Built only by the wiring's
+ * EntraIdentityResolver, so no capability or DAG definition sees the model.
  */
 export type EntraIdentityRef = Brand<
   | {
@@ -112,49 +83,37 @@ export type EntraIdentityRef = Brand<
 >;
 
 /**
- * An agent client's Entra identity, or why there is none. Built by the wiring
- * from the one mintLegsOf decision: either leg dark → `unconfigured{keys:
- * every missing key, why: "absent"}` for every agent, so an acquisition ends
- * before any cell with zero realm and Entra egress (FR-015, NFR-010).
+ * An agent client's Entra identity, or why there is none: either leg dark →
+ * `unconfigured{why: "absent"}` for every agent, so acquisition ends with zero realm and
+ * Entra egress (FR-015, NFR-010).
  */
 export type EntraIdentityResolver = (
   agent: AgentClientId,
 ) => Result<EntraIdentityRef, Extract<AppAcquisitionFault, { readonly kind: "unconfigured"; readonly why: "absent" }>>;
 
-/** The resource an audience was derived for: a phantom key, never present at run time. */
+/** Phantom key: the resource an audience was derived for. */
 declare const __audienceResource: unique symbol;
 
 /**
- * The downstream resource a credential is narrowed to: `https://graph.microsoft.com`
- * or the configured Dataverse host. Built only by audienceOfResource, which
- * gateAdmitted calls with the admitted capability's resource. An app credential is requested at Entra as
- * `<resource>/.default`; a delegated one as `<resource>/<permission>` for each
- * of its DelegatedRequest's permissions (ADR-0106).
- *
- * Distributive over the resource `R` it was derived for (#73), which it
- * carries by type, so an audience of one resource is not one of another.
+ * The downstream resource a credential is narrowed to: Graph or the configured Dataverse host.
+ * Requested at Entra as `<resource>/.default` (app) or `<resource>/<permission>` per delegated
+ * permission (ADR-0106). Distributive over `R`, so an audience of one resource is not one of
+ * another.
  */
 export type ResourceAudience<R extends CapabilityResource = CapabilityResource> = R extends CapabilityResource
   ? Brand<string, "ResourceAudience"> & { readonly [__audienceResource]: R }
   : never;
 
 /**
- * An admitted capability of resource `R` with an audience of that same
- * resource, distributive over it (#73): a value pairing one capability with
- * another resource's audience does not compile. What GatedCapability brands,
- * and what the gate builds per resource before branding it.
+ * An admitted capability of resource `R` with an audience of that same resource: pairing a
+ * capability with another resource's audience does not compile.
  */
 export type GatedPairing<R extends CapabilityResource = CapabilityResource> = R extends CapabilityResource
   ? { readonly capability: AdmittedCapability & { readonly resource: R }; readonly audience: ResourceAudience<R> }
   : never;
 
 /**
- * An admitted capability the gate let through, with the one audience derived
- * from its own resource: a branded GatedPairing, so a spread that replaces the
- * audience of a branded one with another resource's does not compile either.
- * Built only in capability-gate.ts, by gateAdmitted, which matches the
- * capability's resource and builds that resource's own pairing, so the
- * compiler checks it; the brand adds only that the gate passed. The access
+ * A GatedPairing the gate let through; the brand adds only that the gate passed. The access
  * cells key and request by this one value.
  */
 export type GatedCapability<R extends CapabilityResource = CapabilityResource> = R extends CapabilityResource
@@ -162,34 +121,26 @@ export type GatedCapability<R extends CapabilityResource = CapabilityResource> =
   : never;
 
 /**
- * What a delegated grant (on-behalf-of or refresh) asks Entra for: the audience
- * gateAdmitted derived, and the exact permissions the capability was admitted
- * with (ADR-0106), each requested as `<audience>/<permission>`, never
- * `.default`. The permission names carry no resource, so a request cannot ask
- * for another resource's permission.
+ * What a delegated grant asks Entra for: the gated audience and the exact admitted permissions
+ * (ADR-0106), each as `<audience>/<permission>`, never `.default`.
  */
 export type DelegatedRequest = { readonly audience: ResourceAudience; readonly permissions: DelegatedPermissions };
 
 // ── Federation ───────────────────────────────────────────────────────────────
 
 /**
- * A grant a federation assertion must carry (AD-4): the Entra-exchange grant,
- * which also audiences the assertion for `api://AzureADTokenExchange`, and the
- * capability's own grant. The capability grant names an admitted capability,
- * never a bare string, so no response text can stand in for it.
- * frameworkErrorOf renders each as its realm scope token: `entra-exchange`, or
- * the admitted capability's name.
+ * A grant a federation assertion must carry (AD-4): the Entra-exchange grant (which also
+ * audiences it for `api://AzureADTokenExchange`) and the capability's own grant, which names an
+ * admitted capability so no response text can stand in for it.
  */
 export type FederationGrant =
   | { readonly kind: "entra-exchange" }
   | { readonly kind: "capability"; readonly capability: AdmittedCapability };
 
 /**
- * An agent's realm assertion, proven by inspectFederatedAssertion to carry the
- * Entra-exchange audience and both grants for `capability`, so it federates
- * only that capability. Its token is presented to Entra only as the
- * `client_assertion` of the agent's own identity (FR-002); it is never a
- * human-subject token (the realm mint is client_credentials only, FR-003).
+ * An agent's realm assertion, proven to carry the Entra-exchange audience and both grants for
+ * `capability`. Presented to Entra only as the agent identity's `client_assertion` (FR-002);
+ * never a human-subject token (FR-003).
  */
 export type FederatedAssertion = Brand<
   { readonly token: RedactedSecret; readonly capability: AdmittedCapability },
@@ -202,97 +153,64 @@ export type FederatedAssertion = Brand<
 export type Hop = "realm" | "entra" | "custody-store";
 
 /**
- * Why a delegated credential needs its initiator again (LC-1): Entra refused
- * the grant (`refused`), or the run's custody is past its expiry
- * (`custody-expired`), absent (`custody-absent`), or present but unopenable
- * (`custody-unopenable`: sealed under a key the keyring no longer holds, or
- * bytes that fail authentication under the run's binding; #73, ADR-0114). Each
- * is the initiator's to answer by re-authorizing.
- *
- * Derived from the framework's `reauthorization-required` cause, the one owner
- * of the set: every reason here reaches that cause through frameworkErrorOf,
- * so the two cannot drift, and a reason the framework adds reaches every
- * exhaustive match on this type as a compile error.
+ * Why a delegated credential needs its initiator again (LC-1): Entra refused the grant, or the
+ * run's custody is expired, absent or unopenable (unknown key or failed authentication under
+ * the run's binding; ADR-0114). Derived from the framework's `reauthorization-required` cause,
+ * the one owner of the set, so the two cannot drift.
  */
 export type ReauthorizationReason = Extract<AuthorityUnavailableCause, { readonly kind: "reauthorization-required" }>["reason"];
 
 /**
- * A re-authorization reason with what it may carry, distributive over `R`:
- * Entra's refusal of a delegated grant may carry the claims challenge the
- * initiator's next token must satisfy (ADR-0111: a Conditional Access step-up,
- * or a continuous-access-evaluation revocation); a custody reason never does,
- * by type. The acquisition fault, the parked status and the
- * framework cause all carry this one shape.
+ * A re-authorization reason with what it may carry: a refusal may carry the claims challenge
+ * the initiator's next token must satisfy (ADR-0111: Conditional Access step-up or CAE
+ * revocation); a custody reason never does, by type.
  */
 export type ReauthorizationNeed<R extends ReauthorizationReason = ReauthorizationReason> = R extends "refused"
   ? { readonly reason: R; readonly claims?: ClaimsChallenge }
   : { readonly reason: R };
 
 /**
- * A transient HTTP status: 429 or 500–599. Minted only by
- * classifyTokenEndpointError, so an `unreachable` fault cannot carry a status
- * that is a settled answer (a 400 or a 401), and the transient/settled
- * distinction (NFR-021) holds by type.
+ * A transient HTTP status: 429 or 500–599. Minted only by classifyTokenEndpointError, so an
+ * `unreachable` fault cannot carry a settled answer (NFR-021).
  */
 export type TransientStatus = Brand<number, "TransientStatus">;
 
-/** Closed: no response text. frameworkErrorOf renders it from the status digits and fixed words only. */
+/** Closed: no response text. */
 export type UnreachableCause =
   | { readonly kind: "status"; readonly status: TransientStatus }
   | { readonly kind: "timeout" }
   | { readonly kind: "network" };
 
-/**
- * An identity-leg configuration key: the only thing an `unconfigured{why:
- * "absent"}` fault can name, since only configuration the host reads can be
- * absent from it.
- */
+/** An identity-leg configuration key: the only thing an `unconfigured{why: "absent"}` fault can name. */
 export type IdentityLegKey = KeycloakLegKey | EntraLegKey | DelegationLegKey;
 
 /**
- * What an `unconfigured{why: "rejected"}` fault names, closed so it can never
- * carry response text: an identity-leg configuration key the identity provider
- * rejected (the realm refused the agent's client credentials), the
- * `offline_access` consent an on-behalf-of response lacked (D8 a), or the Entra
- * admin consent of the blueprint's delegated permissions that AADSTS 65001 and
- * 82014 report missing (D8 b). The two consents are Entra-side grants, never
- * host configuration, so they are never `absent`.
+ * What an `unconfigured{why: "rejected"}` fault names: a configuration key the identity
+ * provider rejected, the `offline_access` consent an on-behalf-of response lacked (D8 a), or
+ * the admin consent AADSTS 65001/82014 report missing (D8 b). The consents are Entra-side
+ * grants, so they are never `absent`.
  */
 export type ConfigKey = IdentityLegKey | "offline_access" | "delegated-permission-consent";
 
-/**
- * Which part of the federated assertion Entra did not match. Derived from the
- * framework's `federation-rejected` cause, the one owner of the set (its
- * runtime list is FEDERATION_REJECTION_REASONS, #73), as ReauthorizationReason is.
- */
+/** Derived from the framework's `federation-rejected` cause, the one owner of the set. */
 export type FederationRejectionReason = FederationRejectedCause["reason"];
 
-/**
- * An Entra AADSTS error code, copied from the response's error codes; never
- * the description. The framework's brand (#73), so the code a fault carries is
- * the one its `federation-rejected` cause persists.
- */
+/** An AADSTS code copied from the response's error codes; never the description. */
 export type { AadstsCode } from "@fuguejs/framework";
 
 /**
- * The one acquisition-fault family. `H` is the set of hops a path can fail to
- * reach and `R` the re-authorization reasons it can produce; with `R = never`
- * no `reauthorization-required` variant is representable.
+ * The one acquisition-fault family. `H` is the hops a path can fail to reach and `R` the
+ * re-authorization reasons it can produce; with `R = never` no `reauthorization-required`
+ * variant is representable.
  *
- *   - grant-missing: the realm refused (invalid_scope) or omitted a grant, or
- *     the minted assertion lacks the Entra-exchange audience. Zero Entra egress.
- *   - unconfigured: `absent` names the identity-leg keys the host's configuration
- *     lacks (zero egress); `rejected` names the configuration key or Entra-side
- *     consent (offline_access, delegated-permission-consent) the identity
- *     provider refused. A consent is never `absent`, by type.
- *   - federation-rejected: Entra refused the federated assertion (AADSTS 70021,
- *     700211, 700212, 700213), a settled answer distinct from `unreachable`.
- *   - reauthorization-required: Entra refused a delegated grant, or custody is
- *     expired, absent or unopenable; never answered by falling back to `app` (FR-010). A
- *     refusal may carry Entra's claims challenge (ReauthorizationNeed,
- *     ADR-0111); a custody reason never does.
- *   - unreachable: 429, 5xx, a timeout or a network failure, after exactly one
- *     transport call; never retried internally (NFR-021).
+ *   - grant-missing: the realm refused or omitted a grant, or the assertion lacks the
+ *     Entra-exchange audience. Zero Entra egress.
+ *   - unconfigured: `absent` keys the host's configuration lacks (zero egress); `rejected`
+ *     keys or consents the identity provider refused.
+ *   - federation-rejected: Entra refused the assertion (AADSTS 70021, 700211–700213).
+ *   - reauthorization-required: never answered by falling back to `app` (FR-010).
+ *   - unreachable: 429, 5xx, timeout or network, after exactly one transport call; never
+ *     retried internally (NFR-021).
  */
 export type AcquisitionFaultOf<H extends Hop, R extends ReauthorizationReason> =
   | { readonly kind: "grant-missing"; readonly grants: NonEmptyArray<FederationGrant> }
@@ -309,13 +227,12 @@ export type AppAcquisitionFault = AcquisitionFaultOf<"realm" | "entra", never>;
 export type DelegatedGrantFault = AcquisitionFaultOf<"realm" | "entra", "refused">;
 
 /**
- * establishDelegation and reestablishDelegation: the realm mint, the
- * on-behalf-of exchange, the custody write and the LC-1 guards.
+ * establishDelegation and reestablishDelegation: the realm mint, the on-behalf-of exchange,
+ * the custody write and the LC-1 guards.
  *
- *   - window-closed (IN-19): LC-1's past-expiry guard, the run window closed
- *     before custody could be written; non-retriable, never `unreachable`.
- *   - custody-defect: a guard fault that cannot occur unless the code is wrong;
- *     failed closed.
+ *   - window-closed (IN-19): the run window closed before custody could be written;
+ *     non-retriable, never `unreachable`.
+ *   - custody-defect: a guard fault only a code bug can cause; failed closed.
  */
 export type EstablishmentFault =
   | AcquisitionFaultOf<Hop, "refused">
@@ -329,15 +246,9 @@ export type AcquisitionFault = AcquisitionFaultOf<Hop, ReauthorizationReason>;
 type RefusedNotAdmittedRoute = Extract<RequirementRoute, { readonly kind: "refused-not-admitted" }>;
 
 /**
- * Everything the mint path can fail with. Each variant carries the requirement
- * it is about, so frameworkErrorOf renders the scope of the capability that
- * faulted and no caller can pair a fault with another requirement's name:
- *
- *   - acquisition-failed: the admitted capability the path was acquiring and
- *     its acquisition fault (every path's subset is assignable to AcquisitionFault).
- *   - not-admitted: routeRequirement's refused-not-admitted. There is no admitted
- *     capability to carry, and the broker holds no catalog, so the fault carries
- *     the refused route, which names the requirement as the node declared it.
+ * Everything the mint path can fail with. Each variant carries the requirement it is about, so
+ * no caller can pair a fault with another requirement's name. `not-admitted` has no admitted
+ * capability, so it carries the refused route, naming the requirement as the node declared it.
  */
 export type MintPathFault =
   | { readonly kind: "acquisition-failed"; readonly capability: AdmittedCapability; readonly fault: AcquisitionFault }
@@ -349,10 +260,9 @@ export type MintPathFault =
 export type TokenEndpointGrant = "client_credentials" | "on-behalf-of" | "refresh";
 
 /**
- * The OAuth error codes a token endpoint answer is read for (RFC 6749 §5.2,
- * OpenID Connect Core §3.1.2.6, and the server-side codes the realm and Entra
- * return). Closed: an `error` outside it is never carried, so the classifier
- * decides that answer from its status and AADSTS codes alone.
+ * The OAuth error codes read from a token endpoint answer (RFC 6749 §5.2, OIDC Core §3.1.2.6,
+ * plus realm/Entra server codes). Closed: any other `error` is dropped and the classifier
+ * decides from status and AADSTS codes alone.
  */
 export type OAuthErrorCode =
   | "invalid_request"
@@ -370,15 +280,10 @@ export type OAuthErrorCode =
   | "server_error";
 
 /**
- * What a token endpoint answered other than a 2xx, or that it did not answer:
- * the status, the OAuth error code, Entra's AADSTS codes and, when Entra named
- * one, its claims challenge as `parseClaimsChallenge` wrote it out again
- * (ADR-0111), never the description or any other response text. A transport
- * rejection is `timeout` (the request deadline elapsed) or `network`, so the
- * HTTP adapters hand every failure to the classifier and classify nothing
- * themselves. `status` and `errorCodes` are raw digits: only the classifier
- * mints a TransientStatus or an AadstsCode from them, and only the classifier
- * decides which fault, if any, carries `claims`.
+ * A non-2xx token endpoint answer, or no answer: status, OAuth error code, AADSTS codes and any
+ * re-serialized claims challenge (ADR-0111), never response text. The HTTP adapters hand every
+ * failure to the classifier and classify nothing themselves; `status` and `errorCodes` are raw
+ * digits only the classifier brands.
  */
 export type TokenEndpointFailure =
   | {
@@ -392,9 +297,8 @@ export type TokenEndpointFailure =
   | { readonly kind: "network" };
 
 /**
- * One failed token request, by grant. The realm answers only client_credentials,
- * and its failure carries the grants the mint requested, so a realm refusal of
- * the scope (invalid_scope) names them; Entra answers every grant.
+ * One failed token request, by grant. The realm answers only client_credentials and carries
+ * the requested grants, so an invalid_scope refusal names them.
  */
 export type TokenEndpointErrorResponse<G extends TokenEndpointGrant> = G extends "client_credentials"
   ?
@@ -410,13 +314,9 @@ export type TokenEndpointErrorResponse<G extends TokenEndpointGrant> = G extends
 // ── Credentials ──────────────────────────────────────────────────────────────
 
 /**
- * A resource access credential issued to the agent's Entra identity (app) or
- * on behalf of the initiator by it (delegated). The access token is a
- * RedactedSecret, so serializing, stringifying or inspecting a credential
- * renders `[redacted]` (FR-022); only the narrowed handle's request builder
- * reveals it, to set the downstream bearer. Built only by
- * entra-token-endpoint.ts; a refresh credential in a refresh response never
- * reaches it (D1).
+ * A resource access credential (app or delegated). The token is a RedactedSecret (FR-022); only
+ * the narrowed handle's request builder reveals it, to set the downstream bearer. A refresh
+ * credential in a refresh response never reaches it (D1).
  */
 export type AcquiredCredential = Brand<
   { readonly accessToken: RedactedSecret; readonly expiresInSec: ExpiresInSec },
@@ -424,10 +324,8 @@ export type AcquiredCredential = Brand<
 >;
 
 /**
- * A credential's lifetime in whole seconds, from a 2xx response's `expires_in`:
- * a positive integer. Minted only by entra-token-endpoint.ts's response parser,
- * which refuses a zero, negative, fractional, non-finite or absent `expires_in`,
- * so no credential is cached for a lifetime the endpoint did not grant.
+ * A credential's lifetime from `expires_in`: a positive integer of seconds, so no credential
+ * is cached for a lifetime the endpoint did not grant.
  */
 export type ExpiresInSec = Brand<number, "ExpiresInSec">;
 
@@ -439,8 +337,6 @@ export type DelegationEstablished = { readonly access: AcquiredCredential; reado
 /**
  * The agent's realm assertion for one capability: client_credentials with
  * `scope="entra-exchange <capability>"` and no `audience` parameter (AD-4).
- * Every non-2xx answer goes through classifyTokenEndpointError; the 2xx
- * assertion goes through inspectFederatedAssertion before it is returned.
  */
 export type RealmAssertionMint = {
   readonly mintFederationAssertion: (
@@ -451,11 +347,9 @@ export type RealmAssertionMint = {
 };
 
 /**
- * Turns a federated assertion into a resource credential under the agent's own
- * Entra identity, for exactly one identity model (AD-3): agent-id (blueprint
- * with fmi_path, then the agent identity with T1) or app-registration (the
- * agent's app with the realm assertion). No client secret or certificate is
- * ever presented (FR-012).
+ * Turns a federated assertion into a resource credential under the agent's own Entra identity
+ * (AD-3): agent-id (blueprint with fmi_path, then the agent identity with T1) or
+ * app-registration. No client secret or certificate is ever presented (FR-012).
  */
 export type EntraAgentAuthority = {
   readonly acquireApp: (
@@ -487,11 +381,8 @@ export type EntraAgentAuthority = {
 };
 
 /**
- * One delegated access-cell miss, as the run's custody cell redeems it: the
- * capability and its audience travel as the one GatedCapability gateAdmitted
- * built, so a redeem cannot pair one capability with another's resource, and
- * the permissions as the run's delegated route for that capability carried
- * them, the ones it was admitted with (ADR-0106).
+ * One delegated access-cell miss: the capability and audience travel as one GatedCapability,
+ * and the permissions are the ones it was admitted with (ADR-0106).
  */
 export type DelegatedRedeem = {
   readonly identity: EntraIdentityRef;
@@ -500,12 +391,10 @@ export type DelegatedRedeem = {
 };
 
 /**
- * A user-delegated run's one custody cell, created once per forRun over that
- * run's BoundAuthority (createRunCustodyCell, CT-3) and dying with it. Each
- * redeem reads the write-once custody record, opens it under the run's own
- * binding, mints, and redeems through the agent identity; its only write is
- * the revoke after Entra refuses (D1). The capability authority holds no
- * custody store, cipher or custody decision: it only asks.
+ * A user-delegated run's one custody cell, created once per forRun (CT-3) and dying with it.
+ * Each redeem reads the write-once custody record, opens it under the run's binding, mints and
+ * redeems; its only write is the revoke after Entra refuses (D1). The capability authority
+ * holds no custody store, cipher or custody decision.
  */
 export type RunCustodyCell = {
   readonly redeem: (request: DelegatedRedeem, signal: AbortSignal) => Promise<Result<AcquiredCredential, AcquisitionFault>>;
@@ -517,41 +406,28 @@ export type RunCustodyCellOf = (bound: BoundAuthority<UserDelegatedAuthority>) =
 // ── The capability authority ─────────────────────────────────────────────────
 
 /**
- * Boot-scoped. `forRun` returns the run's broker, closed over the bound
- * authority, and its origin (`originOf(bound.authority)`): the only builder of
- * that pair, called only by the run-authority lifecycle, once per bracket.
- * The broker never reads `inv.origin` (AD-1) and routes each requirement only
- * through routeRequirement over the run's access (AD-2): an app-access run has
- * no delegated path.
+ * Boot-scoped. `forRun` returns the run's broker closed over the bound authority, once per
+ * bracket. The broker never reads `inv.origin` (AD-1) and routes only through routeRequirement
+ * over the run's access (AD-2): an app-access run has no delegated path.
  */
 export type CapabilityAuthority = {
   readonly forRun: (bound: BoundAuthority<BrokeredRunAuthority>) => RunMintingAuthority;
 };
 
 /**
- * The wiring's audit channel, nominally distinct from the diagnostic logger, so
- * a deps record that swaps `logger` and `audit` does not compile: audit
- * records never land in diagnostics and diagnostics never land in the audit
- * trail (FR-021, FR-022). Built only by composeRunAuthorityWiring, from its
- * input's `audit` channel, never from its `logger`.
+ * The audit channel, nominally distinct from the diagnostic logger so a deps record that swaps
+ * `logger` and `audit` does not compile (FR-021, FR-022).
  */
 export type AuditPort = Brand<LogPort, "AuditPort">;
 
 /**
- * The capability authority's dependencies: no catalog and no legs. The run's
- * access and the boot namespace set carry every fact the mint path needs, and
- * `identityOf` carries the one dark-leg decision.
+ * The capability authority's dependencies: no catalog and no legs; `identityOf` carries the
+ * one dark-leg decision.
  *
- *   - assignedScopes: the realm-side assignment (AGENT_CLIENT_SCOPES) gateAdmitted
- *     reads; an unassigned scope is refused before any egress (FR-013).
- *   - dynamicsOrgHost: the DYNAMICS_ORG_HOST config parsed at boot (#73), from
- *     which gateAdmitted builds a `dynamics` audience; absent, such a capability
- *     is refused dynamics-org-host-unset (FR-042).
- *   - logger: diagnostics only; no audit record is written to it.
- *   - audit: the wiring's audit channel; every mint, reuse and refusal is one
- *     structured record (brokerAuditPayload) carrying run, node, agent client,
- *     Entra identity, scope, authority mode and, for user-origin runs, the
- *     initiator, and no credential material (FR-021, FR-022).
+ *   - assignedScopes: AGENT_CLIENT_SCOPES; an unassigned scope is refused before egress (FR-013).
+ *   - dynamicsOrgHost: absent, a `dynamics` capability is refused dynamics-org-host-unset (FR-042).
+ *   - audit: every mint, reuse and refusal is one structured record with no credential
+ *     material (FR-021, FR-022).
  */
 export type CapabilityAuthorityDeps = {
   readonly identityOf: EntraIdentityResolver;
@@ -576,10 +452,7 @@ export type MintPathFrameworkError = Extract<
   { readonly kind: "authority-unavailable" } | { readonly kind: "infra-unreachable" }
 >;
 
-/**
- * A table keyed by exactly `K` with `V` values: `T` compiles only when it maps
- * every member of `K` and nothing else.
- */
+/** `T` compiles only when it maps every member of `K` to a `V` and nothing else. */
 type ExactRows<
   K extends PropertyKey,
   V,
@@ -601,17 +474,14 @@ export type EstablishmentRefusalReasonOf = ExactRows<
   }
 >;
 
-// ── Function signatures (each bound to its module by the plan's export bindings) ──
+// ── Function signatures ──
 
-/** capability-authority.ts. */
 export type CreateCapabilityAuthorityFn = (deps: CapabilityAuthorityDeps) => CapabilityAuthority;
 
 /**
- * Pure: decode the minted assertion's payload (our own token endpoint over
- * TLS: a sanity check, not trust) and require `aud` ∋ `api://AzureADTokenExchange`
- * and `scope` ∋ both grants. Refused naming every missing grant; an absent
- * exchange audience is the missing `entra-exchange` grant; an undecodable
- * payload proves neither.
+ * Pure: decode the assertion payload (a sanity check on our own endpoint, not trust) and
+ * require `aud` ∋ `api://AzureADTokenExchange` and `scope` ∋ both grants. Refused naming every
+ * missing grant; an absent exchange audience is the missing `entra-exchange` grant.
  */
 export type InspectFederatedAssertionFn = (
   jwt: string,
@@ -619,23 +489,11 @@ export type InspectFederatedAssertionFn = (
 ) => Result<FederatedAssertion, Extract<AppAcquisitionFault, { readonly kind: "grant-missing" }>>;
 
 /**
- * The one table (AD-8, IN-2), overloaded by grant, so a client_credentials
- * failure cannot classify to `reauthorization-required`. Realm invalid_scope
- * → grant-missing naming the requested grants; realm client-authentication 4xx
- * → unconfigured{keys: [KEYCLOAK_AGENT_CLIENT_CREDENTIALS], why: rejected};
- * AADSTS 700211 → federation-rejected{issuer}, 700212 → {audience}, 700213 →
- * {subject}, 70021 → {unknown}; AADSTS 65001 and 82014 on on-behalf-of →
- * unconfigured{keys: [delegated-permission-consent], why: rejected}, matched
- * before the error codes; invalid_grant, interaction_required and
- * consent_required on on-behalf-of or refresh → reauthorization-required{refused};
- * invalid_client, unauthorized_client, unsupported_grant_type and
- * invalid_resource on on-behalf-of or refresh → client_credentials' Entra
- * answer, federation-rejected{unknown};
- * 429 and 5xx → unreachable{cause: status, the TransientStatus it mints};
- * timeout, network → unreachable; every other 4xx has its hop and grant's
- * explicit default row and is never `unreachable`. Copies codes only, and the
- * failure's parsed claims challenge onto reauthorization-required{refused}
- * alone (ADR-0111): no other row, and no client_credentials row, carries it.
+ * The one classification table (AD-8, IN-2), overloaded by grant so a client_credentials
+ * failure cannot classify to `reauthorization-required`. The rows live in
+ * token-endpoint-error.ts. 429/5xx, timeout and network → unreachable; every other 4xx has an
+ * explicit default row and is never `unreachable`. Only reauthorization-required{refused}
+ * carries the claims challenge (ADR-0111).
  */
 export type ClassifyTokenEndpointErrorFn = {
   (response: TokenEndpointErrorResponse<"client_credentials">): AppAcquisitionFault;
@@ -643,25 +501,14 @@ export type ClassifyTokenEndpointErrorFn = {
 };
 
 /**
- * Total over MintPathFault, applied only in capability-authority.ts. The
- * rendered `scope` is the faulting requirement's, read from the fault itself:
- * an acquisition-failed fault's admitted capability name, or a not-admitted
- * fault's refused route name. `agentClientId` is `agent`. By the acquisition
- * fault's kind: grant-missing → federation-grant-missing{grants};
- * unconfigured → authority-unconfigured{missing: keys}; federation-rejected →
- * federation-rejected{reason}; reauthorization-required →
- * reauthorization-required{reason}, a refusal's claims challenge kept;
- * unreachable → infra-unreachable, its
- * message rendered from the hop, the status digits and fixed words only.
- * not-admitted → capability-not-admitted.
+ * Total over MintPathFault. The rendered `scope` is read from the fault itself; an
+ * `unreachable` message is rendered from the hop, status digits and fixed words only.
  */
 export type FrameworkErrorOfFn = (fault: MintPathFault, agent: AgentClientId) => MintPathFrameworkError;
 
 /**
- * Total over EstablishmentFault by EstablishmentRefusalReasonOf's rows, applied
- * only in run-authority-lifecycle.ts. A re-authorization fault's claims
- * challenge rides onto its `refused` refusal (ADR-0111); no other reason
- * carries one.
+ * Total over EstablishmentFault by EstablishmentRefusalReasonOf's rows. Only a `refused`
+ * refusal carries a claims challenge (ADR-0111).
  */
 export type RunAuthorityRefusalOfFn = <F extends EstablishmentFault>(
   fault: F,

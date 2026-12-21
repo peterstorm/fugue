@@ -28,9 +28,6 @@ import type { TenantId } from "../../../domain/tenant.js";
 import { tenantConfig, registryOf } from "../../../supervisor/registry/tenant-registry.js";
 import type { ActiveTenantConfig, DeregisteredTenantConfig, TenantConfig, TenantRegistry } from "../../../supervisor/registry/tenant-registry.js";
 import {
-  DAY_MS,
-  DEFAULT_GRACE_WINDOW_MS,
-  gracePurgeDueAt,
   isGraceWindowElapsed,
   selectPurgeable,
   purgeTenantFootprint,
@@ -121,13 +118,10 @@ const recordingDeps = (
   };
 };
 
-// ── Pure predicates ────────────────────────────────────────────────────────────
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_GRACE_WINDOW_MS = 7 * DAY_MS;
 
-describe("grace window default (FR-030)", () => {
-  it("is 7 days", () => {
-    expect(DEFAULT_GRACE_WINDOW_MS).toBe(7 * DAY_MS);
-  });
-});
+// ── Pure predicates ────────────────────────────────────────────────────────────
 
 describe("isGraceWindowElapsed (clock-injected, deterministic)", () => {
   const deregAt = 1_000_000;
@@ -143,9 +137,6 @@ describe("isGraceWindowElapsed (clock-injected, deterministic)", () => {
     expect(isGraceWindowElapsed(deregAt, DEFAULT_GRACE_WINDOW_MS, deregAt + 7 * DAY_MS + 1)).toBe(true);
   });
 
-  it("gracePurgeDueAt = deregisteredAt + window", () => {
-    expect(gracePurgeDueAt(deregAt, DEFAULT_GRACE_WINDOW_MS)).toBe(deregAt + DEFAULT_GRACE_WINDOW_MS);
-  });
 });
 
 describe("selectPurgeable", () => {

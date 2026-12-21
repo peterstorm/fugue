@@ -1,39 +1,24 @@
 /**
- * composeRunAuthorityWiring: the ONE production composition of the identity
- * subsystem (CT-2 culmination). Nothing else calls planAuthorityLegs at boot,
- * builds an EntraIdentityRef, or holds the capability authority.
+ * composeRunAuthorityWiring: the one production composition of the identity
+ * subsystem (CT-2). Nothing else calls planAuthorityLegs at boot, builds an
+ * EntraIdentityRef, or holds the capability authority.
  *
- * From the host config and the boot catalog, over the injected identity
- * transports and Redis:
+ *   1. planAuthorityLegs: a refused topology is the Err, every offender named;
+ *      AGENT_CLIENT_SCOPES names the catalog does not define warn once.
+ *   2. brokeringOf builds BrokeringNow once: admission and the lifecycle's
+ *      drift check read that one value (IN-21).
+ *   3. mintLegsOf decides the mint path: wired (HTTP realm mint, the Entra
+ *      adapter of the directory's model, the identity resolver) or dark
+ *      (everything answers unconfigured naming missing keys, zero egress).
+ *   4. delegationOf decides the delegated path: delegating (custody cipher,
+ *      (re)establishment over the Redis custody store, run custody cells, the
+ *      INV-5 delegated audience) or unavailable (unconfigured, zero egress,
+ *      zero custody writes).
+ *   5. The capability authority, the run-authority lifecycle (its only
+ *      holder) and the admission.
  *
- *   1. planAuthorityLegs over the config and its realm issuer; a refused
- *      identity topology is the Err, every offender named, never a throw.
- *      A planned topology then warns once naming every AGENT_CLIENT_SCOPES
- *      assignment the boot catalog does not define (the catalog's
- *      uncataloguedAssignmentsOf; config checks only each name's shape).
- *   2. brokeringOf builds the boot BrokeringNow once: the planner (admission)
- *      and the lifecycle's drift check read that one value (IN-21).
- *   3. From one mintLegsOf decision, the mint path: wired, the HTTP realm mint
- *      and the Entra adapter of the directory's model, and the resolver of
- *      each agent's Entra identity; dark (either leg), createUnwiredMintPath's
- *      mint, Entra authority and resolver, all answering unconfigured naming
- *      every missing key, with zero egress. The realm mint, the Entra
- *      endpoint and establishment (its custody defects and custody store
- *      failures, each logged where its fault drops the cause) all log on the
- *      wiring's logger.
- *   4. From one delegationOf decision, the delegated path: delegating, the
- *      custody cipher over the leg's keyring, establishDelegation and
- *      reestablishDelegation over the Redis custody store, and each run's
- *      custody cell, and the INV-5 owner's delegated audience over the leg's
- *      directory; unavailable, an establishment and a cell that answer
- *      unconfigured naming the unset keys, with zero egress and zero custody
- *      writes, and an audience answering delegation-unconfigured.
- *   5. The capability authority over the catalog's brokered namespaces, the
- *      run-authority lifecycle (its only holder) and the admission.
- *
- * The wiring exposes run start, the lifecycle, the delegated audience (the
- * INV-5 owner's answer) and the re-authorization verifier; never the
- * capability authority, so no run can mint outside a lifecycle bracket.
+ * The capability authority is never exposed, so no run can mint outside a
+ * lifecycle bracket.
  */
 
 import { err, ok, type Result } from "@fuguejs/framework";
@@ -100,7 +85,7 @@ import { createRunAuthorityLifecycle } from "./run-authority-lifecycle.js";
 import { createRunCustodyCell } from "./run-custody-cell.js";
 import { absentOf, createUnwiredMintPath, type Absent, type MintPath } from "./unwired-mint-path.js";
 
-/** The production wiring: the continuity view, plus the boot legs and BrokeringNow every consumer reads. */
+/** The continuity view, plus the boot legs and BrokeringNow every consumer reads. */
 export type RunAuthorityWiring = RunContinuityWiring & {
   readonly legs: AuthorityLegs;
   readonly brokering: BrokeringNow;
@@ -108,11 +93,7 @@ export type RunAuthorityWiring = RunContinuityWiring & {
 
 // ── The mint path: one mintLegsOf decision ───────────────────────────────────
 
-/**
- * The one builder: the brand records that the ref was read from the agent's own
- * entry in the wired directory of its model (under agent-id, its own blueprint
- * and agent identity). An agent outside the directory has no ref.
- */
+/** The one builder: the brand records the ref was read from the agent's own entry in the wired directory. */
 const entraIdentityRefOf = (directory: EntraDirectory, agent: AgentClientId): EntraIdentityRef | undefined =>
   match(directory)
     .with({ model: "agent-id" }, ({ tenant, agents }) => {
@@ -127,11 +108,7 @@ const entraIdentityRefOf = (directory: EntraDirectory, agent: AgentClientId): En
     })
     .exhaustive();
 
-/**
- * Each agent's own Entra identity in the wired directory; an agent outside it
- * has none (ENTRA_AGENT_IDENTITIES). Exported so test fakes resolve identities
- * through this one builder instead of forging the EntraIdentityRef brand.
- */
+/** Exported so test fakes resolve identities through the one builder instead of forging the brand. */
 export const identityResolverOf =
   (directory: EntraDirectory): EntraIdentityResolver =>
   (agent) => {
@@ -170,7 +147,7 @@ type DelegatedPath = {
   readonly audienceOf: (agent: AgentClientId) => DelegatedAudienceAnswer;
 };
 
-/** The gate both paths read alike: the realm-side scope assignment and the Dataverse host. */
+/** The realm-side scope assignment and the Dataverse host, read alike by both paths. */
 type Gate = {
   readonly assignedScopes: (agent: AgentClientId) => ReadonlySet<CapabilityName>;
   readonly dynamicsOrgHost?: DynamicsOrgHost;
@@ -183,10 +160,7 @@ type DelegatedPathDeps = MintPath &
     readonly now: () => EpochMs;
   };
 
-/**
- * A non-delegating leg: every establishment and redemption answers unconfigured naming the unset keys; no egress, no
- * custody write. It has no delegated audience to offer.
- */
+/** Every establishment and redemption answers unconfigured naming the unset keys; no egress, no custody write. */
 const unwiredDelegatedPath = (missing: Absent["keys"]): DelegatedPath => {
   const absent = err(absentOf(missing));
   return {
@@ -201,12 +175,9 @@ const delegatedPathOf = (delegation: DelegationAnswer, deps: DelegatedPathDeps):
   match(delegation)
     .returnType<DelegatedPath>()
     .with({ kind: "delegating" }, ({ leg }) => {
-      // The mint path, the gate and the clock pass through as they are; only custody and the log are the path's own.
       const { custody, logger, ...exchange } = deps;
       const cipher = createCustodyCipher(leg.delegation.keys);
-      // Both establishments read exactly these fields; each one's deps type narrows custody to put or get.
       const establishment: EstablishDelegationDeps & ReestablishDelegationDeps = { ...exchange, cipher, custody, leg };
-      // Each is built over the logger its dropped causes (custody defects, store failures) are named on.
       const establish = establishDelegation(logger);
       const reestablish = reestablishDelegation(logger);
       const { mint, entra, now } = exchange;
@@ -214,7 +185,7 @@ const delegatedPathOf = (delegation: DelegationAnswer, deps: DelegatedPathDeps):
         establish: (admitted, window) => establish(establishment, admitted, window),
         reestablish: (bound, grant) => reestablish(establishment, bound, grant),
         custodyCellOf: (bound) => createRunCustodyCell({ custody, cipher, mint, entra, logger, now }, bound),
-        // INV-5: the owner's audience for the delegating leg's directory, with that leg's tenant and scope.
+        // INV-5: the owner's audience.
         audienceOf: (agent) => {
           const audience = delegatedAudienceFor(leg.directory, agent);
           return audience.ok

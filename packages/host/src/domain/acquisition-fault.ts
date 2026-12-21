@@ -1,30 +1,21 @@
 /**
- * The total projections of the acquisition-fault vocabulary (AD-8). The first
- * two are each applied in exactly one module; the third is shared by the first
- * and the parked status.
+ * The total projections of the acquisition-fault vocabulary (AD-8).
  *
- *   frameworkErrorOf (capability-authority.ts): a mint-path fault becomes the
- *   node's framework error. `unreachable` is the only retriable projection
- *   (`infra-unreachable`); every other fault is a settled answer or a
- *   configuration state (`authority-unavailable`). The scope is read from the
- *   fault itself, so no caller can pair a fault with another requirement.
+ *   frameworkErrorOf: a mint-path fault becomes the node's framework error.
+ *   `unreachable` is the only retriable projection (`infra-unreachable`); the
+ *   scope is read from the fault itself, so no caller can pair it with another
+ *   requirement.
  *
- *   runAuthorityRefusalOf (run-authority-lifecycle.ts): an establishment fault
- *   becomes `delegation-not-established{reason}` by the contract's
- *   EstablishmentRefusalReasonOf rows. `window-closed` (IN-19) is its own
+ *   runAuthorityRefusalOf: an establishment fault becomes
+ *   `delegation-not-established{reason}`. `window-closed` (IN-19) is its own
  *   reason, never `unreachable`.
  *
- *   reauthorizationNeedOf (frameworkErrorOf, and run-executor.ts's park): why
- *   a delegated credential needs its initiator again, as the framework cause
- *   and the parked status both carry it.
+ *   reauthorizationNeedOf: why a delegated credential needs its initiator
+ *   again, as the framework cause and the parked status both carry it.
  *
- * Nothing here carries free text: an infra-unreachable message is rendered
- * from the hop, the status digits and fixed words only (FR-022, INV-3). The
- * identity-provider values the projections carry are already parsed: a
- * refusal's claims challenge (ADR-0111), onto the framework cause
- * `reauthorization-required{refused}` and onto `delegation-not-established{refused}`;
- * and a federation rejection's AADSTS code (#73), onto the framework cause
- * `federation-rejected`, for the operator (the HTTP answer drops it, ADR-0112).
+ * Nothing here carries free text (FR-022, INV-3). The only identity-provider
+ * values carried are already parsed: a refusal's claims challenge (ADR-0111)
+ * and a federation rejection's AADSTS code (#73, operator-only per ADR-0112).
  */
 
 import { claimsField, federationRejectedCause, type AuthorityUnavailableCause } from "@fuguejs/framework";
@@ -51,7 +42,6 @@ type SettledCause = Exclude<AuthorityUnavailableCause, { readonly kind: "authori
 
 // ── frameworkErrorOf ─────────────────────────────────────────────────────────
 
-/** A grant as its realm scope token. */
 const scopeTokenOf = (grant: FederationGrant): string =>
   match(grant)
     .with({ kind: "entra-exchange" }, () => "entra-exchange")
@@ -63,7 +53,7 @@ const scopeTokensOf = ([first, ...rest]: NonEmptyArray<FederationGrant>): NonEmp
   ...rest.map(scopeTokenOf),
 ];
 
-/** The framework's broker-hop role for each hop. The custody read is the first step of exchanging the held refresh credential. */
+/** The custody read is the first step of exchanging the held refresh credential. */
 const OPERATION_OF: { readonly [H in Hop]: InfraUnreachable["operation"] } = {
   realm: "mint",
   entra: "federation",
@@ -86,13 +76,9 @@ const infraUnreachableOf = ({ hop, cause }: Unreachable): InfraUnreachable => ({
 });
 
 /**
- * Why a delegated credential needs its initiator again, and nothing else: the
- * reason and, for Entra's refusal, the claims challenge it named (ADR-0111).
- * The one projection onto ReauthorizationNeed, for the acquisition fault, the
- * framework cause and the parked status alike: whatever else the source holds
- * (its `kind`) is dropped, a custody reason never carries a challenge, and an
- * absent challenge is no own `claims` key at all, since `isFrameworkError`
- * compares own data exactly.
+ * The reason and, for Entra's refusal, its claims challenge (ADR-0111); every
+ * other source field is dropped. An absent challenge is no own `claims` key at
+ * all, since `isFrameworkError` compares own data exactly.
  */
 export const reauthorizationNeedOf = (need: ReauthorizationNeed): ReauthorizationNeed =>
   match(need)
@@ -129,12 +115,6 @@ export const frameworkErrorOf: FrameworkErrorOfFn = (fault, agent) =>
 
 // ── runAuthorityRefusalOf ────────────────────────────────────────────────────
 
-/**
- * The refusal reason per establishment fault kind. Typed by the contract's
- * exact-row table, so a missing, extra or changed row fails to compile: the
- * table is this projection's totality proof, and indexing it keeps each
- * fault kind's reason in the result type.
- */
 const REFUSAL_REASON_OF: EstablishmentRefusalReasonOf = {
   "grant-missing": "grant-missing",
   unconfigured: "unconfigured",
@@ -146,10 +126,8 @@ const REFUSAL_REASON_OF: EstablishmentRefusalReasonOf = {
 };
 
 /**
- * Overloaded as the classifier is: the generic signature keeps each fault
- * kind's reason in the result type; the implementation is total over
- * EstablishmentFault. A re-authorization fault is the one row whose refusal
- * may carry a claims challenge (ADR-0111), its `refused` reason the table's.
+ * The generic overload keeps each fault kind's reason in the result type. Only
+ * a re-authorization fault's refusal may carry a claims challenge (ADR-0111).
  */
 function refusalOf<F extends EstablishmentFault>(
   fault: F,

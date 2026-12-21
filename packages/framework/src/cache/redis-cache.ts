@@ -1,5 +1,3 @@
-// Redis-backed Cache implementation
-
 import type Redis from "ioredis";
 import type { z } from "zod";
 import type { Result } from "../types/result.js";
@@ -35,8 +33,7 @@ export class RedisCache implements Cache {
   }
 
   async set<T>(key: string, value: T, ttlSec: number): Promise<Result<void, FrameworkError>> {
-    // Separate serialization from the Redis call so callers can distinguish
-    // a non-retriable serialization bug from a retriable Redis failure.
+    // Serialization (non-retriable) is distinguished from a Redis failure (retriable).
     let serialized: string;
     try {
       serialized = JSON.stringify(value);

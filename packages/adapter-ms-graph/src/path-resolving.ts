@@ -1,52 +1,33 @@
 /**
- * Path-resolving Microsoft Graph adapter — a thin wrapper around the stock
- * `createMsGraphAdapter` that makes `sharePointPathRef` work in tenants where
- * **item-path addressing is rejected** (peterstorm/fugue#36).
+ * Path-resolving Microsoft Graph adapter: wraps `createMsGraphAdapter` so
+ * `sharePointPathRef` works in tenants that reject item-path addressing
+ * (peterstorm/fugue#36). Opt-in; standard tenants keep the stock adapter.
  *
- * WHY THIS EXISTS (probed live, 2026-08-17, tenant 3online / 3online.sharepoint.com):
- * the stock adapter resolves `sharePointPathRef` to Graph's documented
- * item-path URLs (`sites/{host}:{path}:/drive/root:/{file}`,
- * `sites/{site-id}/drive/root:/{path}`). In THIS tenant every item-path form
- * 400s ("Url specified is invalid" / "Resource not found for the segment
- * 'root:'") — on multiple sites, via both site and drive context — while:
+ * Probed live (2026-08-17, tenant 3online): every item-path form
+ * (`sites/{host}:{path}:/drive/root:/{file}`, `sites/{site-id}/drive/root:/{path}`)
+ * 400s on multiple sites, while these work:
  *   ✓ `GET /sites/{hostname}:{path}`            (site entity lookup)
  *   ✓ `GET /sites/{site-id}/drive/root`         (navigation property)
  *   ✓ `GET /drives/{driveId}/items/{itemId}…`   (ID-based item addressing)
- * all work. ID-based addressing is the most fundamental Graph surface and is
- * what this wrapper degrades to: it resolves a sharePointPath ref to
- * (driveId, itemId) by listing children per path segment, then delegates the
- * actual metadata/content calls to the stock adapter's driveItem handling
- * (incl. its redirect-safe `/content` fetch and error mapping).
+ * So a sharePointPath ref is resolved to (driveId, itemId) by listing children
+ * per path segment, and the reads are delegated to the stock adapter's
+ * driveItem handling (redirect-safe `/content`, error mapping).
  *
- * Standard tenants keep the stock adapter (`createMsGraphAdapter`) with its
- * documented URL shape — this wrapper is an OPT-IN for the tenant class in
- * #36, so the stock code path is untouched.
- *
- * Caching (per adapter instance — the host process is long-lived):
+ * Caching (per adapter instance):
  *   (siteHostname, sitePath) → siteId                     — forever
  *   siteId                   → { driveId, rootItemId }    — forever
  *   (driveId, folderPrefix)  → folder itemId              — until a 404
  *   (driveId, path)          → file itemId                — until a 404
- * Both 404 shapes are the self-heal, each with a bounded ONE re-walk/retry:
- *   • the business DELETES and re-uploads a file (new item id, same name)
- *     → the delegated byte I/O 404s on the cached file id → the path's cached
- *     ids (file + folder prefixes) are dropped and the call retries ONCE — if
- *     the re-walk itself fails, ITS error is what surfaces (a truly-gone file
- *     → the precise notFoundInFolder; a throttled re-walk stays transient),
- *     never the original 404 over a more precise or retriable failure;
- *   • a FOLDER is deleted + recreated under the same name → the children
- *     listing 404s on the stale folder id mid-walk → the path's cached ids
- *     are dropped and the walk retries ONCE (a file that is truly gone then
- *     surfaces the precise notFoundInFolder error instead of a raw 404).
- * In-place content replacement keeps the item id, so an eTag-keyed workbook
- * cache above the capability still works as designed.
+ * A 404 self-heals with one bounded re-walk: a file deleted and re-uploaded
+ * (new id, same name) 404s the delegated read; a folder deleted and recreated
+ * 404s the children listing mid-walk. Either way the path's cached ids are
+ * dropped and the call retries once, and a failed re-walk surfaces its own
+ * error (precise not-found, or a still-retriable throttle), never the original
+ * 404. In-place content replacement keeps the item id, so eTag-keyed caches
+ * above the capability still work.
  *
- * Errors: resolution failures use the stock adapter's status mapping
- * (`mapGraphStatus` — 401/408/429/5xx → transient, 4xx → non-retriable
- * node-crash); a segment missing from its folder is a non-retriable
- * node-crash naming the folder + segment. Resolution and read methods return
- * `Result`; lifecycle `connect` retains the stock adapter contract and may throw
- * for invalid startup credentials.
+ * Resolution failures use the stock `mapGraphStatus`; a segment missing from
+ * its folder is a non-retriable node-crash naming folder and segment.
  */
 
 import type { CapabilityHandle, FrameworkError, Result } from "@fuguejs/framework";
@@ -63,15 +44,12 @@ import {
 } from "./index.js";
 import type { FetchLike, MsGraphAdapterConfig } from "./index.js";
 
-/** Sentinel node id for path-resolution errors (distinct from the stock adapter's). */
 const SP_RESOLVE_NODE_ID = nodeId("ms-graph-path-resolve");
 
 /**
- * The stock adapter's 404 mapping (non-retriable node-crash). ANCHORED to the
- * stock `mapGraphStatus` message shape — a non-retriable 403/other-4xx whose
- * URL merely CONTAINS "404" (a folder named 404) must never trigger the
- * self-heal. (Structured detection is impossible: the stock `crashErr` drops
- * the httpStatus that its `transientErr` keeps.)
+ * The stock adapter's 404, anchored to the `mapGraphStatus` message prefix so a
+ * 4xx whose URL merely contains "404" (a folder named 404) never triggers the
+ * self-heal. Structured detection is impossible: the stock `crashErr` drops httpStatus.
  */
 const isGraph404 = (e: FrameworkError): boolean =>
   e.kind === "node-crash" && e.retriability === "non-retriable" && e.message.startsWith("Graph 404 for ");
@@ -92,12 +70,7 @@ export interface SharePointListItem {
   readonly sizeBytes: number | null;
 }
 
-/**
- * The wrapped handle: the stock `documents` capability plus `listFolder` — an
- * id-based (tenant-safe) folder listing for ops tooling. Hosts that consume
- * the handle as a plain `CapabilityHandle<"documents">` simply ignore the
- * extra property.
- */
+/** The stock `documents` handle plus `listFolder`, an id-based folder listing for ops tooling. */
 export interface PathResolvingMsGraphHandle extends CapabilityHandle<"documents"> {
   readonly listFolder: (
     siteHostname: string,
@@ -116,33 +89,24 @@ const pathSegments = (path: string): readonly string[] =>
 
 const itemCacheKey = (driveId: string, filePath: string): string => `${driveId}\n${normPath(filePath)}`;
 
+const resolveCrash = (message: string): FrameworkError =>
+  frameworkError.nodeCrash(SP_RESOLVE_NODE_ID, message, { retriability: "non-retriable" });
+
+const resolveAborted = (url: string): FrameworkError =>
+  frameworkError.aborted(`SharePoint path resolution aborted: ${url.split("?")[0]}`);
+
 const notFoundInFolder = (driveId: string, folderItem: string, segment: string): FrameworkError =>
-  frameworkError.nodeCrash(
-    SP_RESOLVE_NODE_ID,
-    `SharePoint path resolution: no item named '${segment}' in drive ${driveId} folder ${folderItem}`,
-    { retriability: "non-retriable" },
-  );
+  resolveCrash(`SharePoint path resolution: no item named '${segment}' in drive ${driveId} folder ${folderItem}`);
 
 /**
- * Create the wrapped capability handle for tenants whose Graph backend
- * rejects item-path URLs (peterstorm/fugue#36).
- *
- * `fetchImpl` (optional, for tests / proxy control) is shared by the wrapper's
- * resolution calls AND the inner stock adapter, so one injected fake covers
- * the whole request path. The token provider (`getAccessToken`) is the
- * caller's — the host wires `createMsGraphTokenProvider` (client
- * credentials); this module ships no auth, like the stock adapter.
+ * `fetchImpl` is shared by the resolution calls and the inner stock adapter, so
+ * one injected fake covers the whole request path.
  */
 export const createPathResolvingMsGraphAdapter = (
   config: MsGraphAdapterConfig,
 ): PathResolvingMsGraphHandle => {
   const base = config.graphBaseUrl ?? DEFAULT_GRAPH_BASE;
-  // Same defaults as the stock adapter — one meaning for the knob on both the
-  // resolution path (graphJson, below) and the delegated byte I/O (the stock
-  // adapter reads the same config fields itself).
   const requestTimeoutMs = config.requestTimeoutMs ?? DEFAULT_TIMEOUT_MS;
-  // Cast-free exactly like the stock adapter's own default — `FetchLike` is
-  // structurally satisfied by global `fetch`.
   const fetchImpl: FetchLike = config.fetchImpl ?? ((url, init) => fetch(url, init));
 
   const inner = createMsGraphAdapter(config);
@@ -151,7 +115,7 @@ export const createPathResolvingMsGraphAdapter = (
   const siteIdCache = new Map<string, string>();
   const rootCache = new Map<string, DriveRoot>();
   const itemCache = new Map<string, ResolvedItem>();
-  /** Intermediate folder segments: (driveId, prefixPath) → folder itemId. */
+  /** (driveId, prefixPath) → folder itemId. */
   const prefixCache = new Map<string, string>();
 
   const getPathResolutionToken = async (): Promise<Result<string, FrameworkError>> => {
@@ -176,21 +140,14 @@ export const createPathResolvingMsGraphAdapter = (
     opts: ReadOpts | undefined,
   ): Promise<Result<unknown, FrameworkError>> => {
     const url = base + path;
-    // Capture the caller signal inside the Result boundary. `ReadOpts` is a
-    // public JavaScript seam, so accessor-backed or proxy values must not throw
-    // past the resolution/read `Result` contract.
+    // `ReadOpts` is a public JS seam: accessor-backed or proxy values must not
+    // throw past the `Result` contract.
     let callerSignal: AbortSignal | undefined;
     try {
       callerSignal = opts?.signal;
-      if (callerSignal?.aborted) {
-        return err(frameworkError.aborted(`SharePoint path resolution aborted: ${url.split("?")[0]}`));
-      }
+      if (callerSignal?.aborted) return err(resolveAborted(url));
     } catch {
-      return err(frameworkError.nodeCrash(
-        SP_RESOLVE_NODE_ID,
-        "SharePoint path resolution options violated their runtime contract",
-        { retriability: "non-retriable" },
-      ));
+      return err(resolveCrash("SharePoint path resolution options violated their runtime contract"));
     }
     const capturedOpts = callerSignal === undefined ? undefined : { signal: callerSignal };
     const token = await getPathResolutionToken();
@@ -200,29 +157,18 @@ export const createPathResolvingMsGraphAdapter = (
       res = await fetchImpl(url, {
         method: "GET",
         headers: { Authorization: `Bearer ${token.value}`, Accept: "application/json" },
-        // Bounded exactly like the stock adapter's `graphGet` — the SAME
-        // `buildSignal`, so the knob cannot mean one thing here and another
-        // there. The DAG readers pass NO ReadOpts (no caller signal), so without
-        // this per-request timeout a hung Graph endpoint would hang the source
-        // node forever.
+        // DAG readers pass no caller signal, so without this timeout a hung
+        // Graph endpoint would hang the source node forever.
         signal: buildSignal(capturedOpts, requestTimeoutMs),
         redirect: "follow",
       });
     } catch (e) {
-      // Mid-flight caller cancel is terminal, exactly like the stock `graphGet`:
-      // the composed signal aborts on BOTH the caller signal and the timeout, so
-      // discriminate on the caller's *own* signal — retrying a deliberate cancel
-      // is wrong (a timeout, by contrast, stays a retriable `transient`).
+      // As in the stock `graphGet`: a caller cancel is terminal, a timeout
+      // stays transient; discriminate on the caller's own signal.
       try {
-        if (callerSignal?.aborted) {
-          return err(frameworkError.aborted(`SharePoint path resolution aborted: ${url.split("?")[0]}`));
-        }
+        if (callerSignal?.aborted) return err(resolveAborted(url));
       } catch {
-        return err(frameworkError.nodeCrash(
-          SP_RESOLVE_NODE_ID,
-          "SharePoint path resolution signal violated its runtime contract",
-          { retriability: "non-retriable" },
-        ));
+        return err(resolveCrash("SharePoint path resolution signal violated its runtime contract"));
       }
       return err(
         frameworkError.transient(
@@ -247,8 +193,7 @@ export const createPathResolvingMsGraphAdapter = (
     const key = `${siteHostname}\n${sitePath}`;
     const hit = siteIdCache.get(key);
     if (hit !== undefined) return ok(hit);
-    // The root site (sitePath "/") is the documented `sites/{host}:` form —
-    // no trailing slash. Sub-sites keep the `sites/{host}:{path}` form.
+    // The root site (sitePath "/") is `sites/{host}:` with no trailing slash.
     const pathPart = encodePathSegments(sitePath);
     const r = await graphJson(
       pathPart === "" ? `/sites/${enc(siteHostname)}:` : `/sites/${enc(siteHostname)}:/${pathPart}`,
@@ -257,11 +202,7 @@ export const createPathResolvingMsGraphAdapter = (
     if (!r.ok) return r;
     const id = (r.value as { id?: string }).id;
     if (typeof id !== "string" || id.length === 0) {
-      return err(
-        frameworkError.nodeCrash(SP_RESOLVE_NODE_ID, "SharePoint site lookup returned no id", {
-          retriability: "non-retriable",
-        }),
-      );
+      return err(resolveCrash("SharePoint site lookup returned no id"));
     }
     siteIdCache.set(key, id);
     return ok(id);
@@ -277,11 +218,7 @@ export const createPathResolvingMsGraphAdapter = (
     if (!r.ok) return r;
     const d = r.value as { id?: string; parentReference?: { driveId?: string } };
     if (typeof d.id !== "string" || typeof d.parentReference?.driveId !== "string") {
-      return err(
-        frameworkError.nodeCrash(SP_RESOLVE_NODE_ID, "SharePoint drive root returned an unexpected shape", {
-          retriability: "non-retriable",
-        }),
-      );
+      return err(resolveCrash("SharePoint drive root returned an unexpected shape"));
     }
     const root: DriveRoot = { driveId: d.parentReference.driveId, rootItemId: d.id };
     rootCache.set(siteId, root);
@@ -320,8 +257,7 @@ export const createPathResolvingMsGraphAdapter = (
       const isLast = i === segments.length - 1;
       const prefix = segments.slice(0, i + 1).join("/");
       if (!isLast) {
-        // Intermediate folders are cached per prefix, so N files in one folder
-        // cost ONE folder listing + N per-file lookups, not N full walks.
+        // Cached per prefix: N files in one folder cost one folder listing, not N walks.
         const hit = prefixCache.get(itemCacheKey(drive.driveId, prefix));
         if (hit !== undefined) {
           current = hit;
@@ -336,9 +272,7 @@ export const createPathResolvingMsGraphAdapter = (
     return ok({ driveId: drive.driveId, itemId: current });
   };
 
-  /** Walk with the folder-level self-heal: a 404 from a children listing means
-   *  a cached folder id went stale (folder deleted + recreated, same name) —
-   *  drop the path's cached ids and re-walk ONCE. */
+  /** Walk with the folder-level self-heal: a children-listing 404 means a stale folder id; re-walk once. */
   const resolveItem = async (
     drive: DriveRoot,
     path: string,
@@ -352,7 +286,7 @@ export const createPathResolvingMsGraphAdapter = (
     return r;
   };
 
-  /** Drop every cached id for `path` and its folder prefixes (self-heal on 404). */
+  /** Drop every cached id for `path` and its folder prefixes. */
   const dropPathCaches = (driveId: string, path: string): void => {
     const segments = pathSegments(path);
     itemCache.delete(itemCacheKey(driveId, path));
@@ -380,11 +314,9 @@ export const createPathResolvingMsGraphAdapter = (
   };
 
   /**
-   * Delegate to the inner adapter; on a 404, drop the item cache entry and
-   * retry once. A FAILED re-walk surfaces its own error — the original 404
-   * must never replace a precise notFoundInFolder (file truly gone) or, worse,
-   * flip a transient re-walk failure (429/5xx under throttle) into a
-   * non-retriable one.
+   * Delegate to the inner adapter; on a 404 (stale file id), drop the path's
+   * cache entries, re-walk and retry once. A failed re-walk surfaces its own
+   * error rather than the original 404.
    */
   const withStaleItemRetry = async <T>(
     ref: FileRef,
@@ -394,10 +326,6 @@ export const createPathResolvingMsGraphAdapter = (
     const resolved = await resolveRef(ref, opts);
     if (!resolved.ok) return resolved;
     let r = await call(resolved.value, opts);
-    // A 404 on a resolved sharePointPath ref means the cached item id went stale
-    // (file deleted + re-uploaded under the same name). Drop the entry, re-walk,
-    // retry once. The resolved ref carries the driveId, so the cache key is
-    // reconstructed without any extra lookups.
     if (!r.ok && isGraph404(r.error) && ref.kind === "sharePointPath" && resolved.value.kind === "driveItem") {
       dropPathCaches(resolved.value.driveId, ref.filePath);
       const retry = await resolveRef(ref, opts);
@@ -422,8 +350,7 @@ export const createPathResolvingMsGraphAdapter = (
     if (!siteIdR.ok) return siteIdR;
     const rootR = await resolveDriveRoot(siteIdR.value, opts);
     if (!rootR.ok) return rootR;
-    // A folder path walks exactly like a file path (children listings include
-    // folder ids); an empty folderPath lists the site's drive root.
+    // A folder path walks like a file path; an empty one lists the drive root.
     let folderItemId = rootR.value.rootItemId;
     const folderNorm = normPath(folderPath);
     if (folderNorm !== "") {
@@ -442,7 +369,6 @@ export const createPathResolvingMsGraphAdapter = (
   return {
     name: "documents",
     client,
-    // Lifecycle is the inner adapter's (token validation at boot, no-op close).
     connect: inner.connect,
     close: inner.close,
     healthCheck: inner.healthCheck,

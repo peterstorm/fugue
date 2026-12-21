@@ -1,32 +1,19 @@
 /**
- * CompositeSpanExporter — fan-out span export to N child SpanExporters.
- *
- * Why this exists (FR-002, FR-011, FR-026): selecting two or more trace
- * backends must deliver the *same* spans to *all* of them simultaneously,
- * with consistent run/DAG/node identities (a single span instance is handed
- * to every child). One backend failing or hanging must never affect any
- * other (FR-025, FR-026, SC-009).
+ * CompositeSpanExporter — fan-out span export to N child SpanExporters (FR-002,
+ * FR-011): the same span instances reach every backend, so run/DAG/node
+ * identities stay consistent, and one backend failing or hanging never affects
+ * another (FR-025, FR-026, SC-009).
  *
  * Fault-isolation policy (ADR-0045):
- * - `export()` fans out to every child concurrently. Each child's `export`
- *   is wrapped so that a synchronous throw OR an error `ExportResult` is
- *   caught, logged (rate-limited), and counted per-child — never rethrown.
- * - The aggregate result is SUCCESS if at least one child succeeded, and
- *   FAILED only if *every* child failed (with an aggregated error). This
- *   keeps a single dead backend from inflating `exportFailed` while still
- *   surfacing a total outage. Fail-fast and always-SUCCESS are REJECTED.
- * - `shutdown()`/`forceFlush()` fan out via `Promise.allSettled` and never
- *   reject, so one slow/broken backend cannot wedge the SDK shutdown chain.
- *   Partial failure is logged per-child at `warn`; a *total* outage (every
- *   child rejected) is additionally logged once at `error` so a full outage is
- *   distinguishable from full success rather than masked.
- * - A child whose callback-based `export` never fires is bounded by a per-child
- *   settle deadline ({@link EXPORT_SETTLE_TIMEOUT_MS}) and counted as a failure,
- *   so a hung backend can never wedge the flush/shutdown boundary (SC-009).
+ * - `export()` fans out concurrently; a child's sync throw, error result, or
+ *   missed settle deadline is logged (rate-limited) and counted, never rethrown.
+ * - The aggregate is SUCCESS if any child succeeded, FAILED only if every child
+ *   failed, so one dead backend does not inflate `exportFailed` while a total
+ *   outage still surfaces.
+ * - `shutdown()`/`forceFlush()` never reject; a total outage is additionally
+ *   logged once at `error` so it is distinguishable from full success.
  *
- * This exporter is intentionally vendor-neutral: it knows nothing about
- * MLflow, Foundry, or any other backend — only the OTel `SpanExporter`
- * contract. Span transformation lives in the per-vendor child exporters.
+ * Vendor-neutral: span transformation lives in the per-vendor child exporters.
  */
 import { ExportResultCode, type ExportResult } from "@opentelemetry/core";
 import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
@@ -40,17 +27,10 @@ export interface ChildFailureCount {
 }
 
 /**
- * Per-child bounded settle deadline (ms). A child's `export` is callback-based:
- * a child doing async I/O returns `void` and fires its callback later. If that
- * callback never fires (hung socket, DNS black-hole, never-resolving promise),
- * the composite would otherwise wait forever and wedge the flush/shutdown
- * boundary (FR-025/FR-026/SC-009). After this deadline a non-firing child is
- * counted as that child's failure and settles the composite.
- *
- * Chosen at 30s: export is off the run's critical path, so we tolerate a
- * genuinely slow-but-working backend, while still guaranteeing the composite
- * cannot hang indefinitely. A total hang therefore surfaces as FAILED (an
- * actionable outage) rather than an invisible wedge.
+ * Per-child settle deadline. A callback-based child whose callback never fires
+ * (hung socket, DNS black-hole) would otherwise wedge the flush/shutdown
+ * boundary; after this it counts as that child's failure. 30s tolerates a slow
+ * but working backend — export is off the run's critical path.
  */
 const EXPORT_SETTLE_TIMEOUT_MS = 30_000;
 
@@ -65,11 +45,7 @@ const logFrameworkWithoutThrowing = (
   }
 };
 
-/**
- * Rate-limited per-child failure logging. Logs at true powers of ten —
- * occurrences 1, 10, 100, 1000, … — to surface a misbehaving backend at first
- * occurrence without spamming logs when it stays broken under high span volume.
- */
+/** Rate-limited: logs at true powers of ten (occurrences 1, 10, 100, …). */
 const logChildFailure = (
   counter: { count: number },
   index: number,
@@ -77,8 +53,6 @@ const logChildFailure = (
 ): void => {
   counter.count++;
   const c = counter.count;
-  // True powers of ten: 1, 10, 100, 1000, … (not every multiple of the
-  // current order of magnitude).
   const shouldLog = c === 1 || c === Math.pow(10, Math.floor(Math.log10(c)));
   if (shouldLog) {
     logFrameworkWithoutThrowing(
@@ -88,30 +62,24 @@ const logChildFailure = (
   }
 };
 
+/** A timer that does not keep the event loop alive. */
+const unrefTimeout = (fn: () => void, ms: number): ReturnType<typeof setTimeout> => {
+  const timer = setTimeout(fn, ms);
+  (timer as { unref?: () => void }).unref?.();
+  return timer;
+};
+
 export class CompositeSpanExporter implements SpanExporter {
   private readonly children: readonly SpanExporter[];
   /** One mutable failure counter per child, index-aligned with `children`. */
   private readonly failureCounters: ReadonlyArray<{ count: number }>;
-  /** Per-child settle deadline; injectable so tests need not wait 30s. */
   private readonly settleTimeoutMs: number;
 
   /**
-   * @param children Non-empty list of child exporters, typed as a non-empty
-   *   tuple `readonly [SpanExporter, ...SpanExporter[]]`. Because this is the
-   *   *only* accepted shape (no widening array supertype in the union),
-   *   `new CompositeSpanExporter([])` is a genuine compile error at every
-   *   literal call site. The same spans are forwarded to each child.
-   * @param settleTimeoutMs Per-child settle deadline; defaults to
-   *   {@link EXPORT_SETTLE_TIMEOUT_MS}. Lowered in tests to avoid 30s waits.
-   *
-   * The runtime empty-check is retained as defense-in-depth: the non-empty
-   * tuple type rejects `[]` at literal call sites, but the dynamic-config
-   * boundary (the app bootstrap, {@link normalizeExporter}) builds the child list
-   * from resolved config as a wide `readonly SpanExporter[]` and reaches this
-   * constructor only via a single audited internal re-narrow (`as` cast). If a
-   * future change ever funnels an empty array through that cast, this guard
-   * fails fast rather than constructing a composite that silently drops every
-   * span — which is never intended.
+   * @param children Non-empty tuple, so `[]` is a compile error at literal call
+   *   sites. The runtime check guards the dynamic-config boundary
+   *   ({@link normalizeExporter}), which re-narrows a wide array with a cast.
+   * @param settleTimeoutMs Per-child settle deadline; lowered in tests.
    */
   constructor(
     children: readonly [SpanExporter, ...SpanExporter[]],
@@ -127,10 +95,7 @@ export class CompositeSpanExporter implements SpanExporter {
     this.settleTimeoutMs = settleTimeoutMs;
   }
 
-  /**
-   * Cumulative per-child export failures. A "failure" is either a thrown
-   * error from `child.export` or an `ExportResult` with a non-SUCCESS code.
-   */
+  /** Cumulative per-child export failures (a thrown export or a non-SUCCESS result). */
   get childFailureCounts(): ReadonlyArray<ChildFailureCount> {
     return this.failureCounters.map((c, index) => ({ index, failures: c.count }));
   }
@@ -140,13 +105,18 @@ export class CompositeSpanExporter implements SpanExporter {
     let settled = 0;
     let anySuccess = false;
     const errors: Error[] = [];
-    let done = false;
 
-    const finalize = (): void => {
-      if (done) return;
-      done = true;
+    /** Record one child's outcome: `undefined` for success, else the failure. */
+    const record = (index: number, failure: Error | undefined): void => {
+      if (failure === undefined) {
+        anySuccess = true;
+      } else {
+        logChildFailure(this.failureCounters[index]!, index, failure.message);
+        errors.push(failure);
+      }
+      settled++;
+      if (settled < total) return;
       if (anySuccess) {
-        // SUCCESS unless all children failed (ADR-0045).
         resultCallback({ code: ExportResultCode.SUCCESS });
         return;
       }
@@ -157,169 +127,90 @@ export class CompositeSpanExporter implements SpanExporter {
       resultCallback({ code: ExportResultCode.FAILED, error: aggregated });
     };
 
-    const onChildDone = (index: number, result: ExportResult): void => {
-      if (result.code === ExportResultCode.SUCCESS) {
-        anySuccess = true;
-      } else {
-        const reason = result.error === undefined ? "unknown error" : safeErrorMessage(result.error);
-        logChildFailure(this.failureCounters[index]!, index, reason);
-        errors.push(new Error(reason));
-      }
-      settled++;
-      if (settled === total) finalize();
-    };
-
-    const onChildThrow = (index: number, err: unknown): void => {
-      const error = new Error(safeErrorMessage(err));
-      logChildFailure(this.failureCounters[index]!, index, error.message);
-      errors.push(error);
-      settled++;
-      if (settled === total) finalize();
-    };
-
-    // Fan out concurrently. Each child gets the same span instances so run /
-    // DAG / node identities stay consistent across backends (FR-011).
     this.children.forEach((child, index) => {
-      // Single fire-once latch shared across the real callback, the sync-throw
-      // path, and the settle-deadline timer — a child can only settle once, so
-      // none of these double-count (guards FR-025/FR-026/SC-009).
-      let childCallbackFired = false;
+      // One fire-once latch across the callback, the sync-throw path and the
+      // deadline timer, so a child settles exactly once (FR-025/FR-026/SC-009).
+      let childSettled = false;
+      const settleChild = (failure: Error | undefined): void => {
+        childSettled = true;
+        clearTimeout(timer);
+        record(index, failure);
+      };
 
-      // Per-child settle deadline. If the child's callback-based export never
-      // fires (hung socket, DNS black-hole, never-resolving promise / rejected
-      // async work), the composite would wait forever and wedge the
-      // flush/shutdown boundary. Count a timed-out child as its own failure so
-      // the composite still settles; all-hang ⇒ all-fail ⇒ FAILED.
-      const timer = setTimeout(() => {
-        if (childCallbackFired) return;
-        childCallbackFired = true;
-        onChildThrow(
-          index,
-          new Error(`export did not settle within ${this.settleTimeoutMs}ms`),
-        );
+      const timer = unrefTimeout(() => {
+        if (childSettled) return;
+        settleChild(new Error(`export did not settle within ${this.settleTimeoutMs}ms`));
       }, this.settleTimeoutMs);
-      // Do not keep the event loop alive solely for this deadline timer.
-      (timer as { unref?: () => void }).unref?.();
 
       try {
         child.export(spans, (result) => {
-          // Guard against a misbehaving child invoking its callback twice, or
-          // firing after the settle deadline already counted it.
-          if (childCallbackFired) return;
-          childCallbackFired = true;
-          clearTimeout(timer);
-          onChildDone(index, result);
+          // A child may invoke its callback twice, or after the deadline counted it.
+          if (childSettled) return;
+          settleChild(result.code === ExportResultCode.SUCCESS
+            ? undefined
+            : new Error(result.error === undefined ? "unknown error" : safeErrorMessage(result.error)));
         });
       } catch (err) {
-        // Synchronous throw from a child's export — isolate it. If the child
-        // had not yet fired its callback (and the deadline has not elapsed),
-        // count this as that child's outcome.
-        if (!childCallbackFired) {
-          childCallbackFired = true;
-          clearTimeout(timer);
-          onChildThrow(index, err);
-        } else {
-          // A throw *after* the child already settled (fired its callback or
-          // timed out): not double-counted (the latch is closed), but a child
-          // misbehaving this badly is anomalous, so surface it instead of
-          // dropping it entirely silently.
-          const reason = safeErrorMessage(err);
-          logFrameworkWithoutThrowing(
-            "warn",
-            `[CompositeSpanExporter] child #${index} threw AFTER it already settled (ignored): ${reason}`,
-          );
+        if (!childSettled) {
+          settleChild(new Error(safeErrorMessage(err)));
+          return;
         }
+        // Not double-counted, but anomalous enough to surface.
+        logFrameworkWithoutThrowing(
+          "warn",
+          `[CompositeSpanExporter] child #${index} threw AFTER it already settled (ignored): ${safeErrorMessage(err)}`,
+        );
       }
     });
   }
 
   /**
-   * Race a child lifecycle promise against the per-child settle deadline. A
-   * child whose forceFlush()/shutdown() promise never resolves (hung socket,
-   * never-resolving SDK drain) would otherwise wedge Promise.allSettled forever.
-   * On deadline the race rejects with a timeout error, which allSettled records
-   * as a rejection (surfaced by logRejections) — extending export()'s
-   * fault-isolation guarantee (FR-025/FR-026/SC-009) to the lifecycle methods.
+   * Race a child lifecycle promise against the settle deadline, so a hung
+   * forceFlush()/shutdown() cannot wedge Promise.allSettled.
    */
   private withSettleDeadline(op: () => Promise<void>, label: string): Promise<void> {
     return new Promise<void>((resolveOp, rejectOp) => {
       let settled = false;
-      const timer = setTimeout(() => {
+      const settle = (complete: () => void): void => {
+        clearTimeout(timer);
         if (settled) return;
         settled = true;
-        rejectOp(new Error(`${label} did not settle within ${this.settleTimeoutMs}ms`));
+        complete();
+      };
+      const timer = unrefTimeout(() => {
+        settle(() => rejectOp(new Error(`${label} did not settle within ${this.settleTimeoutMs}ms`)));
       }, this.settleTimeoutMs);
-      (timer as { unref?: () => void }).unref?.();
       op().then(
-        () => {
-          // Late settle (deadline already fired): the timer is spent, so the
-          // clearTimeout is defensive hygiene rather than load-bearing.
-          if (settled) {
-            clearTimeout(timer);
-            return;
-          }
-          settled = true;
-          clearTimeout(timer);
-          resolveOp();
-        },
-        (e) => {
-          if (settled) {
-            clearTimeout(timer);
-            return;
-          }
-          settled = true;
-          clearTimeout(timer);
-          rejectOp(new Error(safeErrorMessage(e)));
-        },
+        () => settle(resolveOp),
+        (e) => settle(() => rejectOp(new Error(safeErrorMessage(e)))),
       );
     });
   }
 
-  /**
-   * Force-flush every child. Never rejects: a single slow/broken backend must
-   * not wedge the run's flush boundary (FR-025). Per-child rejections are
-   * caught and logged.
-   */
+  /** Never rejects: one slow/broken backend must not wedge the flush boundary (FR-025). */
   async forceFlush(): Promise<void> {
-    const results = await Promise.allSettled(
-      this.children.map((child, index) => {
-        const flush = (child as { forceFlush?: () => Promise<void> }).forceFlush;
-        if (!flush) return Promise.resolve();
-        return this.withSettleDeadline(
-          () => Promise.resolve(flush.call(child)),
-          `child #${index} forceFlush`,
-        );
-      }),
-    );
-    this.logRejections(results, "forceFlush");
+    await this.fanOutLifecycle("forceFlush");
   }
 
-  /**
-   * Shut down every child. Never rejects (same rationale as `forceFlush`).
-   */
   async shutdown(): Promise<void> {
+    await this.fanOutLifecycle("shutdown");
+  }
+
+  private async fanOutLifecycle(op: "forceFlush" | "shutdown"): Promise<void> {
     const results = await Promise.allSettled(
       this.children.map((child, index) => {
-        const sd = (child as { shutdown?: () => Promise<void> }).shutdown;
-        if (!sd) return Promise.resolve();
+        const method = (child as { [K in typeof op]?: () => Promise<void> })[op];
+        if (!method) return Promise.resolve();
         return this.withSettleDeadline(
-          () => Promise.resolve(sd.call(child)),
-          `child #${index} shutdown`,
+          () => Promise.resolve(method.call(child)),
+          `child #${index} ${op}`,
         );
       }),
     );
-    this.logRejections(results, "shutdown");
+    this.logRejections(results, op);
   }
 
-  /**
-   * Surface per-child lifecycle rejections. Best-effort-but-loud: partial
-   * failure stays isolated (per-child `warn`, never rejects — one dead backend
-   * must not break the lifecycle), but a *total* outage (every child rejected)
-   * is logged once at `error` level with an aggregated message, so a caller
-   * awaiting `flush()`/`shutdown()` as a persistence signal can tell a full
-   * outage apart from full success rather than seeing it collapse into
-   * rate-limited warns.
-   */
+  /** Per-child `warn`; a total outage is also logged once at `error`. */
   private logRejections(results: PromiseSettledResult<void>[], op: string): void {
     const reasons: string[] = [];
     results.forEach((r, index) => {

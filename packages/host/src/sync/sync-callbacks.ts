@@ -1,13 +1,7 @@
 /**
- * Sync Callbacks — Extracted state-machine transition logic for sync loop events.
- *
- * These callbacks are wired into the sync loop by the imperative shell (host.ts).
- * Extracted here for:
- * - Testability: each callback can be unit tested without booting the full host
- * - Clarity: host.ts wiring is concise, transition logic is colocated
- *
- * All callbacks guard against draining/stopped states — sync events are
- * ignored once shutdown has begun.
+ * Host state-machine transitions for sync loop events, wired by host.ts.
+ * Sync events are ignored once shutdown (draining/stopped) has begun, and a
+ * failed transition is logged, never thrown.
  */
 
 import type { DagId, GitSha } from "@fuguejs/framework";
@@ -21,8 +15,6 @@ import type { HostError } from "../domain/host-error.js";
 import type { ConcurrencyState } from "../domain/concurrency.js";
 import { reconcileDagLimits } from "../domain/concurrency.js";
 import type { LogPort } from "../ports.js";
-
-// ── Types ──────────────────────────────────────────────────────────────────
 
 interface SyncCallbackDeps {
   readonly getState: () => HostState;
@@ -40,8 +32,6 @@ interface SyncCallbacks {
   readonly onNoChange: (sha: GitSha) => void;
   readonly onError: (error: HostError) => void;
 }
-
-// ── Factory ────────────────────────────────────────────────────────────────
 
 const isShuttingDown = (deps: SyncCallbackDeps): boolean => {
   const phase = deps.getState().phase;
@@ -77,14 +67,12 @@ const refreshCircuitBreakers = (deps: SyncCallbackDeps, newRegistry: Registry): 
       circuitBreakers.delete(dagId);
     }
   }
-  // Force-reset circuit breakers for current DAGs (FR-092)
   const now = deps.clock();
   for (const dagId of currentDagIds) {
     circuitBreakers.set(dagId, forceReset(now));
   }
 };
 
-/** Warn about DAGs with unresolvable team. */
 const warnUnknownTeams = (logger: LogPort, registry: Registry): void => {
   for (const dag of registry.dags.values()) {
     if (dag.team === "unknown") {
@@ -96,7 +84,6 @@ const warnUnknownTeams = (logger: LogPort, registry: Registry): void => {
   }
 };
 
-/** Apply the registry transition's side effects: breakers, limits, diff log, team warnings. */
 const applyRegistryUpdate = (
   deps: SyncCallbackDeps,
   prevDags: ReturnType<typeof dagSnapshot>,
@@ -105,11 +92,9 @@ const applyRegistryUpdate = (
 ): void => {
   const { getConcurrency, setConcurrency, logger } = deps;
 
-  // Update circuit breakers for the new registry
   refreshCircuitBreakers(deps, newRegistry);
 
-  // Fold the new registry's per-DAG concurrency limits into the limiter (FR-051).
-  // Preserves in-flight counts for surviving DAGs; drops removed ones unless still busy.
+  // FR-051: preserves in-flight counts for surviving DAGs; drops removed ones unless still busy.
   setConcurrency(
     reconcileDagLimits(
       getConcurrency(),
@@ -117,7 +102,6 @@ const applyRegistryUpdate = (
     ),
   );
 
-  // Compute and log diff between previous and new registry
   const diff = diffDags(prevDags, dagSnapshot(newRegistry));
 
   logger.info("Registry updated via sync", {
@@ -136,7 +120,7 @@ const handleSyncComplete = (deps: SyncCallbackDeps, newRegistry: Registry, newSh
     return;
   }
 
-  // Capture previous registry BEFORE state transition for accurate diff
+  // Captured before the transition so the diff is against the old registry.
   const prevRegistry = getRegistry(getState());
   const prevDags = prevRegistry ? dagSnapshot(prevRegistry) : [];
 
@@ -194,13 +178,6 @@ const handleSyncError = (deps: SyncCallbackDeps, error: HostError): void => {
   logger.warn("Sync error — existing DAGs remain active", { error });
 };
 
-/**
- * Create sync loop callbacks wired to the host state machine.
- *
- * Guards:
- * - All callbacks check for draining/stopped and bail early
- * - State transition failures are logged but don't crash
- */
 export const createSyncCallbacks = (deps: SyncCallbackDeps): SyncCallbacks => ({
   onStarted: () => handleSyncStarted(deps),
   onComplete: (newRegistry, newSha) => handleSyncComplete(deps, newRegistry, newSha),

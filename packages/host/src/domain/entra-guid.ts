@@ -1,18 +1,10 @@
 /**
- * The Entra GUID grammar and the only parsers of the identity subsystem's
- * Entra id brands (EntraTenantId, EntraClientId, EntraObjectId, and agent
- * onboarding's EntraApplicationObjectId, EntraServicePrincipalId and
- * EntraPermissionId) and of the
- * Entra principal they combine into (`{oid, tid}`): pure, a leaf. The realm
- * claims (jwt-validation.ts) and the run store's persisted initiator both read
- * a principal through parseEntraPrincipal here.
+ * The Entra GUID grammar and the only parsers of the Entra id brands and of the
+ * Entra principal (`{oid, tid}`) they combine into.
  *
- * Entra issues every tenant, application (client) and object id as a GUID,
- * the 8-4-4-4-12 hex form, and compares GUIDs without regard to letter case.
- * A parser accepts that form in either case and returns its lowercase
- * spelling, the one Entra puts in a token's `tid`, so two spellings of one id
- * are one brand value; anything else is refused with that brand's own
- * refusal. The one cast to each brand is here, behind that check.
+ * Entra compares GUIDs (8-4-4-4-12 hex) without regard to case. A parser
+ * accepts either case and returns the lowercase spelling (the one Entra puts in
+ * a token's `tid`), so two spellings of one id are one brand value.
  */
 
 import { err, ok } from "@fuguejs/framework";

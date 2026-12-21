@@ -48,13 +48,8 @@ export type HostError =
   | { readonly kind: "no-default-export"; readonly path: string }
   | { readonly kind: "dag-not-found"; readonly dagId: DagId; readonly available: readonly DagId[] }
   | { readonly kind: "dag-disabled"; readonly dagId: DagId; readonly reason: string }
-  // `circuit-open` is NOT `dag-disabled`. Both are 503, but disabled is an
-  // administrative state a client cannot wait out, while an open circuit clears
-  // on its own after the breaker's cooldown. Reusing one kind for both left
-  // clients unable to tell them apart. Carries its OWN backoff (the same shape
-  // `tenant-over-quota` uses) so the advertised Retry-After tracks the DAG's
-  // configured `resetTimeoutMs` / `CIRCUIT_BREAKER_COOLDOWN_MS` instead of a
-  // hardcoded constant.
+  // Distinct from `dag-disabled` (also 503): an open circuit clears on its own
+  // after the breaker's cooldown, so it carries a Retry-After derived from it.
   | {
       readonly kind: "circuit-open";
       readonly dagId: DagId;
@@ -72,11 +67,9 @@ export type HostError =
     }
   | { readonly kind: "bun-install-failed"; readonly message: string }
   | { readonly kind: "config-invalid"; readonly message: string }
-  // A CLIENT-SUPPLIED tenant register/reconfigure body that is semantically
-  // invalid (e.g. negative `maxConcurrentRuns`, missing `team`). Distinct from
-  // `config-invalid` (a HOST config-load fault → 500): a bad request body is the
-  // CALLER's error → 400. Carries a non-leaking message naming only the field
-  // class at fault, never another tenant.
+  // A client-supplied tenant register/reconfigure body that is invalid: the
+  // caller's error (400), unlike `config-invalid` (host fault, 500). The message
+  // names only the field class at fault, never another tenant.
   | { readonly kind: "tenant-config-invalid"; readonly message: string }
   | { readonly kind: "input-validation-failed"; readonly dagId: DagId; readonly issues: readonly ZodIssue[] }
   | { readonly kind: "dag-validation-failed"; readonly dagId: DagId; readonly reason: string; readonly message: string }
@@ -93,64 +86,36 @@ export type HostError =
   | { readonly kind: "forbidden"; readonly dagId: DagId; readonly callerTeam: string; readonly dagTeam: string }
   | { readonly kind: "team-already-exists"; readonly team: string }
   | { readonly kind: "team-not-found"; readonly team: string }
-  // ── Multi-tenant supervisor errors (AD-10) ────────────────────────────────
-  // These three are the supervisor-boundary tenant errors. They live in the
-  // SAME union as every other host error so the single `httpStatusFor` /
-  // `formatHostError` mapping stays authoritative and exhaustive (rejected
-  // alternative: a separate supervisor error type whose status mapping could
-  // drift from this one).
+  // ── Multi-tenant supervisor errors (AD-10), in this union so one status
+  // mapping stays exhaustive.
   //
-  // `tenant-unknown` (FR-040, US3): the caller did not resolve to a registered
-  // tenant — either no such tenant, or the caller is not authorized for it. It
-  // carries NO tenant id and NO discriminating field ON PURPOSE: the response
-  // (404/401) must never let a caller probe the existence or state of another
-  // tenant. Keeping "no such tenant" and "not your tenant" structurally
-  // identical is the non-leakage guarantee, enforced in the type, not a comment.
+  // `tenant-unknown` (FR-040): no such tenant, or not authorized for it. It
+  // carries no tenant id and no discriminating field on purpose, so a caller
+  // cannot probe another tenant's existence.
   | { readonly kind: "tenant-unknown" }
-  // `tenant-over-quota` (SC-012, FR-041): THIS tenant exceeded its own
-  // admission ceiling. 429 + Retry-After. The `retryAfterSeconds` is carried on
-  // the error (data, not a hardcoded header) so admission can compute a tenant-
-  // specific backoff. It names no other tenant — one tenant's saturation can
-  // never surface as another tenant's error (FR-041).
+  // `tenant-over-quota` (SC-012, FR-041): this tenant exceeded its own ceiling;
+  // names no other tenant.
   | { readonly kind: "tenant-over-quota"; readonly tenant: TenantId; readonly retryAfterSeconds: RetryAfterSeconds }
-  // `worker-unavailable` (SC-012, FR-041, AD-8): the owning tenant's worker is
-  // crashed/draining/unreachable. 503 for THAT tenant only — a worker fault is
-  // contained to its tenant and never bleeds into another's request path.
+  // `worker-unavailable` (SC-012, FR-041, AD-8): 503 for the owning tenant only.
   | { readonly kind: "worker-unavailable"; readonly tenant: TenantId }
   | { readonly kind: "internal-invariant-violated"; readonly message: string; readonly context: Record<string, unknown> }
-  // A FILESYSTEM purge step failed (EPERM/EBUSY/ENOENT etc.) while reclaiming a
-  // deregistered tenant's on-disk mount during the grace-window purge. Distinct
-  // from `redis-unavailable` ON PURPOSE: this is a local-fs fault, NOT a Redis
-  // outage, so anything alerting on `redis-unavailable` must not be tripped by an
-  // fs failure. 500 (a local IO fault is a host-side error, not a downstream
-  // unavailability). Best-effort: collected into the purge's `failedSteps`.
+  // A local filesystem step of the grace-window mount purge failed. Distinct
+  // from `redis-unavailable` so Redis alerting is not tripped by an fs fault.
   | { readonly kind: "fs-purge-failed"; readonly message: string }
-  // The boot refusal of a capability catalog arriving as data (AS-009, FR-005):
-  // every fault, never a value. Each entry fault names its capability (the key
-  // as given); a catalog that is not a record names none. 500: a host
-  // configuration fault, returned by createHost before anything connects,
-  // routes or binds.
+  // Boot refusal of the capability catalog (AS-009, FR-005): every fault, never a value.
   | CapabilityCatalogInvalid
-  // The boot refusal of the identity topology (AS-013, AS-033, FR-019): a
-  // configured Entra leg that is incomplete or inconsistent, or the removed
-  // ENTRA_CLIENT_ID, with every fault, naming keys and agent clients, never a
-  // secret. 500: a host configuration fault, returned by createHost before
-  // anything connects, routes or binds.
+  // Boot refusal of the identity topology (AS-013, AS-033, FR-019): names keys
+  // and agent clients, never a secret.
   | { readonly kind: "identity-config-invalid"; readonly faults: NonEmptyArray<IdentityConfigFault> }
-  // A run refused its authority (CT-1), at one status per refusal kind (and per
-  // reason for `delegation-not-established`). The refusal names only checks,
-  // keys, nodes and capabilities, so it is curated at EVERY status: a 503
-  // `capability-unknown` keeps its message and details (`SERVER_STATUS_DISCLOSURE`).
+  // A run refused its authority (CT-1). The refusal names only checks, keys,
+  // nodes and capabilities, so it is curated at every status (`SERVER_STATUS_DISCLOSURE`).
   | { readonly kind: "run-authority-refused"; readonly refusal: RunAuthorityRefusal };
 
 export type HostErrorKind = HostError["kind"];
 
 /**
- * THE set of HostError kinds, as data. Exported so a test can prove a per-kind
- * policy table (the Retry-After policy) covers every kind at RUNTIME: this
- * package excludes `src/__tests__` from `tsc`, so a `satisfies Record<...>` in
- * a test is never checked and a newly added kind would otherwise ship with an
- * unreviewed backoff.
+ * The set of HostError kinds, as data. Exported so a test can prove per-kind
+ * policy tables cover every kind at runtime (`src/__tests__` is excluded from `tsc`).
  */
 export const HOST_ERROR_KINDS = Object.freeze({
   "git-clone-failed": true,
@@ -236,9 +201,7 @@ const snapshotUnknown = (
         depth + 1,
       );
       if (!property.ok) return property;
-      // Plain assignment is enough: `copy` has a null prototype, so no inherited
-      // setter can intercept it, and the `Object.freeze` below already makes
-      // every own property non-writable and non-configurable.
+      // Safe: `copy` has a null prototype, so no inherited setter intercepts this.
       copy[key] = property.value;
     }
     return { ok: true, value: Object.freeze(copy) };
@@ -417,8 +380,6 @@ const parseCircuitOpen: KindParser<"circuit-open"> = (snapshot) => {
   if (!hasExactOwnStringKeys(snapshot, ["kind", "dagId", "retryAfterSeconds"])) return undefined;
   const dagId = parseDagId(snapshot.dagId);
   const seconds = snapshot.retryAfterSeconds;
-  // Rebuilt through the smart constructor: an erased brand cannot be forged
-  // at this authority boundary, and a non-integer / negative is rejected.
   return dagId === undefined || !isRetryAfterSeconds(seconds)
     ? undefined
     : frozenHostError({ kind: "circuit-open", dagId, retryAfterSeconds: retryAfterSeconds(seconds) });
@@ -444,9 +405,7 @@ const parseTimeout: KindParser<"timeout"> = (snapshot) => {
   if (!hasExactOwnStringKeys(snapshot, ["kind", "dagId", "runId", "timeoutMs"])) return undefined;
   const dagId = parseDagId(snapshot.dagId);
   const runId = parseRunId(snapshot.runId);
-  // Same grammar as the sibling `retryAfterSeconds` smart constructor: a
-  // positive safe integer. A negative/zero/fractional `timeoutMs` is a hostile
-  // snapshot, not a duration.
+  // `timeoutMs` must be a positive safe integer.
   return dagId === undefined || runId === undefined ||
       typeof snapshot.timeoutMs !== "number" || !Number.isSafeInteger(snapshot.timeoutMs) ||
       snapshot.timeoutMs <= 0
@@ -587,10 +546,8 @@ const parseRunAuthorityRefused: KindParser<"run-authority-refused"> = (snapshot)
 };
 
 /**
- * One parser per HostError kind. The mapped type makes the table total at
- * compile time: a new kind without a parser fails `tsc`. Each parser requires
- * the variant's exact own string-key set and rebuilds a fresh, deeply immutable
- * HostError from canonical fields.
+ * One parser per HostError kind (total at compile time). Each requires the
+ * variant's exact own string-key set and rebuilds a fresh immutable HostError.
  */
 const HOST_ERROR_PARSERS = Object.freeze({
   "git-clone-failed": (snapshot) =>
@@ -678,11 +635,9 @@ const HOST_ERROR_PARSERS = Object.freeze({
 } satisfies { readonly [K in HostErrorKind]: KindParser<K> });
 
 /**
- * Total parser for errors crossing the throwing HTTP seam. It snapshots each
- * source field once, dispatches on the (membership-checked) kind to that
- * variant's parser, and reconstructs a fresh deeply immutable HostError from
- * canonical fields. Branded values are rebuilt through their smart
- * constructors, so erased brands cannot be forged at this authority boundary.
+ * Total parser for errors crossing the throwing HTTP seam. Snapshots each field
+ * once, then rebuilds the variant from canonical fields; branded values go
+ * through their smart constructors, so an erased brand cannot be forged here.
  */
 export const parseHostError = (value: unknown): HostError | undefined => {
   const snapshotted = snapshotUnknown(value);
@@ -693,16 +648,10 @@ export const parseHostError = (value: unknown): HostError | undefined => {
   return kind === undefined ? undefined : HOST_ERROR_PARSERS[kind](snapshot);
 };
 
-/**
- * Maps each HostError kind to its corresponding HTTP status code.
- */
 export const httpStatusFor = (error: HostError): number =>
   match(error)
-    // tenant-unknown → 404 (FR-040, US3). 404 is chosen over 401 deliberately:
-    // a not-found response does NOT confirm the tenant exists, so a caller can
-    // never distinguish "no such tenant" from "not authorized for it" and so
-    // cannot probe other tenants' existence/state. (Spec allows 404 OR 401; the
-    // non-leakage requirement makes 404 the safer of the two.)
+    // tenant-unknown is 404 rather than 401 (FR-040): not-found does not confirm
+    // the tenant exists.
     .with(
       { kind: P.union("dag-not-found", "run-not-found", "team-not-found", "tenant-unknown") },
       () => 404,
@@ -719,14 +668,11 @@ export const httpStatusFor = (error: HostError): number =>
       },
       () => 400,
     )
-    // tenant-over-quota → 429 (SC-012). Retry-After comes from the error's own
-    // `retryAfterSeconds` (see `retryAfterSecondsFor` below).
     .with(
       { kind: P.union("global-concurrency-exceeded", "dag-concurrency-exceeded", "tenant-over-quota") },
       () => 429,
     )
     .with({ kind: "timeout" }, () => 408)
-    // worker-unavailable → 503 (SC-012, AD-8). Contained to this tenant.
     .with(
       { kind: P.union("dag-disabled", "circuit-open", "redis-unavailable", "run-lease-lost", "worker-unavailable") },
       () => 503,
@@ -786,11 +732,7 @@ const describeCatalogFault = (fault: CatalogFault): string =>
       `CAPABILITY_AUTHORITY sets a field other than authority and permissions for '${f.capability}' (its resource is the catalog's)`)
     .exhaustive();
 
-/**
- * Human-readable single-line summary of a HostError. Exhaustive —
- * adding a new `kind` without a case here is a compile error via
- * ts-pattern's `.exhaustive()`.
- */
+/** Human-readable single-line summary of a HostError. */
 export const formatHostError = (error: HostError): string =>
   match(error)
     .with({ kind: "git-clone-failed" }, (e) => `git clone failed for '${e.url}': ${e.message}`)
@@ -829,12 +771,9 @@ export const formatHostError = (error: HostError): string =>
     .with({ kind: "forbidden" }, (e) => `token for team '${e.callerTeam}' cannot access DAG '${e.dagId}' (owned by '${e.dagTeam}')`)
     .with({ kind: "team-already-exists" }, (e) => `team '${e.team}' already has a token`)
     .with({ kind: "team-not-found" }, (e) => `team '${e.team}' not found`)
-    // NON-LEAKING (FR-040): the message is a fixed, tenant-agnostic string. It
-    // names no tenant id and is identical whether the tenant does not exist or
-    // the caller is simply not authorized for it — so the client-facing message
-    // can never reveal another tenant's existence/state.
+    // Fixed, tenant-agnostic text (FR-040): never reveals another tenant's existence.
     .with({ kind: "tenant-unknown" }, () => `tenant not found`)
-    // Names only the caller's OWN tenant (FR-041): never another tenant's id.
+    // Names only the caller's own tenant (FR-041).
     .with({ kind: "tenant-over-quota" }, (e) => `tenant '${e.tenant}' is over quota; retry after ${e.retryAfterSeconds}s`)
     .with({ kind: "worker-unavailable" }, (e) => `worker for tenant '${e.tenant}' is unavailable`)
     .with({ kind: "internal-invariant-violated" }, (e) => `internal invariant violated: ${e.message}`)
@@ -859,7 +798,6 @@ export const spendLedgerUnavailable = (
   operation,
   message,
 });
-/** Producer of `fs-purge-failed` — a local filesystem fault during grace-window mount reclamation (NOT a Redis outage). */
 export const fsPurgeFailed = (message: string): HostError =>
   frozenHostError({ kind: "fs-purge-failed", message });
 export const teamAlreadyExists = (team: string): HostError =>
@@ -885,30 +823,13 @@ export const internalInvariantViolated = (
   context: snapshotInvariantContext(context),
 });
 
-/**
- * Producer of `tenant-config-invalid` (400). The single seam where a client-
- * supplied register/reconfigure body is rejected as a CALLER error (vs a host
- * config-load fault). Keeps the 4xx boundary translation greppable.
- */
 export const tenantConfigInvalid = (message: string): HostError =>
   frozenHostError({ kind: "tenant-config-invalid", message });
 
 // ── Multi-tenant supervisor smart constructors (AD-10) ───────────────────────
 
-/**
- * The single producer of `tenant-unknown`. Takes NO arguments by design — the
- * error carries no tenant id and no discriminating field, so "no such tenant"
- * and "not authorized for it" are structurally indistinguishable to the caller
- * (FR-040, non-leakage). Using a constructor (not an inline literal) keeps the
- * boundary's fail-closed return a single, greppable seam.
- */
 export const tenantUnknown = (): HostError => frozenHostError({ kind: "tenant-unknown" });
 
-/**
- * Producer of `tenant-over-quota` (SC-012). The tenant whose OWN ceiling was
- * hit and the backoff to advertise are both carried on the error — the
- * Retry-After header is derived from `retryAfterSeconds`, not hardcoded.
- */
 export const tenantOverQuota = (
   tenant: TenantId,
   rawRetryAfterSeconds: number,
@@ -919,10 +840,8 @@ export const tenantOverQuota = (
 });
 
 /**
- * Producer of `circuit-open`. `cooldownMs` is the breaker's configured reset
- * window; Retry-After is whole seconds, so round UP (never advertise a shorter
- * wait than the breaker will actually enforce) with a 1s floor so a sub-second
- * cooldown still tells the client to wait rather than retry instantly.
+ * `cooldownMs` is the breaker's reset window. Retry-After rounds up (never
+ * shorter than the breaker enforces) with a 1s floor.
  */
 export const circuitOpen = (dagId: DagId, cooldownMs: number): HostError =>
   frozenHostError({
@@ -931,7 +850,6 @@ export const circuitOpen = (dagId: DagId, cooldownMs: number): HostError =>
     retryAfterSeconds: retryAfterSeconds(Math.max(1, Math.ceil(cooldownMs / 1000))),
   });
 
-/** Producer of `worker-unavailable` (SC-012, AD-8) for THIS tenant only. */
 export const workerUnavailable = (tenant: TenantId): HostError =>
   frozenHostError({ kind: "worker-unavailable", tenant });
 
@@ -984,18 +902,8 @@ const RETRY_AFTER_POLICY = Object.freeze({
 } satisfies Record<HostErrorKind, RetryAfterPolicy>);
 
 /**
- * The Retry-After (seconds) a HostError advertises, if any. Centralizes the
- * "which errors are retriable, and after how long" decision so the HTTP layer
- * (error-handler middleware, supervisor) reads it from ONE authoritative place
- * instead of pattern-matching kinds itself. Returns `undefined` for errors
- * that carry no backoff signal.
- *
- * `tenant-over-quota` advertises its own per-tenant `retryAfterSeconds`. The
- * coarse concurrency limits and `worker-unavailable` keep a fixed 5s (the
- * established behaviour in the error-handler middleware), surfaced here so the
- * value lives in ONE place — both the live error-handler middleware AND
- * `classifyHostError` read it from here, so a 503 worker-unavailable advertises
- * the SAME Retry-After through every path (no divergent hardcoded sources).
+ * The Retry-After (seconds) a HostError advertises, if any: the one authority
+ * every HTTP path reads, so no path hardcodes its own backoff.
  */
 export const retryAfterSecondsFor = (error: HostError): number | undefined => {
   const policy = RETRY_AFTER_POLICY[error.kind];
@@ -1003,12 +911,8 @@ export const retryAfterSecondsFor = (error: HostError): number | undefined => {
 };
 
 /**
- * What a HostError may disclose to the caller.
- *
- * `server-fault` carries BOTH the generic text the client gets and the
- * `detail` the shell must log and must NOT send; `client-safe` carries the
- * curated caller-facing message. Splitting the two makes "did this response
- * leak internal state" a type-level question rather than a per-handler habit.
+ * What a HostError may disclose to the caller. `server-fault` carries the
+ * generic client text plus a `detail` the shell logs and never sends.
  */
 export type HostErrorDisclosure =
   | { readonly kind: "client-safe"; readonly status: number; readonly message: string }
@@ -1023,17 +927,10 @@ export type HostErrorDisclosure =
 export const GENERIC_SERVER_FAULT_MESSAGE = "An unexpected error occurred";
 
 /**
- * How each kind discloses itself at a 5xx status, one explicit row per kind:
- * a new kind fails `tsc` until it chooses.
- *
- * - `redacted`: the caller sees `GENERIC_SERVER_FAULT_MESSAGE`; the formatted
- *   line travels as `detail`, for the server-side log alone. A kind that never
- *   answers 5xx is `redacted` too, the safe treatment should it ever do so.
- * - `curated`: the formatted line is the message at every status.
- *   `run-authority-refused` alone (CT-1): a refusal names only checks, keys,
- *   fields, nodes, capabilities and the audience, so a 503
- *   `capability-unknown` or a 500 `delegation-not-established{defect}` keeps
- *   its precise message like a 4xx refusal does.
+ * How each kind discloses itself at a 5xx status. `redacted`: the caller sees
+ * `GENERIC_SERVER_FAULT_MESSAGE` (also the safe default for kinds that never
+ * answer 5xx). `curated`: the formatted line at every status — only
+ * `run-authority-refused` (CT-1), whose refusals name no internal state.
  */
 export const SERVER_STATUS_DISCLOSURE = Object.freeze({
   "git-clone-failed": "redacted",
@@ -1079,27 +976,14 @@ export const SERVER_STATUS_DISCLOSURE = Object.freeze({
 } satisfies Record<HostErrorKind, "redacted" | "curated">);
 
 /**
- * THE 4xx/5xx disclosure decision, owned by the domain so every HTTP surface
- * reads one authority instead of re-deciding per handler.
+ * The 4xx/5xx disclosure decision, owned by the domain so every HTTP surface
+ * reads one authority.
  *
- * SECURITY (information disclosure — OWASP A09/A05):
- *   - 5xx-class HostErrors (worker-unavailable 503, internal-invariant-violated
- *     500, git/import/config/etc 500) are SERVER faults. Their `formatHostError`
- *     text can interpolate raw internal state — `internal-invariant-violated`
- *     splices `e.message`, and the markTenant invariant carries a forged id in
- *     `context`. They therefore disclose only a GENERIC message; the detailed
- *     text travels as `detail`, for the server-side log alone.
- *   - 4xx-class HostErrors are deliberate, caller-facing outcomes whose messages
- *     are already curated to be safe (tenant-unknown is tenant-agnostic;
- *     tenant-over-quota names only the caller's OWN tenant; validation echoes the
- *     caller's own input). They keep their precise messages.
- *
- *   - Which kinds keep their curated line at a 5xx is `SERVER_STATUS_DISCLOSURE`,
- *     one explicit row per kind.
- *
- * This lived inside the error-handler middleware, which meant the HITL branch of
- * the run-dag handler — the one path that renders a HostError without passing
- * through that middleware — rendered 5xx text verbatim to the client.
+ * Security (OWASP A09/A05): 5xx text can interpolate internal state (e.g.
+ * `internal-invariant-violated` splices its message; its `context` can carry
+ * forged or internal ids, such as markTenant's, and is never sent), so a 5xx
+ * discloses only a generic message unless `SERVER_STATUS_DISCLOSURE` curates
+ * it. 4xx messages are curated caller-facing outcomes and are kept.
  */
 export const discloseHostError = (error: HostError): HostErrorDisclosure => {
   const status = httpStatusFor(error);

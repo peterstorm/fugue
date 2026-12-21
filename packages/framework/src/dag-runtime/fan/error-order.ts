@@ -1,17 +1,13 @@
 // error-order — the single error a drained fan returns (AD-6, FR-021, FR-025).
 //
 // Precedence: child failure > refusal > abort.
-//   - failures: the LOWEST index is primary; every other failure is kept as an
-//     ascending secondary and the refusal, if any, is attached — nothing
-//     observed during the drain is dropped (FR-025).
-//   - one failure and no refusal: the bare primary error, exactly as the
-//     sequential fan returns it today (FR-004 C=1 error identity).
+//   - failures: the lowest index is primary; the others are ascending
+//     secondaries and any refusal is attached — nothing is dropped (FR-025).
+//   - one failure and no refusal: the bare primary error (FR-004 C=1 identity).
 //   - a refusal with no failure: `fan-budget-refused`.
-//   - an abort only: today's `{ kind: "aborted", reason: "signal" }`. An abort
-//     during a failure or refusal drain never changes the error (FR-024).
-// The fan kinds are built ONLY through their factories (INV-2).
-//
-// Functional core: pure, no I/O.
+//   - an abort only: `{ kind: "aborted", reason: "signal" }`. An abort during a
+//     failure or refusal drain never changes the error (FR-024).
+// The fan kinds are built only through their factories (INV-2). Pure.
 
 import type { FrameworkError } from "../../types/errors.js";
 import { frameworkError } from "../../types/error-factories.js";

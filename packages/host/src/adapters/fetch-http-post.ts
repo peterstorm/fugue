@@ -1,65 +1,33 @@
 /**
- * createFetchHttpPost — the ONE live `fetch`-backed transport behind every OAuth
- * form-POST egress in this package: both the Keycloak realm token endpoint
- * (`adapters/realm-assertion-mint-http.ts`) AND the Entra v2.0 token endpoint
- * (`adapters/entra-token-endpoint.ts`). Both POST an
- * `application/x-www-form-urlencoded` body and consume the SAME `{ status, json }`
- * response shape, so they share ONE transport rather than each hardcoding `fetch`
- * (AD-2). The transport is the domain's `TokenEndpointTransport` both take, and
- * `HttpPost` is only this module's alias of it, never a second declaration (the host
- * boot wires one per egress) — so a unit test drives the exact form body and
- * answer reading with a recorded fake, and ONLY this module ever touches the
- * network.
+ * The one live `fetch`-backed transport behind every OAuth form-POST egress: the
+ * Keycloak realm token endpoint and the Entra v2.0 token endpoint (AD-2). Only this
+ * module touches the network.
  *
- * `fetch` is INJECTED (defaulting to the global) so this module's own tests are
- * network-free: a fake `fetch` records the request and returns a scripted
- * Response, with no socket opened.
+ * Contract (NFR-020):
+ *   - A settled response (any status) resolves to `{ status, json }`; a non-JSON body
+ *     yields `json = {}` so the caller still reads it by status.
+ *   - A transport failure or deadline abort rejects, unclassified: the per-egress
+ *     caller knows its hop and owns the network/timeout mapping.
  *
- * CONTRACT WITH THE CALLER (NFR-020 — no swallowed errors, no bare throws across
- * the seam):
- *   - A SETTLED HTTP response (any status, parseable or not) RESOLVES to
- *     `{ status, json }`. A non-JSON / empty body resolves with `json = {}` so
- *     the caller's answer reader (the realm mint's, or the Entra endpoint's
- *     `classifyTokenEndpointError` input) still reads it by STATUS — a parse
- *     hiccup never masquerades as a transport failure.
- *   - A TRANSPORT-LEVEL failure (DNS/socket/`fetch` reject) REJECTS, exactly as
- *     the `HttpPost` port documents: the caller reads the rejection as a
- *     network failure, or a timeout for a deadline abort. This module
- *     deliberately does NOT classify it — the per-egress caller owns that
- *     mapping (it knows its own hop), and re-throwing keeps this transport a
- *     single responsibility: speak HTTP, surface what HTTP did.
- *
- * @satisfies FR-002 — a live transport for OAuth form-POST exchanges (Keycloak + Entra).
- * @satisfies AD-2 — ONE `HttpPost` reused by both form-POST egresses.
- * @satisfies NFR-020 — settled responses surface as typed `{ status, json }`; a
- *   transport fault propagates (not swallowed) for the caller's typed mapping.
+ * @satisfies FR-002, AD-2, NFR-020
  */
 
 import type { TokenEndpointTransport } from "../domain/run-authority-contract.js";
 import { parseJsonObject } from "./parse-json-object.js";
 
-/**
- * The form-POST transport port: the domain's `TokenEndpointTransport`, the one
- * declaration every OAuth form-POST egress takes (the Keycloak realm token
- * endpoint AND the Entra token endpoint). `post` resolves to the status and
- * parsed JSON body, or rejects on a transport-level failure (DNS/socket),
- * which the caller reads as a network failure. This adapter's name for it, an
- * alias rather than a second declaration, so the two can never drift.
- */
+/** An alias, not a second declaration, so the two can never drift. */
 export type HttpPost = TokenEndpointTransport;
 
-/** What `post` resolves to: the status and the parsed JSON body (`access_token`/`expires_in` on success, `error*` on denial). */
 export type HttpPostResponse = Awaited<ReturnType<HttpPost["post"]>>;
 
-/** The minimal `fetch` surface this transport uses — injected for network-free tests. */
+/** Injected for network-free tests. */
 export type FetchLike = (
   input: string,
   init: {
     readonly method: "POST";
     readonly headers: Record<string, string>;
     readonly body: string;
-    // A request-deadline signal. Optional so a recording fake can ignore it; the
-    // live impl always passes `AbortSignal.timeout(...)` (see `createFetchHttpPost`).
+    // Optional so a recording fake can ignore it; the live impl always passes one.
     readonly signal?: AbortSignal;
   },
 ) => Promise<{
@@ -67,31 +35,14 @@ export type FetchLike = (
   readonly text: () => Promise<string>;
 }>;
 
-/**
- * The default request deadline (ms) for an OAuth form-POST egress. Bounds the
- * `await` so a black-holed Keycloak/Entra endpoint can never wedge an
- * acquisition indefinitely (and stall every single-flight waiter behind it).
- * The resulting rejection is read by the caller as a timeout — a failure
- * beside the network one a DNS/socket fault gives (NFR-020).
- */
+/** Bounds a black-holed endpoint so it cannot stall every single-flight waiter behind it. */
 const DEFAULT_HTTP_POST_TIMEOUT_MS = 30_000;
 
-/**
- * Build the live `TokenEndpointTransport` over an injected `fetch`. The default is
- * the global `fetch`; tests pass a recording fake so no socket is opened. The
- * returned `post` RESOLVES on any settled HTTP response (mapping the body to a
- * JSON object) and REJECTS only on a transport-level fault — exactly the contract
- * `createHttpRealmAssertionMint` and the Entra token endpoint's requests rely
- * on. A hung endpoint REJECTS once `timeoutMs` elapses (read as a timeout).
- */
 export const createFetchHttpPost = (
   fetchImpl: FetchLike = globalThis.fetch as FetchLike,
   timeoutMs: number = DEFAULT_HTTP_POST_TIMEOUT_MS,
 ): TokenEndpointTransport => ({
   post: async (url: string, body: string): Promise<HttpPostResponse> => {
-    // A transport-level fault (DNS/socket/reject) OR a timeout abort propagates
-    // untouched — the caller reads it as a network failure or a timeout (it
-    // knows its hop). Swallowing it here would erase the distinction (NFR-020).
     const res = await fetchImpl(url, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },

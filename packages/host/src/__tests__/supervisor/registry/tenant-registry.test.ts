@@ -21,9 +21,7 @@ import {
   deregister,
   reconfigure,
   lookup,
-  retainedEntry,
   activeTenants,
-  isActive,
 } from "../../../supervisor/registry/tenant-registry.js";
 import type {
   ActiveTenantConfig,
@@ -394,12 +392,12 @@ describe("register", () => {
     if (!r1.ok) throw new Error("setup");
     const d = deregister(r1.value, cfg.id, 1500);
     if (!d.ok) throw new Error("deregister");
-    const tomb = retainedEntry(d.value, cfg.id);
+    const tomb = d.value.entries.get(cfg.id);
     expect(tomb?.status).toBe("deregistered");
     if (tomb?.status === "deregistered") expect(tomb.deregisteredAt).toBe(1500);
     const r2 = register(d.value, cfg, 2000);
     if (!r2.ok) throw new Error("revive");
-    const revived = retainedEntry(r2.value, cfg.id);
+    const revived = r2.value.entries.get(cfg.id);
     expect(revived?.status).toBe("active");
     expect(lookup(r2.value, cfg.id).ok).toBe(true);
   });
@@ -478,7 +476,7 @@ describe("registryOf parse boundary", () => {
     if (!registered.ok) throw new Error("setup register");
     const deregistered = deregister(registered.value, a.id, 1100);
     if (!deregistered.ok) throw new Error("setup deregister");
-    const tombstone = retainedEntry(deregistered.value, a.id);
+    const tombstone = deregistered.value.entries.get(a.id);
     if (tombstone === undefined) throw new Error("missing tombstone");
 
     const parsed = registryOf([tombstone, makeConfig("b", { team: "shared" })]);
@@ -509,7 +507,7 @@ describe("deregister", () => {
     // lookup hides it (fail-closed)…
     expect(isErr(lookup(d.value, cfg.id))).toBe(true);
     // …but the retained entry is still there as the deregistered variant.
-    const tomb = retainedEntry(d.value, cfg.id);
+    const tomb = d.value.entries.get(cfg.id);
     expect(tomb?.status).toBe("deregistered");
     if (tomb?.status === "deregistered") expect(tomb.deregisteredAt).toBe(1500);
   });
@@ -531,7 +529,7 @@ describe("deregister", () => {
     if (!d2.ok) throw new Error("d2");
     // Same reference, and the clock was NOT bumped to 9999.
     expect(d2.value).toBe(d1.value);
-    const tomb = retainedEntry(d2.value, cfg.id);
+    const tomb = d2.value.entries.get(cfg.id);
     expect(tomb?.status === "deregistered" && tomb.deregisteredAt).toBe(1500);
   });
 });
@@ -595,15 +593,15 @@ describe("lookup (fail-closed)", () => {
     expect(isErr(lookup(d.value, cfg.id))).toBe(true);
   });
 
-  it("activeTenants / isActive exclude deregistered entries", () => {
+  it("activeTenants / lookup exclude deregistered entries", () => {
     let reg = seededRegistry([makeConfig("a"), makeConfig("b")]);
     expect(activeTenants(reg).length).toBe(2);
     const d = deregister(reg, tid("a"), 1500);
     if (!d.ok) throw new Error("deregister");
     reg = d.value;
     expect(activeTenants(reg).length).toBe(1);
-    expect(isActive(reg, tid("a"))).toBe(false);
-    expect(isActive(reg, tid("b"))).toBe(true);
+    expect(lookup(reg, tid("a")).ok).toBe(false);
+    expect(lookup(reg, tid("b")).ok).toBe(true);
   });
 });
 

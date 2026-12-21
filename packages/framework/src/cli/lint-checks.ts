@@ -1,18 +1,13 @@
-// Structural lint checks that run *after* `defineDag` accepted a DAG — they
-// catch authoring mistakes the topology validator deliberately doesn't (it
-// can't see into Zod schemas, and advisories aren't its job). Pure functions
-// over a branded `DagDef`; surfaced by `runLint` in its JSON output.
+// Structural lint checks that run after `defineDag` accepted a DAG, catching
+// what the topology validator cannot see (Zod schema contents) or does not
+// own (advisories). Pure functions over a `DagDef`.
 //
 //   B1 (error)    fan-in-key-mismatch — a fan-in node's object-schema keys must
-//                 equal the set of incoming node ids, or the runtime-built
-//                 keyed input won't match the schema.
-//   B2 (advisory) redundant-passthrough — a transform whose sole input is
-//                 `DAG_INPUT` and whose input/output schemas are identical (the
-//                 legacy request-carrier idiom); delete it and wire the consumer
-//                 directly with a `DAG_INPUT` edge.
-//   B3 (advisory) shape-helper-hint — a manual `defineDag` that is isomorphic
-//                 to a shape helper. Advisory only; never fails the lint, and
-//                 never fires on a DAG already built with a helper (provenance).
+//                 equal the set of incoming node ids.
+//   B2 (advisory) redundant-passthrough — a transform that only forwards the
+//                 DAG request; wire the consumer with a `DAG_INPUT` edge.
+//   B3 (advisory) shape-helper-hint — a manual `defineDag` isomorphic to a
+//                 shape helper; never fires on a helper-built DAG.
 
 import type { DagDef } from "../types/dag.js";
 import type { LintAdvisory, LintError } from "./types.js";
@@ -37,9 +32,7 @@ const checkFanInKeys = (dag: DagDef): LintError[] => {
     const incoming = incomingByNode.get(node.id);
     if (incoming === undefined) continue;
 
-    // The runtime builds a keyed object only when ≥2 distinct sources feed the
-    // node (matching buildNodeInput's 0/1/≥2 rule). 0 or 1 source ⇒ bare value,
-    // no keys to check.
+    // The runtime builds a keyed object only for ≥2 sources (buildNodeInput).
     const sources = [...incoming.required, ...incoming.optional];
     if (sources.length < 2) continue;
 
@@ -64,11 +57,8 @@ const checkFanInKeys = (dag: DagDef): LintError[] => {
 const edgeKey = (from: string, to: string): string => `${from}\0${to}`;
 
 /**
- * The edge structure shape detection compares against the helper templates:
- * an adjacency list in node order (every node id → its targets, one entry per
- * edge). It is the ONE stored fact — edge count, in-degrees, sources, sinks
- * and the edge set are derived from it on read, so no graph can hold a count
- * or a source list that contradicts its own edges.
+ * Adjacency list in node order — the one stored fact; counts, degrees,
+ * sources, sinks and the edge set are derived from it.
  */
 type ShapeGraph = ReadonlyMap<string, readonly string[]>;
 
@@ -167,17 +157,13 @@ const fanOutHint = (dag: DagDef, g: ShapeGraph, branches: readonly string[]): Li
 };
 
 /**
- * Suggest a shape helper when a *manual* `defineDag` is edge-for-edge
- * isomorphic to one. Returns `null` for DAGs already built with a helper
- * (provenance set), DAGs with conditional/default edges (router territory —
- * not matched here), and anything that isn't an exact match.
+ * Suggest a shape helper when a manual `defineDag` is edge-for-edge
+ * isomorphic to one. Conditional/default edges (router territory) never match.
  */
 const detectShapeHelper = (dag: DagDef): LintAdvisory | null => {
   if (dag.provenance !== undefined) return null; // already used a helper
   if (dag.nodes.length < 2) return null;
-  // `DAG_INPUT` edges are the request wiring, not part of the node topology —
-  // ignore them so the underlying shape (and its entry node's in-degree of 0)
-  // is detected as if the request flowed in implicitly.
+  // `DAG_INPUT` edges are request wiring, not node topology.
   const edges = dag.edges.filter((e) => !isDagInput(e.from));
   if (!edges.every((e) => e.kind === "unconditional")) return null;
 
@@ -200,19 +186,10 @@ const detectShapeHelper = (dag: DagDef): LintAdvisory | null => {
 // ---------------------------------------------------------------------------
 
 /**
- * Flag the legacy request-carrier idiom (the pre-0.2.0 read-request node): a
- * transform whose SOLE incoming source is `DAG_INPUT` and whose `inputSchema`
- * and `outputSchema` are the SAME reference. Such a node exists only to forward
- * the DAG request one hop downstream — exactly what a direct `DAG_INPUT` edge to
- * the consumer does, after which the node can be deleted.
- *
- * Two conjuncts keep this precise (advisory, but precise):
- *  - schema-reference identity is the "forwards its input unchanged" signal —
- *    we never execute the transform, so a reused schema is the static proxy;
- *  - sole-source-is-`$input` distinguishes the request carrier from an ordinary
- *    A→A transform that legitimately reuses a schema (which would otherwise
- *    false-positive). A genuine pass-through introduced just to route the
- *    request always sits directly behind `DAG_INPUT`.
+ * Flag the request-carrier idiom: a transform whose sole source is
+ * `DAG_INPUT` and whose input and output schemas are the same reference.
+ * Schema identity is the static proxy for "forwards its input unchanged";
+ * the sole-`DAG_INPUT` condition spares ordinary A→A transforms.
  */
 const detectRedundantPassthrough = (dag: DagDef): LintAdvisory[] => {
   const incomingByNode = computeIncomingByNode(dag);
@@ -236,10 +213,7 @@ const detectRedundantPassthrough = (dag: DagDef): LintAdvisory[] => {
   return advisories;
 };
 
-/**
- * Run all structural lint checks against a validated `DagDef`. Errors set
- * `runLint`'s result to `ok: false`; advisories ride alongside without failing.
- */
+/** Errors fail `runLint`; advisories ride alongside. */
 export const analyzeDag = (dag: DagDef): DagAnalysis => {
   const shapeHint = detectShapeHelper(dag);
   return {

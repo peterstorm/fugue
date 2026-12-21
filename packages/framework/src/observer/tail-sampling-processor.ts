@@ -1,14 +1,7 @@
 /**
- * Tail-sampling span processor for OTLP export.
- *
- * Buffers all spans per-trace in memory. When the root span ends (no parent),
- * evaluates the PersistencePolicy to decide whether to export the entire trace
- * or discard it.
- *
- * Vendor-neutral: reads ai.* attributes from spans, no MLflow dependency.
- *
- * Implements SpanProcessor (not SpanExporter) so it integrates directly into
- * the OTel pipeline without needing a separate BatchSpanProcessor.
+ * Tail-sampling span processor: buffers spans per trace and, when the root span
+ * ends, lets the PersistencePolicy export or discard the whole trace. A
+ * SpanProcessor, so it needs no separate BatchSpanProcessor.
  */
 import type { Context } from "@opentelemetry/api";
 import type { ReadableSpan, Span, SpanProcessor, SpanExporter } from "@opentelemetry/sdk-trace-base";
@@ -24,12 +17,8 @@ const EVICTION_SWEEP_INTERVAL_MS = 30_000;
 /** Maximum number of buffered traces before forced eviction of oldest. */
 const MAX_BUFFERED_TRACES = 1000;
 
-/**
- * Per-trace buffer holding spans until the root arrives.
- */
 interface TraceBuffer {
   spans: ReadableSpan[];
-  /** Timestamp when the buffer was created (for TTL eviction) */
   createdAt: number;
 }
 
@@ -52,16 +41,10 @@ export class TailSamplingProcessor implements SpanProcessor {
   private readonly pendingExports = new Set<Promise<void>>();
   private lastEvictedAt = 0;
 
-  /** Counters for monitoring */
   exported = 0;
   dropped = 0;
   evicted = 0;
-  /**
-   * Count exports whose transport rejected (HTTP 4xx/5xx, TLS errors,
-   * connection refused, etc). Operators alert on this counter — without it,
-   * the rejection used to be swallowed in trackExport's `.catch` and
-   * `forceFlush` would resolve as if every export had succeeded.
-   */
+  /** Exports whose transport rejected; operators alert on this. */
   exportFailed = 0;
 
   private readonly now: () => number;
@@ -77,13 +60,11 @@ export class TailSamplingProcessor implements SpanProcessor {
   }
 
   onStart(_span: Span, _parentContext: Context): void {
-    // No-op: we buffer on end, not start
+    // Spans are buffered on end.
   }
 
   onEnd(span: ReadableSpan): void {
     const traceId = span.spanContext().traceId;
-
-    // Get or create buffer for this trace
     let buffer = this.buffers.get(traceId);
     if (!buffer) {
       buffer = { spans: [], createdAt: this.now() };
@@ -107,8 +88,6 @@ export class TailSamplingProcessor implements SpanProcessor {
 
   private evictStaleBuffers(): void {
     const now = this.now();
-
-    // TTL-based eviction
     for (const [traceId, buffer] of this.buffers) {
       if (now - buffer.createdAt > BUFFER_TTL_MS) {
         fwLogger().warn(`[TailSamplingProcessor] Evicting orphaned trace buffer ${traceId} (age: ${now - buffer.createdAt}ms, spans: ${buffer.spans.length})`);
@@ -130,14 +109,8 @@ export class TailSamplingProcessor implements SpanProcessor {
   }
 
   private trackExport(spans: ReadableSpan[], traceId: string): void {
-    // Chain failure tracking *into* the stored promise rather than forking a
-    // sibling `.catch`. The previous shape registered the raw rejected
-    // promise — `pendingExports.add(p)` + a separate `p.catch(...)` — which
-    // created a transient unhandled-rejection window: under slow exporters
-    // the rejection could surface before the `.catch` had been attached, and
-    // `Promise.allSettled` in `forceFlush` would see the raw rejection
-    // again. The single chain below is awaited exactly once and counted
-    // exactly once.
+    // Store the chained promise, not the raw one, so a rejection is handled
+    // immediately and counted exactly once.
     const logged = exportAsync(this.exporter, spans).catch((err) => {
       this.exportFailed++;
       fwLogger().error(`[TailSamplingProcessor] Export failed for trace ${traceId}:`, err);
@@ -162,28 +135,23 @@ export class TailSamplingProcessor implements SpanProcessor {
     const traceId = rootSpan.spanContext().traceId;
     const isError = rootSpan.status.code === 2; // OTel ERROR
 
-    // A node attempt is a `node:<id>` span; a repeat is a retry, counted the
-    // way the event side counts repeated node-starts (`retriesAmong`), so the
-    // shared policy keeps or drops a run's spans and events together. Other
-    // repeated names (several LLM calls in one node) are not retries.
+    // A repeated `node:<id>` span is a retry, counted as the event side counts
+    // repeated node-starts; other repeated names (several LLM calls) are not.
     const attempts: string[] = [];
     let totalCostUsd = 0;
     for (const span of buffer.spans) {
       const nodeId = nodeIdOfSpanName(span.name);
       if (nodeId !== null) attempts.push(nodeId);
-      // Read cost from standard flat attribute set by enrichLlmSpan
       const cost = span.attributes[AI_LLM_COST_USD];
       if (typeof cost === "number") {
         totalCostUsd += cost;
       }
     }
 
-    // Duration from root span
     const startMs = rootSpan.startTime[0] * 1000 + rootSpan.startTime[1] / 1e6;
     const endMs = rootSpan.endTime[0] * 1000 + rootSpan.endTime[1] / 1e6;
 
-    // Prefer the application-level run id set on the root span; fall back to
-    // the trace id only when the producer didn't tag it (legacy / external traces).
+    // The trace id stands in only when the producer did not tag a run id.
     const runIdAttr = rootSpan.attributes[AI_RUN_ID];
     const runId = typeof runIdAttr === "string" && runIdAttr.length > 0
       ? runIdAttr
@@ -203,21 +171,15 @@ export class TailSamplingProcessor implements SpanProcessor {
   }
 
   async forceFlush(): Promise<void> {
-    // Flush all buffered traces — export regardless of policy (shutdown/flush scenario)
+    // Incomplete traces are exported regardless of policy on flush/shutdown.
     for (const [traceId, buffer] of this.buffers) {
       if (buffer.spans.length > 0) {
         this.trackExport(buffer.spans, traceId);
       }
     }
     this.buffers.clear();
-    // Wait for every export started so far to settle (resolve OR reject)
-    // before flushing the inner. Individual failures are already counted in
-    // `exportFailed` and logged by trackExport; allSettled ensures we never
-    // miss waiting for an export just because it rejected.
     await Promise.allSettled([...this.pendingExports]);
-    // Wrap the inner exporter's forceFlush so a rejection cannot escape into
-    // the OTel SDK shutdown path. An unhandled rejection here makes a clean
-    // application stop look like a crash to process supervisors.
+    // A rejection escaping into the SDK shutdown path makes a clean stop look like a crash.
     if (this.exporter.forceFlush) {
       try {
         await this.exporter.forceFlush();

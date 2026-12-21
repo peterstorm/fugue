@@ -1,45 +1,21 @@
 /**
- * The Redis DelegatedCustodyStore (D2): the production custody store for sync
- * and HITL runs, over the tenant's HitlRedisPort (requireHitlRedisPort narrows
- * the shared RedisPort to it at boot).
+ * The Redis DelegatedCustodyStore (D2) over the tenant's HitlRedisPort. Keys,
+ * bytes, TTLs and reads come from the port's shared half
+ * (domain/port/delegated-custody-store.ts); this module performs each write as
+ * one Redis command. Ciphertext only; a Redis failure is the port's Err, never
+ * a custody state.
  *
- * Every key, stored byte, TTL and read comes from the port's shared half
- * (domain/port/delegated-custody-store.ts), the functions the in-memory test
- * fake uses too; this module only performs each write as one Redis command:
+ *   - put: SET NX with TTL custodyTtlSecOf(binding expiry, nowMs), so custody
+ *     never outlives the run record. An existing key is an Err: written once (D1).
+ *   - revoke: set-if-value guarded on the raw bytes the read returned, PX at
+ *     the binding's expiry. A missing or replaced record answers not-current.
+ *     No Lua: the tenant ACL denies EVAL (ADR-0067).
+ *   - get: parsed by readCustody. delete: DEL, idempotent.
  *
- *   - put: one SET NX with the whole-second TTL custodyTtlSecOf(binding expiry,
- *     nowMs), so an idle record is evicted by its binding expiry and never
- *     outlives the run record (≤ HITL_RUN_TTL_SEC). An existing key is an Err,
- *     nothing written: custody is written once (D1).
- *   - revoke: one set-if-value guarded on the raw bytes the read returned,
- *     never a re-encoding, expiring at the binding's expiry. A missing key or a
- *     record replaced since the read fails the guard: nothing is created or
- *     overwritten, the answer is not-current. No Lua: the tenant ACL denies
- *     EVAL (ADR-0067), so the guard is the port's WATCH/MULTI transaction.
- *     The PX is revocationOf's RevocationTtlMs, a whole millisecond count of at
- *     least 1, so the revoked marker never outlives the binding expiry.
- *   - get: the bytes under the binding's run key, parsed by readCustody.
- *   - delete: DEL, idempotent.
- *
- * Ciphertext only: the store never sees plaintext, and a Redis failure is the
- * port's Err, never a custody state.
- *
- * createReauthorizationCommit (AD-13, INV-7): the one writer of a run record
- * and its custody together. Its decision is the port's pure
- * decideReauthorizationCommit (domain/port/delegated-custody-store.ts), which
- * takes exactly what it reads (the record, and of the Reestablished only the
- * bound's run id and the held custody): the three refusals below, or the
- * write plan this adapter executes and whose Redis answer it maps. The commit
- * itself takes the whole Reestablished, the proof that its custody is sealed
- * under the re-established authority's own binding, and hands it to the
- * decision as it stands. One setAllIfValues guarded on the record bytes
- * the run store read (never a re-encoding) writes the re-authorized record at
- * its TTL and the re-established custody at custodyTtlSecOf(binding expiry,
- * nowMs), or nothing (`not-current`: a concurrent presentation won, or the
- * record ended or was evicted since the read). Under one second of custody
- * left at the commit's own clock read is `window-closed` (IN-13), and a held
- * of another run or a custody TTL above the record's is a defect; each writes
- * zero keys. The commit never rejects (IN-42): a rejected Redis call is
+ * createReauthorizationCommit (AD-13, INV-7) is the one writer of a run record
+ * and its custody together: decideReauthorizationCommit decides; one
+ * setAllIfValues guarded on the record bytes the run store read writes both or
+ * nothing (`not-current`). It never rejects (IN-42): a rejected Redis call is
  * `store-failed`.
  */
 
@@ -56,7 +32,6 @@ import {
 import type { TenantId } from "../domain/tenant-id.js";
 import type { HitlRedisPort } from "../ports.js";
 
-/** The four commands the store performs. */
 type CustodyRedis = Pick<HitlRedisPort, "get" | "setNx" | "setIfValue" | "del">;
 
 export const createRedisDelegatedCustodyStore = (redis: CustodyRedis, tenant: TenantId): DelegatedCustodyStore => ({

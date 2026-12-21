@@ -1,17 +1,12 @@
-// Run-level telemetry helpers — root-span lifecycle + observer run-start/run-end events.
-//
-// Centralises the OTel + observer plumbing the orchestrator (`runDagStateful`)
-// would otherwise inline. Two consumers — the orchestrator on the happy
-// path, and `eval-judges.ts`'s `finalizeRunWithJudges` from the success branch
-// — share the same span-close vocabulary so success/failure paths emit
-// identical attributes.
+// Run-level telemetry: root-span lifecycle and observer run-start/run-end events,
+// one span-close vocabulary shared by the orchestrator and `finalizeRunWithJudges`.
 
 import { INVALID_SPAN_CONTEXT, type Span, SpanStatusCode, trace } from "@opentelemetry/api";
 import { match } from "ts-pattern";
 import { fwTracer } from "../tracing/global-tracer.js";
 import { fwLogger } from "../logger.js";
 import { bestEffort, bestEffortLog } from "./best-effort.js";
-import { dispatchEvent } from "../observer/buffered.js";
+import { dispatchEvent } from "../observer/dispatch.js";
 import type { NodeContext } from "../types/node.js";
 import type { DagDef } from "../types/dag.js";
 import type { DagId, RunId } from "../types/ids.js";
@@ -37,22 +32,14 @@ const FALLBACK_ROOT_SPAN = trace.wrapSpanContext(INVALID_SPAN_CONTEXT);
 const bestEffortRootTelemetry = (operation: string, effect: () => void): void =>
   bestEffort("[runTelemetry]", operation, effect);
 
-// ---------------------------------------------------------------------------
-// run-start / run-end observer events
-// ---------------------------------------------------------------------------
-
-/** Returned by `beginRunTelemetry`; closes the run-end loop with `emitRunEnd`. */
 interface RunTelemetry {
-  /** Emit `run-end` with elapsed `duration` and the supplied status. Idempotent at the observer level. */
+  /** Emit `run-end` with elapsed `duration` and the supplied status. */
   readonly emitRunEnd: (status: "ok" | "error") => void;
-  /** Time-source seam (defaults to `Date.now`); shared with retry/backoff jitter. */
-  readonly nowFn: () => number;
 }
 
 /**
- * Emit `run-start` and return the matched `emitRunEnd` closure plus the
- * shared `nowFn`. Call before any code path that could fail (compile, capability
- * validation) so observers always see a balanced start/end pair.
+ * Emit `run-start` and return the matching `emitRunEnd`. Call before any code
+ * path that could fail so observers always see a balanced start/end pair.
  */
 export const beginRunTelemetry = (
   nodeCtx: NodeContext,
@@ -74,11 +61,7 @@ export const beginRunTelemetry = (
     });
   };
 
-  // Capture `emitRunEnd` BEFORE dispatching `run-start`. Otherwise an
-  // observer that throws on `run-start` propagates the error out of this
-  // function — the caller never receives the closure and the run terminates
-  // without a balanced `run-end`. The dispatch failure is logged once; the
-  // closure is always returned so the rest of the run remains observable.
+  // A throwing `run-start` observer must not stop the caller receiving `emitRunEnd`.
   try {
     dispatchEvent(nodeCtx.observer, {
       type: "run-start",
@@ -92,18 +75,12 @@ export const beginRunTelemetry = (
     });
   }
 
-  return { emitRunEnd, nowFn };
+  return { emitRunEnd };
 };
 
-// ---------------------------------------------------------------------------
-// Root-span lifecycle
-// ---------------------------------------------------------------------------
-
 /**
- * The run span's attributes. Besides the framework's own, a run is a GenAI
- * agent invocation with the DAG as the agent (`invoke_agent`, agent id and
- * name = the DAG id): Azure AI Foundry lists a trace in its Traces view by
- * exactly these, matched to an agent registered under the DAG id.
+ * A run is also a GenAI `invoke_agent` with the DAG id as agent id and name:
+ * Azure AI Foundry lists a trace in its Traces view by exactly these.
  */
 export const runSpanAttributes = (dagId: DagId, runId: RunId): Record<string, string> => ({
   [AI_SPAN_TYPE]: SPAN_TYPE_CHAIN,
@@ -114,11 +91,7 @@ export const runSpanAttributes = (dagId: DagId, runId: RunId): Record<string, st
   [GEN_AI_AGENT_NAME]: dagId,
 });
 
-/**
- * Open the per-run root span (`run:<dagId>`) with {@link runSpanAttributes} and
- * add the input event. Caller is responsible for eventually closing the span
- * (via `closeRootSpan`).
- */
+/** Open the per-run root span (`run:<dagId>`); the caller closes it via `closeRootSpan`. */
 export const startRunSpan = async <T>(
   dag: DagDef,
   nodeCtx: NodeContext,
@@ -149,11 +122,6 @@ export const startRunSpan = async <T>(
   }
 };
 
-// ---------------------------------------------------------------------------
-// Root-span finalize — single vocabulary for ok / eval-failed / guardrail-failed / error
-// ---------------------------------------------------------------------------
-
-/** Discriminated union describing how to close the root span. */
 type RootSpanOutcome =
   | { readonly kind: "ok" }
   | {
@@ -241,11 +209,7 @@ export const closeRootSpan = (rootSpan: Span, outcome: RootSpanOutcome): void =>
   }
 };
 
-/**
- * Translate a finalised `DagRunMeta` (post eval-judge fold) into the matching
- * root-span outcome. Eval-judge failure takes precedence over a guardrail
- * failure when both occur — matches the previous inline ordering.
- */
+/** The root-span outcome of a finalised `DagRunMeta`; eval-judge failure takes precedence over guardrail failure. */
 export const outcomeFromMeta = (meta: DagRunMeta): RootSpanOutcome => {
   if (meta.evalJudgeFailed) {
     const failedCriteria = meta.evalJudgeResults

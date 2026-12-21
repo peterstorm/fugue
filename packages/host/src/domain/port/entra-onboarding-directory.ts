@@ -1,11 +1,7 @@
 /**
- * The Entra directory agent onboarding reads and writes (ADR-0109): what Entra
- * holds for one target, and one change at a time. The production adapter is
- * Microsoft Graph (adapters/graph-onboarding-directory.ts); the tests use an
- * in-memory directory that applies each change as Entra would.
- *
- * Neither method throws: a refused or unanswered call is a DirectoryFault
- * naming the operation, never a token or a credential.
+ * The Entra directory agent onboarding reads and writes (ADR-0109), one change
+ * at a time. Neither method throws: a refused or unanswered call is a
+ * DirectoryFault naming the operation, never a token or a credential.
  */
 
 import type { Result } from "@fuguejs/framework";
@@ -35,8 +31,6 @@ export type DirectoryFault =
   | { readonly kind: "unreachable"; readonly operation: string; readonly request: DirectoryRequest; readonly why: string };
 
 export type EntraOnboardingDirectory = {
-  /** What Entra holds for the target. */
   readonly observe: (target: OnboardingTarget) => Promise<Result<ObservedDirectory, DirectoryFault>>;
-  /** One change, written. */
   readonly apply: (target: OnboardingTarget, change: OnboardingChange) => Promise<Result<void, DirectoryFault>>;
 };

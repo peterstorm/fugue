@@ -48,7 +48,6 @@ import type { FrameworkError } from "../types/errors.js";
 import {
   META_RECORD_NODE_ID,
   materializeCanonicalOutput,
-  parseCanonicalIsoDate,
   parseLoadOpts,
   parseNodeFile,
   parseStoredMeta,
@@ -64,7 +63,7 @@ import { MAX_SAFE_RECORD_DEPTH } from "../file/event-record.js";
 import { D, N } from "./_id-helpers.js";
 import { FRAMEWORK_VERSION } from "../checkpoint/fingerprint.js";
 import { keyDigest } from "../file/layout.js";
-import type { RunMeta } from "../checkpoint/checkpointer.js";
+import { parseCanonicalIsoDate, type RunMeta } from "../checkpoint/checkpointer.js";
 
 /** Narrow the `FrameworkError` union onto the `checkpoint-write-failed`
  * variant after asserting the discriminant (TS cannot narrow through

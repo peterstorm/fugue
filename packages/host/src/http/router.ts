@@ -1,16 +1,11 @@
 /**
- * Hono router — wires routes, middleware, and handlers.
- *
- * The router is parameterized by shared state injected via Hono's
- * context variables. This keeps handlers testable without mocks.
+ * The Hono app: middleware, routes and handlers.
  *
  * Route protection:
  * - /health, /readiness — unauthenticated (k8s probes)
- * - /admin/* — requires admin token (includes /admin/capabilities/health)
- * - /dags/* — requires any valid token (team or admin), authorization checked per-DAG
- *
- * Every answer, errors and 404s included, carries `Cache-Control: no-store`
- * (middleware/no-store.ts).
+ * - /teams/messages — Bot Framework JWT, verified in the handler (ADR-0060)
+ * - /admin/* — admin token
+ * - /dags/*, /runs/* — any valid token, authorization checked per DAG
  */
 
 import { Hono } from "hono";
@@ -33,42 +28,24 @@ import type { LogPort } from "../ports.js";
 import type { AgentClientMap } from "../domain/auth.js";
 import type { BrokeringNow } from "../domain/run-authority-contract.js";
 import { errorResponse, hostUnavailableResponse } from "./response.js";
-
 import type { HostEnv } from "./env.js";
-
-// ---------------------------------------------------------------------------
-// Router factory
-// ---------------------------------------------------------------------------
 
 export interface RouterDeps extends RunDagDeps, AuthMiddlewareDeps {
   readonly getHostState: () => HostState;
   readonly logger: LogPort;
-  /** The boot BrokeringNow the run-authority wiring built (IN-21): the manifest publishes each DAG's modes and delegated header from it. */
+  /** IN-21: the manifest publishes each DAG's modes and delegated header from it. */
   readonly brokering: BrokeringNow;
-  /** AGENT_CLIENT_MAP: the agent whose delegated audience the manifest publishes. */
   readonly agentClientMap: AgentClientMap;
   readonly adminHandlerDeps: AdminHandlerDeps;
-  /**
-   * Connected capability handles, for the admin capability-health diagnostic.
-   * Read lazily: the host assigns them during boot, after this router is built.
-   */
+  /** Read lazily: the host assigns the handles during boot, after this router is built. */
   readonly capabilityHealthDeps: CapabilityHealthHandlerDeps;
-  /**
-   * Inbound Bot Framework activity handler (ADR-0060). When wired, mounts
-   * `POST /teams/messages` BEFORE the team-token auth middleware — Teams
-   * authenticates with a Bot Framework JWT (verified inside the handler), not a
-   * fugue team token. Undefined when the in-Teams transport isn't configured.
-   */
+  /** Inbound Bot Framework activity handler (ADR-0060); undefined when the in-Teams transport isn't configured. */
   readonly teamsBot?: (input: { authHeader: string | undefined; activity: unknown }) => Promise<{ status: number; body?: unknown }>;
 }
 
 type Router = Hono<HostEnv>;
 
-/**
- * Bot Framework inbound endpoint (ADR-0060).
- * Registered BEFORE the team-token auth middleware: Teams authenticates with
- * a Bot Framework JWT (verified inside the handler), not a fugue team token.
- */
+/** Registered before the auth middleware: Teams authenticates with a Bot Framework JWT, verified inside the handler. */
 const registerTeamsBotRoute = (app: Router, teamsBot: NonNullable<RouterDeps["teamsBot"]>): void => {
   app.post("/teams/messages", async (c) => {
     let activity: unknown;
@@ -82,7 +59,7 @@ const registerTeamsBotRoute = (app: Router, teamsBot: NonNullable<RouterDeps["te
   });
 };
 
-/** Admin route guard (defense-in-depth at router level) + admin routes. */
+/** The admin guard is defense in depth at router level. */
 const registerAdminRoutes = (app: Router, deps: RouterDeps): void => {
   app.use("/admin/*", async (c, next) => {
     const identity = c.get("authIdentity");
@@ -90,47 +67,32 @@ const registerAdminRoutes = (app: Router, deps: RouterDeps): void => {
       return errorResponse(c, 403, "forbidden", "Admin access required");
     }
     await next();
-    // Admin identity verified; the downstream handler owns the response.
     return undefined;
   });
 
-  const createTeam = createCreateTeamHandler(deps.adminHandlerDeps);
-  const listTeams = createListTeamsHandler(deps.adminHandlerDeps);
-  const revokeTeam = createRevokeTeamHandler(deps.adminHandlerDeps);
-
-  // Operator-driven dependency diagnostics (admin-gated — the report names every
-  // wired capability and echoes failure reasons; see the handler's module doc for
-  // why this is deliberately NOT on /health or /readiness).
+  // Admin-gated: the report names every wired capability and echoes failure reasons.
   app.get("/admin/capabilities/health", createCapabilityHealthHandler(deps.capabilityHealthDeps));
 
-  app.post("/admin/teams", createTeam);
-  app.get("/admin/teams", listTeams);
-  app.delete("/admin/teams/:team", revokeTeam);
+  app.post("/admin/teams", createCreateTeamHandler(deps.adminHandlerDeps));
+  app.get("/admin/teams", createListTeamsHandler(deps.adminHandlerDeps));
+  app.delete("/admin/teams/:team", createRevokeTeamHandler(deps.adminHandlerDeps));
 };
 
-/** DAG routes (authenticated — authorization checked per-DAG) + HITL run routes. */
 const registerDagRoutes = (app: Router, deps: RouterDeps): void => {
   app.get("/dags", listDagsHandler);
 
-  // GET /dags/:id/manifest — registered before the param-less /run route so
-  // both bind cleanly; auth + team-isolation is enforced inside the handler.
   const { logger, brokering, agentClientMap } = deps;
   app.get("/dags/:id/manifest", createManifestHandler({ logger, brokering, agentClientMap }));
+  app.post("/dags/:id/run", createRunDagHandler(deps));
 
-  // POST /dags/:id/run
-  const runDagHandler = createRunDagHandler(deps);
-  app.post("/dags/:id/run", runDagHandler);
-
-  // ── HITL run routes (ADR-0060) — async status + approval ─────────────────
-  // Registered BEFORE the custom-route POST catch-all so the approval route
-  // binds rather than being swallowed as a custom DAG route.
+  // HITL run routes (ADR-0060), registered before the custom-route POST catch-all.
   app.get("/runs/:runId", createGetRunHandler(deps));
   app.post("/runs/:runId/approve", createApproveRunHandler(deps));
   // AD-13: the initiator's re-authorization of a run parked awaiting it.
   app.post("/runs/:runId/delegation", createReauthorizeRunHandler(deps));
 };
 
-/** Resolve the request path to the DAG id owning that custom route ("" when none). */
+/** The DAG id owning the request path's custom route ("" when none). */
 const routeOf = (c: { get: (k: "hostState") => HostState; req: { path: string } }): string => {
   const state = c.get("hostState");
   const registry = "registry" in state ? state.registry : undefined;
@@ -142,15 +104,12 @@ const routeOf = (c: { get: (k: "hostState") => HostState; req: { path: string } 
 };
 
 /**
- * Custom route overrides (DagRegistration.route / fugue.yaml route).
- * Registered as a POST fallback so hot-reloaded DAGs (whose routes change
- * between syncs) resolve against the CURRENT registry on every request —
- * static mounts would leak stale routes after a sync removes/renames a DAG.
- * The resolver maps the request path back to the owning DAG id and reuses
- * the same run handler (auth, team isolation, concurrency, circuit).
+ * Custom DAG routes, as a POST fallback so hot-reloaded DAGs resolve against
+ * the current registry on every request: static mounts would leak stale routes
+ * after a sync removes or renames a DAG.
  */
 const registerCustomRouteFallback = (app: Router, deps: RouterDeps): void => {
-  const runDagByRouteHandler = createRunDagHandler(deps, (c) => routeOf(c));
+  const runDagByRouteHandler = createRunDagHandler(deps, routeOf);
   app.post("*", async (c) => {
     const state = c.get("hostState");
     const unavailable = hostUnavailableResponse(c, state);
@@ -162,37 +121,23 @@ const registerCustomRouteFallback = (app: Router, deps: RouterDeps): void => {
   });
 };
 
-/**
- * Creates the Hono app with all routes wired up.
- *
- * Dependencies are injected via closure — no global state.
- * The host lifecycle (startup) calls this once and passes
- * mutable references to state containers.
- */
 export const createRouter = (deps: RouterDeps): Hono<HostEnv> => {
   const app = new Hono<HostEnv>();
 
-  // ── Global error handler ─────────────────────────────────────────────────
   app.onError(createErrorHandler(deps.logger));
-
-  // ── Cache-Control: no-store on every answer (#59) — FIRST, so it wraps the
-  //    error handler's answer and the 404 too ────────────────────────────────
+  // First, so it wraps the error handler's answer and the 404 too.
   app.use("*", noStoreMiddleware);
-
-  // ── Inject shared state into context ─────────────────────────────────────
   app.use("*", async (c, next) => {
     c.set("hostState", deps.getHostState());
     await next();
   });
 
-  // ── Health routes (no auth, no concurrency guard) ────────────────────────
   app.get("/health", healthHandler);
   app.get("/readiness", readinessHandler);
 
-  // ── Bot Framework inbound endpoint (ADR-0060) — BEFORE the auth middleware ──
   if (deps.teamsBot) registerTeamsBotRoute(app, deps.teamsBot);
 
-  // ── Auth middleware (applied to all routes below) ────────────────────────
+  // Every route registered below is authenticated.
   app.use("*", createAuthMiddleware(deps));
 
   registerAdminRoutes(app, deps);

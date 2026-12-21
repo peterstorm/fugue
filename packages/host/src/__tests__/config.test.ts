@@ -46,6 +46,15 @@ describe("HostConfigSchema", () => {
     expect(c.HITL_RECONCILE_INTERVAL_MS).toBe(30_000);
   });
 
+  it("defaults the deregistered-tenant grace window to seven days (FR-030)", () => {
+    // The supervisor's grace-purge sweep reads this default; a shorter one would
+    // purge a deregistered tenant's footprint early.
+    const result = parseHostConfig(validEnv);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.SUPERVISOR_GRACE_WINDOW_MS).toBe(7 * 24 * 60 * 60 * 1000);
+  });
+
   it("parses a bounded HITL reconciliation interval and rejects a hot loop", () => {
     const parsed = parseHostConfig({ ...validEnv, HITL_RECONCILE_INTERVAL_MS: "1500" });
     expect(parsed.ok && parsed.value.HITL_RECONCILE_INTERVAL_MS).toBe(1500);

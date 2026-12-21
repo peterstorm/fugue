@@ -1,42 +1,17 @@
 /**
  * @fuguejs/pg — PostgreSQL capability adapter for Fugue.
  *
- * Provides a typed `PgCapability` interface that nodes access via
- * `requires: ["db"]` and `ctx.db`. Wraps the `pg` Pool with:
- *
- * - Zod schema validation of query results
- * - Result-based error handling (no exceptions escape)
- * - Connection pool lifecycle management via CapabilityHandle
- * - Health check (SELECT 1) for degraded-state detection
- *
- * ## Usage
+ * Nodes declare `requires: ["db"]` and use `ctx.db`. Wraps a `pg` Pool with Zod
+ * row validation, Result-based errors and a `SELECT 1` health check.
  *
  * ```ts
- * import { createPgAdapter } from "@fuguejs/pg";
- *
- * const pgHandle = createPgAdapter({
- *   connectionString: process.env.DATABASE_URL,
- *   poolSize: 10,
- * });
- *
- * // Register with the host:
+ * const pgHandle = createPgAdapter({ connectionString: process.env.DATABASE_URL, poolSize: 10 });
  * const sharedInfra = { ..., capabilities: [pgHandle] };
  *
  * // In a node:
- * createFetchNode({
- *   id: "fetch-users",
- *   requires: ["db"] as const,
- *   fetch: async (input, ctx) => {
- *     return ctx.db.query(UserSchema, "SELECT * FROM users WHERE active = $1", [true]);
- *   },
- * });
+ * fetch: async (input, ctx) =>
+ *   ctx.db.query(UserSchema, "SELECT * FROM users WHERE active = $1", [true]),
  * ```
- *
- * ## Module Augmentation
- *
- * This package augments `@fuguejs/framework`'s `CapabilityRegistry` to add the
- * `"db"` capability. After importing this package, `requires: ["db"]` becomes
- * valid and `ctx.db` is typed as `PgCapability`.
  *
  * @satisfies ADR-0051 — Extensible capability registry
  */
@@ -47,19 +22,13 @@ import type { Result, FrameworkError, CapabilityHandle } from "@fuguejs/framewor
 import { ok, err, nodeId, probeErrorCode, safeErrorMessage } from "@fuguejs/framework";
 import type { PoolConfig } from "pg";
 
-// ---------------------------------------------------------------------------
-// Capability Interface
-// ---------------------------------------------------------------------------
-
-/** Sentinel node ID for pg capability errors */
 const PG_NODE_ID = nodeId("pg-capability");
 
 /**
- * THE one non-retriable `node-crash` for this adapter. Every crash it reports is
- * deterministic — a schema mismatch, a PG error outside the transient classes —
- * so `retriability` is fixed here rather than repeated at each site, where an
- * omission would silently fall back to retriable and turn a permanent failure
- * into a retry storm against the database.
+ * The one `node-crash` for this adapter. Every crash it reports (schema
+ * mismatch, PG error outside the transient classes) is deterministic, so
+ * `retriability` is fixed here: an omission at a call site would fall back to
+ * retriable and turn a permanent failure into a retry storm against the database.
  */
 const pgCrash = (message: string): FrameworkError => ({
   kind: "node-crash",
@@ -68,100 +37,57 @@ const pgCrash = (message: string): FrameworkError => ({
   retriability: "non-retriable",
 });
 
-/**
- * The row-validation failure shared by production and fake query paths. Schema
- * mismatch is deterministic, so the shared `pgCrash` classification prevents a
- * missing retriability field from turning it into a database retry storm.
- */
-const rowValidationError = (label: string, detail: string): FrameworkError =>
-  pgCrash(label + ": " + detail);
-
-/**
- * PostgreSQL capability interface — what nodes see on `ctx.db`.
- *
- * All methods return `Result` — no exceptions escape. Query results are
- * validated against the provided Zod schema.
- */
+/** What nodes see on `ctx.db`. Every method returns `Result`; nothing throws. */
 export interface PgCapability {
-  /**
-   * Execute a query and validate all rows against the schema.
-   * Returns an empty array if no rows match.
-   */
+  /** All rows, each validated against the schema. */
   query<T>(schema: z.ZodType<T>, sql: string, params?: unknown[]): Promise<Result<T[], FrameworkError>>;
 
-  /**
-   * Execute a query and return the first row, or `null` if no rows match.
-   * Validates that first row against the schema if present; additional rows are ignored.
-   */
+  /** The first row validated against the schema, or `null`; additional rows are ignored. */
   queryOne<T>(schema: z.ZodType<T>, sql: string, params?: unknown[]): Promise<Result<T | null, FrameworkError>>;
 
-  /**
-   * Execute a write statement (INSERT, UPDATE, DELETE).
-   * Returns the number of affected rows.
-   */
+  /** A write statement (INSERT, UPDATE, DELETE); returns the affected row count. */
   execute(sql: string, params?: unknown[]): Promise<Result<{ rowCount: number }, FrameworkError>>;
 
   /**
-   * Escape hatch: execute a query and return raw rows as `unknown[]` with NO
-   * schema validation. This bypasses parse-don't-validate — every row must be
-   * narrowed manually before use. Reach for `query` with a Zod schema first;
-   * use this only for genuinely dynamic schemas (e.g. `information_schema`
-   * introspection) or pass-through tooling.
+   * Escape hatch: raw rows with no schema validation — every row must be
+   * narrowed before use. Prefer `query`; use this only for genuinely dynamic
+   * schemas (`information_schema` introspection) or pass-through tooling.
    */
   queryRaw(sql: string, params?: unknown[]): Promise<Result<unknown[], FrameworkError>>;
 }
 
-// ---------------------------------------------------------------------------
-// Module Augmentation
-// ---------------------------------------------------------------------------
-
 declare module "@fuguejs/framework" {
   interface CapabilityRegistry {
-    /** PostgreSQL database capability. Access via `ctx.db` in nodes. */
+    /** PostgreSQL database capability. */
     db: PgCapability;
   }
 }
 
-// ---------------------------------------------------------------------------
-// Configuration
-// ---------------------------------------------------------------------------
-
-/**
- * Configuration for the PostgreSQL adapter.
- */
 export interface PgAdapterConfig {
-  /** PostgreSQL connection string (e.g., "postgresql://user:pass@host:5432/db") */
+  /** e.g. "postgresql://user:pass@host:5432/db" */
   readonly connectionString: string;
-  /** Maximum number of connections in the pool. Default: 10. */
+  /** Default: 10. */
   readonly poolSize?: number;
-  /** Statement timeout in milliseconds. Default: 30000 (30s). */
+  /** Default: 30000. */
   readonly statementTimeoutMs?: number;
-  /** Connection timeout in milliseconds. Default: 5000 (5s). */
+  /** Default: 5000. */
   readonly connectionTimeoutMs?: number;
-  /** Idle timeout in milliseconds before a connection is closed. Default: 10000 (10s). */
+  /** Default: 10000. */
   readonly idleTimeoutMs?: number;
 }
 
-// ---------------------------------------------------------------------------
-// Implementation
-// ---------------------------------------------------------------------------
-
 /**
- * Map a `pg` error to a `FrameworkError`. Connection-class SQLSTATEs
- * (08xxx), insufficient-resources (53xxx), and admin shutdown (57P01) are
- * `transient` (retriable); everything else (syntax, constraint, etc.) is a
- * non-retriable `node-crash`. Exported for testing — this classification
- * drives retry behavior.
+ * Connection-class SQLSTATEs (08xxx), insufficient resources (53xxx) and admin
+ * shutdown (57P01) map to `transient`; everything else is a non-retriable
+ * `node-crash`. Exported for testing — this classification drives retry behavior.
  */
 export const mapPgError = (error: unknown, sql: string): FrameworkError => {
   const message = safeErrorMessage(error);
-  // Determine if the error is transient (connection issues) or permanent (syntax, constraint).
-  // The total probe preserves the Result boundary even for hostile proxies and
-  // throwing accessors at the driver boundary.
+  // The total probe keeps the Result boundary even for hostile proxies and
+  // throwing accessors.
   const code = probeErrorCode(error);
   if (code.kind === "code") {
     const pgCode = code.code;
-    // Connection-class errors (08xxx) and insufficient resources (53xxx) are transient
     if (pgCode.startsWith("08") || pgCode.startsWith("53") || pgCode === "57P01") {
       return { kind: "transient", nodeId: PG_NODE_ID, message: `PG transient: ${message} (${pgCode})` };
     }
@@ -169,21 +95,12 @@ export const mapPgError = (error: unknown, sql: string): FrameworkError => {
   return pgCrash(`PG error: ${message} [sql: ${sql.slice(0, 100)}]`);
 };
 
-/**
- * The slice of `pg.Pool` the capability client actually uses. Tests inject a
- * fake; production passes the real pool (structurally compatible).
- */
+/** The slice of `pg.Pool` the capability client uses. */
 export interface PgQueryable {
   query(sql: string, params?: unknown[]): Promise<{ rows: unknown[]; rowCount: number | null }>;
 }
 
-/**
- * Validate every row against the caller's schema, failing on the FIRST bad row.
- *
- * ONE encoding (round-38 cs-25) of the row-validation loop the real client and
- * the fake each carried; they differ only in the label their validation failure
- * names, so a schema-rejection reads the same shape from either.
- */
+/** Validate every row, failing on the first bad one. */
 const validateRows = <T,>(
   schema: z.ZodType<T>,
   rows: readonly unknown[],
@@ -192,15 +109,12 @@ const validateRows = <T,>(
   const validated: T[] = [];
   for (const row of rows) {
     const parsed = schema.safeParse(row);
-    if (!parsed.success) {
-      return err(rowValidationError(label, parsed.error.message));
-    }
+    if (!parsed.success) return err(pgCrash(label + ": " + parsed.error.message));
     validated.push(parsed.data);
   }
   return ok(validated);
 };
 
-/** `validateRows` for the at-most-one-row shape: no rows reads as `ok(null)`. */
 const validateFirstRow = <T,>(
   schema: z.ZodType<T>,
   rows: readonly unknown[],
@@ -208,24 +122,16 @@ const validateFirstRow = <T,>(
 ): Result<T | null, FrameworkError> => {
   if (rows.length === 0) return ok(null);
   const parsed = schema.safeParse(rows[0]);
-  return parsed.success
-    ? ok(parsed.data)
-    : err(rowValidationError(label, parsed.error.message));
+  return parsed.success ? ok(parsed.data) : err(pgCrash(label + ": " + parsed.error.message));
 };
 
 /**
- * Build a `PgCapability` over an injected pool. Exported for testing —
- * `createPgAdapter` is the production entry point that owns pool
- * construction and lifecycle.
+ * Build a `PgCapability` over an injected pool. Exported for testing;
+ * `createPgAdapter` is the production entry point.
  */
 export const createPgClient = (pool: PgQueryable): PgCapability => {
-  /**
-   * Run one pooled statement and project its result, mapping ANY thrown driver
-   * error onto the typed `mapPgError` failure. ONE encoding of the
-   * try/catch-around-`pool.query` shape all four methods need — an arm that
-   * forgot the catch would surface a raw driver exception through a
-   * `Result`-typed port.
-   */
+  // Every method goes through this catch: one that skipped it would surface a
+  // raw driver exception through a `Result`-typed port.
   const run = async <T,>(
     sql: string,
     params: unknown[] | undefined,
@@ -253,37 +159,15 @@ export const createPgClient = (pool: PgQueryable): PgCapability => {
   };
 };
 
-// ---------------------------------------------------------------------------
-// Adapter Factory
-// ---------------------------------------------------------------------------
-
-/** Health checks are bounded by this timeout so a hung pool reports unhealthy. */
 const HEALTH_CHECK_TIMEOUT_MS = 5_000;
 
 /**
- * Create a PostgreSQL capability handle.
- *
- * The handle manages the connection pool lifecycle:
- * - `connect()`: validates connectivity with a SELECT 1 query
- * - `close()`: drains the pool
- * - `healthCheck()`: runs SELECT 1, racing a 5s timeout
- *
- * @example
- * ```ts
- * const pg = createPgAdapter({
- *   connectionString: process.env.DATABASE_URL!,
- *   poolSize: 20,
- *   statementTimeoutMs: 15_000,
- * });
- *
- * // Register with host
- * const sharedInfra = { ..., capabilities: [pg] };
- * ```
+ * Create a PostgreSQL capability handle: `connect()` validates with `SELECT 1`,
+ * `close()` drains the pool, and `healthCheck()` races `SELECT 1` against a 5s timeout.
  */
 export const createPgAdapter = (config: PgAdapterConfig): CapabilityHandle<"db"> => {
-  // Lazy pool creation — constructed at handle creation, connected at boot.
-  // `createRequire` keeps the lazy-CJS load working under both Bun and plain
-  // Node ESM (a bare `require` is undefined in Node ESM module scope).
+  // `createRequire` keeps the lazy CJS load working under Bun and plain Node
+  // ESM, where a bare `require` is undefined.
   const requireModule = createRequire(import.meta.url);
   const { Pool } = requireModule("pg") as typeof import("pg");
 
@@ -302,7 +186,6 @@ export const createPgAdapter = (config: PgAdapterConfig): CapabilityHandle<"db">
     client: createPgClient(pool),
 
     connect: async () => {
-      // Validate connectivity
       const client = await pool.connect();
       try {
         await client.query("SELECT 1");
@@ -328,9 +211,8 @@ const warnPgWithoutThrowing = (error: unknown): void => {
 };
 
 /**
- * Race SELECT 1 against a timeout. A pool that hangs (e.g. exhausted
- * connections, dead network) reports unhealthy instead of stalling the
- * caller. Exported for testing.
+ * Race `SELECT 1` against a timeout, so a hung pool reports unhealthy instead
+ * of stalling the caller. Exported for testing.
  */
 export const healthCheckWithTimeout = async (
   pool: PgQueryable,
@@ -360,25 +242,6 @@ export const healthCheckWithTimeout = async (
   }
 };
 
-// ---------------------------------------------------------------------------
-// Fake for Testing
-// ---------------------------------------------------------------------------
-
-/**
- * In-memory fake PgCapability for unit testing nodes that use `ctx.db`.
- *
- * Accepts a response map that returns canned results for exact SQL strings.
- * Query parameters are part of the route contract when supplied, so a fake
- * cannot silently accept a query that production would bind differently.
- *
- * @example
- * ```ts
- * const fakeDb = createFakePgCapability({
- *   "SELECT * FROM users": [{ id: "1", name: "Alice" }],
- *   "INSERT INTO orders": { rowCount: 1 },
- * });
- * ```
- */
 interface FakePgRoute {
   readonly rows?: unknown[];
   readonly rowCount?: number;
@@ -386,6 +249,18 @@ interface FakePgRoute {
   readonly params?: readonly unknown[];
 }
 
+/**
+ * In-memory fake for unit-testing nodes that use `ctx.db`. Routes match exact
+ * SQL; a route's `params`, when given, must match too, so the fake cannot
+ * accept a query production would bind differently.
+ *
+ * ```ts
+ * createFakePgCapability({
+ *   "SELECT * FROM users": [{ id: "1", name: "Alice" }],
+ *   "INSERT INTO orders": { rowCount: 1 },
+ * });
+ * ```
+ */
 export const createFakePgCapability = (
   routes: Readonly<Record<string, unknown[] | FakePgRoute>>,
 ): CapabilityHandle<"db"> => {
@@ -399,28 +274,17 @@ export const createFakePgCapability = (
   };
 
   const client: PgCapability = {
-    query: async <T,>(schema: z.ZodType<T>, sql: string, params?: unknown[]): Promise<Result<T[], FrameworkError>> => {
-      const route = matchRoute(sql, params);
-      if (!route || !route.rows) {
-        return ok([] as T[]);
-      }
-      return validateRows(schema, route.rows, "Fake row validation");
-    },
+    query: async <T,>(schema: z.ZodType<T>, sql: string, params?: unknown[]): Promise<Result<T[], FrameworkError>> =>
+      validateRows(schema, matchRoute(sql, params)?.rows ?? [], "Fake row validation"),
 
-    queryOne: async <T,>(schema: z.ZodType<T>, sql: string, params?: unknown[]): Promise<Result<T | null, FrameworkError>> => {
-      const route = matchRoute(sql, params);
-      return validateFirstRow(schema, route?.rows ?? [], "Fake row validation");
-    },
+    queryOne: async <T,>(schema: z.ZodType<T>, sql: string, params?: unknown[]): Promise<Result<T | null, FrameworkError>> =>
+      validateFirstRow(schema, matchRoute(sql, params)?.rows ?? [], "Fake row validation"),
 
-    execute: async (sql: string, params?: unknown[]): Promise<Result<{ rowCount: number }, FrameworkError>> => {
-      const route = matchRoute(sql, params);
-      return ok({ rowCount: route?.rowCount ?? 0 });
-    },
+    execute: async (sql: string, params?: unknown[]): Promise<Result<{ rowCount: number }, FrameworkError>> =>
+      ok({ rowCount: matchRoute(sql, params)?.rowCount ?? 0 }),
 
-    queryRaw: async (sql: string, params?: unknown[]): Promise<Result<unknown[], FrameworkError>> => {
-      const route = matchRoute(sql, params);
-      return ok(route?.rows ?? []);
-    },
+    queryRaw: async (sql: string, params?: unknown[]): Promise<Result<unknown[], FrameworkError>> =>
+      ok(matchRoute(sql, params)?.rows ?? []),
   };
 
   return { name: "db", client };

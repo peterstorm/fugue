@@ -1,9 +1,5 @@
-// @fuguejs/framework/bullmq — BullMQ adapter subpath export.
-//
-// Consumers that need durable queue/worker/event-log backed by BullMQ + Redis
-// import from this subpath. Consumers using only in-memory queues (tests,
-// single-process scripts) import from the main barrel and avoid pulling
-// bullmq/ioredis into their dependency graph.
+// @fuguejs/framework/bullmq — BullMQ adapters, on a subpath so in-memory
+// consumers do not pull bullmq/ioredis into their dependency graph.
 
 export { createBullMQBackend } from "./queue-bullmq/adapter.js";
 export { defaultStreamKey, adaptBullMQJob } from "./queue-bullmq/job.js";

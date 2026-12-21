@@ -1,5 +1,4 @@
 // runStateMachine — the durable state-machine kernel loop
-// Transition loop, event sourcing, checkpoint persistence, idempotency, trace emission
 
 import type { Machine, Executor, JobLike, KernelRunOpts, TraceEvent } from "./types.js";
 import { nextTransitionOrdinal, transitionDedupPreimage } from "./transition-ordinal.js";
@@ -57,22 +56,11 @@ const reportWithoutThrowing = (report: () => void): void => {
 /**
  * Drive a machine to terminal state, checkpointing after every successful
  * transition (FR-005), wrapping executor errors via classifyError (FR-006),
- * throwing on terminal-failed so the queue layer can retry (FR-007).
- *
- * The run resumes from `job.data`, `transitions` included: each committed
- * transition's event is keyed by that durable ordinal, so neither a crash
- * re-derivation nor a later run call over the same job (a resumed slice) can
- * reuse a key another transition committed.
- *
- * NOTE: retry-cap enforcement is the machine's responsibility. The runner
- * classifies retries for trace emission only (`"retry"` outcome). When the
- * machine decides a state is terminal-failed, the runner throws.
+ * throwing on terminal-failed so the queue layer can retry (FR-007). Resumes
+ * from `job.data`, ordinal included. Retry caps are the machine's job; the
+ * runner classifies retries for traces only.
  */
 export const runStateMachine = async <S, E, C>(
-  // All four kernel surfaces (`JobLike`, `Machine`, `Executor`, `RunOptions`)
-  // share the `<S, E, C>` generic order. Typed callers (e.g. the DAG layer
-  // threading `DagEvent`) get type-checked `appendEvent` payloads; the `E`
-  // slot on `JobLike` defaults to `unknown` so untyped callers remain valid.
   job: JobLike<S, E, C>,
   machine: Machine<S, E, C>,
   executor: Executor<S, E, C>,
@@ -80,9 +68,7 @@ export const runStateMachine = async <S, E, C>(
 ): Promise<{ state: S; context: C }> => {
   const classify = opts.classifyError ?? defaultClassifyError;
   const nowFn = opts.now ?? Date.now;
-  // The fallback keyer is the preimage itself: unique, crypto-free, but
-  // unbounded and `|`-bearing, so durable adapters with a key grammar (the
-  // file journal) need a digesting `computeDedupKey`.
+  // The unbounded, `|`-bearing preimage; adapters with a key grammar digest it.
   const dedupKeyFn = opts.computeDedupKey ?? transitionDedupPreimage;
   const log = opts.logger ?? { warn: () => {}, error: () => {} };
   const readTraceNow = (): number | undefined => {
@@ -96,10 +82,8 @@ export const runStateMachine = async <S, E, C>(
     }
   };
 
-  // A throwing onTrace must never escape: traces are diagnostic and are emitted
-  // AFTER the transition is durable, so surfacing the throw would report a
-  // committed transition as a fatal executor crash. Both emission sites route
-  // through here so that guarantee cannot hold at one site and not the other.
+  // A throwing onTrace must never escape: traces follow durability, so the throw
+  // would report a committed transition as a crash.
   const emitTrace = (trace: TraceEvent<S, E>): void => {
     if (opts.onTrace === undefined) return;
     try {
@@ -118,14 +102,8 @@ export const runStateMachine = async <S, E, C>(
     if (opts.beforeExecute !== undefined) {
       const proceed = opts.beforeExecute(state, context);
       if (!proceed) {
-        // AD-4: emit skipped trace before aborting so consumers can observe the
-        // abort. The clock is read through `readTraceNow()` like every other
-        // trace site in this file: an inline `new Date(nowFn())` would run the
-        // clock as an ARGUMENT, before `emitTrace`'s own guard is entered, so a
-        // hostile clock would escape as a raw error and `handleKernelError`'s
-        // `isBeforeExecuteAbortError` check would misclassify a deliberate abort
-        // as a generic crash. A suppressed trace is acceptable; a substituted
-        // abort reason is not.
+        // AD-4: skipped trace before aborting. The clock goes through
+        // `readTraceNow()` so a throwing clock cannot replace the abort reason.
         const abortAtMs = readTraceNow();
         if (abortAtMs !== undefined) {
           emitTrace({
@@ -146,9 +124,7 @@ export const runStateMachine = async <S, E, C>(
     try {
       event = await executor(state, context);
     } catch (raw) {
-      // FR-006: ALWAYS catch executor exceptions and deliver them to the machine
-      // as a typed ERROR event. errorEventOf is required by the type system —
-      // callers without one cannot construct a valid `RunOptions`.
+      // FR-006: executor exceptions reach the machine as a typed error event.
       const classified = classifyExecutorError(raw, classify);
       try {
         event = opts.errorEventOf(classified);
@@ -174,46 +150,27 @@ export const runStateMachine = async <S, E, C>(
     const stateKey = keyer(state);
     const prevStateKey = keyer(prevState);
 
-    // Trace outcome classification (AD-4). Machines may override the default
-    // self-loop heuristic by implementing `isRetryTransition`; this is what
-    // the DAG machine uses so `running → retrying` reports `outcome: "retry"`.
+    // Trace outcome classification (AD-4).
     const isRetry =
       !isFailed &&
       (machine.isRetryTransition !== undefined
         ? machine.isRetryTransition(prevState, state)
         : stateKey === prevStateKey);
 
-    // FR-005: checkpoint after every successful transition.
-    // Order: appendEvent FIRST so the audit/event log is never missing a transition
-    // whose post-state is already persisted. If appendEvent fails, the state is not
-    // advanced and the queue layer can retry from the prior state.
-    //
-    // Guard: `!isFailed` means terminal-failed states are NOT checkpointed
-    // (FR-005 requirement). Terminal-succeeded states ARE checkpointed here
-    // because they satisfy `!isFailed` — the runner then breaks out of the
-    // loop normally on the `isTerminal` check below.
-    //
-    // appendEvent carries a deterministic `dedupKey` derived from the PRIOR
-    // checkpoint's transition ordinal. A worker crash between `appendEvent`
-    // and `updateData` leaves that checkpoint (and its ordinal) in place, so
-    // the retry re-derives the same transition with the same key and the
-    // adapter dedups: replay consumers see at-most-once delivery. Every
-    // committed transition advances the persisted ordinal, so a transition
-    // that repeats an earlier (state, event) pair — a retry cycle, a reroute,
-    // a resumed slice re-suspending or re-parking — still gets a fresh key.
+    // FR-005: checkpoint after every successful transition; terminal-failed
+    // states are never checkpointed. appendEvent goes first so the log never
+    // misses a transition whose post-state is persisted. Its key derives from
+    // the prior checkpoint's ordinal: a crash before `updateData` re-derives the
+    // same key (the adapter dedups), and every commit advances the ordinal, so a
+    // repeated (state, event) pair still gets a fresh key.
     if (!isFailed) {
       const dedupKey = dedupKeyFn(transitions, prevStateKey, event);
       const committed = nextTransitionOrdinal(transitions);
       await job.appendEvent(event, dedupKey);
       await job.updateData({ state, context, transitions: committed });
       transitions = committed;
-      // ADR-0060: post-commit hook — fires ONLY after the post-state is durably
-      // persisted, so a caller's effectively-once side effect (e.g. consuming a
-      // human decision) is ordered strictly after durability. A crash between
-      // `updateData` and here leaves the side effect un-run, which is the safe
-      // direction: the decision is re-read on resume rather than lost. Unlike
-      // telemetry, this callback may enforce a business invariant; a failure is
-      // rethrown after durability so the owning shell can fail the run closed.
+      // ADR-0060: after durability. A crash before this leaves the effect
+      // un-run (the safe direction); a throw is rethrown so the shell fails closed.
       if (opts.onCommitted !== undefined) {
         try {
           await opts.onCommitted({ prevState, event, state, context });
@@ -226,16 +183,11 @@ export const runStateMachine = async <S, E, C>(
           throw commitErr;
         }
       }
-      // Do not persist progress for failed states — the runner throws below
-      // before reaching here in the failed branch, and FR-005 forbids
-      // checkpointing terminal-failed.
       await job.updateProgress(machine.stateProgress(state));
     }
 
     if (opts.onTrace) {
-      // Trace timing is diagnostic-only and is read AFTER durability. A hostile
-      // clock can suppress this trace, but can never suppress or replay the
-      // transition whose checkpoint was already committed above.
+      // Read after durability: a hostile clock can only suppress this trace.
       const traceEndMs = readTraceNow();
       if (traceEndMs !== undefined) {
         const outcome = isFailed ? "failed" : isRetry ? "retry" : "success";
@@ -250,14 +202,8 @@ export const runStateMachine = async <S, E, C>(
       }
     }
 
-    // FR-007: throw after observing terminal-failed so queue can retry.
-    // DESIGN: We throw here intentionally. The BullMQ queue layer catches
-    // this and triggers its built-in retry mechanism. Returning a Result
-    // would require every queue adapter to unwrap and re-throw, adding
-    // complexity at every boundary for a pattern that only applies here.
-    // CONTROL FLOW: This throw is caught by handleKernelError() in
-    // run-dag-stateful.ts which converts it back to Err<FrameworkError>.
-    // See ADR-0005 for the two-layer retry rationale.
+    // FR-007: throw on terminal-failed so the queue layer retries;
+    // handleKernelError() in run-dag-stateful.ts maps it back to Err (ADR-0005).
     if (isFailed) {
       throw new Error(
         `State machine reached failed terminal state: ${JSON.stringify(state)}`,
@@ -265,15 +211,10 @@ export const runStateMachine = async <S, E, C>(
       );
     }
 
-    // ADR-0060: durable HALT. A halted state (e.g. `suspended` at a human gate)
-    // is non-terminal and non-failed, so it was checkpointed above — a later
-    // re-enqueue resumes from it. Break and return the paused state so the
-    // worker is freed. The check is post-transition only: a loop that STARTS in
-    // a halted state (a resumed job) re-enters via `!isTerminal` and re-runs the
-    // executor; the break fires only when a transition PRODUCES the halt here.
+    // ADR-0060: durable halt, checked post-transition only — a resumed job that
+    // starts halted re-runs the executor; the break fires when a transition
+    // produces the halt.
     if (machine.isHalted?.(state)) break;
-
-    // If terminal-succeeded, fall through to return below
     if (isTerminal) break;
   }
 

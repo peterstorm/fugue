@@ -1,34 +1,22 @@
 /**
  * @fuguejs/xlsx — streaming workbook parsing for Fugue DAGs.
  *
- * `parseWorkbook` turns `.xlsx` bytes into Zod-validated typed rows. It is a
- * side-effect-free transform with no filesystem or network I/O. It is
- * deterministic within one process: the same bytes always yield the same result,
- * including under concurrent parses. Date cells are the exception across
- * processes. Like SheetJS, `serialToDate` builds them in the process's local time
- * zone, so the same bytes read under a different `TZ` give `Date`s at different
- * instants. The byte fetching is a `documents`
- * capability concern (`@fuguejs/ms-graph`, `@fuguejs/fs`); parsing stays here so it
- * is fixture-testable and provider-agnostic. See ADR-0052.
+ * `parseWorkbook` turns `.xlsx` bytes into Zod-validated typed rows: a pure
+ * transform, deterministic within one process. Across processes, date cells
+ * differ: like SheetJS, `serialToDate` uses the local time zone, so another
+ * `TZ` gives different instants. Fetching bytes is the `documents` capability's
+ * job (ADR-0052).
  *
- * ## Streaming, with SheetJS semantics
+ * The reader never materialises a sheet. The workbook-level parts are inflated
+ * once per `openWorkbook`; the selected sheet is inflated in compressed slices
+ * through saxes into a row assembler, and each row is projected, validated and
+ * folded. Peak memory is the shared strings plus one row (a SheetJS full load
+ * peaked at ~570 MB on one measured 25k-row export).
  *
- * The reader never materialises a sheet. The bytes are already in memory, so
- * the ZIP central directory gives random access: the workbook, its rels, the
- * styles and the shared strings are inflated first (once per `openWorkbook`),
- * then the selected sheet is inflated in compressed slices and fed through
- * saxes into a row assembler. Each completed row is projected through the
- * header map, validated, and handed to a fold step. Peak memory is the shared
- * strings plus one row, instead of a full cell map. For example, the SheetJS
- * full load peaked at ~570 MB on one measured 25k-row export.
- *
- * Cell semantics are those of SheetJS 0.18.5 (`XLSX.read(buf, { type: "buffer",
- * cellDates: true })`), the previous implementation, and are held to it by a
- * differential test suite: formula → cached result, rich text / hyperlink →
- * text, dates (by number format) → `Date`, error cells → `null`. SheetJS itself
- * is only a development dependency, used as that oracle.
- *
- * ## Usage
+ * Cell semantics are SheetJS 0.18.5's (`XLSX.read(buf, { type: "buffer",
+ * cellDates: true })`), held by a differential test suite with SheetJS as a
+ * dev-only oracle: formula → cached result, rich text / hyperlink → text, dates
+ * (by number format) → `Date`, error cells → `null`.
  *
  * ```ts
  * import { z } from "zod";
@@ -80,7 +68,6 @@ import { foldRow, startFold, xlsxCrash, type RowFold } from "./rows.js";
 export { xlsxErrorRow } from "./rows.js";
 export { normalizeCell } from "./normalize-cell.js";
 
-/** Options for `parseWorkbook`. */
 export interface ParseWorkbookOpts {
   /** Worksheet to read: name (string) or 1-based index (number). Default: first sheet. */
   readonly sheet?: string | number;
@@ -88,12 +75,8 @@ export interface ParseWorkbookOpts {
   readonly headerRow?: number;
 }
 
-/** Options for `foldRows`. */
 export interface FoldOpts extends ParseWorkbookOpts {
-  /**
-   * Yield to the event loop after every this many bytes of COMPRESSED sheet
-   * input, so a long fold does not stall other work. Default 16 KiB.
-   */
+  /** Yield to the event loop after this many bytes of compressed sheet input. Default 16 KiB. */
   readonly yieldEveryBytes?: number;
 }
 
@@ -110,7 +93,6 @@ export interface WorkbookHandle {
   readonly sheetNames: readonly string[];
 }
 
-/** What a handle stands for; reachable only through this module. */
 interface LoadedWorkbook {
   readonly archive: ZipArchive;
   readonly sheets: readonly SheetPart[];
@@ -118,34 +100,25 @@ interface LoadedWorkbook {
   readonly styles: DateStyles;
 }
 
-/** Handle → its loaded workbook. Written once per `openWorkbook`, never mutated after. */
+/** Written once per `openWorkbook`, never mutated after. */
 const loaded = new WeakMap<WorkbookHandle, LoadedWorkbook>();
 
 /**
- * Default yield cadence: 16 KiB of compressed sheet input.
- *
- * Kept small because each yield is also the garbage collector's chance to run.
- * On one real 25k-row export, measured once, yielding every 16 KiB peaked about
- * 13 MB lower than yielding every 64 KiB, at the cost of about 100 extra
- * macrotask hops (well under a millisecond). That is a single measurement, not
- * a guarantee for other workbooks. Callers that prefer fewer hops can pass
- * `yieldEveryBytes`.
+ * Small because each yield is also the GC's chance to run: on one measured
+ * 25k-row export, 16 KiB peaked ~13 MB lower than 64 KiB for ~100 extra
+ * macrotask hops (one measurement, not a guarantee).
  */
 const DEFAULT_YIELD_EVERY_BYTES = 16 * 1024;
 
 /**
- * Compressed bytes inflated and parsed per step (at most `yieldEveryBytes`).
- * Small slices keep each step's inflated text, and the parser garbage it
- * produces, small. On the same single export, 16 KiB slices peaked about 20 MB
- * lower than 64 KiB ones (measured once, not a guarantee).
+ * Compressed bytes per step (at most `yieldEveryBytes`); small slices keep
+ * per-step garbage small (~20 MB lower peak than 64 KiB on the same export).
  */
 const SLICE_BYTES = 16 * 1024;
 
-// ── loading ──────────────────────────────────────────────────────────────────
-
 const failedToParse = (message: string): FrameworkError => xlsxCrash(`failed to parse workbook: ${message}`);
 
-/** Inflate and decode one XML part, or `null` when it is absent. */
+/** `null` when the part is absent. */
 const readPart = (archive: ZipArchive, path: string): Result<string | null, FrameworkError> => {
   const entry = findEntry(archive, path);
   if (entry === undefined) return ok(null);
@@ -153,7 +126,6 @@ const readPart = (archive: ZipArchive, path: string): Result<string | null, Fram
   return bytes.ok ? ok(decodeUtf8(bytes.value)) : err(failedToParse(bytes.error.message));
 };
 
-/** Read and parse an optional part; `fallback` when the part is absent. */
 const loadPart = <T>(
   archive: ZipArchive,
   path: string | null,
@@ -172,7 +144,6 @@ const hasZipSignature = (bytes: Uint8Array): boolean =>
   bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
 
 const loadWorkbook = (bytes: Uint8Array): Result<LoadedWorkbook, FrameworkError> => {
-  // An .xlsx is a ZIP, so it MUST start with the PK local-file-header magic.
   if (!hasZipSignature(bytes)) {
     return err(failedToParse("not a valid .xlsx file (missing ZIP signature)"));
   }
@@ -239,18 +210,14 @@ export const openWorkbook = (bytes: Uint8Array): Result<WorkbookHandle, Framewor
   return ok(handle);
 };
 
-// ── folding ──────────────────────────────────────────────────────────────────
-
 const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 const worksheetNotFound = (sheet: string | number | undefined): FrameworkError =>
   xlsxCrash(`worksheet not found: ${sheet ?? "(first)"}`);
 
 /**
- * Feed the sheet's compressed slices through `feed`, yielding to the event loop
- * every `yieldEveryBytes`, until the input ends or `stop` says the fold has its
- * answer. Returns the feed's last result: an inflate or XML failure, or the
- * close of a fully read sheet.
+ * Feed the sheet's slices through `feed`, yielding every `yieldEveryBytes`,
+ * until the input ends or `stop()`. Returns the feed's last result.
  */
 const feedSheet = async (
   archive: ZipArchive,
@@ -277,20 +244,15 @@ const feedSheet = async (
 };
 
 /**
- * Stream one sheet's rows through `step`, in worksheet order, without
- * materialising the sheet. `rowNumber` is the 1-based worksheet row.
+ * Stream one sheet's rows through `step` in strictly ascending worksheet order,
+ * without materialising the sheet. `rowNumber` is the 1-based worksheet row.
  *
- * Rows reach `step` in strictly ascending worksheet order. A sheet that cannot
- * be streamed in that order is a node-crash (see below).
- *
- * With a valid `<dimension>`, the fold ends at the first row past the
- * dimension's last row and stops reading the sheet: XML in the compressed
- * slices after that row is never parsed, so malformed or truncated XML there
- * goes unreported. Malformed XML in any slice that WAS parsed, including the
- * one that ended the fold, is always a node-crash.
+ * With a valid `<dimension>`, the fold stops reading at the first row past its
+ * last row, so malformed XML in later slices goes unreported; malformed XML in
+ * any parsed slice is always a node-crash.
  *
  * Returns:
- * - `node-crash` (non-retriable, deterministic, so never retried) when:
+ * - non-retriable `node-crash` when:
  *   - the handle is not from `openWorkbook`;
  *   - `yieldEveryBytes` is not a positive safe integer;
  *   - the sheet is absent, by name or by 1-based index;
@@ -363,28 +325,14 @@ export const foldRows = async <T, A>(
 
 /**
  * Parse `.xlsx` bytes into rows validated against `rowSchema`: `openWorkbook`
- * followed by a collecting `foldRows`.
+ * followed by a collecting `foldRows`, with their failures — a non-retriable
+ * `node-crash` for unreadable bytes (no ZIP signature, corrupt archive, missing
+ * or malformed parts, `.xlsb`) or any `foldRows` crash, and `validation` for a
+ * row that fails `rowSchema`.
  *
- * Returns:
- * - `node-crash` (non-retriable, deterministic, so never retried) when:
- *   - the bytes are not a readable `.xlsx` (no ZIP signature, a corrupt
- *     archive, missing or malformed workbook parts, an `.xlsb` workbook);
- *   - any workbook part or the sheet would inflate past the per-entry cap
- *     (512 MiB, the zip-bomb guard);
- *   - the requested worksheet is absent, by name or by 1-based index;
- *   - the sheet XML is malformed or truncated;
- *   - a cell addresses a row that has already been emitted (rows out of
- *     ascending order);
- *   - a cell references a shared string index that is not in the table;
- *   - the header row holds a duplicate non-blank header.
- *   `yieldEveryBytes` is not a `parseWorkbook` option, so the default always
- *   applies and cannot be invalid here.
- * - `validation` when a row does not match `rowSchema` (message names the row).
- * - `ok({ rows })` otherwise. Rows are skipped when every cell normalises to
- *   empty — this includes rows whose cells are all error cells (`#REF!`,
- *   `#DIV/0!`, …), since those map to `null`. A row mixing an error cell with
- *   real values is kept and fails `rowSchema` validation unless the offending
- *   column is nullable.
+ * Rows whose cells all normalise to empty are skipped, including all-error rows
+ * (`#REF!`, `#DIV/0!` map to `null`); a row mixing an error cell with real
+ * values is kept and fails validation unless that column is nullable.
  */
 export const parseWorkbook = async <T>(
   bytes: Uint8Array,

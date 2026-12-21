@@ -1,22 +1,9 @@
 /**
- * The presentation of CT-1's refusal vocabulary as a HostError carries it:
- * the run-authority refusal (`run-authority-refused`) and the identity
- * configuration fault (`identity-config-invalid`). One module owns, for each:
- *
- *   - parse: the snapshot parser the HostError seam rebuilds it with, exact
- *     keys per kind, every branded id through its own parser and a refused
- *     delegation's claims challenge through `claimsChallengeSchema`, frozen;
- *   - status: a refusal's HTTP status, typed by the contract's
- *     RunAuthorityRefusalHttpStatus (an identity fault is always a 500 host
- *     configuration fault, which host-error.ts decides with its kind);
- *   - describe: the one line a caller or an operator reads, naming only
- *     checks, keys, fields, nodes, capabilities, agent clients and the
- *     audience, never a claim value, a claims challenge or a secret (a
- *     client reads a challenge from the refusal's `details`, ADR-0111).
- *
- * host-error.ts delegates to these through one entry per HostError kind, so
- * adding a refusal kind or an identity fault touches the contract and this
- * module only. Every table here is total over its union at compile time.
+ * CT-1's refusal vocabulary as a HostError carries it (`run-authority-refused`,
+ * `identity-config-invalid`): the snapshot parsers (exact keys per kind,
+ * branded ids through their parsers, frozen), a refusal's HTTP status, and the
+ * one-line description. Descriptions never name a claim value, a claims
+ * challenge or a secret (a client reads a challenge from `details`, ADR-0111).
  */
 
 import { claimsChallengeSchema, tryDagId, tryNodeId } from "@fuguejs/framework";
@@ -42,18 +29,15 @@ type Snapshot = Readonly<Record<string, unknown>>;
 const parseDagId = parseBranded(tryDagId);
 const parseNodeId = parseBranded(tryNodeId);
 
-/** A refusal's audience: an Entra application (client) id, parsed by the one Entra GUID owner. */
 const parseAudience = parseBranded(parseEntraClientId);
 
 // ── Identity configuration faults: parse ─────────────────────────────────────
 
-/** At least one agent client id, each through the brand's one parser; a fresh frozen array. */
 const parseAgentClientIds = (value: unknown): NonEmptyArray<AgentClientId> | undefined =>
   parseNonEmpty(value, parseBranded(parseAgentClientId));
 
 const isWholeSeconds = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value);
 
-/** One identity fault, exact keys per kind; frozen. */
 export const parseIdentityConfigFault = (value: unknown): IdentityConfigFault | undefined => {
   if (!isRecord(value)) return undefined;
   const exact = (...keys: readonly string[]): boolean => hasExactOwnStringKeys(value, ["kind", ...keys]);
@@ -63,8 +47,6 @@ export const parseIdentityConfigFault = (value: unknown): IdentityConfigFault | 
       exact("value") && isString(value.value) ? { kind, value: value.value } : undefined)
     .with("blueprint-forbidden", (kind) =>
       exact("model") && value.model === "app-registration" ? { kind, model: "app-registration" as const } : undefined)
-    // ENTRA_AGENT_IDENTITIES and ENTRA_AGENT_BLUEPRINTS are refused alike: a
-    // mapped agent without an entry, an entry no DAG maps, one id for two agents.
     .with(P.union("agent-identity-missing", "blueprint-missing"), (kind) => {
       const agentClientIds = exact("agentClientIds") ? parseAgentClientIds(value.agentClientIds) : undefined;
       return agentClientIds === undefined ? undefined : { kind, agentClientIds };
@@ -148,7 +130,6 @@ type RefusalParser<K extends RefusalKind> = (snapshot: Snapshot) => RefusalOf<K>
 
 const frozenRefusal = <R extends RunAuthorityRefusal>(refusal: R): R => Object.freeze(refusal);
 
-/** A refusal whose only field is its kind: one frozen value answers every parse. */
 const kindOnlyRefusal = <K extends RefusalKind>(refusal: RefusalOf<K>): RefusalParser<K> => {
   const frozen = frozenRefusal(refusal);
   return (snapshot) => (hasExactOwnStringKeys(snapshot, ["kind"]) ? frozen : undefined);
@@ -174,10 +155,8 @@ const parseDelegatedCapabilityRequiresUser: RefusalParser<"delegated-capability-
 };
 
 /**
- * A not-established refusal: its reason, and for `refused` an optional claims
- * challenge re-parsed by `claimsChallengeSchema` (ADR-0111). A challenge that
- * no longer parses, or one on any other reason, makes the snapshot unreadable,
- * as the framework's persisted cause refuses it.
+ * Only `refused` may carry a claims challenge (ADR-0111); a challenge that no
+ * longer parses, or on any other reason, makes the snapshot unreadable.
  */
 const parseDelegationNotEstablished: RefusalParser<"delegation-not-established"> = (snapshot) => {
   const reason = notEstablishedReasonOf(snapshot.reason);
@@ -199,7 +178,6 @@ const parseDelegatedTokenRequired: RefusalParser<"delegated-token-required"> = (
     : Object.freeze({ kind: "delegated-token-required", requirements, audience });
 };
 
-/** One parser per RunAuthorityRefusal kind; the mapped type makes the table total at compile time. */
 const REFUSAL_PARSERS = Object.freeze({
   "capability-unknown": oneFieldRefusal(
     "capabilities",
@@ -236,10 +214,8 @@ const REFUSAL_PARSERS = Object.freeze({
   "delegation-not-established": parseDelegationNotEstablished,
 } satisfies { readonly [K in RefusalKind]: RefusalParser<K> });
 
-/** A refusal kind is exactly a key of the parser table: the table that parses each kind is the one list that names them. */
 const isRefusalKind = (value: unknown): value is RefusalKind => isString(value) && Object.hasOwn(REFUSAL_PARSERS, value);
 
-/** A refusal snapshot: its kind, then that kind's exact keys; frozen. */
 export const parseRunAuthorityRefusal = (value: unknown): RunAuthorityRefusal | undefined => {
   if (!isRecord(value)) return undefined;
   const { kind } = value;
@@ -248,11 +224,7 @@ export const parseRunAuthorityRefusal = (value: unknown): RunAuthorityRefusal | 
 
 // ── Run-authority refusals: status ───────────────────────────────────────────
 
-/**
- * Each run-authority refusal's HTTP status (CT-1), typed against the
- * contract's RunAuthorityRefusalHttpStatus: a wrong, missing or stale row
- * fails to compile. Rows are grouped by status.
- */
+/** Each refusal's HTTP status (CT-1), grouped by status. */
 const RUN_AUTHORITY_REFUSAL_STATUS: RunAuthorityRefusalHttpStatus = Object.freeze({
   "delegated-token-unexpected": 400,
   "delegated-token-required": 401,
@@ -277,7 +249,6 @@ const RUN_AUTHORITY_REFUSAL_STATUS: RunAuthorityRefusalHttpStatus = Object.freez
   }),
 });
 
-/** A refusal's HTTP status: one per kind, and per reason for `delegation-not-established`. */
 export const runAuthorityRefusalStatus = (refusal: RunAuthorityRefusal): RunAuthorityRefusalStatus =>
   refusal.kind === "delegation-not-established"
     ? RUN_AUTHORITY_REFUSAL_STATUS[refusal.kind][refusal.reason]
@@ -285,17 +256,12 @@ export const runAuthorityRefusalStatus = (refusal: RunAuthorityRefusal): RunAuth
 
 // ── Describe ─────────────────────────────────────────────────────────────────
 
-/**
- * The header a delegated token travels in (AD-7, FR-036): the one declaration.
- * The refusals here and the manifest name it; the inbound parser's module
- * (http/delegated-token-header.ts) exposes this same value to the handlers
- * that read it. The contract's type admits exactly this literal.
- */
+/** The header a delegated token travels in (AD-7, FR-036): the one declaration. */
 export const DELEGATED_AUTHORIZATION_HEADER: DelegatedAuthorizationHeaderName = "X-Fugue-Delegated-Authorization";
 
 const quotedList = (ids: readonly string[]): string => ids.map((id) => `'${id}'`).join(", ");
 
-/** One identity fault, naming the key an operator sets and every offender, never a secret. */
+/** Names the key an operator sets and every offender, never a secret. */
 export const describeIdentityFault = (fault: IdentityConfigFault): string =>
   match(fault)
     .with({ kind: "removed-key" }, (f) => `${f.key} was removed: ${f.replacement}`)
@@ -327,7 +293,7 @@ export const describeIdentityFault = (fault: IdentityConfigFault): string =>
 const describeRequirements = (requirements: NonEmptyArray<RequirementRef>): string =>
   requirements.map((r) => `node '${r.nodeId}' requires '${r.capability}'`).join(", ");
 
-/** One refusal, naming only checks, keys, fields, nodes, capabilities and the audience: never a claim value. */
+/** Never names a claim value. */
 export const describeRunAuthorityRefusal = (refusal: RunAuthorityRefusal): string =>
   match(refusal)
     .with({ kind: "capability-unknown" }, (r) =>

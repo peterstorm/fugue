@@ -1,19 +1,6 @@
-// node-span.ts — OTel span wrapper + pure guardrail classifier.
-//
-// Two distinct concerns, deliberately separated:
-//
-//   1. `withTracedNodeSpan` — OTel infrastructure. Creates a span, sets
-//      attributes, records input/output events, sets status, ends the span.
-//      Has NO knowledge of guardrails, "passed", or domain semantics.
-//
-//   2. `classifyGuardrailOutcome` — pure domain logic. Examines a node's
-//      result to determine if it represents a guardrail failure. Has NO
-//      dependency on OTel.
-//
-// The caller (`runNodeShared`) composes them: wraps execution in a span,
-// then classifies the result. Guardrail-specific span attributes (e.g.
-// `ai.guardrail.passed`) are set by the caller after classification, not
-// inside the span wrapper.
+// node-span.ts — the node OTel span wrapper and the pure guardrail classifier.
+// `classifyGuardrailOutcome` has no OTel dependency; `withTracedNodeSpan` calls
+// it so a failed guardrail tags the span it owns.
 
 import { INVALID_SPAN_CONTEXT, type Span, SpanStatusCode, trace } from "@opentelemetry/api";
 import { fwTracer } from "../tracing/global-tracer.js";
@@ -41,10 +28,6 @@ import type { SideEffectProfile } from "../types/side-effects.js";
 import { nodeId as brandNodeId } from "../types/ids.js";
 import { safeErrorMessage, safeErrorStack } from "../types/safe-error.js";
 
-// ---------------------------------------------------------------------------
-// Types (unchanged public surface)
-// ---------------------------------------------------------------------------
-
 /** Per-node guardrail outcome — pure data, no OTel coupling. */
 export interface NodeSpanOutcome {
   readonly guardrailFailed: boolean;
@@ -58,12 +41,10 @@ export interface DagRunMeta {
   readonly evalJudgeResults: readonly EvalJudgeResult[];
 }
 
-const EMPTY_OUTCOME: NodeSpanOutcome = {
+export const EMPTY_OUTCOME: NodeSpanOutcome = {
   guardrailFailed: false,
   guardrailWarnings: [],
 };
-
-export { EMPTY_OUTCOME };
 
 export const createDagRunMeta = (): DagRunMeta => ({
   guardrailFailed: false,
@@ -78,11 +59,7 @@ const bestEffortTelemetry = (operation: string, effect: () => void): void =>
 
 const FALLBACK_NODE_SPAN = trace.wrapSpanContext(INVALID_SPAN_CONTEXT);
 
-/**
- * Fold a batch of per-node outcomes into a fresh, immutable `DagRunMeta`.
- * Concurrent siblings each return their own outcome; the wave caller folds
- * them after `Promise.all` so no two callbacks ever write the same field.
- */
+/** Fold per-node outcomes into a fresh `DagRunMeta`, after `Promise.all`, so concurrent siblings never share a write. */
 export const foldOutcomes = (
   meta: DagRunMeta,
   outcomes: readonly NodeSpanOutcome[],
@@ -98,17 +75,7 @@ export const foldOutcomes = (
   };
 };
 
-// ---------------------------------------------------------------------------
-// classifyGuardrailOutcome — pure domain logic, no OTel dependency
-// ---------------------------------------------------------------------------
-
-/**
- * Classify a node's result into a guardrail outcome. Pure function — takes
- * the node kind and result, returns a `NodeSpanOutcome`.
- *
- * Only `guardrail` nodes can produce a failure outcome. A guardrail result
- * is considered failed when `result.value.passed === false`.
- */
+/** Only a `guardrail` node whose `result.value.passed` is false produces a failure outcome. */
 export const classifyGuardrailOutcome = (
   kind: string,
   result: Result<unknown, FrameworkError>,
@@ -126,10 +93,6 @@ export const classifyGuardrailOutcome = (
   }
   return EMPTY_OUTCOME;
 };
-
-// ---------------------------------------------------------------------------
-// withTracedNodeSpan — OTel infrastructure, no domain logic
-// ---------------------------------------------------------------------------
 
 type TracedNodeOutcome = {
   readonly result: Result<unknown, FrameworkError>;
@@ -153,10 +116,8 @@ const baseSpanAttributes = (
   return attrs;
 };
 
-// Evaluate the idempotency key lazily — only if the node declares one.
-// Fail closed: the idempotency key is the dedup signal infrastructure uses for
-// writes / external calls. Running the node without it risks a double-write or
-// duplicate external call, so an extractor that throws aborts the node.
+// Fail closed: the idempotency key is the dedup signal for writes / external
+// calls, so an extractor that throws aborts the node rather than risk a double write.
 const evaluateIdempotencyKey = (
   nodeId: string,
   input: unknown,
@@ -184,6 +145,9 @@ const evaluateIdempotencyKey = (
     });
   }
 };
+
+const contentEventAttributes = (contentFilter: ContentFilter | null, value: unknown) =>
+  contentFilter ? { data: contentFilter(JSON.stringify(value)) } : { data_redacted: "true" };
 
 // A throwing node body becomes a retriable `node-crash`; the span carries the error status.
 const recordNodeCrash = (span: Span, nodeId: string, error: unknown): TracedNodeOutcome => {
@@ -226,10 +190,7 @@ const recordNodeSuccess = (
   result: Extract<Result<unknown, FrameworkError>, { readonly ok: true }>,
 ): TracedNodeOutcome => {
   bestEffortTelemetry("output event", () => {
-    span.addEvent(
-      EVENT_NODE_OUTPUT,
-      contentFilter ? { data: contentFilter(JSON.stringify(result.value)) } : { data_redacted: "true" },
-    );
+    span.addEvent(EVENT_NODE_OUTPUT, contentEventAttributes(contentFilter, result.value));
   });
   const outcome = classifyGuardrailOutcome(kind, result);
   if (outcome.guardrailFailed) {
@@ -256,10 +217,7 @@ const executeNodeInSpan = async (
   fn: () => Promise<Result<unknown, FrameworkError>>,
 ): Promise<TracedNodeOutcome> => {
   bestEffortTelemetry("input event", () => {
-    span.addEvent(
-      EVENT_NODE_INPUT,
-      contentFilter ? { data: contentFilter(JSON.stringify(input)) } : { data_redacted: "true" },
-    );
+    span.addEvent(EVENT_NODE_INPUT, contentEventAttributes(contentFilter, input));
   });
 
   try {
@@ -277,19 +235,8 @@ const executeNodeInSpan = async (
 };
 
 /**
- * Wrap node execution in an OTel span. Infrastructure plus the span-side
- * guardrail tagging — creates the span, records input/output events, sets error
- * status, tags a failed guardrail, and ends the span before returning.
- *
- * Returns `{ result, outcome }`. The span itself is NOT returned: it is already
- * ended by the time this resolves, so there is no post-hoc attribute window for
- * the caller to use. `outcome` is the `NodeSpanOutcome` produced by the pure
- * `classifyGuardrailOutcome`, which this function calls internally on the
- * success path so the guardrail status/attribute land on the span it owns; the
- * caller folds that outcome into `DagRunMeta` via `foldOutcomes`.
- *
- * Every span mutation is best-effort (`bestEffortTelemetry`): a throwing tracer
- * is logged and discarded, never allowed to replace the modeled node outcome.
+ * Wrap node execution in an OTel span that is ended before this resolves. Every
+ * span mutation is best-effort: a throwing tracer never replaces the node outcome.
  */
 export const withTracedNodeSpan = async (
   nodeId: string,

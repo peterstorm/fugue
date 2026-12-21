@@ -1,5 +1,4 @@
-// adaptBullMQJob — JobLike adapter for BullMQ Job, event log via Redis Streams
-// Wraps BullMQ Job as JobLike with stream-backed event journal
+// adaptBullMQJob — JobLike over a BullMQ Job, with a Redis Streams event log
 
 import type { Job } from "bullmq";
 import type Redis from "ioredis";
@@ -21,15 +20,8 @@ import { serializeValue, deserializeValue } from "../state-machine/serialize.js"
 const DEFAULT_MAX_LEN = 10000;
 
 /**
- * Atomic dedup-then-XADD via a single Lua script.
- *
- * The previous two-step XREVRANGE + XADD relied on BullMQ holding the per-job
- * lock to be race-free. Long Redis latency or a lock-window exceedance could
- * admit duplicates. The script collapses both operations into one
- * round-trip evaluated atomically by Redis.
- *
- * Returns the new entry ID on success or the literal string "skipped" when
- * the dedup matched.
+ * Atomic dedup-then-XADD in one Lua script, race-free regardless of BullMQ's
+ * lock window. Returns the new entry ID, or "skipped" when the dedup matched.
  *
  * KEYS[1] = stream key
  * ARGV[1] = maxLen
@@ -87,19 +79,10 @@ return result
 const appendEventShaByClient = new WeakMap<object, string>();
 
 /**
- * Options for `adaptBullMQJob` — the existing `EventLogOpts` is extended with a
- * data validator so the adapter remains a single-arg call (additive change).
- *
- * Without `validateData`, the adapter trusts that whoever wrote `bullJob.data`
- * produced a `{ state, context }` envelope; a corrupted or schema-drifted
- * payload surfaces only when the consumer misinterprets it. Supplying a
- * validator surfaces drift at the read boundary as `checkpoint-corrupt`.
- *
- * The kernel-owned `transitions` field is always parsed by the adapter itself,
- * with or without a validator (absent = genesis with a logged warning, present
- * but invalid = a thrown `corrupt job data` error). A validator decodes state
- * and context only: a `transitions` field in its result is ignored in favour
- * of the parsed one.
+ * Options for `adaptBullMQJob`. Without `validateData` the adapter trusts
+ * `bullJob.data` to be `{ state, context }`; a validator surfaces drift at the
+ * read boundary. It decodes state and context only: the adapter always parses
+ * `transitions` itself (absent = genesis with a warning, invalid = a throw).
  */
 export type AdaptBullMQJobOpts = EventLogOpts & {
   readonly validateData?: (
@@ -108,11 +91,8 @@ export type AdaptBullMQJobOpts = EventLogOpts & {
 };
 
 /**
- * What a deserialized BullMQ job envelope says about its transition ordinal.
- * Every job data this adapter writes records one (`enqueuedJobData`,
- * `updateData`), so `unrecorded` is data written before ordinals were
- * persisted, or data that lost its ordinal: the shell reads it as genesis and
- * reports it rather than defaulting silently.
+ * A job envelope's transition ordinal. This adapter always writes one, so
+ * `unrecorded` is pre-ordinal or damaged data, read as genesis and reported.
  */
 type JobOrdinal =
   | { readonly kind: "recorded"; readonly ordinal: TransitionOrdinal }
@@ -129,14 +109,8 @@ const parseJobOrdinal = (raw: unknown): Result<JobOrdinal, string> => {
 };
 
 /**
- * The BullMQ job data an enqueue writes. An enqueue is a fresh run: the
- * caller's state and context at the genesis transition ordinal, whatever else
- * the caller's envelope carries. The ordinal is written explicitly, so every
- * job data this adapter writes records one (enqueue here, every checkpoint in
- * `updateData`): an absent ordinal on read means data written before ordinals
- * were persisted, or one that lost its ordinal, and the read surfaces it.
- * Map/Set in state or context are tagged for JSON; the `data` getter inverts
- * the tagging.
+ * The job data an enqueue writes: a fresh run at the genesis ordinal, whatever
+ * else the caller's envelope carries, serialized (the `data` getter inverts it).
  */
 export const enqueuedJobData = <S, C>(data: { readonly state: S; readonly context: C }): unknown =>
   serializeValue({ state: data.state, context: data.context, transitions: GENESIS_TRANSITIONS });
@@ -165,27 +139,14 @@ const appendScriptArgv = (input: AppendScriptInput): string[] => [
   input.dedupKey ?? "",
   input.type,
   input.payload,
-  // ADR 0014: dedup against the MOST RECENT entry only (last-seen-only).
-  // The per-job lock serializes appends to this job's stream, so there is
-  // no concurrent interleaving to scan deeper for. Keys carry the run's
-  // durable transition ordinal, so distinct committed transitions never share
-  // a key; a deterministic transition re-derived after a crash between
-  // `appendEvent` and `updateData` repeats the newest entry, and is dropped
-  // here exactly as the in-memory job's Set of every seen key
-  // (queue/in-memory-job.ts) drops it. The two differ only for a
-  // non-deterministic executor that re-derives a DIFFERENT event at the same
-  // ordinal across two crashes (A, then B, then A again): the Set drops the
-  // second A, while this check (newest entry B) appends it, so the stream
-  // holds one more entry than the in-memory log. `job-like-conformance.test.ts`
-  // pins the shared contract and each adapter's declared side of it.
+  // ADR 0014: dedup against the newest entry only; the per-job lock serializes
+  // appends, and a crash re-derivation repeats the newest entry. Differs from
+  // the in-memory job's seen-key Set only for a non-deterministic A, B, A at one
+  // ordinal (pinned by `job-like-conformance.test.ts`).
   "1",
 ];
 
-// Atomic dedup + XADD via single Lua script. Single round-trip and
-// truly race-free regardless of BullMQ lock-window timing. Script is
-// SCRIPT-LOADed lazily; NOSCRIPT recovers via inline EVAL on next call.
-// Lua returns the literal string "skipped" when dedup matched — a no-op on
-// the caller's behalf, matching the previous two-step contract.
+// SCRIPT LOADed lazily; NOSCRIPT falls back to an inline EVAL.
 const runAppendScript = async (
   redis: Redis,
   streamKey: string,
@@ -207,22 +168,13 @@ const runAppendScript = async (
   }
 };
 
-/**
- * Returns the Redis Stream key for a given queue + job.
- * Default: `events:{queueName}:{jobId}` per AD-3.
- */
+/** The default Redis Stream key for a queue + job (AD-3). */
 export const defaultStreamKey = (queueName: string, jobId: string): string =>
   `events:${queueName}:${jobId}`;
 
 /**
- * Adapts a BullMQ `Job` to the `JobLike<S, unknown, C>` interface.
- *
- * - `updateData` calls `job.updateData` (BullMQ persists to Redis)
- * - `updateProgress` calls `job.updateProgress` (BullMQ persists to Redis)
- * - `appendEvent` writes to a Redis Stream keyed `events:{queueName}:{jobId}`
- *   using `XADD MAXLEN ~ <maxLen>` (FR-048, AD-3)
- *
- * FR-047, FR-048
+ * Adapt a BullMQ `Job` to `JobLike`: checkpoints and progress go through
+ * BullMQ, events to a capped Redis Stream (FR-047, FR-048, AD-3).
  */
 export function adaptBullMQJob<S, C>(
   bullJob: Job<{ state: S; context: C }>,
@@ -258,12 +210,7 @@ export function adaptBullMQJob<S, C>(
     return result.value;
   };
 
-  // Job data with no recorded ordinal reads as genesis: data enqueued or
-  // checkpointed before ordinals were persisted. Every write this adapter makes
-  // records one, so it can also be data that LOST its ordinal (a partial
-  // write, a manual edit), whose resumed slice would re-derive keys earlier
-  // slices logged. The read cannot tell the two apart, so it says so, once per
-  // adapted job, rather than defaulting silently.
+  // Legacy or lost-ordinal data reads as genesis; warn once per adapted job.
   let unrecordedOrdinalReported = false;
   const warnUnrecordedOrdinalOnce = (): void => {
     if (unrecordedOrdinalReported) return;
@@ -278,8 +225,6 @@ export function adaptBullMQJob<S, C>(
 
   return {
     get data(): KernelCheckpoint<S, C> {
-      // BullMQ stores the value enqueued/written via updateData. We tag Map/Set
-      // on write (serializeValue), so reading must invert that tagging.
       let raw: unknown;
       try {
         raw = deserializeValue(bullJob.data);
@@ -289,8 +234,6 @@ export function adaptBullMQJob<S, C>(
           { cause: e },
         );
       }
-      // The transition ordinal is the kernel's own field: parsed for every
-      // job, whether or not the caller supplied a state/context validator.
       const parsedOrdinal = parseJobOrdinal(raw);
       if (!parsedOrdinal.ok) {
         throw new Error(
@@ -305,8 +248,6 @@ export function adaptBullMQJob<S, C>(
           return GENESIS_TRANSITIONS;
         })
         .exhaustive();
-      // Validation only changes where state and context come from; the
-      // ordinal is the one parsed above either way.
       const { state, context } = (validateData === undefined ? raw : validatedPayloadOf(validateData, raw)) as {
         state: S;
         context: C;
@@ -315,9 +256,7 @@ export function adaptBullMQJob<S, C>(
     },
 
     async updateData(d: KernelCheckpoint<S, C>): Promise<void> {
-      // The ordinal is parsed at this write boundary, as the file adapter's
-      // is: an absent or invalid one is refused before BullMQ is called, so an
-      // untyped caller can never store a checkpoint that reads back at genesis.
+      // An absent or invalid ordinal is refused before BullMQ is called.
       const commit = parseCheckpointCommit(d);
       if (!commit.ok) {
         throw new TypeError(
@@ -346,21 +285,13 @@ export function adaptBullMQJob<S, C>(
     },
 
     async appendEvent(event: unknown, dedupKey?: string): Promise<void> {
-      // XADD events:{queueName}:{jobId} MAXLEN ~ <maxLen> ${recordedAtMs}-*
-      //   type <type> payload <json> [dedupKey <key>]
       const type = eventTypeOf(event);
-      // Wrap the event in a RecordedEvent envelope so wall-clock time is
-      // captured at the durable-write boundary, transport-independent.
-      // Events may carry node outputs containing Map/Set; tag them for JSON.
       const recordedAtMs = now();
       const envelope: RecordedEvent<unknown> = { recordedAtMs, event };
       const payload = JSON.stringify(serializeValue(envelope));
-      // Pin the entry ID's ms portion to recordedAtMs so XRANGE bounds (used
-      // by readEventsBetween) align with the envelope timestamp. Redis
-      // auto-increments the seq portion on collision (`${ms}-*`).
-      // Monotonic constraint: each XADD must produce an ID strictly greater
-      // than the previous; non-decreasing now() satisfies this. If a caller
-      // injects a now() that goes backwards, Redis rejects with an error.
+      // The ID's ms part is pinned to recordedAtMs so readEventsBetween's XRANGE
+      // bounds align. IDs must increase: a now() that goes backwards makes Redis
+      // reject the XADD.
       const id = `${recordedAtMs}-*`;
       const argv = appendScriptArgv({ maxLen, approximate, id, dedupKey, type, payload });
 

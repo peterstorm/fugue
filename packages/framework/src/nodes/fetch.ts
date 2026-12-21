@@ -15,9 +15,7 @@ export interface FetchNodeConfig<I, O, R extends readonly Capability[] = readonl
   /** Side-effect profile. Defaults to `{ kind: "reads", resource: id }`. */
   readonly sideEffects?: SideEffectProfile;
   /**
-   * Capabilities this fetch node requires. Defaults to `[]`.
-   * Declare capabilities here to get typed, non-null access in the `fetch`
-   * function's `ctx` parameter.
+   * Capabilities, typed non-null on `fetch`'s `ctx`. Defaults to `[]`.
    *
    * @example
    * ```ts
@@ -48,13 +46,7 @@ export const createFetchNode = <I, O, R extends readonly Capability[] = readonly
   run: config.fetch,
 });
 
-/**
- * Config for a **source node** (C0 / 0.2.0): a root fetch that consumes NO DAG
- * input. Distinguished from `FetchNodeConfig` by the absence of `inputSchema` —
- * its `fetch` takes only `ctx`. Use this for the parallel root fetches of a
- * multi-source DAG (`defineSources`); the request reaches downstream nodes
- * through `DAG_INPUT` edges, never through a source.
- */
+/** A source node (C0): a root fetch that consumes no DAG input, so it has no `inputSchema`. */
 export interface SourceNodeConfig<O, R extends readonly Capability[] = readonly []> {
   readonly id: string;
   readonly outputSchema: z.ZodType<O>;
@@ -66,13 +58,8 @@ export interface SourceNodeConfig<O, R extends readonly Capability[] = readonly 
 }
 
 /**
- * Create a **source node** — a root that produces its output from the context
- * alone, consuming no DAG input (C0 / 0.2.0). A source MUST be a root (zero
- * incoming edges); `defineDag` rejects an input-expecting root with
- * `root-expects-input`, and the request is consumed only via `DAG_INPUT` edges.
- *
- * The returned node is marked `isSource: true`; its `inputSchema` is the unit
- * `z.void()` and its `run` ignores the (always-`undefined`) input argument.
+ * Create a source node: a root (zero incoming edges) producing its output from
+ * the context alone, marked `isSource: true` with the unit `z.void()` input schema.
  *
  * ```ts
  * const fetchWeights = createSourceNode({

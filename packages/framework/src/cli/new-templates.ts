@@ -1,30 +1,16 @@
-// Scaffold templates for `fugue new` (C3). Pure string builders — no I/O.
+// Scaffold templates for `fugue new`. Pure string builders.
 //
-// Every template is a parameterized copy of a lint-tested golden example
-// (`packages/framework/docs/examples/`: `01-linear.ts`–`04-router.ts`,
-// `08-multi-source-join.ts`, `09-dag-factory-seams.ts`,
-// `10-human-review.ts`), so the generated `dag.ts` is compliant
-// by construction: current model ids, `frameworkError.*` (never raw `err`
-// literals), correct fan-in schemas keyed by source-node id, bucketed
-// confidence via the spread-override pattern, and `$input` edges for the
-// request. `new.test.ts` lints every (shape × llm) combination to keep that
-// promise honest — a template that stops linting fails the build.
+// Each template is a parameterized copy of a lint-tested golden example in
+// `packages/framework/docs/examples/`; `new.test.ts` lints every
+// (shape × llm) combination.
 //
-// RELATIONSHIP TO `authored-codegen.ts` (deliberate, not drift): this module
-// and `buildAuthoredScaffold` are BOTH dag.ts generators, kept separate on
-// purpose. These templates are HUMAN-EDUCATION scaffolds — realistic example
-// bodies (`fetch: async (input) => ok({ id: input.id, ... })`), an
-// `err(frameworkError.validation(...))` error-path demonstration, curated
-// prompts, and teaching comments — the starting point a person edits.
-// `authored-codegen` is the MACHINE half: it derives everything from an
-// AuthoredDag and emits placeholder bodies, generic prompts, and the
-// regenerate-from-`dag.authored.json` workflow; collapsing `fugue new
-// --shape` onto canned AuthoredDag presets would replace the teaching
-// scaffold with "todo" placeholders. What the two must never let drift is the
-// SHARED IDIOM SURFACE, so that lives in exactly one place: the identifier
-// constructors in `identifiers.ts`, and — here, consumed by both —
-// `DEFAULT_MODEL`, `llmConfidenceReturn`, `llmFactoryPreamble`,
-// `llmDagFactoryOpen`, and `registration`.
+// `authored-codegen.ts` is the other dag.ts generator, kept separate on
+// purpose: these are teaching scaffolds a person edits (realistic bodies,
+// curated prompts), it is the machine half emitting placeholders from an
+// AuthoredDag. Their shared idiom surface lives in one place: the
+// `identifiers.ts` constructors and, here, `DEFAULT_MODEL`,
+// `llmConfidenceReturn`, `llmFactoryPreamble`, `llmDagFactoryOpen` and
+// `registration`.
 
 import { match } from "ts-pattern";
 import { parse as parseYaml } from "yaml";
@@ -38,51 +24,25 @@ import {
   type KebabIdent,
 } from "./identifiers.js";
 
-/**
- * The topologies `fugue new --shape` can scaffold — one per DAG shape. These
- * ARE `DAG_SHAPES`; the tuple is re-exported rather than aliased so there is
- * one name for the concept and it cannot drift from `DagProvenance`.
- */
 export { DAG_SHAPES } from "../types/dag.js";
 export type Shape = (typeof DAG_SHAPES)[number];
 
-/**
- * The sole `Shape` producer for raw CLI input: the membership check IS the
- * narrowing, so no call site ever pairs a non-narrowing `includes` with a
- * separate `as Shape` cast (parse, don't validate).
- */
 export const parseShape = (raw: string): Shape | null =>
   (DAG_SHAPES as readonly string[]).includes(raw) ? (raw as Shape) : null;
 
 export interface TemplateCtx {
-  /**
-   * DAG id / directory name. BRANDED (`KebabIdent`): the name feeds the
-   * `dagFactoryName` / `dagOptsInterfaceName` constructors, which PascalCase
-   * it into emitted JS identifiers — the brand proves the first segment
-   * starts with a letter, so a `2fast` scaffold (a SyntaxError) is
-   * unrepresentable.
-   */
+  /** DAG id / directory name; PascalCases into emitted JS identifiers. */
   readonly name: KebabIdent;
-  /** Owning team (from the `<team>/<name>` path). BRANDED (`Kebab`): the
-   * team feeds generated markdown and `fugue.yaml`, so identifier/path safety
-   * is structural, not caller discipline — matching `name`'s brand on the same
-   * type. Kebab-safety is NOT YAML-scalar-safety, though: the KEBAB regex admits
-   * `true`/`false`/`null`/`0`/`007`/`1e5`, which YAML would coerce to a
-   * boolean/null/number, so `team` is emitted via `yamlScalar` (like `owner`) to
-   * keep such values as strings. */
-  readonly team: Kebab;
-  /** Whether to scaffold an LLM node + prompt. */
-  readonly llm: boolean;
   /**
-   * Whether to add a human-review gate (ADR-0060) — a `createHumanReviewNode`
-   * that pauses the run for an approve/reject decision before it completes.
-   * Optional so existing call sites that predate the flag stay valid; only the
-   * `linear` shape reads it (the CLI rejects `--review` with other shapes).
+   * Owning team. Kebab-safe is not YAML-scalar-safe (`true`, `007`, `1e5`
+   * would be coerced), so it is emitted via `yamlScalar`.
    */
+  readonly team: Kebab;
+  readonly llm: boolean;
+  /** Add a human-review gate (ADR-0060); only the `linear` shape reads it. */
   readonly review?: boolean;
 }
 
-/** A prompt file to emit alongside an `--llm` scaffold. */
 export interface PromptFile {
   /** Prompt name (registry key + `<name>.txt`). */
   readonly name: string;
@@ -96,11 +56,9 @@ export interface Scaffold {
   readonly prompt?: PromptFile;
 }
 
-// A current model id — kept in one place so a model-id bump touches one line.
 // See `@fuguejs/framework/docs/llm-dag-authoring.md` ("Model ids").
 export const DEFAULT_MODEL = "claude-sonnet-4-6";
 
-/** Shared `frameworkError.*` confidence/spread-override boilerplate for LLM nodes. */
 export const llmConfidenceReturn = `  // createLlmNode defaults \`confidence: { mode: "none" }\`. Spread-override the
   // field to emit the model's self-reported BUCKET through the framework's
   // typed confidence channel — never a number (see docs/llm-dag-authoring.md).
@@ -112,14 +70,7 @@ export const llmConfidenceReturn = `  // createLlmNode defaults \`confidence: { 
     },
   };`;
 
-/**
- * The DagOpts interface + pinned-model const every `--llm` factory scaffold
- * opens with. ONE emitter for the idiom — the golden templates and
- * `authored-codegen` (the two dag.ts generators; see the module header) both
- * interpolate this, so the factory-seam text cannot drift between them, and
- * the interface/const names come from the `identifiers.ts` constructors the
- * collision accounting is built from.
- */
+/** The DagOpts interface + pinned-model const every LLM factory scaffold opens with. */
 export const llmFactoryPreamble = (name: KebabIdent): string =>
   `export interface ${dagOptsInterfaceName(name)} {
   /** Model seam; defaults to a current id. Tests pass a fake id + FakeLlmClient. */
@@ -128,11 +79,7 @@ export const llmFactoryPreamble = (name: KebabIdent): string =>
 
 const ${DEFAULT_MODEL_NAME} = ${JSON.stringify(DEFAULT_MODEL)};`;
 
-/**
- * The exported factory signature every `--llm` scaffold binds its structure
- * to: `export const create<Pascal>Dag = (opts: <Pascal>DagOpts = {}) =>`.
- * Shared for the same no-drift reason as `llmFactoryPreamble`.
- */
+/** `export const create<Pascal>Dag = (opts: <Pascal>DagOpts = {}) =>`. */
 export const llmDagFactoryOpen = (name: KebabIdent): string =>
   `export const ${dagFactoryName(name)} = (opts: ${dagOptsInterfaceName(name)} = {}) =>`;
 
@@ -156,9 +103,6 @@ export default ${REGISTRATION_CONST_NAME};
 
 const linear = (ctx: TemplateCtx): Scaffold => {
   if (!ctx.llm) {
-    // Optional human-review gate (ADR-0060). `createHumanReviewNode` is a typed
-    // passthrough: the run SUSPENDS after it and awaits a decision before the DAG
-    // completes. The reviewer sees `summarize`'s output.
     const reviewBlock = ctx.review
       ? `
 // Human-review gate: the run SUSPENDS after \`summarize\` and waits for a decision
@@ -217,8 +161,6 @@ ${registration(ctx, "dag", `Linear pipeline scaffold for ${ctx.name}. Replace th
     return { dagTs };
   }
 
-  // Optional human-review gate over the LLM output — the canonical "approve the
-  // AI draft before it ships" pattern.
   const reviewBlock = ctx.review
     ? `
 // Human-review gate: the run SUSPENDS after the LLM node and waits for a decision
@@ -845,33 +787,15 @@ export const buildScaffold = (shape: Shape, ctx: TemplateCtx): Scaffold =>
     .with("sources", () => sources(ctx))
     .exhaustive();
 
-// A plain (unquoted) YAML scalar is only a SYNTAX-safe shape candidate: it must
-// start alphanumeric and contain no character that changes YAML meaning (`:`,
-// `#`, newlines, leading/trailing space, indicators). Both `team` (path-derived,
-// kebab-constrained) and `owner` (freeform author input) are routed through
-// `yamlScalar`: the KEBAB regex still admits YAML-coercible values (`true`,
-// `false`, `null`, `0`, `007`, `1e5`), which the core schema would coerce to a
-// boolean/null/number, so kebab-safety is NOT scalar-safety.
-// Passing this regex is necessary but NOT sufficient — a syntactically-plain
-// `0`/`true`/`null`/`1.5` parses back as a number/boolean/null, not the original
-// string (see the round-trip guard in `yamlScalar`).
+// Syntax-safe plain-scalar candidates. Necessary, not sufficient: `0`, `true`,
+// `null` pass but parse back as non-strings (see the round-trip in `yamlScalar`).
 const SAFE_YAML_SCALAR = /^[A-Za-z0-9][\w .@+-]*$/;
 
 /**
  * Render a string as a YAML scalar that round-trips to the original value.
- * Safe values stay plain (`owner: peter.hansen`); anything else is emitted as a
- * double-quoted scalar via `JSON.stringify` — JSON's escape grammar is a subset
- * of YAML's double-quoted grammar, so `owner: foo: bar` / a newline / a leading
- * `#` produce valid `fugue.yaml` by construction instead of malformed output.
- *
- * A plain scalar is emitted ONLY when it is both syntax-safe AND parses back to
- * the identical STRING — otherwise YAML's type coercion (`owner: 0` → the number
- * 0, `owner: true` → a boolean, `owner: null` → null) would silently change the
- * value. The round-trip is verified with the same parser the host reads
- * `fugue.yaml` with, so the guard can never drift from the coercion grammar.
- *
- * Exported for property testing: `parse('owner: ' + yamlScalar(s))` must equal
- * `{ owner: s }` for any string `s`.
+ * Plain only when syntax-safe and it parses back (with the host's parser) to
+ * the identical string; otherwise double-quoted via `JSON.stringify` (JSON's
+ * escapes are a subset of YAML's double-quoted grammar).
  */
 export const yamlScalar = (value: string): string => {
   if (SAFE_YAML_SCALAR.test(value) && !value.endsWith(" ")) {

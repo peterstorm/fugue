@@ -70,7 +70,6 @@ acyclic graphs. It compiles a `DagDef` into a `Machine`, pairs it with an
 |------|---------------|------|
 | `persistence.ts` | `wrapDagJobLike` — live ↔ persisted context bridge | Shell |
 | `types.ts` | `DagPhase`, `DagEvent`, `DagMachineContext` unions | Types |
-| `index.ts` | Internal barrel (not the public surface) | Barrel |
 
 ## Layering Rules
 

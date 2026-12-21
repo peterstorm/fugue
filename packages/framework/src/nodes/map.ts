@@ -36,18 +36,14 @@ interface MapExecutionConfig<I, ChildOut, WidthField extends string> {
   /** Positive safe integer, enforced before any child work can be spent. */
   readonly maxWidth: number;
   /**
-   * Authored child concurrency (F1 PR-D, FR-001): how many of this fan's
-   * children may be in flight at once — a positive safe integer defaulting
-   * to 1. Named distinctly from the DAG-level run concurrency (FR-035); the
-   * host caps it with FAN_CHILD_CONCURRENCY_MAX. Invalid values are rejected
-   * HERE at definition (AS-029), with an error naming the node and the value.
+   * How many of this fan's children may be in flight at once (FR-001): a
+   * positive safe integer, default 1, capped by the host's
+   * FAN_CHILD_CONCURRENCY_MAX. Invalid values are rejected at definition (AS-029).
    */
   readonly childConcurrency?: number;
   /**
-   * Authored per-child cost estimator (FR-046) from the closed set
-   * {largest-seen, p50, p90, p95}, defaulting to largest-seen. Invalid values
-   * are rejected HERE at definition (AS-051), with an error naming the node
-   * and the value.
+   * Per-child cost estimator (FR-046): largest-seen (default), p50, p90 or p95.
+   * Invalid values are rejected at definition (AS-051).
    */
   readonly estimator?: FanEstimator;
   /** A child DAG without nested maps, human gates or freshness extractors. */
@@ -125,11 +121,8 @@ const createCapturedMapNode = <I, ChildOut, O, WidthField extends string>(
   const id = nodeId(config.id);
   const from = widthFrom(config.widthFrom);
   const max = maxWidth(config.maxWidth);
-  // Authored scheduling is parsed exactly once, here at definition, through
-  // the single parse/defaults site (FR-001, FR-046). Each authored field is
-  // read once into plain data; absent fields acquire their defaults inside
-  // the parser, and an invalid present one is refused naming the node, the
-  // field and the value (AS-029, AS-051) — the maxWidth throwing precedent.
+  // Scheduling is parsed exactly once, here, through the single parse/defaults
+  // site; an invalid field throws, as maxWidth does.
   const scheduling = parseFanScheduling(id, {
     childConcurrency: config.childConcurrency,
     estimator: config.estimator,
@@ -150,8 +143,6 @@ const createCapturedMapNode = <I, ChildOut, O, WidthField extends string>(
       childOutputSchema: config.childOutputSchema,
       widthFrom: from,
       maxWidth: max,
-      // Parser-owned and frozen by parseFanScheduling: no caller-owned
-      // scheduling object reaches the captured mapping.
       scheduling: scheduling.value,
       ...(gather !== undefined ? { authoredGather: gather } : {}),
       reduce: config.reduce,
@@ -186,9 +177,8 @@ export const createCollectMapNode = <
   const outputSchema = z.object({
     [field]: z.array(collectedItemSchema),
   }).overwrite((value) =>
-    // Zod widens a computed object key to a mutable string record; this
-    // constructor still owns the required field and returns its narrower
-    // immutable/null-prototype representation of the same parsed shape.
+    // Zod widens a computed key to a mutable record; return the narrower
+    // immutable null-prototype representation of the same parsed shape.
     collectedOutput(gatherField, value[field]!) as unknown as typeof value,
   ) as unknown as z.ZodType<CollectedMapOutput<Field, ChildOut>>;
   const reduce = (

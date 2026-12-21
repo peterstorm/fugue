@@ -1,48 +1,13 @@
 /**
- * thin-init — the minimal PID 1 for the single multi-tenant pod (AD-2).
+ * thin-init: the minimal PID 1 for the multi-tenant pod (AD-2). It parents the
+ * supervisor and restarts it on any exit (within a crash-loop budget), so a
+ * supervisor restart does not kill the workers: they are re-parented to PID 1 and
+ * the new supervisor re-adopts them from the registry (multi-tenant spec
+ * FR-019/FR-020, SC-006). As PID 1 it must also reap zombies.
  *
- * TOPOLOGY (why a separate init exists):
- *   In one pod we run: [thin-init (PID 1)] → spawns [supervisor] and [workers].
- *   The KEY property the multi-tenant spec demands (multi-tenant spec FR-019/FR-020, SC-006): the SUPERVISOR can
- *   restart WITHOUT killing the workers, so in-flight runs keep being served and
- *   the new supervisor RE-ADOPTS the still-live workers from the Redis registry.
- *
- *   In a naive single-process topology, workers would be children of the
- *   supervisor and would die (SIGHUP/orphan-reap) when the supervisor exits. The
- *   thin-init fixes this by being the long-lived PID 1 that:
- *     1. PARENTS the supervisor (spawns it, restarts it on ANY exit — clean exit
- *        and crash alike, subject to a crash-loop budget; see `decideSupervisorRestart`), and
- *     2. RE-PARENTS orphaned workers to itself — when the supervisor exits, the
- *        OS re-parents its worker children to PID 1 (standard Unix orphan
- *        re-parenting). Because thin-init is PID 1 and does NOT kill its inherited
- *        children on supervisor exit, the workers survive. The replacement
- *        supervisor re-adopts them via `reconcileReadopt` (worker-registry-redis).
- *     3. REAPS zombies — as PID 1 it must `wait()` on every re-parented child that
- *        exits, or the pod accumulates zombie PIDs. (In Bun, `proc.exited`
- *        resolution performs the reap for children we hold a handle to; for
- *        re-parented grandchildren we install a SIGCHLD-driven reap loop.)
- *
- * This module is deliberately MINIMAL: it owns process topology only, no business
- * logic. The PURE decision — "given the supervisor just exited with code C, should
- * I restart it, and have I exceeded the restart budget?" — is factored into
- * `decideSupervisorRestart` so it is unit-testable without spawning processes.
- *
- * DEPLOYMENT — WIRED (AD-2 production topology):
- *   The production PID-1 binary is `src/main-thin-init.ts`. It builds the REAL
- *   `InitProcessPort` via `createBunInitProcessAdapter`
- *   (bun-init-process-adapter.ts: `Bun.spawn` the supervisor + a `bun:ffi`
- *   `waitpid(-1, WNOHANG)` reaper for re-parented orphan workers) and runs this
- *   loop. The multi-tenant Dockerfile's CMD runs that binary; `package.json`
- *   exposes it as the `fugue-thin-init` bin. (`main.ts` remains the supported
- *   SINGLE-tenant entrypoint — a deployment choice, selectable by overriding the
- *   CMD — not a spec requirement.)
- *   The spawn/restart loop AND orphan reaping are validated against a REAL PID
- *   namespace (zero zombies; the loop never hangs) in
- *   `__tests__/supervisor/lifecycle/bun-init-process-adapter.test.ts`. The reaper
- *   DOES race Bun for the supervisor (`waitpid(-1)` collects it first whenever it
- *   runs between the exit and Bun's own wait, and Bun then rejects `proc.exited`
- *   with ECHILD); the adapter reconciles that race (supervisor-exit.ts), so
- *   `spawnSupervisor().exited` resolves the real exit code and never rejects.
+ * The production binary is `main-thin-init.ts` with `createBunInitProcessAdapter`.
+ * The reaper races Bun for the supervisor's exit status; `supervisor-exit.ts`
+ * reconciles it, so `spawnSupervisor().exited` never rejects.
  *
  * @satisfies AD-2  — thin init is PID 1; supervisor restart does NOT kill workers.
  * @satisfies multi-tenant spec FR-019 — live workers continue serving across a supervisor restart.
@@ -52,12 +17,6 @@
 import { match } from "ts-pattern";
 import type { LogPort } from "../../ports.js";
 
-// ── Pure: supervisor restart decision ──────────────────────────────────────────
-
-/**
- * The crash-loop guard's state: how many times the supervisor has restarted
- * within the current window, and when the window opened. Immutable.
- */
 export interface RestartBudget {
   readonly restartsInWindow: number;
   readonly windowStartedAt: number;
@@ -81,27 +40,20 @@ type SupervisorRestartDecision =
   | { readonly action: "give-up"; readonly reason: "crash-loop"; readonly budget: RestartBudget };
 
 /**
- * PURE: decide whether to restart the supervisor after it exited, applying a
- * crash-loop budget. A clean exit (code 0) is treated the same as a crash for
- * restart purposes — PID 1's job is to keep the supervisor up (the pod is the
- * unit of liveness) — but the budget prevents a hot crash-loop from pinning the
- * CPU: if the window's restart budget is exhausted, return `give-up` so the pod
- * exits and the orchestrator (k8s) can recreate it with backoff.
- *
- * The window SLIDES: if `now` is past the current window, the counter resets.
+ * A clean exit is treated like a crash (PID 1 keeps the supervisor up), but an
+ * exhausted window budget gives up so the pod exits and k8s recreates it with
+ * backoff. Past the window, the counter resets.
  */
 export const decideSupervisorRestart = (
   budget: RestartBudget,
   now: number,
 ): SupervisorRestartDecision => {
-  // Window expired → reset the counter, this restart starts a fresh window.
   if (now - budget.windowStartedAt >= budget.windowMs) {
     return {
       action: "restart",
       budget: { ...budget, restartsInWindow: 1, windowStartedAt: now },
     };
   }
-  // Within window: do we have budget left?
   if (budget.restartsInWindow >= budget.maxRestartsPerWindow) {
     return { action: "give-up", reason: "crash-loop", budget };
   }
@@ -111,12 +63,6 @@ export const decideSupervisorRestart = (
   };
 };
 
-// ── Imperative shell: the init loop ────────────────────────────────────────────
-
-/**
- * Injectable process seams so the init loop is testable without a real OS. The
- * production wiring binds these to `Bun.spawn` / signal handlers.
- */
 export interface InitProcessPort {
   /**
    * Spawn the supervisor process; resolves its exit code when it exits. MUST NOT
@@ -124,19 +70,12 @@ export interface InitProcessPort {
    * live worker. A non-start or an unattributable exit resolves an abnormal code.
    */
   readonly spawnSupervisor: () => { readonly exited: Promise<number | null> };
-  /**
-   * Reap any re-parented zombie children (orphaned workers that have since
-   * exited). PID 1 MUST call this on SIGCHLD so the pod never accumulates
-   * zombies. No-op for children we already awaited.
-   */
+  /** Reap re-parented zombie children; PID 1 calls it on SIGCHLD. */
   readonly reapZombies: () => void;
   /**
-   * Install a SIGCHLD handler driving `reapZombies`, returning an uninstaller.
-   * Installed ONCE by the binary for the PROCESS lifetime (never uninstalled) — see
-   * `installProcessLifetimeReaper` in main-thin-init.ts — so the reaper outlives both
-   * the parked supervise loop and the post-give-up shutdown grace window. `runThinInit`
-   * deliberately does NOT own this lifecycle: a loop-scoped teardown would leave
-   * re-parented workers that exit mid-drain unreaped during the grace window.
+   * Install a SIGCHLD handler, returning an uninstaller. The binary installs it
+   * once for the process lifetime (`installProcessLifetimeReaper` in
+   * main-thin-init.ts), so reaping continues through the post-give-up grace window.
    */
   readonly onSigchld: (handler: () => void) => () => void;
 }
@@ -147,21 +86,10 @@ export interface ThinInitConfig {
 }
 
 /**
- * Run the thin-init supervise loop: keep the supervisor alive across crashes
- * (within the crash-loop budget) while NEVER taking down the workers (they are
- * re-parented to this PID-1 process and reaped, not killed). Resolves only when the
- * crash-loop budget is exhausted (caller then exits the pod).
- *
- * The always-on SIGCHLD zombie-reaper is NOT installed here — it is a PROCESS-lifetime
- * concern the binary owns (`installProcessLifetimeReaper` in main-thin-init.ts), so it
- * survives both this loop parking on shutdown AND the post-give-up grace window. A
- * loop-scoped reaper torn down on return would leave re-parented workers that exit
- * mid-drain unreaped until the grace timer's `exit(0)`. This loop only performs a
- * prompt BOUNDARY reap right after each supervisor exit (before the next spawn); the
- * continuous reaping is the binary's always-on handler.
- *
- * IMPERATIVE SHELL — all the restart POLICY is the pure `decideSupervisorRestart`
- * above; this function only spawns, waits, reaps, and applies the decision.
+ * Keep the supervisor alive within the crash-loop budget, never killing the
+ * workers. Resolves only when the budget is exhausted (the caller exits the pod).
+ * The continuous SIGCHLD reaper belongs to the binary; this loop only reaps once
+ * after each supervisor exit.
  */
 export const runThinInit = async (
   proc: InitProcessPort,
@@ -175,10 +103,8 @@ export const runThinInit = async (
   for (;;) {
     const child = proc.spawnSupervisor();
     const code = await child.exited;
-    // Prompt BOUNDARY reap: clear any orphaned workers that exited while the
-    // supervisor was down, before respawning. The LIVE workers stay running and are
-    // re-adopted by the next supervisor. (Continuous reaping between boundaries is the
-    // binary's always-on SIGCHLD handler — see `installProcessLifetimeReaper`.)
+    // Clear orphans that exited while the supervisor was down; live workers are
+    // re-adopted by the next supervisor.
     proc.reapZombies();
 
     const decision = decideSupervisorRestart(budget, now());

@@ -1,12 +1,7 @@
-// fugue describe — import a DAG file and emit a structured summary as JSON.
-// Reuses `importDagFile` for the import + validation work, then delegates to the
-// framework's shared `buildDescribedDag` so the CLI surface matches what
-// `GET /dags/:id/manifest` returns (same node/edge/wave shapes).
-//
-// The describe shape is deliberately permissive: fields that aren't present
-// on the default export (no `inputSchema`, no `outputNodeId`) come back as
-// `null` rather than being omitted, so LLM tooling never has to branch on
-// "field present vs missing" — only on the value.
+// fugue describe — import a DAG file and emit a structured summary as JSON,
+// through the shared `buildDescribedDag` so it matches what
+// `GET /dags/:id/manifest` returns. Absent fields come back as `null`, never
+// omitted, so LLM tooling branches only on the value.
 
 import { formatFrameworkError } from "../types/errors.js";
 import type { FrameworkError } from "../types/errors.js";
@@ -16,10 +11,8 @@ import { importDagFile } from "./lint.js";
 import type { DescribeResult, LintError } from "./types.js";
 
 /**
- * Parse the registration's untyped `meta` record into the two fields describe
- * consumes, with the same defaults the manifest endpoint falls back to —
- * missing/mis-typed values degrade to the defaults, never throw.
- * Exported for direct testing of the degrade contract (pure function).
+ * Parse the registration's untyped `meta` record, degrading missing/mis-typed
+ * values to the manifest endpoint's defaults — never throws.
  */
 export const parseRegistrationMeta = (
   raw: unknown,
@@ -53,12 +46,8 @@ const describeFailure = (path: string, error: FrameworkError): DescribeResult =>
   return { ok: false, path, errors: [lintError] };
 };
 
-// Non-fatal schema serialization failures are surfaced on stderr so a
-// subprocess caller can capture them without contaminating the JSON
-// payload on stdout — AND carried on the machine-readable result's
-// `warnings` field so in-process consumers never have to scrape stderr.
-// The describe payload still ships with `null` in place of the affected
-// schema (consumers see this as "schema unavailable").
+// Non-fatal schema serialization failures go to stderr (keeping stdout pure
+// JSON) and onto the result's `warnings`; the affected schema ships as `null`.
 const reportSchemaWarnings = (warnings: readonly string[]): void => {
   for (const warning of warnings) {
     process.stderr.write(`[fugue describe] ${warning}\n`);
@@ -66,11 +55,8 @@ const reportSchemaWarnings = (warnings: readonly string[]): void => {
 };
 
 /**
- * Describe a DAG file. On success, returns the dag's id, route, schemas,
- * wave plan, prompts, and capabilities. On import/definition failure, returns
- * the same `LintError` shapes `importDagFile` produces (plus `describe-failed`
- * for assembly errors); lint-only analyzer checks (e.g. fan-in-key-mismatch)
- * are not re-run — see `DescribeResult`.
+ * Describe a DAG file. Failures carry `importDagFile`'s `LintError` shapes
+ * (plus `describe-failed`); lint-only analyzer checks are not re-run.
  */
 export const runDescribe = async (path: string): Promise<DescribeResult> => {
   const imported = await importDagFile(path);
@@ -102,15 +88,8 @@ export const runDescribe = async (path: string): Promise<DescribeResult> => {
     },
   });
 
-  if (!built.ok) {
-    // The assembly failure arm must not drop the schema warnings already
-    // collected: they are diagnostics about the same file, so they ship to
-    // stderr here too before the failure result is returned.
-    reportSchemaWarnings(schemaWarnings);
-    return describeFailure(imported.path, built.error);
-  }
-
+  // Reported on the failure arm too: they are diagnostics about the same file.
   reportSchemaWarnings(schemaWarnings);
-
+  if (!built.ok) return describeFailure(imported.path, built.error);
   return { ok: true, path: imported.path, dag: built.value, warnings: schemaWarnings };
 };

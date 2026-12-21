@@ -96,7 +96,7 @@ describe("spawnClearance (pure)", () => {
     fc.assert(
       fc.property(workerStateArb, (state) => {
         const clearance = spawnClearance(state);
-        const holdsSocket = lifecycleAdt.udsPathOf(state) !== undefined;
+        const holdsSocket = "udsPath" in state;
         expect(clearance.kind === "blocked").toBe(holdsSocket);
         if (clearance.kind === "blocked") expect(clearance.by).toBe(state.phase);
       }),
@@ -228,13 +228,13 @@ describe("workerRecordOf (pure)", () => {
     fc.assert(
       fc.property(workerStateArb, (state) => {
         const record = workerRecordOf(state);
-        const holdsSocket = lifecycleAdt.udsPathOf(state) !== undefined;
+        const holdsSocket = "udsPath" in state;
         expect(record !== undefined).toBe(holdsSocket);
         if (record === undefined) return;
         expect(record.health).toBe(state.phase);
         expect(record.tenant).toBe(state.tenant);
         expect(record.eagerPin).toBe(state.eagerPin);
-        expect(record.udsPath).toBe(lifecycleAdt.udsPathOf(state));
+        expect(record.udsPath).toBe("udsPath" in state ? state.udsPath : undefined);
       }),
     );
   });

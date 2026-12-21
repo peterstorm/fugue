@@ -1,23 +1,11 @@
 /**
- * Freshness index — the write-side of the witness contract (ADR-0025).
- *
- * The witness primitives themselves live in `witness.ts`, a leaf both this
- * module and `side-effects.ts` sit above. They are re-exported here so every
- * existing `from "./freshness.js"` import site is unchanged.
+ * Freshness index — the write-side of the witness contract (ADR-0025). The
+ * witness primitives live in `witness.ts` and are re-exported here.
  */
 export type { WitnessKind, ResourceName, Witness, WitnessValue, FreshnessExecutionEpoch } from "./witness.js";
 export { resourceName, __brandResourceName, witnessValue, witness, stampWitness, __brandWitness, isWitnessKind, freshnessExecutionEpoch, __brandFreshnessExecutionEpoch } from "./witness.js";
 import type { Witness, WitnessKind, FreshnessExecutionEpoch } from "./witness.js";
 import { isWitnessKind, __brandFreshnessExecutionEpoch } from "./witness.js";
-// ---------------------------------------------------------------------------
-// FreshnessIndex port + supporting types
-//
-// Defines the contract for freshness-write tracking. Pure type-layer
-// definitions; the in-memory adapter (dag-runtime/freshness-check.ts), the
-// Redis adapter (checkpoint/redis-freshness-index.ts), and the file adapter
-// (file/freshness-index.ts) all implement this interface against the same
-// shape.
-// ---------------------------------------------------------------------------
 
 import type { RunId, NodeId } from "./ids.js";
 import { __brandRunId, __brandNodeId } from "./ids.js";
@@ -40,12 +28,6 @@ export interface FreshnessCheckResult {
   readonly conflicts: readonly FreshnessConflict[];
 }
 
-/**
- * One successful write to a resource — shared with
- * `FreshnessViolationEvent.conflictingWrite` and defined in `types/witness.ts`
- * (ONE encoding, round-23 tda-1). Re-exported here so existing importers of
- * `WriteEntry` from this module keep resolving.
- */
 export type { WriteEntry } from "./witness.js";
 export { writeEntryOf } from "./witness.js";
 
@@ -65,6 +47,11 @@ export const freshnessWriteIdentityOf = (
   newWitness: event.newWitness,
 });
 
+/**
+ * Adapters, which must agree on one contract: in-memory
+ * (`dag-runtime/freshness-check.ts`), Redis (`checkpoint/redis-freshness-index.ts`)
+ * and file (`file/freshness-index.ts`).
+ */
 export interface FreshnessIndex {
   /** Record a successful write for future conflict detection. */
   recordWrite(event: WriteAttemptedEvent): Promise<Result<void, FrameworkError>>;
@@ -77,12 +64,8 @@ export interface FreshnessIndex {
     identity: FreshnessWriteIdentity,
   ): Promise<Result<boolean, FrameworkError>>;
   /**
-   * Check if `conditionedOn` has been superseded by a write that completed
-   * after `sinceMs`. Returns the first conflicting write, or `null`.
-   *
-   * Takes a `Witness` directly (not `resource, value` strings) so the
-   * resource ↔ value pair stays bonded at the call site — no risk of
-   * swapping the two raw strings.
+   * The first write completed after `sinceMs` that superseded `conditionedOn`,
+   * or `null`.
    */
   findConflict(
     conditionedOn: Witness,
@@ -90,19 +73,11 @@ export interface FreshnessIndex {
   ): Promise<Result<WriteEntry | null, FrameworkError>>;
 }
 
-// Re-export the public event types used in this contract so consumers
-// importing `types/freshness.ts` get the full surface without cross-import.
 export type { WitnessCapturedEvent, WriteAttemptedEvent };
 
-/**
- * Port-level ZSET member grammar for the FreshnessIndex port (ADR-0079).
- * Redis stores `[runId, nodeId, fixedWidthExecutionEpoch, witnessKind, witnessValue]`
- * as the member of the per-resource ZSET; the file backend compares equal-score conflict
- * winners byte-for-byte against these SAME bytes. ONE encoding, owned by the
- * port that specifies the tie-break: both adapters consume it, so a change
- * to the member tuple (order, fields, representation) can no longer silently
- * diverge the file backend's conflict winners from the Redis adapter's.
- */
+// Port-owned ZSET member grammar (ADR-0079):
+// `[runId, nodeId, fixedWidthExecutionEpoch, witnessKind, witnessValue]`. The
+// file backend breaks equal-score ties byte-for-byte on the same bytes as Redis.
 const FRESHNESS_EXECUTION_EPOCH_WIDTH = String(Number.MAX_SAFE_INTEGER).length;
 const FRESHNESS_EXECUTION_EPOCH_PATTERN = new RegExp(
   `^[0-9]{${FRESHNESS_EXECUTION_EPOCH_WIDTH}}$`,
@@ -117,10 +92,6 @@ export const freshnessMemberKey = (
   runId: RunId,
   nodeId: NodeId,
   executionEpoch: FreshnessExecutionEpoch,
-  // The CLOSED `WitnessKind` union, not `string`: a misspelled kind would
-  // otherwise compile into member bytes that can never match a real member,
-  // silently skewing the equal-score winner comparison (ONE encoding of the
-  // tie-break grammar — round-22 tda-2).
   witnessKind: WitnessKind,
   witnessValue: string,
 ): string => {
@@ -202,12 +173,7 @@ export const compareFreshnessMemberKeys = (left: string, right: string): number 
 };
 
 /**
- * The FreshnessIndex port's 24-hour singleton-lifetime contract (FR-032) —
- * ONE encoding, owned by the port file that specifies the expiry semantics,
- * independent of the Checkpointer port's FR-027 TTL (`TTL_SECONDS` in
- * `checkpoint/checkpointer.ts`). The value currently matches that TTL —
- * ADR-0079's Redis `EXPIRE` parity target — and the parity pin in
- * `file-freshness-index.test.ts` proves the agreement while it is meant to
- * hold; a future FR-027 change must NOT silently redefine freshness expiry.
+ * The freshness singleton lifetime (FR-032). Independent of the checkpoint
+ * TTL (`TTL_SECONDS`, FR-027) though currently equal to it (ADR-0079).
  */
 export const FRESHNESS_TTL_SECONDS = 86_400;

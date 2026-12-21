@@ -1,89 +1,39 @@
-// proveResumeAgreement — the pure ADR-0077 agreement proof, extracted from the
-// `resumeFileJob` filesystem shell (`@fuguejs/framework/file`).
+// proveResumeAgreement — the pure ADR-0077 agreement proof behind
+// `resumeFileJob` (`@fuguejs/framework/file`).
 //
-// The event log is the single authoritative record of a run's history; the
-// checkpoint is a projection that a crash may legitimately leave behind. This
-// module PROVES the stored checkpoint agrees with the log and returns the
-// state a run must resume from. It is PURE: no I/O, no executor, no side
-// effects — the shell (`resume.ts`) acquires the two durable representations
-// (the strictly-read event log and the raw checkpoint JSON) and hands them
-// in; every outcome here is decideable from those inputs alone (FR-011).
+// The event log is authoritative; the checkpoint is a projection a crash may
+// leave behind. This module proves the checkpoint agrees with the log and
+// returns the state to resume from. Pure: the shell (`resume.ts`) hands in the
+// strictly-read log and the raw checkpoint JSON (FR-011). `ADR-0077 step N`
+// cites ADR-0077's own enumeration (1 read checkpoint → 8 checkpoint-corrupt);
+// the lettered phases below and the numbered comments in the code are local.
 //
-// The proof (ADR-0077). Step numbers cited as `ADR-0077 step N` in this module and
-// its tests follow ADR-0077's shipped-implementation enumeration (1 read
-// checkpoint → 8 checkpoint-corrupt; agreement = 6, strict-prefix/genesis lag = 7):
-//
-//   1. Full replay through the PURE machine (`replayEvents` — the executor
-//      is never re-invoked, FR-011/NFR-002) ⇒ `replayed`. No checkpoint.json
-//      ⇒ resume from `replayed` (the benign crash-before-first-checkpoint
-//      case — the log alone proves state).
-//   2. Decode the checkpoint envelope (raw-JSON parse + the shared complete
-//      canonical serializer-grammar gate, parity with the strict record
-//      codec's `tryParseEventRecordJson` seam, + object-shape gate + closed
-//      top-level-field-set gate + JOURNAL_SCHEMA_VERSION gate + the
-//      caller's strict `parseCheckpoint` on the data payload — changes at
-//      the checkpointer call site fail closed loudly) and compare state
-//      keys: `machine.stateKey(checkpoint.state) ===
-//      machine.stateKey(replayed.state)` ⇒ agreement, resume from
-//      `replayed` (the log, not the projection, is the resumed state —
+//   a. Replay the log through the pure machine (never the executor,
+//      FR-011/NFR-002). No checkpoint ⇒ resume from the replay.
+//   b. Decode the checkpoint (JSON → canonical grammar → envelope →
+//      schemaVersion → the caller's `parseCheckpoint`). Equal state keys
+//      (ADR-0077 step 6) ⇒ resume from the replay (the log, not the
+//      projection, FR-010).
+//   c. Otherwise one O(n) pass folds the log comparing each strict-prefix state
+//      key (genesis included) to the checkpoint's (ADR-0077 step 7). A match is
+//      the benign append-before-checkpoint lag (runner FR-005) ⇒ resume from
+//      the replay. Loom's `resumeProgram` re-replays prefixes, O(n²); the
+//      result is the same.
+//   d. Otherwise ⇒ `checkpoint-corrupt` naming both keys (ADR-0077 step 8,
 //      FR-010).
-//   3. Otherwise, one additional O(n) pass folds the log while comparing each
-//      intermediate state key to the checkpoint key. If the checkpoint
-//      equals the replay of ANY strict prefix of the log (including the
-//      empty prefix = genesis) ⇒ benign lag — the kernel's
-//      append-before-checkpoint window (runner FR-005) — ⇒ resume from
-//      `replayed`. The single-pass formulation is semantically identical to
-//      Loom's proven `resumeProgram` (which re-replays prefixes — O(n²) on
-//      the disagree path, i.e. on every crash-window resume) but runs the
-//      lag test once per transition, O(n). A checkpoint matching any strict
-//      prefix is by definition a state the run genuinely occupied —
-//      accepting it never masks corruption, because the log alone determines
-//      the resumed state.
-//   4. Otherwise the checkpoint disagrees with every state the log provably
-//      passed through ⇒ corruption ⇒ fail closed: `checkpoint-corrupt` with
-//      a message naming `checkpoint <key> vs replay <key>` (plus runId) —
-//      precise enough to diagnose the disagreement (FR-010).
 //
-// Terminal-failed states are never checkpointed (kernel FR-005 discipline,
-// preserved unchanged: a failed transition appends nothing and checkpoints
-// nothing), so the fingerprint of the failed state appears in no prefix
-// replay — the proof above rejects a manufactured failed-state checkpoint
-// against the log, and a real crash can never leave one behind (FR-012).
+// Failed states are never checkpointed, so a manufactured failed-state
+// checkpoint matches no prefix (FR-012).
 //
-// Transition ordinal: the checkpoint `data` carries the kernel's
-// `transitions` next to `state` and `context`. The proof splits it off before
-// the caller's `parseCheckpoint` (which decodes `{ state, context }` only) and
-// reads it with the kernel's one checkpoint-ordinal parser,
-// `parseCheckpointTransitions`: a present-but-invalid one is refused, and an
-// absent one (a legacy checkpoint written before ordinals) reads as genesis,
-// exactly as every other adapter reads it. An ordinal larger than the log is
-// refused (a checkpoint is never ahead of its log). The resumed run continues
-// from the LOG's length, the ordinal every logged dedup key is below — never
-// the checkpoint's own.
+// Transition ordinal: split off `data` before `parseCheckpoint` and read by
+// `parseCheckpointTransitions` (absent ⇒ genesis). One larger than the log is
+// refused; the resumed run continues from the log's length, never the
+// checkpoint's own.
 //
-// Totality (FR-040): the strict reader validates only the record ENVELOPE
-// (schemaVersion, sequence, recordedAtMs, dedupKey charset, filename
-// digest), never the event payloads' shape or the checkpoint STATE's shape —
-// so a hostile or version-drifted payload/state can still make
-// `machine.transition` or `machine.stateKey` throw (a matched ts-pattern arm
-// derefs a missing field; `.exhaustive()` raises NonExhaustiveError on an
-// unknown variant). The caller's strict `parseCheckpoint` is in the same
-// untrusted class: the envelope gates validate only `data`'s BAGINESS (the
-// key exists — `"data" in record` passes when the payload deserializes to
-// `undefined`, `42`, `[1,2,3]` or `null`), never its shape, so a decoder
-// that destructures/derefs BEFORE validating throws a raw `TypeError`
-// ("Cannot destructure property 'state' of 'undefined'") on hostile-but-
-// envelope-valid payloads. EVERY such throw — machine, decoder, or an
-// unexpected decoder implementation failure after canonical grammar
-// validation — plus every off-contract return value (non-string state key,
-// hostile rejection message, hostile `Result`) is re-tagged
-// `checkpoint-corrupt` naming the replay/scan step or `checkpoint.json`
-// (`safeErrorMessage`/`safeDiagnosticRender` are total over arbitrary thrown
-// values, FR-040): this module never returns a raw untyped error. The
-// `resumeFileJob` shell additionally maps any residue through its own typed
-// boundary, so nothing untyped ever crosses the port.
-//
-// Import discipline (INV-1): `node:path` only among node built-ins.
+// Totality (FR-040): the strict reader validates only record envelopes, so a
+// hostile payload or state can make `machine.transition`, `machine.stateKey` or
+// the caller's `parseCheckpoint` throw. Every throw and off-contract return is
+// re-tagged `checkpoint-corrupt` naming the step; nothing untyped escapes.
 
 import { join } from "node:path";
 import { CHECKPOINT_FILE, EVENTS_DIR, JOURNAL_SCHEMA_VERSION } from "./layout.js";
@@ -109,13 +59,7 @@ import type { FrameworkError } from "../types/errors.js";
 import { frameworkError } from "../types/error-factories.js";
 import { safeDiagnosticRender, safeErrorMessage } from "../types/safe-error.js";
 
-/**
- * Total mapper for every untrusted resume callback/decode seam. Unlike the
- * generic exception wrappers, this never uses `instanceof`, `String(thrown)`,
- * or an unguarded `.message` read: arbitrary JavaScript thrown values are
- * rendered only by `safeErrorMessage` and retain the seam's checkpoint/replay
- * context.
- */
+/** Total mapper for every untrusted callback: any thrown value becomes `checkpoint-corrupt`. */
 const guardCheckpointCorrupt = <T>(
   runId: RunId,
   source: string,
@@ -133,9 +77,7 @@ const guardCheckpointCorrupt = <T>(
   }
 };
 
-/** Parse the machine's runtime return into the promised string key. Callback
- * invocation, machine-property access, state access, and hostile return-value
- * rendering all stay inside total guards. */
+/** Guarded `machine.stateKey` call that must return a string. */
 const guardedStateKey = (
   runId: RunId,
   source: string,
@@ -158,57 +100,25 @@ const guardedStateKey = (
   return ok(attempted.value);
 };
 
-/** State keys are runtime callback output. Preserve valid string keys verbatim
- * for actionable agreement diagnostics; render off-contract values totally. */
 const renderStateKey = (key: unknown): string =>
   typeof key === "string" ? key : safeDiagnosticRender(key);
 
-/**
- * Pure inputs to the agreement proof, all acquired by the `resumeFileJob`
- * shell (`resume.ts`): the strictly-read event log, the raw checkpoint JSON
- * (or `null` when the file is absent), the machine the log is folded
- * through, the genesis (the empty-prefix state of the proof), and the
- * caller's strict checkpoint-data decoder. Nothing here touches the
- * filesystem.
- */
+/** Inputs to the agreement proof, acquired by the `resumeFileJob` shell. */
 export interface ResumeProofArgs<S, E, C> {
-  /** Run identity, carried on every typed error (`checkpoint-corrupt`
-   * includes it as a field; the disagreement message names it too). */
   readonly runId: RunId;
-  /** Run directory — used only to name the journal paths in diagnostics
-   * (the shell's read occurred there already). */
+  /** Used only to name paths in diagnostics. */
   readonly directory: string;
-  /** The strictly-read event log (`readFileEvents`, FR-009) — the
-   * authoritative history the proof folds and compares against. */
+  /** The strictly-read event log (`readFileEvents`, FR-009). */
   readonly events: readonly RecordedEvent<unknown>[];
-  /** The raw checkpoint file contents exactly as read, or `null` when no
-   * checkpoint.json exists (the benign crash-before-first-checkpoint
-   * window — the log alone proves state). */
+  /** Raw checkpoint contents, or `null` when absent. */
   readonly checkpointJson: RawCheckpointJson | null;
-  /** The pure state machine the log is folded through — replay must
-   * reconstruct the identical state the original run reached (FR-011).
-   * The executor is NEVER consulted. */
   readonly machine: Machine<S, E, C>;
-  /** The run's genesis data — the empty-prefix state of the proof (ADR-0077
-   * step 7 includes the empty prefix = genesis as benign lag). */
+  /** The empty-prefix state (ADR-0077 step 7). */
   readonly genesis: { state: S; context: C };
   /**
-   * The caller's strict decoder for the checkpoint's `data` payload
-   * (`{ state, context }` — the envelope's schemaVersion gate is this
-   * module's job; the payload shape is the caller's domain). Returns
-   * `Err<string>` with a message that surfaces inside the typed
-   * `checkpoint-corrupt` (naming `checkpoint.json`), so a decoder that
-   * started rejecting a shape it used to accept fails resume loudly instead
-   * of silently resuming from a mistyped state.
-   *
-   * The decoder is ALSO not trusted to be throw-free (FR-040): validation
-   * must precede any destructuring/dereferencing, but a production decoder
-   * that forgets that discipline throws a raw `TypeError` on
-   * hostile-but-envelope-valid payloads (e.g. `data` deserialized from
-   * `{"__undefined__":true}` is a REAL `undefined`; `data: 42`; `[1,2,3]`;
-   * `null`). A THROW is caught here too — re-tagged `checkpoint-corrupt`
-   * naming `checkpoint.json` and the decoder's error — never a raw untyped
-   * error.
+   * The caller's strict decoder for `data` (`{ state, context }`). An `err`
+   * or a throw (the payload may be `undefined`, `42`, `null`…) becomes
+   * `checkpoint-corrupt` naming `checkpoint.json`.
    */
   readonly parseCheckpoint: (data: unknown) => Result<{ state: S; context: C }, string>;
 }
@@ -225,11 +135,8 @@ interface CheckpointDecodeArgs<S, C> {
 }
 
 /**
- * Split the kernel-owned ordinal off a checkpoint `data` payload: the caller's
- * `parseCheckpoint` decodes `{ state, context }` exactly as it always has,
- * and the ordinal is read by `parseCheckpointTransitions` (absent ⇒ genesis;
- * present ⇒ must be a non-negative safe integer). A non-object payload has no
- * ordinal to split: it goes to the caller's decoder unchanged, which refuses it.
+ * Split the kernel-owned ordinal off a checkpoint `data` payload. A non-object
+ * payload goes to the caller's decoder unchanged, which refuses it.
  */
 const splitCheckpointTransitions = (
   data: unknown,
@@ -243,12 +150,8 @@ const splitCheckpointTransitions = (
   return ok({ payload, transitions: transitions.value });
 };
 
-/** Decode one checkpoint envelope through the canonical serializer grammar and
- * the caller-owned payload parser into the caller-parsed state and context and
- * the checkpoint's transition ordinal (genesis for a legacy checkpoint written
- * before the kernel persisted ordinals). Gate ordering and diagnostics are part
- * of the persistence contract: raw JSON → grammar → deserialize → envelope →
- * transition ordinal → payload. */
+/** Decode one checkpoint envelope. Gate order is part of the persistence
+ * contract: raw JSON → grammar → deserialize → envelope → ordinal → payload. */
 const decodeCheckpointData = <S, C>(
   args: CheckpointDecodeArgs<S, C>,
 ): Result<KernelCheckpoint<S, C>, FrameworkError> => {
@@ -332,12 +235,9 @@ const decodeCheckpointData = <S, C>(
 };
 
 /**
- * The transition ordinal a resumed run continues from: the number of events
- * the authoritative log holds. Every committed transition appended exactly
- * one event before its checkpoint, and an event is only ever dropped as a
- * duplicate of a key (hence an ordinal) already in the log, so every logged
- * key carries an ordinal below the log's length — continuing from it can
- * never re-derive a logged key, whatever the checkpoint lags by.
+ * The ordinal a resumed run continues from: the log's length. Every logged
+ * dedup key carries an ordinal below it, so continuing from it can never
+ * re-derive a logged key, whatever the checkpoint lags by.
  */
 const resumedTransitions = (
   runId: RunId,
@@ -350,17 +250,10 @@ const resumedTransitions = (
 };
 
 /**
- * The ADR-0077 agreement proof over already-acquired representations — see the
- * module header for the algorithm and the totality discipline. Always
- * returns a `Result`: `ok` with the PURE replay of the authoritative event
- * log whenever the run is resumable (the checkpoint is a projection that may
- * lag or be absent — the log is the source of the resumed state, FR-010),
- * stamped with the transition ordinal the resumed run continues from: the
- * log's length, never the possibly-lagging checkpoint's own ordinal;
- * `err` with a typed `FrameworkError` (`checkpoint-corrupt`: decode failure,
- * machine OR CALLER-DECODER throw, or disagreement — the message names the
- * file/step and reason, FR-009/FR-010). Never throws on its inputs, never
- * re-invokes the executor, never performs I/O (FR-011).
+ * The ADR-0077 agreement proof (see the module header). `ok` carries the pure
+ * replay of the log, stamped with the log's length as the ordinal; `err` is
+ * `checkpoint-corrupt` naming the file/step. Never throws, never re-invokes
+ * the executor, never performs I/O (FR-011).
  */
 export const proveResumeAgreement = <S, E, C>(
   args: ResumeProofArgs<S, E, C>,
@@ -380,17 +273,7 @@ const proveReplayedState = <S, E, C>(
 ): Result<{ state: S; context: C }, FrameworkError> => {
   const { runId, directory, events, checkpointJson, machine, genesis, parseCheckpoint } = args;
 
-  // 1. Full replay through the PURE machine (FR-011): one fold of the log,
-  //    never the executor. This is the state every resumable outcome returns.
-  //
-  //    GUARDED (FR-040): the strict reader validated only the record
-  //    ENVELOPE — a codec-valid but hostile or version-drifted event
-  //    payload can make `machine.transition` throw inside the fold (e.g.
-  //    `TypeError: undefined is not iterable` iterating a missing field
-  //    inside a matched ts-pattern arm; `P._` catch-alls absorb only unknown
-  //    event TYPES, not malformed payloads). A raw throw would be an untyped
-  //    error; ANY throw is re-tagged `checkpoint-corrupt` naming the replay
-  //    step and the events directory.
+  // 1. Full replay: the state every resumable outcome returns.
   const replayResult = guardCheckpointCorrupt(
     runId,
     `${join(directory, EVENTS_DIR)}: machine.transition threw while replaying the event log (shared fold)`,
@@ -399,30 +282,10 @@ const proveReplayedState = <S, E, C>(
   if (!replayResult.ok) return replayResult;
   const replayed = replayResult.value;
 
-  // 2. No checkpoint ⇒ resume from the replay: the benign
-  //    crash-before-first-checkpoint window — the log alone proves state.
+  // 2. No checkpoint: the crash-before-first-checkpoint window.
   if (checkpointJson === null) return ok(replayed);
 
-  // 3. Decode the checkpoint envelope. The framework-owned parts are this
-  //    module's gate (raw-JSON parse, complete canonical serializer-grammar
-  //    validation, object shape, closed top-level field set, schemaVersion —
-  //    fail-closed parity with the strict record codec); the domain payload
-  //    `data` is the caller's strict `parseCheckpoint`. ANY failure is
-  //    `checkpoint-corrupt` naming `checkpoint.json` (ADR-0080: "checkpoint
-  //    decode failure").
-  //
-  //    GUARDED (FR-040): the caller's decoder is NOT trusted to be
-  //    throw-free — the envelope gates validated only `data`'s BAGINESS
-  //    (`"data" in record` passes when the payload is a deserialized
-  //    `undefined` / `42` / `[1,2,3]` / `null`), never its shape, and a
-  //    decoder that destructures/derefs before validating throws a raw
-  //    `TypeError` on such payloads. The call runs inside the shared total
-  //    guard — a throw becomes `checkpoint-corrupt` naming
-  //    `checkpoint.json` and the decoder's own error, never a raw untyped
-  //    rejection. The shared grammar gate runs before `deserializeValue`,
-  //    so expected malformed-tag, pollution-key, duplicate Map/Set, and
-  //    excessive-depth failures never rely on the permissive decoder
-  //    throwing.
+  // 3. Decode the checkpoint (ADR-0080: "checkpoint decode failure").
   const checkpointPath = join(directory, CHECKPOINT_FILE);
   const checkpointDataResult = decodeCheckpointData({
     runId,
@@ -433,16 +296,10 @@ const proveReplayedState = <S, E, C>(
   if (!checkpointDataResult.ok) return checkpointDataResult;
   const checkpointData = checkpointDataResult.value;
 
-  // 3b. Ordinal bound: a checkpoint is written only after its transition's
-  //     event was appended (FR-005) and the projection is acquired before the
-  //     log, so a recorded ordinal can never exceed the log's length — one
-  //     that does claims transitions the log never recorded ⇒ corruption.
-  //     (Ordinal ↔ prefix EQUALITY is deliberately not demanded: an executor
-  //     that re-derives a different event after a crash between append and
-  //     checkpoint leaves an extra record, so the log may run ahead of the
-  //     ordinal by more than the benign one-transition lag. A legacy
-  //     checkpoint records no ordinal; it reads as genesis, which no log is
-  //     behind, so it is bounded by the state proof alone.)
+  // 3b. A checkpoint follows its event's append (FR-005) and is read before
+  //     the log, so its ordinal can never exceed the log's length. Equality
+  //     is not demanded: an executor that re-derives a different event after
+  //     a crash leaves an extra record.
   if (checkpointData.transitions > events.length) {
     return err(
       frameworkError.checkpointCorrupt(
@@ -452,19 +309,9 @@ const proveReplayedState = <S, E, C>(
     );
   }
 
-  // 4. Agreement (ADR-0077 step 6): the checkpoint equals the FULL replay ⇒
-  //    resume from `replayed`. Context is deliberately not compared — the
-  //    log alone determines the resumed state (FR-010).
-  //
-  //    GUARDED (FR-040): each `stateKey` call runs inside its own guarded
-  //    region so diagnostics identify replayed vs checkpoint state. The
-  //    decoded checkpoint STATE is hostile/version-drifted
-  //    input — the envelope gates above validated its JSON shape, never its
-  //    machine semantics — and `machine.stateKey` can throw on it (an
-  //    `.exhaustive()` match raises NonExhaustiveError on an unknown
-  //    variant; a matched `failed` arm derefs `p.error.kind` on a missing
-  //    field). ANY throw becomes `checkpoint-corrupt` naming
-  //    `checkpoint.json` — never a raw untyped error.
+  // 4. Agreement (ADR-0077 step 6). Context is not compared: the log alone
+  //    determines the resumed state (FR-010). Separate guards name which
+  //    state's key threw.
   const replayedKeyResult = guardedStateKey(
     runId,
     `${checkpointPath}: full-agreement replayed-state comparison`,
@@ -481,29 +328,9 @@ const proveReplayedState = <S, E, C>(
   const checkpointKey = checkpointKeyResult.value;
   if (checkpointKey === replayedKey) return ok(replayed);
 
-  // 5. Single-pass strict-prefix scan (ADR-0077 step 7): fold the log while
-  //    comparing each intermediate state key to the checkpoint key. The
-  //    empty prefix (genesis) is the state before any event; the FULL replay
-  //    (the last transition's result) was already decided by step 4, so the
-  //    scan covers exactly the strict prefixes. One O(n) pass, tested once
-  //    per transition — never Loom's O(n²) re-replay. The first match wins:
-  //    the resumed state is ALWAYS `replayed`, which step 1 already computed.
-  //    A checkpoint matching any strict prefix is a state the run genuinely
-  //    occupied — the kernel's append-before-checkpoint window (FR-005) —
-  //    so accepting it recovers the lagging projection without ever masking
-  //    corruption.
-  //
-  //    GUARDED (FR-040): every call in the scan (the genesis `stateKey`
-  //    compare and each per-step `transition` + `stateKey`) runs inside its
-  //    own guarded region. Any throw is re-tagged `checkpoint-corrupt`
-  //    naming the scan step + event index + runId and the machine's own
-  //    error — the full-replay guard in step 1 would catch the same throw
-  //    for a deterministic machine, but the scan deserves its own guard so
-  //    the message can name the exact step. The transition+unwrap is the
-  //    SHARED fold step (`foldStep`, state-machine/replay.ts) — the exact
-  //    step `replayEvents` uses, so the scan's fold and the full replay's
-  //    fold are one implementation and cannot drift (and the `as E` cast
-  //    lives in that one file, never here).
+  // 5. Strict-prefix scan (ADR-0077 step 7): genesis, then each prefix but the
+  //    full one (decided in step 4). Uses `foldStep`, the same step
+  //    `replayEvents` uses. Per-step guards name the exact step.
   const genesisKey = guardedStateKey(
     runId,
     `${checkpointPath}: empty-prefix benign-lag check on the genesis state`,
@@ -532,10 +359,7 @@ const proveReplayedState = <S, E, C>(
     if (prefixKey.value === checkpointKey) return ok(replayed);
   }
 
-  // 6. The checkpoint disagrees with EVERY state the log provably passed
-  //    through ⇒ corruption (FR-010). The message names both keys — precise
-  //    enough to diagnose the disagreement — plus the runId (which also
-  //    rides on the error's fields).
+  // 6. Disagrees with every state the log passed through (FR-010).
   return err(
     frameworkError.checkpointCorrupt(
       runId,

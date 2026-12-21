@@ -1,13 +1,6 @@
-// Fan-in key comparison — the single source of truth for "a fan-in node's
-// object-schema keys must equal the set of incoming source ids".
-//
-// The runtime builds a keyed object for any node fed by ≥2 distinct sources
-// (`buildNodeInput`'s 0/1/≥2 rule), so a missing or typo'd key fails at runtime.
-// This pure comparison is consumed in two places that must never disagree:
-//   - `defineSources` (executor) — rejects the mismatch at definition time;
-//   - `fugue lint` B1 (cli) — flags the same mismatch for *manual* `defineDag`.
-// Living in the core (executor) lets the CLI import it downward, keeping the
-// `core → cli` import count at zero.
+// Fan-in key comparison: a node fed by ≥2 sources receives an object keyed by
+// their ids, so its object-schema keys must equal that set. Shared by
+// `defineSources` and `fugue lint` B1 so the two never disagree.
 
 import { objectSchemaKeys } from "../llm/zod-schema.js";
 
@@ -27,11 +20,7 @@ type FanInKeyCheck =
       readonly schemaKeys: readonly string[];
     };
 
-/**
- * Compare a fan-in node's object-schema keys against the set of incoming source
- * ids. Single introspection pass; `unverifiable` (non-object schema) is treated
- * as "skip" by both callers rather than a false positive.
- */
+/** Compare a fan-in node's object-schema keys against its incoming source ids. */
 export const fanInKeyCheck = (
   schema: unknown,
   sourceIds: readonly string[],
@@ -46,10 +35,7 @@ export const fanInKeyCheck = (
   return { kind: "mismatch", missing, extra, schemaKeys: keys };
 };
 
-/**
- * Human-readable description of a fan-in key mismatch — shared by the
- * definition-time error and the lint error so both read identically.
- */
+/** Human-readable fan-in key mismatch, shared by the definition-time and lint errors. */
 export const describeFanInKeyMismatch = (
   nodeId: string,
   sourceIds: readonly string[],

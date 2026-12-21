@@ -1,46 +1,30 @@
 /**
- * Signal handlers — graceful shutdown on SIGTERM/SIGINT, crash on uncaught exceptions.
+ * Graceful shutdown on SIGTERM/SIGINT, exit 1 on uncaught exceptions/rejections.
+ * Process listeners and exit are reached only through the injected
+ * `ProcessSignalPort`, so a test can never install a process-wide listener or
+ * exit the runner. A second SIGTERM forces immediate exit.
  *
- * Process-wide listeners and process exit are reached ONLY through the injected
- * `ProcessSignalPort`. A binary entrypoint (`main.ts`, `worker-main.ts`) passes
- * the real process (`realProcessSignalPort` in `entrypoint-wiring.ts`); a test
- * passes a fake, so registering these handlers in a test never installs a
- * process-wide listener and can never exit the test runner.
- *
- * @satisfies FR-060 — Host MUST exit cleanly on SIGTERM after draining in-flight requests
- * @satisfies NFR-020 — Host MUST log startup/shutdown lifecycle events
- * INVARIANT: Double-SIGTERM forces immediate exit (prevents zombie processes during deployment)
- * INVARIANT: Uncaught exceptions and unhandled rejections exit with code 1 (fail-fast)
+ * @satisfies FR-060 — exit cleanly on SIGTERM after draining in-flight requests
+ * @satisfies NFR-020 — log startup/shutdown lifecycle events
  */
 
 import { ok, safeErrorMessage } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import type { LogPort } from "../ports.js";
 
-// ── Types ──────────────────────────────────────────────────────────────────
-
-/** The process events the host's lifecycle handlers listen to. */
 export type ProcessSignalEvent = "SIGTERM" | "SIGINT" | "uncaughtException" | "unhandledRejection";
 
-/** The signals that begin a graceful shutdown. */
 type ShutdownSignal = Extract<ProcessSignalEvent, "SIGTERM" | "SIGINT">;
 
 /** A listener for a process event; the payload is the error or rejection reason, absent for a signal. */
 export type ProcessSignalListener = (payload?: unknown) => void;
 
-/** How the process ends: 0 after a clean shutdown, 1 after a failure or a forced exit. */
 export type ProcessExitCode = 0 | 1;
 
 /**
- * The process-wide edge signal handling attaches to: listener registration and
- * exit. Only a binary entrypoint supplies the real process; everything else
- * (tests included) supplies a fake.
- *
- * `exit` is TERMINAL: the real process ends inside it (`process.exit` returns
- * `never`). A fake records the code and returns, so the handlers never rely on
- * `exit` not returning: a registration requests it at most once, and every
- * later path that would exit is a no-op. The trace a fake records is therefore
- * one a real process can produce.
+ * `exit` is terminal for the real process but a fake returns, so handlers never
+ * rely on it not returning: a registration requests exit at most once and every
+ * later exit path is a no-op, keeping a fake's trace one a real process can produce.
  */
 export type ProcessSignalPort = {
   readonly on: (event: ProcessSignalEvent, listener: ProcessSignalListener) => void;
@@ -48,34 +32,19 @@ export type ProcessSignalPort = {
   readonly exit: (code: ProcessExitCode) => void;
 };
 
-/**
- * Callbacks for signal handling — wired by the binary entrypoint around the
- * booted host's `shutdown`.
- */
 export interface SignalHandlerDeps {
   readonly onShutdown: () => Promise<void>;
   readonly logger: LogPort;
   readonly process: ProcessSignalPort;
 }
 
-/**
- * Handle returned from registerSignalHandlers — removes every listener it added.
- */
 export interface SignalHandlerHandle {
   readonly unregister: () => void;
 }
 
-// ── Implementation ─────────────────────────────────────────────────────────
-
-/** Request the process exit: the port's `exit` is terminal, so a registration requests it at most once. */
 type ExitOnce = (code: ProcessExitCode) => void;
 
-/**
- * The one exit request of a registration. The real process ends at the first
- * request; every later one (a drain finishing after a forced exit, a crash
- * during a drain, a second rejection) is unreachable there, so it is a no-op
- * here too, whatever the port does after the first.
- */
+/** Later requests (drain finishing after a forced exit, a second rejection) are unreachable in a real process, so no-ops here. */
 const exitOnceThrough = (proc: ProcessSignalPort): ExitOnce => {
   let requested = false;
   return (code) => {
@@ -114,12 +83,7 @@ const createShutdownHandler = (
   };
 };
 
-/**
- * A crash listener: log the error or rejection reason under `message`, then exit 1.
- * The exit sits in `finally`, so a logger that throws while reporting the crash
- * still requests exit 1 (the real port ends the process there, before the
- * logger's throw could surface as a second uncaught exception).
- */
+/** The exit sits in `finally` so a logger that throws while reporting the crash still exits 1. */
 const crashListener =
   (logger: LogPort, exit: ExitOnce, message: string): ProcessSignalListener =>
   (payload) => {
@@ -133,14 +97,6 @@ const crashListener =
     }
   };
 
-/**
- * Register signal handlers for graceful shutdown on the injected process port.
- *
- * - SIGTERM → begin drain, stop accepting, wait for inflight, exit 0
- * - SIGINT → same (for dev mode Ctrl+C)
- * - Uncaught exception → log, exit 1
- * - Unhandled rejection → log, exit 1
- */
 export const registerSignalHandlers = (deps: SignalHandlerDeps): SignalHandlerHandle => {
   const proc = deps.process;
   const exit = exitOnceThrough(proc);
@@ -168,18 +124,11 @@ export const registerSignalHandlers = (deps: SignalHandlerDeps): SignalHandlerHa
   };
 };
 
-// ── Entrypoint wiring ──────────────────────────────────────────────────────
-
-/** What a booted host hands its binary: the drain the signal handlers run. */
 export type BootedHost = { readonly shutdown: () => Promise<void> };
 
 /**
- * A binary's boot step (FR-060): boot the host, and only once it has booted
- * take ownership of the process through `proc` (SIGTERM/SIGINT drain the host
- * and then exit; an uncaught exception or unhandled rejection exits 1). A
- * refused boot registers nothing and answers its own error, so the binary's
- * failure path decides the exit; a boot that throws registers nothing either.
- * Both entrypoints (`main.ts`, `worker-main.ts`) boot through this one step,
+ * Boot the host and only then take ownership of the process (FR-060). A refused
+ * or throwing boot registers nothing. Both entrypoints boot through this step,
  * so neither can boot a host without its signal handlers.
  */
 export const bootOwningProcess = async <E>(

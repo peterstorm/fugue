@@ -92,6 +92,10 @@ describe("tenant-header — verify (fail-closed)", () => {
     expect(verifyTenantHeader(KEY, "acme-corp", "acme-corp.")).toEqual({ kind: "malformed" });
   });
 
+  it("malformed header (empty tenant id) → malformed", () => {
+    expect(verifyTenantHeader(KEY, "acme-corp", ".deadbeef")).toEqual({ kind: "malformed" });
+  });
+
   it("header for a DIFFERENT tenant → tenant-mismatch", () => {
     const headerForB = signTenantHeader(KEY, "tenant-b");
     expect(verifyTenantHeader(KEY, "tenant-a", headerForB)).toEqual({ kind: "tenant-mismatch" });

@@ -1,19 +1,8 @@
-// Registry diff — detect added/removed/changed tasks
-// Pure function: no I/O, no Date.now()
+// Registry diff — added/removed/changed tasks (pure)
 
 import type { TaskConfig, TaskRegistry, RegistryDiff } from "./types.js";
 
-/**
- * Produces a minimal diff from `active` to `desired`.
- *
- * Returns three DISJOINT lists (FR-062):
- *   add    — ids in desired but not in active
- *   remove — ids in active but not in desired
- *   update — ids in both, but with differing config
- *
- * "Differing config" is determined by a shallow structural comparison of all
- * TaskConfig fields: id, cron, validForMs, dependsOn.
- */
+/** A minimal diff from `active` to `desired`: three disjoint lists (FR-062). */
 export function diffRegistry(
   active: TaskRegistry,
   desired: TaskRegistry,
@@ -22,20 +11,12 @@ export function diffRegistry(
   const remove: string[] = [];
   const update: TaskConfig[] = [];
 
-  // IDs only in desired → add
   for (const [id, config] of desired) {
-    if (!active.has(id)) {
-      add.push(config);
-    } else {
-      // Present in both → compare
-      const activeConfig = active.get(id)!;
-      if (!configsEqual(activeConfig, config)) {
-        update.push(config);
-      }
-    }
+    const activeConfig = active.get(id);
+    if (activeConfig === undefined) add.push(config);
+    else if (!configsEqual(activeConfig, config)) update.push(config);
   }
 
-  // IDs only in active → remove
   for (const id of active.keys()) {
     if (!desired.has(id)) {
       remove.push(id);
@@ -44,10 +25,6 @@ export function diffRegistry(
 
   return { add, remove, update };
 }
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 function configsEqual(a: TaskConfig, b: TaskConfig): boolean {
   if (a.id !== b.id) return false;

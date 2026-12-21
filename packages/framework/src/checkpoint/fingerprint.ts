@@ -24,18 +24,10 @@ const edgeKey = (e: EdgeDef): string => {
 };
 
 /**
- * Stable structural hash of a DAG. Captures node IDs, node kinds, edges
- * (sorted, including predicate JSON for conditional edges and the
- * default-edge marker), and the explicit output node. Per-node deps are
- * NOT included — they were dropped from `NodeDef` (ADR 0017); the edges
- * payload now carries the same topological information.
- *
- * Schema versions are not included because zod schemas have no stable
- * identity; structural drift catches the realistic deploy-time risk
- * (renamed/added/removed nodes, rewired edges, edited predicates).
- *
- * Used to gate resume: if the persisted fingerprint differs from the current
- * DAG's, the cached node outputs cannot be safely replayed.
+ * Stable structural hash of a DAG gating resume: node IDs and kinds, sorted
+ * edges (with predicate label/version and the default marker) and the output
+ * node. Zod schemas have no stable identity, so they are not included;
+ * structural drift catches the realistic deploy-time risk.
  */
 export const dagFingerprint = (dag: DagDef): string => {
   const nodes = dag.nodes

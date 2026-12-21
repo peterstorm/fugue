@@ -1,20 +1,13 @@
 /**
  * @fuguejs/http-auth — generic authenticated-REST capability for Fugue.
  *
- * A reusable building block: any DAG that must call a token-auth'd REST API
- * declares `requires: ["authedHttp"]` and reads `ctx.authedHttp`. The capability
- * mints and caches a boot-scoped bearer token (generic OAuth2-style
- * password/operator grant) and injects it into every request, validating
- * responses against Zod schemas and returning `Result` — no exception escapes.
- *
- * Not specific to any single API: all auth and base-location config arrives via
- * the factory (FR-060); nothing is read from `process.env` here.
- *
- * ## Usage
+ * A DAG that calls a token-auth'd REST API declares `requires: ["authedHttp"]`
+ * and reads `ctx.authedHttp`. The capability mints and caches a boot-scoped
+ * bearer token (OAuth2-style grant), injects it into every request, and
+ * validates responses with Zod, returning `Result`. All auth and location
+ * config arrives via the factory (FR-060); nothing is read from `process.env`.
  *
  * ```ts
- * import { createHttpAuthAdapter } from "@fuguejs/http-auth";
- *
  * const authedHttp = createHttpAuthAdapter({
  *   baseUrl: "https://api.example.com",
  *   defaultHeaders: { Accept: "application/json" },
@@ -27,24 +20,9 @@
  *     credentials: { username: "operator", password: "s3cret" },
  *   },
  * });
- *
- * // Register with the host:
- * const sharedInfra = { ..., capabilities: [authedHttp] };
- *
- * // In a node:
- * createFetchNode({
- *   id: "fetch-customer",
- *   requires: ["authedHttp"] as const,
- *   fetch: (input, ctx) =>
- *     ctx.authedHttp.get(`/customers/${input.id}`, { schema: CustomerSchema }),
- * });
+ * // in a node:
+ * fetch: (input, ctx) => ctx.authedHttp.get(`/customers/${input.id}`, { schema: CustomerSchema }),
  * ```
- *
- * ## Module Augmentation
- *
- * Augments `@fuguejs/framework`'s `CapabilityRegistry` to add `authedHttp`.
- * After importing this package `requires: ["authedHttp"]` is valid and
- * `ctx.authedHttp` is typed as `AuthedHttpCapability`.
  *
  * @satisfies FR-060, NFR-001/SC-001 (boot-scoped token cache), NFR-010 (no token leak)
  */
@@ -66,23 +44,15 @@ import {
   type AuthedHttpCapability,
   type AuthedRequestOpts,
   type AuthedBodyRequestOpts,
-  isRetriableHttpStatus,
 } from "./client.js";
-
-// ---------------------------------------------------------------------------
-// Module augmentation
-// ---------------------------------------------------------------------------
+import { isRetriableHttpStatus } from "./http-status.js";
 
 declare module "@fuguejs/framework" {
   interface CapabilityRegistry {
-    /** Authenticated REST capability. Access via `ctx.authedHttp` in nodes. */
+    /** Authenticated REST capability. */
     readonly authedHttp: AuthedHttpCapability;
   }
 }
-
-// ---------------------------------------------------------------------------
-// Re-exports (public surface)
-// ---------------------------------------------------------------------------
 
 export {
   createTokenProvider,
@@ -99,46 +69,26 @@ export type {
   FetchResponseLike,
   TokenProvider,
 };
-// Note: `BearerToken` is intentionally NOT exported. It is an internal brand —
-// no public API consumes or produces it (the token never crosses the capability
-// boundary, NFR-010), so exporting it would only leak an internal type.
+// `BearerToken` is deliberately not exported: the token never crosses the
+// capability boundary (NFR-010).
 export { buildUrl, type AuthedClientConfig } from "./client.js";
 
-// ---------------------------------------------------------------------------
-// Configuration
-// ---------------------------------------------------------------------------
-
-/**
- * Full configuration for the authenticated-HTTP adapter. ALL config — nothing
- * hardcoded, nothing read from the environment here (FR-060).
- */
+/** Nothing hardcoded, nothing read from the environment (FR-060). */
 export interface HttpAuthConfig {
-  /** Base URL prepended to relative request paths. */
+  /** Prepended to relative request paths. */
   readonly baseUrl: string;
-  /** Default headers applied to every request (per-call overridable). */
+  /** Per-call overridable. */
   readonly defaultHeaders?: Readonly<Record<string, string>>;
-  /** Default request timeout in ms (per-call overridable). */
+  /** Per-call overridable. */
   readonly timeoutMs?: number;
-  /** Token-grant configuration. */
   readonly auth: AuthConfig;
-  /**
-   * Optional fetch seam override. Defaults to the platform `fetch`. Tests pass
-   * a fake; production omits this.
-   */
+  /** Defaults to the platform `fetch`. */
   readonly fetch?: FetchLike;
-  /** Optional epoch-ms clock seam for token expiry; defaults to `Date.now`. */
+  /** Epoch-ms clock for token expiry; defaults to `Date.now`. */
   readonly now?: () => number;
 }
 
-// ---------------------------------------------------------------------------
-// Default fetch adapter (imperative shell)
-// ---------------------------------------------------------------------------
-
-/**
- * Adapt the platform `fetch` to the narrow `FetchLike` seam. The vendor type
- * (`globalThis.fetch`) is confined to this one adapter so the core never sees
- * it.
- */
+/** The platform `fetch`, confined to this adapter behind `FetchLike`. */
 const platformFetch: FetchLike = async (url, init) => {
   const response = await fetch(url, {
     method: init.method,
@@ -155,23 +105,12 @@ const platformFetch: FetchLike = async (url, init) => {
   };
 };
 
-// ---------------------------------------------------------------------------
-// Adapter factory
-// ---------------------------------------------------------------------------
-
-/** Health-check token mints are bounded so a hung auth endpoint reports unhealthy. */
 const HEALTH_CHECK_TIMEOUT_MS = 5_000;
 
 /**
- * Create an authenticated-HTTP capability handle.
- *
- * Lifecycle:
- * - `connect()` mints the first token (fails boot if credentials are bad).
- * - `healthCheck()` does an uncached token probe under an independent 5s deadline.
- * - `close()` is a no-op (no pool to drain).
- *
- * The boot-scoped token cache means a steady-state request injects the cached
- * token without a per-request auth round-trip (NFR-001/SC-001).
+ * `connect()` mints the first token so bad credentials fail boot;
+ * `healthCheck()` runs an uncached token probe under a 5s deadline; `close()` is
+ * a no-op. Steady-state requests reuse the cached token (NFR-001/SC-001).
  */
 export const createHttpAuthAdapter = (config: HttpAuthConfig): CapabilityHandle<"authedHttp"> => {
   const doFetch = config.fetch ?? platformFetch;
@@ -198,27 +137,23 @@ export const createHttpAuthAdapter = (config: HttpAuthConfig): CapabilityHandle<
     client,
 
     connect: async () => {
-      // Mint the first token so a bad credential fails boot, not the first run.
       const minted = await tokens.get();
       if (!minted.ok) {
-        // The error message is secret-free by construction (NFR-010).
+        // Secret-free by construction (NFR-010).
         throw new Error(`http-auth connect failed: ${formatFrameworkError(minted.error)}`);
       }
     },
 
-    close: async () => {
-      // Stateless beyond the in-memory token cache — nothing to drain.
-    },
+    close: async () => {},
 
     healthCheck: () => healthCheckWithTimeout(tokens, HEALTH_CHECK_TIMEOUT_MS),
   };
 };
 
 /**
- * Run an uncached token probe against a hard deadline. The deadline settles
- * independently of fetch cancellation, so a hostile or broken fetch that ignores
- * `AbortSignal` cannot stall readiness. The probe never populates the request
- * cache, making a late completion harmless. Exported for testing.
+ * Run an uncached token probe against a hard deadline that settles
+ * independently of fetch cancellation, so a fetch that ignores `AbortSignal`
+ * cannot stall readiness. Exported for testing.
  */
 export const healthCheckWithTimeout = async (
   tokens: TokenProvider,
@@ -233,15 +168,10 @@ export const healthCheckWithTimeout = async (
       resolve(err(`health check timed out after ${timeoutMs}ms`));
     }, timeoutMs);
   });
-  // `Promise.resolve().then(...)` rather than calling `probe` directly: a
-  // provider that throws SYNCHRONOUSLY (rather than returning a rejected
-  // promise) would otherwise escape before any handler is attached and take
-  // down the readiness endpoint that called this. Both failure modes are the
-  // same contract violation and must land on the same `Err`.
-  //
-  // The provider's own message is deliberately NOT interpolated: an
-  // implementation is free to put a credential in its error, and this string
-  // reaches an unauthenticated readiness response.
+  // `Promise.resolve().then(...)` so a provider that throws synchronously lands
+  // on the same `Err` as a rejection instead of escaping the readiness endpoint.
+  // Its thrown message is not interpolated: it may carry a credential, and this
+  // string reaches an unauthenticated readiness response.
   const probe = Promise.resolve()
     .then(() => tokens.probe(controller.signal))
     .then(
@@ -257,19 +187,9 @@ export const healthCheckWithTimeout = async (
   }
 };
 
-// ---------------------------------------------------------------------------
-// Fake for testing
-// ---------------------------------------------------------------------------
-
 /**
- * A canned response for one route in the fake capability. A `status` outside
- * 2xx produces the same error classification as the real client (5xx/408/429
- * → transient, other non-2xx → non-retriable node-crash); a `matchBody` that
- * returns `false` fails the route so a wrong-payload bug surfaces in tests.
- *
- * Construct one with {@link shapedRoute} — that brand is how the fake tells a
- * shaped route apart from a raw payload, so a raw payload that happens to carry
- * a `body`/`status` field is never misread as control metadata.
+ * A canned route. A non-2xx `status` is classified like the real client; a
+ * `matchBody` returning `false` fails the route. Build with {@link shapedRoute}.
  */
 interface FakeAuthedHttpRoute {
   readonly status?: number;
@@ -277,23 +197,15 @@ interface FakeAuthedHttpRoute {
   readonly matchBody?: (body: unknown) => boolean;
 }
 
-/**
- * Brand marking a route value as a shaped {@link FakeAuthedHttpRoute} rather
- * than a raw verbatim payload. A unique symbol (not a `"body" in route` shape
- * heuristic) so a raw payload can never accidentally look shaped — the only way
- * to carry it is through {@link shapedRoute}.
- */
+/** A unique symbol, not a shape heuristic, so a raw payload can never look shaped. */
 const SHAPED_ROUTE: unique symbol = Symbol("fuguejs.http-auth.shapedRoute");
 
 type ShapedAuthedHttpRoute = FakeAuthedHttpRoute & { readonly [SHAPED_ROUTE]: true };
 
 /**
- * Wrap a {@link FakeAuthedHttpRoute} so the fake treats it as control metadata
- * (status / matchBody / explicit body) instead of a raw response payload. Any
- * route value NOT built with this helper is returned verbatim, so payloads that
- * legitimately contain a top-level `body` field round-trip unchanged.
+ * Mark a route as control metadata (status / matchBody / body). Any other route
+ * value is returned verbatim, so payloads with a top-level `body` round-trip.
  *
- * @example
  * ```ts
  * createFakeAuthedHttpCapability({
  *   "GET /customers/123": { id: "123", name: "Alice" },          // raw — returned verbatim
@@ -329,8 +241,14 @@ export const createFakeAuthedHttpCapability = (
   return { name: "authedHttp", client };
 };
 
-const FAKE_NODE_ID_KIND = "node-crash" as const;
 const FAKE_NODE_ID = nodeId("http-auth-fake");
+
+const fakeCrash = (message: string): FrameworkError => ({
+  kind: "node-crash",
+  nodeId: FAKE_NODE_ID,
+  message,
+  retriability: "non-retriable",
+});
 
 const matchRoute = <T>(
   method: string,
@@ -358,14 +276,14 @@ const matchRoute = <T>(
       if (isRetriableHttpStatus(status)) {
         return err({ kind: "transient", nodeId: FAKE_NODE_ID, message: `HTTP ${status}: ${bodyText.slice(0, 500)}`, httpStatus: status });
       }
-      return err({ kind: FAKE_NODE_ID_KIND, nodeId: FAKE_NODE_ID, message: `HTTP ${status}: ${bodyText.slice(0, 500)}`, retriability: "non-retriable" });
+      return err(fakeCrash(`HTTP ${status}: ${bodyText.slice(0, 500)}`));
     }
   }
 
   const body = shaped ? route.body : route;
   const parsed = schema.safeParse(body);
   if (!parsed.success) {
-    return err({ kind: FAKE_NODE_ID_KIND, nodeId: FAKE_NODE_ID, message: `Fake route response validation failed: ${parsed.error.message}`, retriability: "non-retriable" });
+    return err(fakeCrash(`Fake route response validation failed: ${parsed.error.message}`));
   }
   return ok(parsed.data);
 };
