@@ -123,8 +123,8 @@ describe("runLlmCallPipeline", () => {
       { ...baseConfig, promptFingerprint: "bbbb" }, makeCallFn({ answer: "v2" }), makeCtx(cache));
 
     expect(seenKeys).toHaveLength(2);
-    expect(seenKeys[0]).toBe(`${baseConfig.cacheKey}:pf:aaaa`);
-    expect(seenKeys[1]).toBe(`${baseConfig.cacheKey}:pf:bbbb`);
+    expect(seenKeys[0]).toBe(`${baseConfig.cacheKey}:model:${baseConfig.model}:pf:aaaa`);
+    expect(seenKeys[1]).toBe(`${baseConfig.cacheKey}:model:${baseConfig.model}:pf:bbbb`);
     expect(seenKeys[0]).not.toBe(seenKeys[1]); // same caller key, different prompt version
   });
 

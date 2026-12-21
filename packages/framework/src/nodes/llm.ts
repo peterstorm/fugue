@@ -22,6 +22,7 @@ interface LlmNodeConfigBase<I, O> {
   readonly promptName: string;
   readonly model: string;
   readonly buildInput: (input: I) => Record<string, unknown>;
+  /** Override the cache key (default hashes the input); the model and prompt fingerprint are always added. */
   readonly computeCacheKey?: (input: I) => string;
   readonly thinking?: { type: "enabled"; budgetTokens: number };
   /** System prompt; a generic assistant frame when omitted. */

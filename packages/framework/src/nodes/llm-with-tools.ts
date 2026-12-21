@@ -35,7 +35,7 @@ interface LlmWithToolsNodeConfigBase<I, O> {
   /** Registry prompt name; `<promptName>-system` is loaded via `ctx.prompts` at call time. */
   readonly promptName?: string;
   readonly buildUser: (input: I) => string;
-  /** Override the cache key (default hashes prompts, model, tool names and input). */
+  /** Override the cache key (default hashes prompts, tool names and input); the model is always added. */
   readonly computeCacheKey?: (input: I) => string;
   /** Disable the FR-021 validation retry. Default `false` (one retry). */
   readonly disableValidationRetry?: boolean;
@@ -98,7 +98,6 @@ export const createLlmWithToolsNode = <I, O>(
         `${config.id}:${stableHash({
           system: systemPrompt,
           user: userMessage,
-          model: config.model,
           toolNamesHash,
           input,
         })}`;
