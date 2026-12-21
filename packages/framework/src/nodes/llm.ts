@@ -84,6 +84,7 @@ export const createLlmNode = <I, O>(
   const { model, outputSchema, thinking } = config;
   // Hashes the prompt sources (system + un-interpolated template), not the message.
   const promptHashOf = (template: string): string => computePromptHash(`${systemPrompt}\u0000${template}`);
+  const behaviourFor = <P extends string | null>(prompt: P) => llmBehaviour({ model, outputSchema, thinking, prompt });
   return {
     id,
     kind: "llm",
@@ -95,7 +96,7 @@ export const createLlmNode = <I, O>(
     promptName: config.promptName,
     llmBehaviour: (prompts) => {
       const template = prompts?.get(config.promptName);
-      return llmBehaviour({ model, outputSchema, thinking, prompt: template ? promptHashOf(template) : null });
+      return behaviourFor(template ? promptHashOf(template) : null);
     },
     run: async (input, ctx): Promise<Result<O, FrameworkError>> => {
       if (config.skipWhen?.(input)) {
@@ -114,7 +115,7 @@ export const createLlmNode = <I, O>(
       return runLlmCallPipeline(
         {
           nodeId: id,
-          behaviour: llmBehaviour({ model, outputSchema, thinking, prompt: promptHashOf(promptTemplate) }),
+          behaviour: behaviourFor(promptHashOf(promptTemplate)),
           outputSchema,
           prompts: { system: systemPrompt, user: userMessage },
           cacheKey,

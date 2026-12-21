@@ -1,7 +1,7 @@
 // Wave 4.6 — DAG topology fingerprint check on resume.
 //
 // When a worker enqueues a run against DAG v1 then a redeploy swaps in DAG v2
-// (different edges or output node), `wrapDagJobLike.verifyBehaviour`
+// (different edges or output node), `wrapDagJobLike`
 // surfaces the mismatch as `checkpoint-version-mismatch` rather than letting
 // stale cached outputs replay against a topology they were not computed under.
 
@@ -98,9 +98,7 @@ describe("§4.6 — DAG fingerprint mismatch on resume", () => {
       context: compiled.value.initialContext,
     });
 
-    const wrapped = wrapDagJobLike(innerJob, v1, "legacy-run" as RunId, null);
-    const check = wrapped.verifyBehaviour();
-    expect(check.ok).toBe(true);
+    expect(wrapDagJobLike(innerJob, v1, "legacy-run" as RunId, null).ok).toBe(true);
   });
 
   it("first wrap-and-write stamps a fingerprint that subsequent verify accepts", async () => {
@@ -114,16 +112,15 @@ describe("§4.6 — DAG fingerprint mismatch on resume", () => {
     });
 
     const wrappedV1 = wrapDagJobLike(innerJob, v1, "rt-run" as RunId, null);
-    await wrappedV1.job.updateData(wrappedV1.job.data);
+    if (!wrappedV1.ok) throw new Error("expected an unstamped job to be accepted");
+    await wrappedV1.value.job.updateData(wrappedV1.value.job.data);
 
     // Re-wrap (simulating a reopen on the same DAG) and verify — must accept.
-    const wrappedV1Again = wrapDagJobLike(innerJob, v1, "rt-run" as RunId, null);
-    expect(wrappedV1Again.verifyBehaviour().ok).toBe(true);
+    expect(wrapDagJobLike(innerJob, v1, "rt-run" as RunId, null).ok).toBe(true);
 
     // Wrap with v2 — must reject.
     const v2 = dagV2();
-    const wrappedV2 = wrapDagJobLike(innerJob, v2, "rt-run" as RunId, null);
-    const v2Check = wrappedV2.verifyBehaviour();
+    const v2Check = wrapDagJobLike(innerJob, v2, "rt-run" as RunId, null);
     expect(v2Check.ok).toBe(false);
     if (!v2Check.ok && v2Check.error.kind === "checkpoint-version-mismatch") {
       expect(v2Check.error.actual).toBeDefined();

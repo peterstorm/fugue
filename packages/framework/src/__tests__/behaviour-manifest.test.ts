@@ -11,6 +11,7 @@ import {
   parseBehaviourManifest,
   resumeContractHash,
 } from "../checkpoint/behaviour-manifest.js";
+import { dagFingerprint } from "../checkpoint/fingerprint.js";
 import { defineDagFromArray } from "../executor/define-dag.js";
 import { schemaContractHash, schemaShapeHash } from "../llm/schema-identity.js";
 import { withHumanReview } from "../nodes/human-review.js";
@@ -57,7 +58,7 @@ const toolConfig: LlmWithToolsNodeConfig<z.infer<typeof text>, z.infer<typeof te
 const tools = (over: Partial<typeof toolConfig> = {}): AnyNode =>
   createLlmWithToolsNode({ ...toolConfig, ...over } as typeof toolConfig) as unknown as AnyNode;
 
-const fan = (over: { childOutputSchema?: z.ZodType<number>; widthFrom?: string; maxWidth?: number; child?: AnyNode; childConcurrency?: number } = {}): AnyNode =>
+const fan = (over: { childOutputSchema?: z.ZodType<number>; widthFrom?: string; maxWidth?: number; child?: AnyNode | DagDef; childConcurrency?: number } = {}): AnyNode =>
   createMapNode({
     id: "fan",
     inputSchema: z.object({ items: z.array(text), others: z.array(text) }),
@@ -65,7 +66,7 @@ const fan = (over: { childOutputSchema?: z.ZodType<number>; widthFrom?: string; 
     widthFrom: over.widthFrom ?? "items",
     maxWidth: over.maxWidth ?? 5,
     childConcurrency: over.childConcurrency,
-    child: one(over.child ?? transform({}, "child")),
+    child: over.child !== undefined && "nodes" in over.child ? over.child : one(over.child ?? transform({}, "child")),
     childOutputSchema: (over.childOutputSchema ?? z.any()) as z.ZodType<number>,
     reduce: () => ok([]),
   } as never) as unknown as AnyNode;
@@ -97,7 +98,7 @@ const NODE_CASES = {
     transform({ sideEffects: { kind: "external-call", resource: resourceName("api:v2") } }),
   ],
   confidence: ["refuse", transform(), transform({ confidence: { mode: "value", extract: () => confidence("high", "heuristic", "x") } })],
-} as const satisfies Record<Exclude<keyof typeof NODE_FIELD_EFFECTS, "llm">, FieldCase>;
+} as const satisfies Record<keyof typeof NODE_FIELD_EFFECTS, FieldCase>;
 
 describe("each node field changes the manifest and gets its classified outcome", () => {
   for (const [field, [effect, before, after]] of Object.entries(NODE_CASES)) {
@@ -124,6 +125,8 @@ const LLM_CASES = {
   "llm.maxIterations": [tools(), tools({ maxIterations: 3 })],
 } as const satisfies Record<`llm.${keyof LlmBehaviour}`, readonly [AnyNode, AnyNode]>;
 
+const brokenRegistry: PromptAccess = { get: () => { throw new Error("registry down"); } };
+
 describe("each LLM setting is recorded, never refused", () => {
   for (const [field, [before, after]] of Object.entries(LLM_CASES)) {
     it(field, () => {
@@ -139,7 +142,21 @@ describe("each LLM setting is recorded, never refused", () => {
 
   it("an unresolved prompt is not known, so it is not a change", () => {
     expect(diffOf(llm(), llm(), null)).toEqual({ refused: [], recorded: [] });
-    expect(diffOf(llm(), llm(), { get: () => { throw new Error("registry down"); } })).toEqual({ refused: [], recorded: [] });
+    expect(diffOf(llm(), llm(), brokenRegistry)).toEqual({ refused: [], recorded: [] });
+  });
+
+  it("a registry that throws hides the prompt only", () => {
+    expect(fieldsOf(diffOf(llm(), llm({ model: "m2" }), brokenRegistry).recorded)).toEqual(["llm.model"]);
+    expect(fieldsOf(diffOf(tools({ promptName: "p" }), tools({ promptName: "p", model: "m2" }), brokenRegistry).recorded)).toEqual(["llm.model"]);
+  });
+
+  it("a tool node reads its registry system prompt, and does not guess without one", () => {
+    const node = tools({ promptName: "p", system: "Fallback." });
+    const registry = (system: string) => promptsOf({ "p-system": system });
+    const diff = (before: PromptAccess | null, after: PromptAccess | null) =>
+      diffBehaviour(behaviourManifest(one(node), before), behaviourManifest(one(node), after));
+    expect(fieldsOf(diff(registry("v1"), registry("v2")).recorded)).toEqual(["llm.prompt"]);
+    expect(diff(registry("v1"), null)).toEqual({ refused: [], recorded: [] });
   });
 
   it("tool order does not count", () => {
@@ -154,6 +171,14 @@ const MAP_CASES = {
   maxWidth: ["record", fan(), fan({ maxWidth: 9 })],
 } as const satisfies Record<keyof typeof MAP_FIELD_EFFECTS, FieldCase>;
 
+/** The default fan's child with a second node behind it. */
+const chained = defineDagFromArray({
+  id: "d",
+  nodes: [transform({}, "child"), transform({}, "tail")],
+  edges: [{ from: DAG_INPUT, to: "child" }, { from: "child", to: "tail" }],
+  outputNodeId: "tail",
+});
+
 describe("a map node covers its child DAG", () => {
   for (const [field, [effect, before, after]] of Object.entries(MAP_CASES)) {
     it(`${field}: ${effect}`, () => {
@@ -165,6 +190,13 @@ describe("a map node covers its child DAG", () => {
 
   it("a child schema change refuses and names the child node", () => {
     expect(fieldsOf(diffOf(fan(), fan({ child: transform({ outputSchema: other }, "child") })).refused)).toEqual(["map.child.output"]);
+  });
+
+  it("a rewired child refuses and names its nodes and edges, which the DAG fingerprint misses", () => {
+    const diff = diffOf(fan(), fan({ child: chained }));
+    expect(fieldsOf(diff.refused)).toEqual(["map.tail.node", "map.tail.edge child->tail", "map.tail.outputNode"]);
+    expect(diff.recorded).toEqual([]);
+    expect(dagFingerprint(one(fan()))).toBe(dagFingerprint(one(fan({ child: chained }))));
   });
 
   it("a child model change is recorded", () => {
@@ -198,6 +230,19 @@ describe("topology changes name the node", () => {
   it("another output node", () => {
     expect(changes(dag({ output: "a" }))).toEqual(["a: outputNode"]);
   });
+  it("an edge whose predicate label holds separators and line breaks", () => {
+    const labelled = (label: string): DagDef => defineDagFromArray({
+      id: "d", nodes: [transform({}, "a"), transform({}, "b"), transform({}, "c")],
+      edges: [
+        { from: DAG_INPUT, to: "a" },
+        { from: "a", to: "b", when: { label, version: 1, check: () => true } },
+        { from: "a", to: "c", kind: "default" },
+      ],
+      outputNodeId: "c",
+    } as never);
+    const { refused } = diffBehaviour(behaviourManifest(labelled("plain"), null), behaviourManifest(labelled("x->y|\nz"), null));
+    expect(refused.map(({ nodeId }) => nodeId as string)).toEqual(["b", "b"]);
+  });
   it("a predicate's confidence floor, which the DAG fingerprint misses", () => {
     expect(changes(dag({ minConfidence: "high" }))).toEqual(["b: edge a->b|when:yes:1:min:low", "b: edge a->b|when:yes:1:min:high"]);
   });
@@ -212,6 +257,11 @@ describe("schema identity", () => {
     expect(schemaShapeHash(z.object({ description: z.string() }))).not.toBe(schemaShapeHash(z.object({})));
     expect(schemaShapeHash(z.object({ description: z.string().optional() }))).not.toBe(schemaShapeHash(z.object({})));
   });
+  it("keeps a property that is named like a key of Zod's own definitions", () => {
+    for (const key of ["error", "abort", "when", "params", "path", "entries", "checks", "values", "defaultValue", "catchValue", "getter"]) {
+      expect([key, schemaShapeHash(z.object({ [key]: z.string() }))]).not.toEqual([key, schemaShapeHash(z.object({ [key]: z.number() }))]);
+    }
+  });
   it("sees types and refinements that JSON Schema cannot express", () => {
     const hashes = [z.unknown(), z.date(), z.map(z.string(), z.string()), z.string(), z.string().refine(() => true), z.string().transform((s) => s.length)]
       .map((schema) => schemaShapeHash(schema));
@@ -223,10 +273,58 @@ describe("schema identity", () => {
   it("cannot see a refinement's body", () => {
     expect(schemaShapeHash(z.string().refine((s) => s.length > 1))).toBe(schemaShapeHash(z.string().refine((s) => s.length > 2)));
   });
-  it("renders a schema that throws as one constant", () => {
-    const broken = z.lazy(() => { throw new Error("no"); });
-    expect(schemaShapeHash(broken)).toBe("unrenderable");
-    expect(schemaContractHash(broken)).toBe("unrenderable");
+  const hashes = { schemaShapeHash, schemaContractHash } as const;
+  for (const [name, hash] of Object.entries(hashes)) {
+    it(`${name}: a computed default or fallback does not change between processes`, () => {
+      const build = [
+        () => z.object({ id: z.string().default(() => crypto.randomUUID()) }),
+        () => z.object({ id: z.string().catch(() => crypto.randomUUID()) }),
+        () => z.object({ id: z.string().prefault(() => crypto.randomUUID()) }),
+      ];
+      for (const schema of build) expect(hash(schema())).toBe(hash(schema()));
+      expect(new Set(build.map((schema) => hash(schema()))).size).toBe(build.length);
+    });
+
+    it(`${name}: a construct JSON Schema cannot render hides no other field`, () => {
+      const awkward = [
+        () => z.bigint().default(1n),
+        () => z.string().catch((ctx) => String(ctx.input)),
+        () => z.lazy((): z.ZodType => { throw new Error("no"); }),
+        () => z.symbol(),
+      ];
+      for (const field of awkward) {
+        expect(hash(z.object({ a: z.string(), x: field() }))).not.toBe(hash(z.object({ a: z.number(), x: field() })));
+        expect(hash(z.object({ a: z.string(), x: field() }))).toBe(hash(z.object({ a: z.string(), x: field() })));
+      }
+    });
+  }
+
+  it("terminates on recursive schemas and still sees inside them", () => {
+    const tree = (leaf: z.ZodType): z.ZodType => {
+      const node: z.ZodType = z.object({ leaf, left: z.lazy(() => node).optional(), right: z.lazy(() => node).optional() });
+      return node;
+    };
+    expect(schemaShapeHash(tree(z.string()))).toBe(schemaShapeHash(tree(z.string())));
+    expect(schemaShapeHash(tree(z.string()))).not.toBe(schemaShapeHash(tree(z.number())));
+    // A getter that builds a new schema each time never repeats an object.
+    const fresh = (): z.ZodType => z.object({ a: z.lazy(() => fresh()), b: z.lazy(() => fresh()) });
+    expect(schemaShapeHash(fresh())).toBe(schemaShapeHash(fresh()));
+  });
+
+  it("tells constraint values, literal types and strictness apart", () => {
+    const schemas = [
+      z.string().min(1), z.string().min(2), z.string().regex(/a/), z.string().regex(/b/), z.email(), z.uuid(),
+      z.literal(1), z.literal("1"), z.object({ a: z.string() }), z.strictObject({ a: z.string() }), z.looseObject({ a: z.string() }),
+      z.array(z.string()), z.array(z.string()).max(3), z.set(z.string()), z.coerce.string(),
+    ];
+    expect(new Set(schemas.map((schema) => schemaShapeHash(schema))).size).toBe(schemas.length);
+  });
+
+  it("only the contract hash reads descriptions", () => {
+    const plain = z.object({ a: z.string() });
+    const described = z.object({ a: z.string().describe("The answer.") });
+    expect(schemaShapeHash(described)).toBe(schemaShapeHash(plain));
+    expect(schemaContractHash(described)).not.toBe(schemaContractHash(plain));
   });
 });
 
@@ -234,7 +332,7 @@ describe("manifest laws", () => {
   const pool: readonly AnyNode[] = [
     ...Object.values(NODE_CASES).flatMap(([, before, after]) => [before, after]), ...Object.values(LLM_CASES).flat(),
   ];
-  const mapPool = [...Object.values(MAP_CASES).flatMap(([, before, after]) => [before, after]), fan({ child: llm({ id: "child" }) })];
+  const mapPool = [...Object.values(MAP_CASES).flatMap(([, before, after]) => [before, after]), fan({ child: llm({ id: "child" }) }), fan({ child: chained })];
   const pair = fc.oneof(
     fc.tuple(fc.constantFrom(...pool), fc.constantFrom(...pool)),
     fc.tuple(fc.constantFrom(...mapPool), fc.constantFrom(...mapPool)),
@@ -267,6 +365,12 @@ describe("manifest laws", () => {
     expect(parseBehaviourManifest({ version: BEHAVIOUR_MANIFEST_VERSION + 1, anything: true })).toEqual(ok(undefined));
     expect(parseBehaviourManifest({ version: BEHAVIOUR_MANIFEST_VERSION }).ok).toBe(false);
     expect(parseBehaviourManifest("x").ok).toBe(false);
+    const manifest = manifestOf(transform());
+    const badId = { ...manifest, nodes: manifest.nodes.map((node) => ({ ...node, id: "not an id!" })) };
+    expect(parseBehaviourManifest(badId).ok).toBe(false);
+    for (const edge of ["garbage", "a->", "a->not an id!|always"]) {
+      expect(parseBehaviourManifest({ ...manifest, edges: [edge] }).ok).toBe(false);
+    }
   });
 
   it("resumeContractHash moves with a schema and not with a model", () => {
@@ -285,8 +389,8 @@ describe("manifest byte-stability", () => {
       r: z.record(z.string(), z.unknown()), t: z.tuple([z.string(), z.number()]), f: z.string().default("q").describe("doc"),
       p: z.string().transform((v) => v.length), c: z.string().refine(() => true), l: z.array(z.email()),
     });
-    expect({ version: BEHAVIOUR_MANIFEST_VERSION, zoo: schemaShapeHash(zoo), contract: manifestContractHash(manifestOf()) }).toEqual({
-      version: 1, zoo: "89677d3a677c6f13", contract: "e3052b7734c11e2b",
+    expect({ version: BEHAVIOUR_MANIFEST_VERSION, zoo: schemaShapeHash(zoo), provider: schemaContractHash(zoo), contract: manifestContractHash(manifestOf()) }).toEqual({
+      version: 1, zoo: "f384ef63f0135a08", provider: "194a2c3d53bbe167", contract: "3b6ffd09183f51aa",
     });
   });
   const manifestOf = () => behaviourManifest(one(fan({ child: llm({ id: "child" }) })), prompts);

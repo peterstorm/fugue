@@ -1075,7 +1075,7 @@ correspond to the two paths:
 | Where is the durable state? | `chkpt:{runId}` hash | BullMQ job hash (`updateData`) |
 | Where is the audit/history? | Nowhere (just observer events) | `events:{queueName}:{jobId}` Stream |
 | Recovery primitive | Re-validate cached node outputs against current schemas | Replay events through pure `transition` from last checkpoint |
-| Survives schema evolution? | Yes — Zod re-validates each cached output | No — a parked run is refused, naming the node and field (ADR-0116); a model or prompt change continues and is recorded |
+| Survives schema evolution? | Only when the caller guards with `dagFingerprint`: Zod then re-validates each cached output. `resumeContractHash` refuses it | No — a parked run is refused, naming the node and field (ADR-0116); a model or prompt change continues and is recorded |
 | Survives DAG topology change? | No — fingerprint guard rejects mismatches | No — same; producer must enqueue with current shape |
 | Used by | The HTTP `/summarize` resume flow | BullMQ workers |
 

@@ -252,7 +252,7 @@ export type FrameworkError =
       readonly runId: RunId;
       readonly expected: string;
       readonly actual: string | undefined;
-      /** The nodes and fields that differ, when the checkpoint carries a behaviour manifest. */
+      /** The nodes and fields whose change refuses the resume, when the checkpoint carries a behaviour manifest. */
       readonly changes?: readonly [BehaviourChange, ...BehaviourChange[]];
     }
   | CheckpointWriteFailedError

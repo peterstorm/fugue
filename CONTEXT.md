@@ -126,7 +126,7 @@ gates, freshness-aware state management, and production observability.
 
 | Term | Definition |
 |------|-----------|
-| **Observer** | Single-method interface: `observe(event: ObserverEvent): void`. 16 event types via discriminated union. |
+| **Observer** | Single-method interface: `observe(event: ObserverEvent): void`. 17 event types via discriminated union. |
 | **ObserverEvent** | Union of: `run-start`, `node-start`, `node-end`, `node-skipped`, `node-error`, `sub-span`, `run-end`, `route-decided`, `node-pruned`, `witness-captured`, `write-attempted`, `freshness-violation`, `human-intervention`, `fan-start`, `fan-projection`, `fan-refused`, `behaviour-changed`. The three fan events are additive and outside the C=1 equivalence trace (ADR-0090). |
 | **BufferedObserver** | Accumulates per-run events, applies tail-sampling persistence policy, emits `RunSummary`. |
 | **PersistencePolicy** | Combinable predicates (`alwaysOn`, `errorOnly`, `ratio`, `hadRetry`, `anyOf`, `allOf`, `custom`) that decide whether a run's events are flushed to the exporter. One instance is shared by the trace tail-sampler and the `BufferedObserver`, and `ratio` decides from a stable hash of the run id, so both keep or drop a run together. |

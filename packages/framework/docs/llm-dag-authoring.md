@@ -1176,7 +1176,7 @@ with the deployed DAG (ADR-0116):
 | Model, prompt, thinking budget, tools, tool choice, iteration limit | continues, and records the change |
 | The reviewer's prompt, an external call's resource, a map's `maxWidth` | continues, and records the change |
 | `retry`, `childConcurrency`, provider `cache`, judges | continues |
-| The code of `run`, `buildInput`, `buildUser`, `reduce`, a refinement or a transform | continues, **undetected** |
+| The code of `run`, `buildInput`, `buildUser`, `reduce`, a refinement or a transform; the value of a schema's `.default()` or `.catch()` | continues, **undetected** |
 
 A refusal is `checkpoint-version-mismatch`, whose `changes` name each node and
 field. A recorded change is kept in the checkpoint and emitted as a

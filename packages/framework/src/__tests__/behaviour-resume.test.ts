@@ -9,6 +9,7 @@ import { defineDagFromArray } from "../executor/define-dag.js";
 import { withHumanReview } from "../nodes/human-review.js";
 import { createLlmNode } from "../nodes/llm.js";
 import { createTransformNode } from "../nodes/transform.js";
+import { __resetFrameworkLogger, setFrameworkLogger } from "../logger.js";
 import { createInMemoryJob } from "../queue/in-memory-job.js";
 import type { DagPhase, DagMachineContextPersisted } from "../dag-runtime/types.js";
 import type { BehaviourChange } from "../types/behaviour-change.js";
@@ -24,10 +25,10 @@ import { D, R } from "./_id-helpers.js";
 
 const text = z.object({ text: z.string() });
 
-type Version = { model?: string; draftSchema?: z.ZodType; gated?: boolean; gatePolish?: boolean };
+type Version = { model?: string; draftSchema?: z.ZodType; gated?: boolean; gatePolish?: boolean; audited?: boolean };
 
 /** draft (gated) -> polish (LLM): the run parks at the gate, before the model is called. */
-const dagOf = ({ model = "m1", draftSchema = text, gated = true, gatePolish = false }: Version = {}): DagDef => {
+const dagOf = ({ model = "m1", draftSchema = text, gated = true, gatePolish = false, audited = false }: Version = {}): DagDef => {
   const draft = createTransformNode({ id: "draft", inputSchema: text, outputSchema: draftSchema, transform: (v) => ok(v) });
   const polish = createLlmNode({ id: "polish", inputSchema: text, outputSchema: text, promptName: "polish", model, buildInput: () => ({}) });
   return defineDagFromArray({
@@ -35,8 +36,9 @@ const dagOf = ({ model = "m1", draftSchema = text, gated = true, gatePolish = fa
     nodes: [
       gated ? withHumanReview(draft as unknown as DagDef["nodes"][number], { prompt: "Send it?" }) : draft,
       gatePolish ? withHumanReview(polish as unknown as DagDef["nodes"][number], { prompt: "Keep it?" }) : polish,
+      ...(audited ? [createTransformNode({ id: "audit", inputSchema: text, outputSchema: text, transform: (v) => ok(v) })] : []),
     ] as never,
-    edges: [{ from: DAG_INPUT, to: "draft" }, { from: "draft", to: "polish" }],
+    edges: [{ from: DAG_INPUT, to: "draft" }, { from: "draft", to: "polish" }, ...(audited ? [{ from: "polish", to: "audit" }] : [])],
     outputNodeId: "polish",
   });
 };
@@ -158,8 +160,49 @@ describe("a parked run under a changed DAG", () => {
     expect(contextOf(job).__behaviourManifest).toBeDefined();
   });
 
+  /** Replace the stored manifest in a job that, like any raw queue job, does not parse its context. */
+  const restamp = (job: Job, manifest: unknown) =>
+    job.updateData({ ...job.data, context: { ...contextOf(job), __behaviourManifest: manifest } as unknown as DagMachineContextPersisted });
+
+  it("holds a checkpoint of another manifest version to its topology, and says so", async () => {
+    const h = harness();
+    const job = await park(dagOf(), h);
+    await restamp(job, { version: 2, nodes: "another shape" });
+    const warnings: string[] = [];
+    setFrameworkLogger({ debug: () => {}, info: () => {}, error: () => {}, warn: (message) => { warnings.push(message); } });
+    try {
+      expect((await resume(dagOf({ model: "m2" }), h, job)).ok).toBe(true);
+    } finally {
+      __resetFrameworkLogger();
+    }
+    expect(changedFields(h.events)).toEqual([]);
+    expect(warnings.filter((message) => message.includes("run-1") && message.includes("topology"))).toHaveLength(1);
+    expect(contextOf(job).__behaviourManifest?.version).toBe(1);
+  });
+
+  it("fails a resume on a malformed stored manifest with a typed error, before any node runs", async () => {
+    const h = harness();
+    const job = await park(dagOf(), h);
+    await restamp(job, { version: 1 });
+    const resumed = await resume(dagOf(), h, job);
+    if (resumed.ok) throw new Error("expected a refusal");
+    expect(resumed.error.kind).toBe("checkpoint-corrupt");
+    expect(h.models).toEqual([]);
+  });
+
+  it("names the added node when the topology changed", async () => {
+    const h = harness();
+    const job = await park(dagOf(), h);
+    const resumed = await resume(dagOf({ audited: true }), h, job);
+    if (resumed.ok || resumed.error.kind !== "checkpoint-version-mismatch") throw new Error("expected a refusal");
+    expect(resumed.error.changes?.map(({ nodeId: id, field }) => [id as string, field]))
+      .toEqual([["audit", "node"], ["audit", "edge polish->audit"]]);
+  });
+
   it("rejects a malformed stored manifest or change list", async () => {
     const context = contextOf(await park(dagOf(), harness()));
+    const { __dagFingerprint: _unstamped, ...unstamped } = context;
+    expect(parsePersistedDagContext(unstamped).ok).toBe(false);
     expect(parsePersistedDagContext({ ...context, __behaviourManifest: { version: 1 } }).ok).toBe(false);
     expect(parsePersistedDagContext({ ...context, __behaviourChanges: [{ nodeId: "not an id!", field: "x", from: "a", to: "b" }] }).ok).toBe(false);
   });

@@ -31,9 +31,8 @@ import { buildDagExecutor } from "./executor.js";
 import { finalizeRunWithJudges, runFinalizeInBackground } from "./eval-judges.js";
 import { createDagRunMeta, foldOutcomes, type DagRunMeta, type NodeSpanOutcome } from "./node-span.js";
 import { validateCapabilities } from "../shared/capabilities.js";
-import { wrapDagJobLike } from "./persistence.js";
+import { wrapDagJobLike, type WrappedDagJobLike } from "./persistence.js";
 import { emit } from "./emit.js";
-import type { BehaviourChange } from "../types/behaviour-change.js";
 import { beginRunTelemetry, closeRootSpan, startRunSpan } from "./run-telemetry.js";
 import { type FreshnessIndex, InMemoryFreshnessIndex } from "./freshness-check.js";
 import type { ExecutionScope, ExecuteMappedChild, FanRuntime } from "./execution-scope.js";
@@ -414,10 +413,7 @@ const preflightDagRun = (
 };
 
 /** The run's job, and the DAG changes its checkpoint is being resumed across. */
-type ResolvedJob = Readonly<{
-  job: JobLike<DagPhase, unknown, DagMachineContext>;
-  behaviourChanges: readonly BehaviourChange[];
-}>;
+type ResolvedJob = Pick<WrappedDagJobLike, "job" | "behaviourChanges">;
 
 const resolveJob = (
   compiled: CompiledDagMachine,
@@ -427,8 +423,10 @@ const resolveJob = (
 ): Result<ResolvedJob, FrameworkError> => {
   if (opts?.jobLike) {
     const wrapped = wrapDagJobLike(opts.jobLike, effectiveDag, nodeCtx.runId, nodeCtx.prompts);
-    const verified = wrapped.verifyBehaviour();
-    return verified.ok ? ok({ job: wrapped.job, behaviourChanges: verified.value }) : verified;
+    if (wrapped.ok && wrapped.value.checkedAgainst === "topology") {
+      bestEffortLog("warn", `[runDagStateful] run '${nodeCtx.runId}' of DAG '${effectiveDag.id}' resumes from a checkpoint without a comparable behaviour manifest: only its topology was checked`);
+    }
+    return wrapped;
   }
   return ok({
     job: createInMemoryJob<DagPhase, DagMachineContext>({

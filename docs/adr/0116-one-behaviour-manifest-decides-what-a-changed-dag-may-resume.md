@@ -33,16 +33,16 @@ Option 3.
 Three questions the issue left open:
 
 - **A schema or gate change is refused whether or not the node has run yet.** The stored context holds the gates and does not record which schema a pending node was compiled with, so "not reached yet" cannot be relied on. Refusing can be loosened later; a skipped review cannot be undone.
-- **Schemas JSON Schema cannot express are tagged by kind.** A date, a map, a refinement or a transform shows as that kind, so adding or removing one is seen. The body of a refinement or transform is code, and editing it is not detected. Descriptions and field order do not count for the resume check; descriptions do count for the Response Cache, because the model reads them.
-- **Checkpoints in flight are kept.** `dagFingerprint` and `FRAMEWORK_VERSION` are unchanged. A checkpoint without a manifest is held to its topology, as before, and is stamped at its next write.
+- **A schema is identified from its Zod definition, not from rendered JSON Schema.** Rendering evaluates computed defaults, which can differ per process and would refuse an unchanged DAG, and it throws on legal schemas (a bigint default, a computed catch), which would hide every other field. The definition shows every type and constraint, so an equivalent schema written another way (`z.int()` for `z.number().int()`) counts as changed. The body of a refinement or transform is code, and editing it is not detected. A default or catch counts as present, but its value is not compared, for the resume check or the Response Cache: it may be computed, and a stored output already holds the value that was filled in. Descriptions and field order do not count for the resume check; descriptions do count for the Response Cache, because the model reads them.
+- **Checkpoints in flight are kept.** `dagFingerprint` and `FRAMEWORK_VERSION` are unchanged. A checkpoint without a manifest is held to its topology, as before, with a warning in the framework log, and is stamped at its next write.
 
 ## Consequences
 
 - Deploying a schema or gate change refuses the runs parked under the old one. Let them finish first, or start them again.
 - What has no stable identity stays invisible: the bodies of `run`, `buildInput`, `buildUser`, `reduce`, refinements and transforms. An edge predicate keeps its explicit `version` for that reason.
 - The first upgrade misses the Response Cache once for every LLM node.
-- The manifest is versioned. A Zod upgrade that renders schemas differently changes the hashes; a pinned test fails when that happens, and `BEHAVIOUR_MANIFEST_VERSION` must be bumped. A checkpoint of another manifest version is held to its topology only.
-- `Checkpointer` callers who drive their own resume can stamp `resumeContractHash(dag)` where they stamped `dagFingerprint(dag)` to get the same refusals, without the field names.
+- The manifest is versioned. A Zod upgrade that changes how schemas are defined internally changes the hashes; a pinned test fails when that happens, and `BEHAVIOUR_MANIFEST_VERSION` must be bumped. A checkpoint of another manifest version is held to its topology only, with the same warning. A malformed manifest fails the resume with `checkpoint-corrupt`.
+- `Checkpointer` callers who drive their own resume can stamp `resumeContractHash(dag)` where they stamped `dagFingerprint(dag)` to get the same refusals, without the field names or the record of accepted changes. It is one string, so there is no version fallback: switching to it, or bumping how it is derived, refuses runs stamped with the old value. Let those finish first, or keep comparing them with the old hash.
 - A rollback to a framework without the manifest still reads these checkpoints: the fingerprint is still written.
 
 ## Related

@@ -13,14 +13,21 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 - **Behaviour manifest (#106, ADR-0116).** A durable checkpoint now stores what
   it assumes about each node, and a resume compares it with the deployed DAG. A
-  changed schema, human-review gate, resource, confidence mode or map field
-  refuses the run with `checkpoint-version-mismatch`, whose new optional
+  changed schema, human-review gate, read or written resource, confidence mode,
+  or a map's `widthFrom` or `childOutputSchema` refuses the run with `checkpoint-version-mismatch`, whose new optional
   `changes` name each node and field. A changed model, prompt, thinking budget
   or tool continues; the change is kept in the checkpoint and emitted as the new
   `behaviour-changed` observer event. Checkpoints already in flight are held to
-  their topology, as before, and stamped at their next write.
+  their topology, as before, with a logged warning, and stamped at their next
+  write.
+- **Breaking (source):** on `@fuguejs/framework/advanced`, `persistDagContext`
+  takes the run's prompts as a third argument (`null` when unknown), and
+  `wrapDagJobLike` takes them as a fourth and returns a `Result`. The checkpoint
+  is checked while wrapping, so the separate verify method is gone: use
+  `wrapped.value.job` once `wrapped.ok`.
 - **`resumeContractHash(dag)`** from the checkpoint module, for callers that
-  drive a `Checkpointer` themselves.
+  drive a `Checkpointer` themselves. Switching from `dagFingerprint` refuses runs
+  stamped with the old value; let them finish first.
 
 - **Budget capability.** `budget` is the seventh built-in capability. Its
   read-only `spent()` and `remaining()` views expose settled spend and
