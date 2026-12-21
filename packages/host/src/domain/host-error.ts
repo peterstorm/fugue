@@ -796,6 +796,8 @@ export const formatHostError = (error: HostError): string =>
 
 export const redisUnavailable = (operation: string): HostError =>
   frozenHostError({ kind: "redis-unavailable", operation });
+export const authServiceUnavailable = (operation: string): HostError =>
+  frozenHostError({ kind: "auth-service-unavailable", operation });
 export const spendLedgerUnavailable = (
   operation: "create" | "read" | "add",
   message: string,

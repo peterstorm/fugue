@@ -10,7 +10,9 @@
 
 import { describe, it, expect } from "bun:test";
 import fc from "fast-check";
-import { evaluatePredicate } from "../dag-runtime/routing.js";
+import { decideRoute, evaluatePredicate } from "../dag-runtime/routing.js";
+import { nodeId } from "../types/ids.js";
+import type { EdgeDef } from "../types/dag.js";
 import { confidence } from "../types/confidence.js";
 import type { Confidence, ConfidenceBucket, ConfidenceSource } from "../types/confidence.js";
 
@@ -129,6 +131,26 @@ describe("evaluatePredicate — property tests", () => {
     for (const thrown of unprintable) {
       const result = evaluatePredicate({ label: "boom", version: 1, check: () => { throw thrown; } }, "val", null);
       expect(result.outcome).toBe("threw");
+      if (result.outcome === "threw") expect(typeof result.message).toBe("string");
+    }
+  });
+
+  it("decideRoute turns an unprintable throw into predicate-malformed with a non-empty message, never an escape", () => {
+    const router = nodeId("router");
+    const edges: readonly EdgeDef[] = [
+      {
+        from: router,
+        to: nodeId("guarded"),
+        kind: "conditional",
+        when: { label: "boom", version: 1, check: () => { throw Object.create(null); } },
+      },
+      { from: router, to: nodeId("fallback"), kind: "default" },
+    ];
+    const decision = decideRoute(router, "val", edges);
+    expect(decision.kind).toBe("predicate-malformed");
+    if (decision.kind === "predicate-malformed") {
+      expect(decision.message.startsWith("Predicate 'boom' threw an exception: ")).toBe(true);
+      expect(decision.message.length).toBeGreaterThan("Predicate 'boom' threw an exception: ".length);
     }
   });
 

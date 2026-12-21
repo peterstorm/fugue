@@ -8,7 +8,10 @@ import { createErrorHandler } from "../../http/middleware/error-handler.js";
 import type { ErrorHandlerLogger } from "../../http/middleware/error-handler.js";
 import { withStderrCaptured } from "../fixtures/stderr-capture.js";
 import {
+  authServiceUnavailable,
+  formatHostError,
   fsPurgeFailed,
+  GENERIC_SERVER_FAULT_MESSAGE,
   internalInvariantViolated,
   parseHostError,
   redisUnavailable,
@@ -436,6 +439,29 @@ describe("error-handler middleware", () => {
       expect(logs[0].data?.detail).toContain("acme-secret-tenant");
     });
 
+    it("auth-service-unavailable → 503 with the redacted generic body, no details, no Retry-After; logs the operation", async () => {
+      const { logger, logs } = createTestLogger();
+      const hostErr = authServiceUnavailable("jwks-secret-operation");
+      const app = createApp(logger, () => { throw new Error("jwks down", { cause: hostErr }); });
+
+      const res = await app.request("/throw");
+      expect(res.status).toBe(503);
+
+      const raw = await res.text();
+      expect(JSON.parse(raw)).toEqual({
+        ok: false,
+        error: "auth-service-unavailable",
+        message: GENERIC_SERVER_FAULT_MESSAGE,
+      });
+      expect(raw).not.toContain("jwks-secret-operation");
+      expect(res.headers.get("Retry-After")).toBeNull();
+
+      expect(formatHostError(hostErr)).toBe("authentication service unavailable during 'jwks-secret-operation'");
+      expect(logs.length).toBe(1);
+      expect(logs[0].data?.kind).toBe("auth-service-unavailable");
+      expect(logs[0].data?.detail).toContain("jwks-secret-operation");
+    });
+
     it("AS-009: capability-catalog-invalid → 500 with generic message, no details; logs every named capability", async () => {
       const { logger, logs } = createTestLogger();
       const hostErr = {
@@ -500,6 +526,7 @@ describe("error-handler middleware", () => {
 
       const constructed: readonly HostError[] = [
         redisUnavailable("get"),
+        authServiceUnavailable("jwt-verify"),
         spendLedgerUnavailable("read", "failed"),
         fsPurgeFailed("failed"),
         teamAlreadyExists("eng"),
@@ -561,6 +588,7 @@ describe("error-handler middleware", () => {
       { kind: "dag-concurrency-exceeded", dagId: "dag" as never },
       { kind: "timeout", dagId: "dag" as never, runId: "run" as never, timeoutMs: 10 },
       { kind: "redis-unavailable", operation: "get" },
+      { kind: "auth-service-unavailable", operation: "jwt-verify" },
       { kind: "spend-ledger-unavailable", backend: "file", operation: "read", message: "failed" },
       { kind: "bun-install-failed", message: "failed" },
       { kind: "config-invalid", message: "failed" },

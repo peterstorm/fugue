@@ -262,6 +262,10 @@ describe("createMsGraphTokenProvider — secret hygiene & failure mapping", () =
     ["negative", -60],
     ["NaN", Number.NaN],
     ["string", "3600"],
+    // Only an ABSENT expires_in takes the 1-hour fallback; an explicit null is malformed.
+    ["null", null],
+    // A token cached forever is never refreshed.
+    ["Infinity", Number.POSITIVE_INFINITY],
   ])("200 with a %s expires_in → malformed response, never a token that can never be cached", async (_label, expiresIn) => {
     const fetchImpl: TokenFetch = async () => ({
       status: 200,
@@ -269,5 +273,19 @@ describe("createMsGraphTokenProvider — secret hygiene & failure mapping", () =
     });
     const get = createMsGraphTokenProvider({ ...baseConfig, fetchImpl });
     await expect(get()).rejects.toThrow("MS Graph token endpoint login.microsoftonline.com returned a malformed expires_in");
+  });
+
+  test("200 with a fractional positive expires_in (0.5s) → accepted, cached for 500ms", async () => {
+    const clock = makeClock();
+    let n = 0;
+    const ep = makeFakeEndpoint(() => ({ accessToken: `tok-${++n}`, expiresInSec: 0.5 }));
+    const get = createMsGraphTokenProvider({ ...baseConfig, fetchImpl: ep.fetchImpl, now: clock.now, refreshLeadMs: 0 });
+
+    await expect(get()).resolves.toBe("tok-1");
+    clock.advance(499);
+    await expect(get()).resolves.toBe("tok-1");
+    clock.advance(1);
+    await expect(get()).resolves.toBe("tok-2");
+    expect(ep.calls).toHaveLength(2);
   });
 });

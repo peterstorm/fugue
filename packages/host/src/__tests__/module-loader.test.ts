@@ -6,12 +6,14 @@ import type { HostError } from "../domain/host-error.js";
 import {
   loadDagModule,
   discoverDagPaths,
+  isDeployableDagPath,
   loadAll,
   createModuleLoader,
   loadPromptsForModule,
 } from "../adapters/module-loader.js";
 import type { ModuleLoaderPort, LoadResult, BulkLoadResult } from "../ports.js";
-import { mkdirSync, writeFileSync, rmSync, existsSync, chmodSync } from "fs";
+import { mkdirSync, writeFileSync, rmSync, existsSync, chmodSync, mkdtempSync } from "fs";
+import { tmpdir } from "node:os";
 import { join } from "path";
 
 // ── Test Fixtures ──────────────────────────────────────────────────────────
@@ -361,6 +363,39 @@ describe("Module Loader", () => {
         expect(result.value.filter((p) => p.includes("/node_modules/"))).toEqual([]);
         expect(result.value).toHaveLength(6);
       }
+    });
+
+    it("discovers DAGs when the dags root itself sits under a node_modules ancestor, still excluding node_modules below it", async () => {
+      // A dags root installed as a package (…/node_modules/acme-dags/) is deployable;
+      // only node_modules BELOW the root is a dependency tree.
+      const scratch = mkdtempSync(join(tmpdir(), "fugue-discover-"));
+      try {
+        const dagsRoot = join(scratch, "node_modules", "acme-dags");
+        mkdirSync(join(dagsRoot, "dags", "team-a", "real"), { recursive: true });
+        writeFileSync(join(dagsRoot, "dags", "team-a", "real", "dag.ts"), VALID_DAG_MODULE);
+        mkdirSync(join(dagsRoot, "node_modules", "x"), { recursive: true });
+        writeFileSync(join(dagsRoot, "node_modules", "x", "dag.ts"), VALID_DAG_MODULE);
+        mkdirSync(join(dagsRoot, "dags", "team-a", "node_modules", "y"), { recursive: true });
+        writeFileSync(join(dagsRoot, "dags", "team-a", "node_modules", "y", "dag.ts"), VALID_DAG_MODULE);
+
+        const result = await discoverDagPaths(dagsRoot);
+
+        expect(result).toEqual(ok([join(dagsRoot, "dags", "team-a", "real", "dag.ts")]));
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    });
+
+    it.each([
+      ["dag.ts", true],
+      ["dags/team-a/real/dag.ts", true],
+      ["dags/node_modules_like/dag.ts", true],
+      ["dags/my-node_modules/dag.ts", true],
+      ["node_modules/x/dag.ts", false],
+      ["dags/team-a/node_modules/y/dag.ts", false],
+      ["dags\\team-a\\node_modules\\y\\dag.ts", false],
+    ])("isDeployableDagPath(%p) is %p — judged per relative-path segment", (relativePath, expected) => {
+      expect(isDeployableDagPath(relativePath)).toBe(expected);
     });
 
     it("returns absolute paths", async () => {

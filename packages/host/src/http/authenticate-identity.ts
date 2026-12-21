@@ -8,6 +8,7 @@ import { match } from "ts-pattern";
 import { ok, err } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
+import { authServiceUnavailable } from "../domain/host-error.js";
 import type { AuthIdentity } from "../domain/auth.js";
 import { isTeamTokenShape, type TeamTokenShaped } from "../domain/auth.js";
 import { authenticateRealmJwt, constantTimeEqual, isJwtShape, logRealmJwtFailure, resolveTeamGrant } from "./auth-resolution.js";
@@ -72,7 +73,7 @@ const authenticateRealmUser = async (
   logRealmJwtFailure(deps.logger, "supervisor", failure);
   return err(
     match<RealmJwtAuthFailure, HostError>(failure)
-      .with({ kind: "unavailable" }, () => ({ kind: "auth-service-unavailable", operation: "jwt-verify" }))
+      .with({ kind: "unavailable" }, () => authServiceUnavailable("jwt-verify"))
       .with({ kind: "rejected", error: { stage: "signature" } }, () => ({ kind: "unauthorized", reason: "invalid token" }))
       .with({ kind: "rejected", error: { stage: "claims" } }, ({ error }) => ({ kind: "unauthorized", reason: unauthorizedMessageOf(error.error) }))
       .exhaustive(),
