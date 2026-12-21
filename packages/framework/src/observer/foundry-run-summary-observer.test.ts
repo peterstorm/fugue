@@ -367,7 +367,7 @@ describe("FoundryRunSummaryObserver — configuration and lifecycle", () => {
     for (const ttlMs of [Number.NaN, -1, 0, Number.POSITIVE_INFINITY]) {
       expect(() => new FoundryRunSummaryObserver(sink, { ttlMs, sweepIntervalMs: 0 })).toThrow(RangeError);
     }
-    for (const sweepIntervalMs of [Number.NaN, -5]) {
+    for (const sweepIntervalMs of [Number.NaN, -5, Number.POSITIVE_INFINITY]) {
       expect(() => new FoundryRunSummaryObserver(sink, { sweepIntervalMs })).toThrow(RangeError);
     }
   });

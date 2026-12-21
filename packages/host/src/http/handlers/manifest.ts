@@ -22,9 +22,8 @@ import {
 import type { HostEnv } from "../env.js";
 import type { LogPort } from "../../ports.js";
 import { authorizeDagAccess } from "./dag-access.js";
-import { errorResponse, hostUnavailableResponse } from "../response.js";
+import { dagNotFoundResponse, errorResponse, requireServingRegistry } from "../response.js";
 import type { DagManifestResponse } from "../response.js";
-import { getRegistry } from "../../domain/host-state.js";
 import { lookupDag } from "../../domain/registry.js";
 import type { RegisteredDag } from "../../domain/registry.js";
 import { requirementsOf } from "../../domain/run-authority.js";
@@ -91,27 +90,11 @@ const assembleManifest = (
   }
   const dagId = dagIdResult.value;
 
-  const hostState = c.get("hostState");
-  const unavailable = hostUnavailableResponse(c, hostState);
-  if (unavailable) return unavailable;
+  const serving = requireServingRegistry(c, c.get("hostState"));
+  if (!serving.ok) return serving.response;
 
-  // Serving phases always carry a registry; its absence is an invariant
-  // violation (500), not a 404.
-  const registry = getRegistry(hostState);
-  if (!registry) {
-    return errorResponse(c, 500, "registry-missing", "Host state has no registry despite serving requests", {
-      details: { phase: hostState.phase },
-    });
-  }
-
-  const registered = lookupDag(registry, dagId);
-  if (!registered) {
-    const available = Array.from(registry.dags.keys());
-    return errorResponse(c, 404, "dag-not-found", `DAG '${dagId}' is not registered`, {
-      dagId,
-      details: { available },
-    });
-  }
+  const registered = lookupDag(serving.value, dagId);
+  if (!registered) return dagNotFoundResponse(c, serving.value, dagId);
 
   const access = authorizeDagAccess(c, dagId, registered);
   if (!access.ok) return access.response;

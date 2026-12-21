@@ -8,6 +8,7 @@ import { match } from "ts-pattern";
 import { ok, err } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
+import { authServiceUnavailable } from "../domain/host-error.js";
 import type { AuthIdentity } from "../domain/auth.js";
 import { isTeamTokenShape, type TeamTokenShaped } from "../domain/auth.js";
 import { authenticateRealmJwt, constantTimeEqual, isJwtShape, logRealmJwtFailure, resolveTeamGrant } from "./auth-resolution.js";
@@ -28,8 +29,10 @@ export interface AuthDeps {
 /**
  * Same owners (`auth-resolution.ts`), resolution order and fail-closed
  * semantics as `middleware/auth.ts`: admin (constant-time), then realm JWT,
- * then team token, else unauthorized. An auth-infrastructure failure surfaces
- * as `redis-unavailable` (503), never a 401 that would imply a bad credential.
+ * then team token, else unauthorized. An auth-infrastructure failure is a 503,
+ * never a 401 that would imply a bad credential: `auth-service-unavailable`
+ * when the JWT verifier cannot judge a token, `redis-unavailable` when the
+ * team-token store cannot be read.
  */
 export const authenticateIdentity = async (
   deps: AuthDeps,
@@ -70,7 +73,7 @@ const authenticateRealmUser = async (
   logRealmJwtFailure(deps.logger, "supervisor", failure);
   return err(
     match<RealmJwtAuthFailure, HostError>(failure)
-      .with({ kind: "unavailable" }, () => ({ kind: "redis-unavailable", operation: "jwt-verify" }))
+      .with({ kind: "unavailable" }, () => authServiceUnavailable("jwt-verify"))
       .with({ kind: "rejected", error: { stage: "signature" } }, () => ({ kind: "unauthorized", reason: "invalid token" }))
       .with({ kind: "rejected", error: { stage: "claims" } }, ({ error }) => ({ kind: "unauthorized", reason: unauthorizedMessageOf(error.error) }))
       .exhaustive(),

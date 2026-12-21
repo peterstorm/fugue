@@ -44,6 +44,20 @@ const FALLBACK_LIFETIME_MS = 3_600_000; // v2.0 always sends expires_in; 1 h kee
 const defaultTokenUrl = (tenantId: string): string =>
   `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`;
 
+/**
+ * The token's lifetime in ms: absent falls back to an hour; anything but a
+ * positive finite number of seconds is malformed (undefined), since a token
+ * already expired on arrival could never be served from the cache.
+ */
+const lifetimeMsOf = (expiresIn: unknown): number | undefined => {
+  if (expiresIn === undefined) return FALLBACK_LIFETIME_MS;
+  return typeof expiresIn === "number" && Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn * 1000 : undefined;
+};
+
+/** One field of an untrusted JSON body; undefined when the body is not an object. */
+const fieldOf = (value: unknown, key: string): unknown =>
+  typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
+
 interface CachedToken {
   readonly accessToken: string;
   readonly expiresAtMs: number;
@@ -98,14 +112,15 @@ export const createMsGraphTokenProvider = (
       // A parser error can echo the POST body: keep only the endpoint host.
       throw new Error(`MS Graph token endpoint ${endpointHost} returned a non-JSON body`);
     }
-    const field = (key: string): unknown => (typeof json === "object" && json !== null ? Reflect.get(json, key) : undefined);
-    const rawToken = field("access_token");
+    const rawToken = fieldOf(json, "access_token");
     const accessToken = typeof rawToken === "string" ? rawToken : "";
     if (accessToken.length === 0) {
       throw new Error(`MS Graph token endpoint ${endpointHost} returned no access_token`);
     }
-    const expiresIn = field("expires_in");
-    const expiresInMs = typeof expiresIn === "number" && Number.isFinite(expiresIn) ? expiresIn * 1000 : FALLBACK_LIFETIME_MS;
+    const expiresInMs = lifetimeMsOf(fieldOf(json, "expires_in"));
+    if (expiresInMs === undefined) {
+      throw new Error(`MS Graph token endpoint ${endpointHost} returned a malformed expires_in`);
+    }
     cached = { accessToken, expiresAtMs: now() + expiresInMs };
     return accessToken;
   };

@@ -10,6 +10,7 @@ import type { NodeId } from "../types/ids.js";
 import type { Confidence } from "../types/confidence.js";
 import { meetsConfidence } from "../types/confidence.js";
 import type { RouteEvidence } from "../types/events.js";
+import { safeErrorMessage } from "../types/safe-error.js";
 
 /**
  * Evaluate a predicate against a node's output with confidence gating. `threw`
@@ -29,9 +30,12 @@ export const evaluatePredicate = <T>(
   try {
     return { ...base, outcome: pred.check(output, confidence) ? "matched" : "not-matched" };
   } catch (e) {
-    return { ...base, outcome: "threw", message: e instanceof Error ? e.message : String(e) };
+    return { ...base, outcome: "threw", message: safeErrorMessage(e) };
   }
 };
+
+const isThrew = (r: PredicateResult): r is Extract<PredicateResult, { readonly outcome: "threw" }> =>
+  r.outcome === "threw";
 
 export type Decision =
   | {
@@ -92,13 +96,14 @@ export const decideRoute = (
     }
   }
 
-  const predicateResults = guarded.map((e) => evaluatePredicate(e.when, output, upstreamConfidence));
-  const threw = predicateResults.find((r) => r.outcome === "threw");
-  if (threw?.outcome === "threw") {
+  // Each edge travels with its own result, so the match needs no index sentinel.
+  const evaluated = guarded.map((edge) => ({ edge, result: evaluatePredicate(edge.when, output, upstreamConfidence) }));
+  const predicateResults = evaluated.map((e) => e.result);
+  const threw = predicateResults.find(isThrew);
+  if (threw !== undefined) {
     return malformed(`Predicate '${threw.predicateLabel}' threw an exception: ${threw.message}`);
   }
-  const matchedIndex = predicateResults.findIndex((r) => r.outcome === "matched");
-  const matchedEdge = guarded[matchedIndex] ?? null;
+  const matchedEdge = evaluated.find((e) => e.result.outcome === "matched")?.edge ?? null;
 
   if (matchedEdge !== null) {
     const pruned = new Set<NodeId>();

@@ -1,9 +1,13 @@
 /** JSON response builders for the host HTTP layer; errors follow the spec's ErrorResponse shape. */
 
 import type { Context } from "hono";
-import type { DescribedDag } from "@fuguejs/framework";
+import type { DagId, DescribedDag } from "@fuguejs/framework";
 import type { HostState } from "../domain/host-state.js";
-import { canServeRequests } from "../domain/host-state.js";
+import { servingRegistry } from "../domain/host-state.js";
+import type { Registry } from "../domain/registry.js";
+import type { HostError } from "../domain/host-error.js";
+import { formatHostError, httpStatusFor } from "../domain/host-error.js";
+import type { RouteStep } from "./route-step.js";
 
 interface ErrorResponse {
   readonly ok: false;
@@ -85,13 +89,28 @@ export const errorResponse = (
   return jsonWithStatus(c, body, status);
 };
 
-/** `null` when the host lifecycle can serve. */
-export const hostUnavailableResponse = (c: Context, state: HostState): Response | null =>
-  canServeRequests(state)
-    ? null
-    : errorResponse(c, 503, "host-unavailable", `Host is ${state.phase} — not accepting requests`, {
-        details: { phase: state.phase },
-      });
+/** The registry to serve from, or the 503 a host that cannot serve answers. */
+export const requireServingRegistry = (c: Context, state: HostState): RouteStep<Registry> => {
+  const registry = servingRegistry(state);
+  return registry !== undefined
+    ? { ok: true, value: registry }
+    : {
+        ok: false,
+        response: errorResponse(c, 503, "host-unavailable", `Host is ${state.phase} — not accepting requests`, {
+          details: { phase: state.phase },
+        }),
+      };
+};
+
+/** The one 404 body for a DAG id the serving registry does not hold. */
+export const dagNotFoundResponse = (c: Context, registry: Registry, dagId: DagId): Response => {
+  const available = Array.from(registry.dags.keys());
+  const notFound: HostError = { kind: "dag-not-found", dagId, available };
+  return errorResponse(c, httpStatusFor(notFound), notFound.kind, formatHostError(notFound), {
+    dagId,
+    details: { available },
+  });
+};
 
 export const successResponse = <T>(
   c: Context,

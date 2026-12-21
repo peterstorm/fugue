@@ -259,6 +259,33 @@ describe("OpenAILlmClient.sendStructured", () => {
     }
   });
 
+  it("a response whose body stalls after its headers is bounded by the request timeout", async () => {
+    // Like real fetch, the body stream errors when the request's signal aborts.
+    handler = async (_url, init) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"output":'));
+          init.signal?.addEventListener("abort", () =>
+            controller.error(new DOMException("The operation was aborted.", "AbortError")));
+        },
+      });
+      return new Response(body, { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    const client = new OpenAILlmClient({ apiKey: "test-key", baseUrl: "https://api.example.com/v1", requestTimeoutMs: 20 });
+    const result = await client.sendStructured<SchemaType>({
+      system: "s",
+      user: "u",
+      model: "gpt-test",
+      schema: Schema,
+      nodeId: "stalled" as NodeId,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.kind).toBe("transient");
+      expect(JSON.stringify(result.error)).toContain("timed out after 20ms");
+    }
+  }, 2_000);
+
   it("missing output_text → node-crash with nodeId, snapshotting status + body, carrying the turn's usage", async () => {
     handler = async () =>
       jsonResponse({ output: [], usage: { input_tokens: 3, output_tokens: 0 }, status: "incomplete" });
@@ -1030,6 +1057,30 @@ describe("OpenAILlmClient.sendWithTools", () => {
         expect(result.error.message).toContain("reason: max_output_tokens");
         // The truncated turn still burned tokens — they must be attributed.
         expect(result.error.usage).toEqual({ ...tokensOnly(9, 4) });
+      }
+    }
+  });
+
+  it("response.status incomplete WITHOUT usage → node-crash with no usage (unmeasured, never a fabricated zero)", async () => {
+    // A truncated tool-loop turn whose body reports no usage must leave
+    // `error.usage` undefined, like the failed and residual-status arms.
+    handler = async () =>
+      jsonResponse({
+        output: [makeMessageOutput('{"greeting": "cut off')],
+        status: "incomplete",
+        incomplete_details: { reason: "content_filter" },
+      });
+    const result = await makeClient().sendWithTools<SchemaType>(
+      { system: "s", user: "u", model: "gpt-test", tools: [], schema: Schema, nodeId: "trunc-no-usage" as NodeId },
+      RUNTIME,
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.kind).toBe("node-crash");
+      if (result.error.kind === "node-crash") {
+        expect(result.error.retriability).toBe("non-retriable");
+        expect(result.error.message).toContain("reason: content_filter");
+        expect(result.error.usage).toBeUndefined();
       }
     }
   });

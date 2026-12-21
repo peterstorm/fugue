@@ -16,6 +16,7 @@ import { match } from "ts-pattern";
 import { ok } from "@fuguejs/framework";
 import type { Result, GitSha } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
+import { internalInvariantViolated } from "../domain/host-error.js";
 import type { Registry } from "../domain/registry.js";
 import { freeze } from "../domain/registry.js";
 import type { GitPort, ModuleLoaderPort, Clock, BulkLoadResult } from "../ports.js";
@@ -222,7 +223,11 @@ const notifyCycleResult = (
     })
     .exhaustive();
 
-/** Without this, an unexpected throw leaves the host stuck in the syncing phase. */
+/**
+ * Without this, an unexpected throw leaves the host stuck in the syncing phase.
+ * Every port answers a Result, so a throw is a broken port or callback contract,
+ * never a git failure.
+ */
 const recoverFromUnexpectedThrow = (
   e: unknown,
   onError: OnSyncError,
@@ -231,10 +236,7 @@ const recoverFromUnexpectedThrow = (
 ): SyncResult => {
   const errMsg = e instanceof Error ? e.message : String(e);
   logger.error("Unexpected error in sync cycle", { error: errMsg });
-  const syncError: HostError = {
-    kind: "git-pull-failed",
-    message: `Unexpected error in sync cycle: ${errMsg}`,
-  };
+  const syncError = internalInvariantViolated(`Unexpected error in sync cycle: ${errMsg}`, {});
   try {
     onError(syncError);
   } catch (callbackErr) {

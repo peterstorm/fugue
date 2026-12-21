@@ -296,9 +296,14 @@ describe("manifestHandler", () => {
     const res = await app.request("/dags/does-not-exist/manifest");
 
     expect(res.status).toBe(404);
-    const body = await res.json();
-    expect(body.error).toBe("dag-not-found");
-    expect(body.details.available).toContain("manifest-test");
+    // The one dag-not-found body, the same POST /dags/:id/run answers.
+    expect(await res.json()).toEqual({
+      ok: false,
+      error: "dag-not-found",
+      message: "DAG 'does-not-exist' not found (available: manifest-test)",
+      details: { available: ["manifest-test"] },
+      dagId: "does-not-exist",
+    });
   });
 
   it("returns 503 when the host can't serve", async () => {

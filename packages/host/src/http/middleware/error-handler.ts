@@ -67,6 +67,7 @@ const rawDetailsFor = (error: HostError): unknown =>
           "import-failed",
           "no-default-export",
           "redis-unavailable",
+          "auth-service-unavailable",
           "spend-ledger-unavailable",
           "bun-install-failed",
           "config-invalid",

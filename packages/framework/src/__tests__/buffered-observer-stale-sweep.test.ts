@@ -113,4 +113,13 @@ describe("BufferedObserver — stale buffer sweep", () => {
 
     observer.close();
   });
+
+  test("refuses a lifetime or sweep interval that would silently disable eviction", () => {
+    for (const ttlMs of [Number.NaN, -1, 0, Number.POSITIVE_INFINITY]) {
+      expect(() => new BufferedObserver(new NoopObserver(), alwaysOn(), { ttlMs, sweepIntervalMs: 0 })).toThrow(RangeError);
+    }
+    for (const sweepIntervalMs of [Number.NaN, -5, Number.POSITIVE_INFINITY]) {
+      expect(() => new BufferedObserver(new NoopObserver(), alwaysOn(), { sweepIntervalMs })).toThrow(RangeError);
+    }
+  });
 });

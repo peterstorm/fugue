@@ -147,11 +147,11 @@ const RULES: BoundaryRule[] = [
 const FILE_BACKEND_SCOPE = ["file", "file.ts"] as const;
 const FILE_IMPLEMENTATION_SCOPE = ["file"] as const;
 const FILE_CACHE_ERROR_BRIDGE = "file/boundary-error.ts";
-const FILE_BACKEND_NODE_BUILTINS = ["node:fs", "node:crypto", "node:path"] as const;
+const FILE_BACKEND_NODE_BUILTINS: readonly string[] = ["node:fs", "node:crypto", "node:path"];
 const NODE_SCHEME = "node:";
 
 const isAllowedFileBuiltin = (canonical: string): boolean =>
-  (FILE_BACKEND_NODE_BUILTINS as readonly string[]).includes(canonical);
+  FILE_BACKEND_NODE_BUILTINS.includes(canonical);
 
 /**
  * Scheme-free built-in names, so `node:fs` and bare `fs` (and subpaths) are
@@ -431,7 +431,7 @@ export const findUncheckedBrandImports = (
         .map((element) => element.propertyName?.text ?? element.name.text)
         .join(", "),
       reason:
-        "the __brand*Unchecked casts bypass all ID_PATTERN validation; only the whitelisted profiled deserialization modules (checkpoint/redis-checkpointer.ts, file/checkpointer-codec.ts) and the pinning test files may import them — trusted provenance must be boundary-enforced, never a naming convention",
+        `the __brand*Unchecked casts bypass all ID_PATTERN validation; only the whitelisted importers (${[...UNCHECKED_BRAND_WHITELIST].join(", ")}) may import them — trusted provenance must be boundary-enforced, never a naming convention`,
     });
   }
 

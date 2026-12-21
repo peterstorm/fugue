@@ -36,7 +36,7 @@ import type { DagDef } from "@fuguejs/framework";
 import type { HostEnv } from "../env.js";
 import type { NodeContextForDag } from "../../domain/run-context.js";
 import { authorizeDagAccess } from "./dag-access.js";
-import { errorResponse, hostUnavailableResponse, successResponse } from "../response.js";
+import { dagNotFoundResponse, errorResponse, requireServingRegistry, successResponse } from "../response.js";
 import type { HostError } from "../../domain/host-error.js";
 import {
   circuitOpen,
@@ -46,7 +46,6 @@ import {
 } from "../../domain/host-error.js";
 import type { RouteStep } from "../route-step.js";
 import { isServerStatusRefusal, runAuthorityRefusedResponse } from "../run-authority-refused-response.js";
-import { getRegistry } from "../../domain/host-state.js";
 import { lookupDag } from "../../domain/registry.js";
 import type { RegisteredDag, Registry } from "../../domain/registry.js";
 import { acquire, release } from "../../domain/concurrency.js";
@@ -169,11 +168,9 @@ export const createRunDagHandler = (
       });
     }
     const dagId = dagIdResult.value;
-    const hostState = c.get("hostState");
-
-    const unavailable = hostUnavailableResponse(c, hostState);
-    if (unavailable) return unavailable;
-    const servable = servableDag(c, getRegistry(hostState), dagId, deps.logger);
+    const serving = requireServingRegistry(c, c.get("hostState"));
+    if (!serving.ok) return serving.response;
+    const servable = servableDag(c, serving.value, dagId, deps.logger);
     if (!servable.ok) return servable.response;
     const registered = servable.value;
 
@@ -196,19 +193,14 @@ export const createRunDagHandler = (
   };
 };
 
-/** "No registry yet" and "registry without this DAG" share one 404 shape; only `available` differs. */
 const servableDag = (
   c: Context<HostEnv>,
-  registry: Registry | undefined,
+  registry: Registry,
   dagId: DagId,
   logger: LogPort | undefined,
 ): RouteStep<RegisteredDag> => {
-  const registered = registry ? lookupDag(registry, dagId) : undefined;
-  if (!registered) {
-    const available = registry ? Array.from(registry.dags.keys()) : [];
-    const notFound: HostError = { kind: "dag-not-found", dagId, available };
-    return { ok: false, response: hostErrorResponse(c, dagId, notFound, { available }) };
-  }
+  const registered = lookupDag(registry, dagId);
+  if (!registered) return { ok: false, response: dagNotFoundResponse(c, registry, dagId) };
   if (registered.status.kind === "disabled") {
     const disabled: HostError = { kind: "dag-disabled", dagId, reason: registered.status.reason };
     // 503 is a server fault: the reason is withheld from the body, so the

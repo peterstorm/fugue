@@ -125,6 +125,7 @@ describe("retryAfterSecondsFor", () => {
     "dag-concurrency-exceeded": 5,
     timeout: undefined,
     "redis-unavailable": undefined,
+    "auth-service-unavailable": undefined,
     "spend-ledger-unavailable": undefined,
     "bun-install-failed": undefined,
     "config-invalid": undefined,

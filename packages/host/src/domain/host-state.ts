@@ -201,8 +201,11 @@ export const getRegistry = (state: HostState): Registry | undefined =>
     .with({ phase: "ready" }, { phase: "syncing" }, { phase: "degraded" }, { phase: "draining" }, (s) => s.registry)
     .exhaustive();
 
-export const canServeRequests = (state: HostState): boolean =>
+/** The registry a request is served from: present exactly when the host can serve. */
+export const servingRegistry = (state: HostState): Registry | undefined =>
   match(state)
-    .with({ phase: "ready" }, { phase: "degraded" }, { phase: "syncing" }, () => true)
-    .with({ phase: "booting" }, { phase: "draining" }, { phase: "stopped" }, () => false)
+    .with({ phase: "ready" }, { phase: "degraded" }, { phase: "syncing" }, (s) => s.registry)
+    .with({ phase: "booting" }, { phase: "draining" }, { phase: "stopped" }, () => undefined)
     .exhaustive();
+
+export const canServeRequests = (state: HostState): boolean => servingRegistry(state) !== undefined;

@@ -7,7 +7,7 @@
  */
 
 import { readdir, readFile } from "node:fs/promises";
-import { join, dirname } from "node:path";
+import { join, dirname, resolve } from "node:path";
 import { ok, err, computePromptHash, probeErrorCode, safeErrorMessage } from "@fuguejs/framework";
 import type { Result, DagId, GitSha } from "@fuguejs/framework";
 import { tryDagId, dagId } from "@fuguejs/framework";
@@ -279,17 +279,26 @@ export const loadPromptsForModule = async (
 };
 
 /**
+ * Whether a `dag.ts` path, RELATIVE to the dags root, is a deployable DAG: false
+ * when any segment is `node_modules`. Judged on the relative path so a dags root
+ * that itself sits under a node_modules ancestor still discovers its DAGs.
+ * Exported for tests.
+ */
+export const isDeployableDagPath = (relativePath: string): boolean =>
+  !relativePath.split(/[\\/]/).includes("node_modules");
+
+/**
  * Sorted absolute paths of every `dag.ts` at any depth under `dagsRoot`, which
  * may be the repo root (`dags/{team}/.../{name}/dag.ts`, team = first folder,
  * see `extractTeam`) or the dags root itself. Any file named `dag.ts` marks a
- * DAG root. Paths inside node_modules/ are excluded: a baked image's dependency
- * may ship its own example `dag.ts`.
+ * DAG root. Paths inside a node_modules/ below `dagsRoot` are excluded: a baked
+ * image's dependency may ship its own example `dag.ts` (see `isDeployableDagPath`).
  */
 export const discoverDagPaths = async (dagsRoot: string): Promise<Result<string[], HostError>> => {
   try {
     const paths: string[] = [];
-    for await (const file of new Bun.Glob("**/dag.ts").scan({ cwd: dagsRoot, absolute: true })) {
-      if (!file.includes("/node_modules/")) paths.push(file);
+    for await (const relativePath of new Bun.Glob("**/dag.ts").scan({ cwd: dagsRoot })) {
+      if (isDeployableDagPath(relativePath)) paths.push(resolve(dagsRoot, relativePath));
     }
     return ok(paths.sort());
   } catch (e) {
