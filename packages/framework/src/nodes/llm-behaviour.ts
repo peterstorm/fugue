@@ -1,7 +1,7 @@
 import type { z } from "zod";
 import { schemaContractHash } from "../llm/schema-identity.js";
 import { stableHash } from "../shared/hash.js";
-import type { LlmBehaviour } from "../types/llm-behaviour.js";
+import type { FieldCoverage, LlmBehaviour } from "../types/llm-behaviour.js";
 import type { SendWithToolsRequest, ToolDef } from "../types/llm.js";
 
 interface LlmBehaviourInput<Prompt extends string | null> {
@@ -16,6 +16,15 @@ interface LlmBehaviourInput<Prompt extends string | null> {
     readonly maxIterations: number | undefined;
   };
 }
+
+/** Every field of a tool is tracked or excluded with a reason; a new one fails to compile here. */
+export const TOOL_FIELD_COVERAGE = {
+  name: { tracked: "tools" },
+  description: { tracked: "tools" },
+  inputSchema: { tracked: "tools" },
+  outputSchema: { tracked: "tools" },
+  run: { excluded: "code has no stable identity" },
+} as const satisfies Record<keyof ToolDef<unknown, unknown>, FieldCoverage<keyof LlmBehaviour>>;
 
 /** Tool order does not change what the model may call, so it does not count. */
 const toolsHash = (tools: readonly ToolDef<unknown, unknown>[]): string =>

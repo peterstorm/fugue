@@ -25,17 +25,17 @@ import { D, R } from "./_id-helpers.js";
 
 const text = z.object({ text: z.string() });
 
-type Version = { model?: string; draftSchema?: z.ZodType; gated?: boolean; gatePolish?: boolean; audited?: boolean };
+type Version = { model?: string; polishPrompt?: string; draftSchema?: z.ZodType; gated?: boolean; gatePolish?: boolean; audited?: boolean };
 
 /** draft (gated) -> polish (LLM): the run parks at the gate, before the model is called. */
-const dagOf = ({ model = "m1", draftSchema = text, gated = true, gatePolish = false, audited = false }: Version = {}): DagDef => {
+const dagOf = ({ model = "m1", draftSchema = text, gated = true, gatePolish = false, audited = false, polishPrompt = "Keep it?" }: Version = {}): DagDef => {
   const draft = createTransformNode({ id: "draft", inputSchema: text, outputSchema: draftSchema, transform: (v) => ok(v) });
   const polish = createLlmNode({ id: "polish", inputSchema: text, outputSchema: text, promptName: "polish", model, buildInput: () => ({}) });
   return defineDagFromArray({
     id: "letters",
     nodes: [
       gated ? withHumanReview(draft as unknown as DagDef["nodes"][number], { prompt: "Send it?" }) : draft,
-      gatePolish ? withHumanReview(polish as unknown as DagDef["nodes"][number], { prompt: "Keep it?" }) : polish,
+      gatePolish ? withHumanReview(polish as unknown as DagDef["nodes"][number], { prompt: polishPrompt }) : polish,
       ...(audited ? [createTransformNode({ id: "audit", inputSchema: text, outputSchema: text, transform: (v) => ok(v) })] : []),
     ] as never,
     edges: [{ from: DAG_INPUT, to: "draft" }, { from: "draft", to: "polish" }, ...(audited ? [{ from: "polish", to: "audit" }] : [])],
@@ -119,6 +119,49 @@ describe("a parked run under a changed DAG", () => {
     expect((await resume(twoGates("m3"), h, job)).ok).toBe(true);
     expect(contextOf(job).__behaviourChanges?.map(({ from, to }) => [from, to])).toEqual([["m1", "m2"], ["m2", "m3"]]);
   });
+
+  /** Resume past the first gate and stop at the second. */
+  const toSecondGate = (dag: DagDef, h: ReturnType<typeof harness>, job: Job) =>
+    runDagStatefulOutcome(dag, input, h.ctx, {
+      jobLike: job,
+      onHumanReview: async ({ nodeId }) => (nodeId === "draft" ? { kind: "approve", actor: "ann" } : { kind: "pending" }),
+    });
+
+  it("asks the reviewer the deployed question at a gate the run has not reached", async () => {
+    const h = harness();
+    const job = await park(dagOf({ gatePolish: true }), h);
+    const second = await toSecondGate(dagOf({ gatePolish: true, polishPrompt: "Keep this version?" }), h, job);
+    expect(second.ok && second.value.kind === "suspended" && (second.value.prompt as string)).toBe("Keep this version?");
+    expect(changedFields(h.events)).toEqual(["polish.gatePrompt"]);
+  });
+
+  it("does not forget a prompt it could not read during one resume", async () => {
+    const h = harness();
+    const dag = dagOf({ gatePolish: true });
+    const job = await park(dag, h);
+    let reads = 0;
+    // The manifest's read fails; the node's own read works.
+    const flaky = { ...h, ctx: testNodeContext({ ...h.ctx, prompts: { get: (name: string) => { reads += 1; if (reads === 1) throw new Error("registry down"); return name === "polish" ? h.registry.polish : null; } } } as never) };
+    expect((await toSecondGate(dag, flaky, job)).ok).toBe(true);
+    expect(changedFields(h.events)).toEqual([]);
+    h.registry.polish = "v2";
+    expect((await resume(dag, h, job)).ok).toBe(true);
+    expect(changedFields(h.events)).toEqual(["polish.llm.prompt"]);
+  });
+
+  for (const [what, manifest] of [["no manifest", undefined], ["another manifest version", { version: 2 }]] as const) {
+    it(`refuses another topology with ${what}`, async () => {
+      const h = harness();
+      const job = await park(dagOf(), h);
+      const { __behaviourManifest: _dropped, ...rest } = contextOf(job);
+      await job.updateData({ ...job.data, context: { ...rest, ...(manifest && { __behaviourManifest: manifest }) } as unknown as DagMachineContextPersisted });
+      const resumed = await resume(dagOf({ audited: true }), h, job);
+      if (resumed.ok || resumed.error.kind !== "checkpoint-version-mismatch") throw new Error("expected a refusal");
+      expect(resumed.error.actual).toBe(rest.__dagFingerprint);
+      expect(resumed.error.changes).toBeUndefined();
+      expect(h.models).toEqual([]);
+    });
+  }
 
   it("names the first five changes in the message and counts the rest", () => {
     const change = (n: number): BehaviourChange => ({ nodeId: nodeId(`n${n}`), field: "output", from: "a", to: "b" });

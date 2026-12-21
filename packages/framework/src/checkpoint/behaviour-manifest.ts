@@ -5,11 +5,12 @@ import { z } from "zod";
 import { schemaShapeHash } from "../llm/schema-identity.js";
 import { computePromptHash } from "../prompts/hash.js";
 import { stableHash } from "../shared/hash.js";
-import { type BehaviourChange, NodeIdSchema } from "../types/behaviour-change.js";
-import type { DagDef, MapNodeDef } from "../types/dag.js";
+import type { BehaviourChange } from "../types/behaviour-change.js";
+import type { DagDef, EdgeDef, MapNodeDef, Predicate } from "../types/dag.js";
 import { type NodeId, nodeId } from "../types/ids.js";
 import type { FieldCoverage, LlmBehaviour } from "../types/llm-behaviour.js";
-import type { NodeDef, PromptAccess } from "../types/node.js";
+import type { NodeDef, NodeHumanReviewConfig, PromptAccess } from "../types/node.js";
+import { PersistedNodeIdSchema } from "../types/persisted-id.js";
 import { type Result, ok, err } from "../types/result.js";
 import { edgeKey } from "./fingerprint.js";
 
@@ -31,7 +32,7 @@ const llmSchema = z.object({
 }) satisfies z.ZodType<LlmBehaviour>;
 
 const leafSchema = z.object({
-  id: NodeIdSchema,
+  id: PersistedNodeIdSchema,
   kind: z.string(),
   input: z.string(),
   output: z.string(),
@@ -40,8 +41,8 @@ const leafSchema = z.object({
   gatePrompt: z.string().nullable(),
   /** Kind, plus the resource of a read or write: freshness witnesses are stored under it. */
   sideEffect: z.string(),
-  /** Resource of an external call; `null` when there is none or `llm` already names the model. */
-  externalResource: z.string().nullable(),
+  /** What answers an external call: `resource:<name>`, `declared` when `llm` describes it, or `none`. */
+  externalResource: z.string(),
   confidence: z.string(),
   /** `null` when the node declares no LLM behaviour, so nothing is known about it. */
   llm: llmSchema.nullable(),
@@ -50,13 +51,13 @@ const leafSchema = z.object({
 /** The node an edge key points at, unparsed: `from->to|…`. A node id holds neither separator. */
 const edgeTargetOf = (edge: string): string | undefined => edge.split("->")[1]?.split("|")[0];
 
-const edgeSchema = z.string().refine((edge) => NodeIdSchema.safeParse(edgeTargetOf(edge)).success, "must point at a node");
+const edgeSchema = z.string().refine((edge) => PersistedNodeIdSchema.safeParse(edgeTargetOf(edge)).success, "must point at a node");
 
 const topologyOf = <N extends z.ZodType>(node: N) => ({
   /** Sorted by id. A list, because Zod drops the legal node id `__proto__` from a record. */
   nodes: z.array(node),
   edges: z.array(edgeSchema),
-  outputNode: NodeIdSchema.nullable(),
+  outputNode: PersistedNodeIdSchema.nullable(),
 });
 
 const nodeSchema = leafSchema.extend({
@@ -89,6 +90,14 @@ export type BehaviourManifest = Readonly<z.infer<typeof manifestSchema>>;
  */
 type ResumeEffect = "refuse" | "record";
 
+/**
+ * An effect for every field of `T` but `Omitted`. A nullable field can only
+ * record: `null` compares as not known, yet it would still move the contract hash.
+ */
+type FieldEffects<T, Omitted extends keyof T> = {
+  readonly [K in Exclude<keyof T, Omitted>]: null extends T[K] ? "record" : ResumeEffect;
+};
+
 /** The scalar fields; every LLM field records (`LLM_FIELD_EFFECTS`), so none reaches the contract hash. */
 export const NODE_FIELD_EFFECTS = {
   kind: "refuse",
@@ -99,14 +108,14 @@ export const NODE_FIELD_EFFECTS = {
   sideEffect: "refuse",
   externalResource: "record",
   confidence: "refuse",
-} as const satisfies Record<Exclude<keyof LeafManifest, "id" | "llm">, ResumeEffect>;
+} as const satisfies FieldEffects<LeafManifest, "id" | "llm">;
 
 /** The map's own fields; its child's topology refuses and its child's nodes follow `NODE_FIELD_EFFECTS`. */
 export const MAP_FIELD_EFFECTS = {
   childOutput: "refuse",
   widthFrom: "refuse",
   maxWidth: "record",
-} as const satisfies Record<Exclude<keyof MapManifest, "nodes" | "edges" | "outputNode">, ResumeEffect>;
+} as const satisfies FieldEffects<MapManifest, "nodes" | "edges" | "outputNode">;
 
 /** Every authored node field is tracked or excluded with a reason; a new one fails to compile here. */
 export const NODE_FIELD_COVERAGE = {
@@ -136,6 +145,25 @@ export const MAPPING_FIELD_COVERAGE = {
   reduce: { excluded: "code has no stable identity" },
 } as const satisfies Record<keyof MapNodeDef["mapping"], FieldCoverage<keyof MapManifest>>;
 
+/** The same guarantee for a gate. */
+export const REVIEW_FIELD_COVERAGE = {
+  prompt: { tracked: "gatePrompt" },
+} as const satisfies Record<keyof NodeHumanReviewConfig, FieldCoverage<keyof LeafManifest>>;
+
+type KeysOfEach<T> = T extends unknown ? keyof T : never;
+
+/** The same guarantee for an edge and its predicate. */
+export const EDGE_FIELD_COVERAGE = {
+  from: { tracked: "edges" },
+  to: { tracked: "edges" },
+  kind: { tracked: "edges" },
+  when: { tracked: "edges" },
+  label: { tracked: "edges" },
+  version: { tracked: "edges" },
+  minConfidence: { tracked: "edges" },
+  check: { excluded: "code has no stable identity; `version` stands for it" },
+} as const satisfies Record<KeysOfEach<EdgeDef> | keyof Predicate<unknown>, FieldCoverage<keyof BehaviourManifest>>;
+
 /** The same guarantee for the DAG itself. */
 export const DAG_FIELD_COVERAGE = {
   id: { excluded: "the DAG fingerprint covers it" },
@@ -161,6 +189,12 @@ const llmBehaviourOf = (node: AnyNode, prompts: PromptAccess | null): LlmBehavio
   }
 };
 
+/** Reads `llm` first: what a node declares about its call says more than the resource name. */
+const externalResourceOf = ({ sideEffects }: AnyNode, llm: LlmBehaviour | null): string => {
+  if (llm !== null) return "declared";
+  return sideEffects.kind === "external-call" ? `resource:${sideEffects.resource}` : "none";
+};
+
 const leafOf = (node: AnyNode, prompts: PromptAccess | null): LeafManifest => {
   const { sideEffects } = node;
   const llm = llmBehaviourOf(node, prompts);
@@ -174,7 +208,7 @@ const leafOf = (node: AnyNode, prompts: PromptAccess | null): LeafManifest => {
     sideEffect: sideEffects.kind === "reads" || sideEffects.kind === "writes"
       ? `${sideEffects.kind}:${sideEffects.resource}`
       : sideEffects.kind,
-    externalResource: sideEffects.kind === "external-call" && llm === null ? sideEffects.resource : null,
+    externalResource: externalResourceOf(node, llm),
     confidence: node.confidence.mode,
     llm,
   };
@@ -205,6 +239,27 @@ export const behaviourManifest = (dag: DagDef, prompts: PromptAccess | null): Be
       maxWidth: node.mapping.maxWidth,
     },
   })),
+});
+
+const keepKnownPrompt = <N extends LeafManifest>(stored: readonly LeafManifest[], live: N): N => {
+  const known = stored.find(({ id }) => id === live.id)?.llm?.prompt ?? null;
+  return live.llm === null || live.llm.prompt !== null || known === null ? live : { ...live, llm: { ...live.llm, prompt: known } };
+};
+
+/**
+ * The live manifest, with a prompt it could not resolve taken from the stored
+ * one. Otherwise one failed registry read would erase what the run started
+ * with, and the next prompt edit would go unrecorded.
+ */
+export const keepKnownPrompts = (stored: BehaviourManifest, live: BehaviourManifest): BehaviourManifest => ({
+  ...live,
+  nodes: live.nodes.map((node) => {
+    const storedMap = stored.nodes.find(({ id }) => id === node.id)?.map ?? null;
+    const kept = keepKnownPrompt(stored.nodes, node);
+    return kept.map === null || storedMap === null
+      ? kept
+      : { ...kept, map: { ...kept.map, nodes: kept.map.nodes.map((child) => keepKnownPrompt(storedMap.nodes, child)) } };
+  }),
 });
 
 /** Parse a stored manifest; `undefined` when another manifest version wrote it. */
@@ -277,6 +332,13 @@ const diffNames = <N extends string>(
 
 type LocatedChange = ClassifiedChange & Pick<BehaviourChange, "nodeId">;
 
+const diffOutputNode = (stored: NodeId | null, live: NodeId | null): readonly LocatedChange[] => {
+  const at = live ?? stored;
+  return at === null || stored === live
+    ? []
+    : [{ nodeId: at, field: "outputNode", from: stored ?? ABSENT, to: live ?? ABSENT, effect: "refuse" }];
+};
+
 const diffTopology = <N extends { readonly id: NodeId }>(
   stored: Topology<N>,
   live: Topology<N>,
@@ -286,13 +348,7 @@ const diffTopology = <N extends { readonly id: NodeId }>(
     .map(({ name, from, to }) => ({ nodeId: name, field: "node", from, to, effect: "refuse" as const })),
   ...diffNames(stored.edges, live.edges)
     .map(({ name, from, to }) => ({ nodeId: nodeId(edgeTargetOf(name) ?? ""), field: `edge ${name}`, from, to, effect: "refuse" as const })),
-  ...[live.outputNode ?? stored.outputNode].flatMap((nodeId) => nodeId === null || stored.outputNode === live.outputNode ? [] : [{
-    nodeId,
-    field: "outputNode",
-    from: stored.outputNode ?? ABSENT,
-    to: live.outputNode ?? ABSENT,
-    effect: "refuse" as const,
-  }]),
+  ...diffOutputNode(stored.outputNode, live.outputNode),
   ...stored.nodes.flatMap((before) => {
     const after = live.nodes.find(({ id }) => id === before.id);
     return after === undefined ? [] : diffNode(before, after).map((change) => ({ nodeId: before.id, ...change }));

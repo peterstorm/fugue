@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { z } from "zod";
-import { createLlmNode } from "../nodes/llm.js";
-import { createLlmWithToolsNode } from "../nodes/llm-with-tools.js";
+import { createLlmNode, type LLM_NODE_FIELD_COVERAGE } from "../nodes/llm.js";
+import { createLlmWithToolsNode, type LLM_WITH_TOOLS_NODE_FIELD_COVERAGE } from "../nodes/llm-with-tools.js";
 import type { LlmClient } from "../types/llm.js";
 import type { ContextCacheAdapter } from "../types/node.js";
 import { tool, toolName } from "../llm/tools.js";
@@ -140,8 +140,8 @@ describe("the Response Cache key covers the prompt under a custom computeCacheKe
 
 describe("the Response Cache key covers the rest of the call under a custom computeCacheKey", () => {
   const described = z.object({ answeredBy: z.string().describe("The model's own name.") });
-  const search = (description: string) => tool({
-    name: toolName("search"), description, inputSchema: z.unknown(), outputSchema: z.unknown(), run: async () => "",
+  const search = (description: string, inputSchema: z.ZodType = z.unknown(), outputSchema: z.ZodType = z.unknown()) => tool({
+    name: toolName("search"), description, inputSchema, outputSchema, run: async () => "",
   });
   const custom = keyConfigs["custom computeCacheKey"];
   const plain = (over: Partial<Parameters<typeof createLlmNode<Input, z.infer<typeof OutputSchema>>>[0]> = {}) =>
@@ -156,20 +156,39 @@ describe("the Response Cache key covers the rest of the call under a custom comp
     } as Parameters<typeof createLlmWithToolsNode<Input, z.infer<typeof OutputSchema>>>[0]);
   const thinking = { type: "enabled", budgetTokens: 2048 } as const;
 
-  const cases = {
-    "createLlmNode: thinking": [plain(), plain({ thinking })],
-    "createLlmNode: output schema description": [plain(), plain({ outputSchema: described })],
-    "createLlmWithToolsNode: thinking": [looped(), looped({ thinking })],
-    "createLlmWithToolsNode: tool description": [looped(), looped({ tools: [search("v2")] })],
-    "createLlmWithToolsNode: tool choice": [looped(), looped({ toolChoice: "required" as never })],
-    "createLlmWithToolsNode: iteration limit": [looped(), looped({ maxIterations: 2 })],
-  } as const;
+  /** The config fields a factory says it tracks. */
+  type Tracked<Coverage> = { [K in keyof Coverage]: Coverage[K] extends { readonly tracked: string } ? K : never }[keyof Coverage];
 
-  for (const [name, [before, after]] of Object.entries(cases)) {
+  // One case per tracked field, so a field cannot be declared tracked without reaching the key.
+  const plainCases = {
+    model: [plain(), plain({ model: "m2" })],
+    promptName: [plain(), plain({ promptName: "q" })],
+    system: [plain(), plain({ system: "Be terse." })],
+    thinking: [plain(), plain({ thinking })],
+    outputSchema: [plain(), plain({ outputSchema: described })],
+  } as const satisfies Record<Tracked<typeof LLM_NODE_FIELD_COVERAGE>, unknown>;
+  const loopedCases = {
+    model: [looped(), looped({ model: "m2" })],
+    promptName: [looped(), looped({ promptName: "q" })],
+    system: [looped(), looped({ system: "Be terse." })],
+    thinking: [looped(), looped({ thinking })],
+    outputSchema: [looped(), looped({ outputSchema: described })],
+    tools: [looped(), looped({ tools: [search("v2")] })],
+    toolChoice: [looped(), looped({ toolChoice: "required" as never })],
+    maxIterations: [looped(), looped({ maxIterations: 2 })],
+  } as const satisfies Record<Tracked<typeof LLM_WITH_TOOLS_NODE_FIELD_COVERAGE>, unknown>;
+  const cases = [
+    ...Object.entries(plainCases).map(([field, pair]) => [`createLlmNode: ${field}`, pair] as const),
+    ...Object.entries(loopedCases).map(([field, pair]) => [`createLlmWithToolsNode: ${field}`, pair] as const),
+    ["createLlmWithToolsNode: a tool's input schema", [looped(), looped({ tools: [search("v1", z.string())] })]] as const,
+    ["createLlmWithToolsNode: a tool's output schema", [looped(), looped({ tools: [search("v1", z.unknown(), z.string())] })]] as const,
+  ];
+
+  for (const [name, [before, after]] of cases) {
     it(`${name}: a change misses, the same call hits`, async () => {
       const calls: string[] = [];
       const ctx = testNodeContext({
-        runId: R("r1"), dagId: D("d1"), cache: memoryCache(), llm: modelEchoClient(calls), prompts: { get: () => "prompt" },
+        runId: R("r1"), dagId: D("d1"), cache: memoryCache(), llm: modelEchoClient(calls), prompts: { get: (name) => `prompt ${name}` },
       });
       await before.run({ topic: "t" }, ctx as never);
       await before.run({ topic: "t" }, ctx as never);

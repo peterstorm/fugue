@@ -17,7 +17,8 @@ pre-1.0, so a minor bump may carry breaking changes.
   or a map's `widthFrom` or `childOutputSchema` refuses the run with `checkpoint-version-mismatch`, whose new optional
   `changes` name each node and field. A changed model, prompt, thinking budget
   or tool continues; the change is kept in the checkpoint and emitted as the new
-  `behaviour-changed` observer event. Checkpoints already in flight are held to
+  `behaviour-changed` observer event. A changed reviewer prompt is shown at
+  gates the run has not reached yet; before, it kept the old one. Checkpoints already in flight are held to
   their topology, as before, with a logged warning, and stamped at their next
   write.
 - **Breaking (source):** on `@fuguejs/framework/advanced`, `persistDagContext`

@@ -24,7 +24,11 @@ interface LlmNodeConfigBase<I, O> {
   readonly promptName: string;
   readonly model: string;
   readonly buildInput: (input: I) => Record<string, unknown>;
-  /** Override the cache key (default hashes the input); the model, prompt, thinking and output schema are always added. */
+  /**
+   * Override the cache key (default hashes the input); the model, prompt,
+   * thinking and output schema are always added. An edit to `buildInput` misses
+   * the cache under neither key.
+   */
   readonly computeCacheKey?: (input: I) => string;
   readonly thinking?: { type: "enabled"; budgetTokens: number };
   /** System prompt; a generic assistant frame when omitted. */
@@ -89,9 +93,9 @@ export const createLlmNode = <I, O>(
     id,
     kind: "llm",
     inputSchema: config.inputSchema,
-    outputSchema: config.outputSchema,
+    outputSchema,
     requires: ["llm", "prompts"] as const,
-    sideEffects: { kind: "external-call", resource: resourceName(`llm:${config.model}`) },
+    sideEffects: { kind: "external-call", resource: resourceName(`llm:${model}`) },
     confidence: { mode: "none" },
     promptName: config.promptName,
     llmBehaviour: (prompts) => {
@@ -126,10 +130,10 @@ export const createLlmNode = <I, O>(
           const req: LlmRequest<O> = {
             system: systemPrompt,
             user: userMessage,
-            model: config.model,
-            schema: config.outputSchema,
+            model,
+            schema: outputSchema,
             nodeId: id,
-            ...(config.thinking ? { thinking: config.thinking } : {}),
+            ...(thinking ? { thinking } : {}),
             ...(config.cache ? { cache: config.cache } : {}),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           };

@@ -15,13 +15,9 @@ const IGNORED_KEYS: ReadonlySet<string> = new Set(["error", "abort", "when", "pa
  */
 const FILLED_IN_KEYS: ReadonlySet<string> = new Set(["defaultValue", "catchValue"]);
 
-/** Order carries no meaning here, so reordering is not a change. */
-const UNORDERED_KEYS: ReadonlySet<string> = new Set(["checks", "values"]);
-
-// A getter may build a new schema on every read, so a recursive schema need not
-// repeat an object. Both limits are far above a hand-written schema.
-const MAX_DEPTH = 100;
-const MAX_VISITS = 20_000;
+// Generous for a hand-written schema. Only a getter that builds new schemas
+// without end reaches it; parts found after it, breadth first, count as `unread`.
+const MAX_OBJECTS = 10_000;
 
 const isSchema = (value: object): value is z.ZodType => "_zod" in value;
 
@@ -34,56 +30,146 @@ const readable = (read: () => unknown): unknown => {
   }
 };
 
-/** Describe a schema as plain data; `annotated` adds what a model reads: descriptions, titles, examples. */
-const describeSchema = (root: z.ZodType, annotated: boolean): unknown => {
-  let visits = 0;
+/** One named part of an object: its values in order, or as a set when order carries no meaning. */
+interface Field {
+  readonly key: string;
+  readonly values: readonly unknown[];
+  readonly unordered: boolean;
+}
 
-  const describe = (value: unknown, ancestors: readonly object[]): unknown => {
-    if (typeof value === "function") return "code";
-    // Tagged by type, so `1`, `"1"` and `1n` differ.
-    if (typeof value !== "object" || value === null) return `${typeof value}:${String(value)}`;
-    if (value instanceof RegExp) return `regex:${String(value)}`;
-    if (value instanceof Date) return `date:${value.getTime()}`;
+const field = (key: string, value: unknown): Field => ({ key, values: [value], unordered: false });
 
-    const seen = ancestors.indexOf(value);
-    if (seen !== -1) return { recursion: ancestors.length - seen };
-    visits += 1;
-    if (ancestors.length >= MAX_DEPTH || visits > MAX_VISITS) return "truncated";
+/** Plain data, such as an object's shape: every key is the author's and counts. */
+const recordFields = (record: object): readonly Field[] =>
+  Object.keys(record).sort().map((key) => field(key, readable(() => Reflect.get(record, key))));
 
-    const within = [...ancestors, value];
-    if (Array.isArray(value) || value instanceof Set) return [...value].map((item) => describe(item, within));
-    return isSchema(value) ? describeDefinition(value, within) : describeEntries(value, within);
-  };
+/** Checks run in turn: `.trim().min(3)` and `.min(3).trim()` accept different strings. */
+const rewritesValue = (check: unknown): boolean =>
+  typeof check === "object" && check !== null && isSchema(check) && Reflect.get(check._zod.def, "check") === "overwrite";
 
-  const describeKey = (record: object, key: string, within: readonly object[]): unknown =>
-    describe(readable(() => Reflect.get(record, key)), within);
+/** A schema, or a check on one: both hold their definition in `_zod.def`. */
+const definitionFields = (schema: z.ZodType, annotated: boolean): readonly Field[] => {
+  const def: object = schema._zod.def;
+  const annotations = annotated ? z.globalRegistry.get(schema) : undefined;
+  return [
+    ...recordFields(def).filter(({ key }) => !IGNORED_KEYS.has(key)).map((part): Field => {
+      const [value] = part.values;
+      if (FILLED_IN_KEYS.has(part.key)) return field(part.key, "present");
+      if (part.key === "checks" && Array.isArray(value)) {
+        return { key: part.key, values: value, unordered: !value.some(rewritesValue) };
+      }
+      return part.key === "values" && Array.isArray(value) ? { key: part.key, values: value, unordered: true } : part;
+    }),
+    ...("getter" in def && typeof def.getter === "function" ? [field("lazy", readable(def.getter as () => unknown))] : []),
+    ...("entries" in def && typeof def.entries === "object" && def.entries !== null
+      ? [{ key: "options", values: Object.values(def.entries), unordered: true }]
+      : []),
+    ...(annotations === undefined ? [] : [field("annotations", annotations)]),
+  ];
+};
 
-  /** Plain data, such as an object's shape: every key is the author's and counts. */
-  const describeEntries = (record: object, within: readonly object[]): unknown =>
-    Object.keys(record).sort().map((key) => [key, describeKey(record, key, within)]);
+/** A value that holds no parts, tagged by type so `1`, `"1"` and `1n` differ; `undefined` for one that does. */
+const leafOf = (value: unknown): string | undefined => {
+  if (typeof value === "function") return "code";
+  if (typeof value !== "object" || value === null) return `${typeof value}:${String(value)}`;
+  if (value instanceof RegExp) return `regex:${String(value)}`;
+  return value instanceof Date ? `date:${value.getTime()}` : undefined;
+};
 
-  /** A schema, or a check on one: both hold their definition in `_zod.def`. */
-  const describeDefinition = (schema: z.ZodType, within: readonly object[]): unknown => {
-    const def: object = schema._zod.def;
-    const described = Object.keys(def).filter((key) => !IGNORED_KEYS.has(key)).sort().map((key) => {
-      if (FILLED_IN_KEYS.has(key)) return [key, "present"];
-      const value = describeKey(def, key, within);
-      return [key, UNORDERED_KEYS.has(key) && Array.isArray(value) ? value.map(stableHash).sort() : value];
-    });
-    const annotations = annotated ? z.globalRegistry.get(schema) : undefined;
-    return {
-      def: described,
-      ...("getter" in def && typeof def.getter === "function"
-        ? { lazy: describe(readable(def.getter as () => unknown), within) }
-        : {}),
-      ...("entries" in def && typeof def.entries === "object" && def.entries !== null
-        ? { options: [...new Set(Object.values(def.entries).map((option) => describe(option, within)))].sort() }
-        : {}),
-      ...(annotations === undefined ? {} : { annotations: describeEntries(annotations, within) }),
-    };
-  };
+interface Part {
+  readonly kind: "list" | "schema" | "record";
+  readonly fields: readonly Field[];
+}
 
-  return describe(root, []);
+/** The values of a part that are parts themselves. */
+const childrenOf = ({ fields }: Part): readonly object[] =>
+  fields.flatMap(({ values }) => values)
+    .filter((value): value is object => typeof value === "object" && value !== null && leafOf(value) === undefined);
+
+const partOf = (value: object, annotated: boolean): Part => {
+  if (Array.isArray(value) || value instanceof Set) {
+    return { kind: "list", fields: [{ key: "items", values: [...value], unordered: false }] };
+  }
+  return isSchema(value)
+    ? { kind: "schema", fields: definitionFields(value, annotated) }
+    : { kind: "record", fields: recordFields(value) };
+};
+
+/** Every object reachable from the schema, breadth first, each read once. */
+const partsOf = (root: z.ZodType, annotated: boolean): ReadonlyMap<object, Part> => {
+  const parts = new Map<object, Part>();
+  // A Map visits entries added while it is iterated, so `found` is also the queue.
+  const found = new Set<object>([root]);
+  for (const value of found) {
+    const part = partOf(value, annotated);
+    parts.set(value, part);
+    for (const child of childrenOf(part)) {
+      if (found.size < MAX_OBJECTS) found.add(child);
+    }
+  }
+  return parts;
+};
+
+type Names = ReadonlyMap<object, string>;
+
+/** Name a part by its own content and its children's names. */
+const nameOf = ({ kind, fields }: Part, names: Names): string =>
+  stableHash([kind, fields.map(({ key, values, unordered }) => {
+    const parts = values.map((value) => leafOf(value) ?? names.get(value as object) ?? "unread");
+    return [key, unordered ? [...new Set(parts)].sort() : parts];
+  })]);
+
+/** Name, children first, every part that leads to no cycle. */
+const nameAcyclic = (parts: ReadonlyMap<object, Part>): Names => {
+  const parents = new Map<object, object[]>();
+  const waitingFor = new Map<object, number>();
+  for (const [value, part] of parts) {
+    const children = [...new Set(childrenOf(part))].filter((child) => parts.has(child));
+    waitingFor.set(value, children.length);
+    for (const child of children) {
+      const known = parents.get(child);
+      if (known === undefined) parents.set(child, [value]);
+      else known.push(value);
+    }
+  }
+  const names = new Map<object, string>();
+  // An array visits elements pushed while it is iterated, so `ready` is a queue.
+  const ready = [...parts.keys()].filter((value) => waitingFor.get(value) === 0);
+  for (const value of ready) {
+    names.set(value, nameOf(parts.get(value) as Part, names));
+    for (const parent of parents.get(value) ?? []) {
+      const left = (waitingFor.get(parent) ?? 0) - 1;
+      waitingFor.set(parent, left);
+      if (left === 0) ready.push(parent);
+    }
+  }
+  return names;
+};
+
+/**
+ * Hash a schema's structure. Whether equal parts are one shared object or
+ * several does not show. Parts that lead into a cycle have no children-first
+ * order: they start alike and are renamed until a round tells no more of them
+ * apart. That last renaming is hashed too, so two recursive schemas are equal
+ * only if they settled alike.
+ */
+const structureHash = (root: z.ZodType, annotated: boolean): string => {
+  const parts = partsOf(root, annotated);
+  const settled = nameAcyclic(parts);
+  const cyclic = [...parts].filter(([value]) => !settled.has(value));
+
+  let names = new Map(cyclic.map(([value]) => [value, "cyclic"]));
+  for (let apart = 0; ;) {
+    const known: Names = new Map([...settled, ...names]);
+    const next = new Map(cyclic.map(([value, part]) => [value, nameOf(part, known)]));
+    const nowApart = new Set(next.values()).size;
+    if (nowApart <= apart) {
+      const renaming = new Set([...names].map(([value, name]) => `${name}>${next.get(value)}`));
+      return settled.get(root) ?? stableHash([next.get(root), [...renaming].sort()]);
+    }
+    apart = nowApart;
+    names = next;
+  }
 };
 
 // Zod schemas are immutable, so a schema object's hashes never change.
@@ -101,7 +187,7 @@ const memoised = (hash: (schema: z.ZodType) => string): ((schema: z.ZodType) => 
  * order do not count, so rewording one never blocks a resume. The code of a
  * refinement, transform or computed default is invisible.
  */
-export const schemaShapeHash = memoised((schema) => stableHash(describeSchema(schema, false)));
+export const schemaShapeHash = memoised((schema) => structureHash(schema, false));
 
 /** The shape plus the annotations a provider passes on to the model. */
-export const schemaContractHash = memoised((schema) => stableHash(describeSchema(schema, true)));
+export const schemaContractHash = memoised((schema) => structureHash(schema, true));

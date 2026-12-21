@@ -28,13 +28,14 @@ import { dagFingerprint } from "../checkpoint/fingerprint.js";
 import {
   behaviourManifest,
   diffBehaviour,
+  keepKnownPrompts,
   manifestContractHash,
   parseBehaviourManifest,
   type BehaviourManifest,
 } from "../checkpoint/behaviour-manifest.js";
 import { type BehaviourChange, BehaviourChangeSchema } from "../types/behaviour-change.js";
 import type { PromptAccess } from "../types/node.js";
-import { computeIncomingByNode, computeOutgoingByNode, computeUnconditionalAdj } from "./topology.js";
+import { computeIncomingByNode, computeOutgoingByNode, computeUnconditionalAdj, reviewPromptsOf } from "./topology.js";
 import { asNonEmptyString } from "../types/non-empty-string.js";
 import type { NonEmptyString } from "../types/non-empty-string.js";
 
@@ -500,14 +501,11 @@ const checkBehaviour = (
   runId: RunId,
 ): Result<BehaviourCheck, FrameworkError> => {
   if (actual === undefined) return ok({ behaviourChanges: [], checkedAgainst: "nothing" });
-  const sameTopology = actual === live.__dagFingerprint;
-  if (manifest === undefined) {
-    return sameTopology
-      ? ok({ behaviourChanges: [], checkedAgainst: "topology" })
-      : mismatch(runId, live.__dagFingerprint, actual, []);
-  }
-  const { refused, recorded } = diffBehaviour(manifest, live.__behaviourManifest);
-  if (!sameTopology) return mismatch(runId, live.__dagFingerprint, actual, refused);
+  const { refused, recorded } = manifest === undefined
+    ? { refused: [], recorded: [] }
+    : diffBehaviour(manifest, live.__behaviourManifest);
+  if (actual !== live.__dagFingerprint) return mismatch(runId, live.__dagFingerprint, actual, refused);
+  if (manifest === undefined) return ok({ behaviourChanges: [], checkedAgainst: "topology" });
   return refused.length > 0
     ? mismatch(runId, manifestContractHash(live.__behaviourManifest), manifestContractHash(manifest), refused)
     : ok({ behaviourChanges: recorded, checkedAgainst: "manifest" });
@@ -529,15 +527,20 @@ export const wrapDagJobLike = (
 ): Result<WrappedDagJobLike, FrameworkError> => {
   const stored = parseStampFields({ ...inner.data.context });
   if (!stored.ok) return err({ kind: "checkpoint-corrupt", runId, message: stored.error });
-  const stamp = stampOf(dag, prompts);
-  const checked = checkBehaviour(stored.value, stamp, runId);
+  const live = stampOf(dag, prompts);
+  const checked = checkBehaviour(stored.value, live, runId);
   if (!checked.ok) return checked;
+  const known = stored.value.__behaviourManifest;
+  const stamp: DagStamp = known === undefined
+    ? live
+    : { ...live, __behaviourManifest: keepKnownPrompts(known, live.__behaviourManifest) };
   const changes = [...(stored.value.__behaviourChanges ?? []), ...checked.value.behaviourChanges];
 
   const incomingByNode = computeIncomingByNode(dag);
   const outgoingByNode = computeOutgoingByNode(dag);
   const unconditionalAdj = computeUnconditionalAdj(dag);
   const nodeById = new Map(dag.nodes.map((n) => [n.id, n]));
+  const reviewPrompts = reviewPromptsOf(dag);
 
   // Invalidated on `updateData`.
   let cachedData: KernelCheckpoint<DagPhase, DagMachineContext> | null = null;
@@ -558,6 +561,9 @@ export const wrapDagJobLike = (
           outgoingByNode,
           unconditionalAdj,
           nodeById,
+          // The stored entry stays for a gate the live DAG no longer has, which
+          // a checkpoint held to its topology only may still reach.
+          humanReviewPrompts: new Map([...raw.context.humanReviewPrompts, ...reviewPrompts]),
         },
       };
       cachedData = restored;

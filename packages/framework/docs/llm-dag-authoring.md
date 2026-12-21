@@ -1169,8 +1169,8 @@ with the deployed DAG (ADR-0116):
 
 | Changed | A parked run |
 |---|---|
-| Nodes, edges, predicate `version`, output node | is refused |
-| Node kind, `inputSchema`, `outputSchema`, confidence mode, read or written resource | is refused |
+| Nodes, edges, output node, a predicate's `label`, `version` or `minConfidence` | is refused |
+| Node kind, `inputSchema`, `outputSchema`, confidence mode, side-effect kind, read or written resource | is refused |
 | `humanReview` added or removed | is refused |
 | A map's `widthFrom` or `childOutputSchema`, or any of the above in its child | is refused |
 | Model, prompt, thinking budget, tools, tool choice, iteration limit | continues, and records the change |
@@ -1181,7 +1181,8 @@ with the deployed DAG (ADR-0116):
 A refusal is `checkpoint-version-mismatch`, whose `changes` name each node and
 field. A recorded change is kept in the checkpoint and emitted as a
 `behaviour-changed` observer event. Rewording a schema's `.describe()` never
-refuses a run. To ship a refused change, let the parked runs finish or start
+refuses a run. A changed reviewer prompt is shown at gates the run has not
+reached; a gate already waiting keeps the question it asked. To ship a refused change, let the parked runs finish or start
 them again.
 
 ### Prompt versioning
@@ -1194,8 +1195,10 @@ Three layers, two automatic and one opt-in:
    `createLlmWithToolsNode` the tools, tool choice and iteration limit.
    Changing any of them misses the old cache. The prompt is the system prompt,
    plus the un-interpolated user template for `createLlmNode`. The code of
-   `buildInput` and `buildUser` is not covered; a custom `computeCacheKey` must
-   change when `buildUser` does.
+   `buildInput` and `buildUser` is not covered. An edit to `buildInput` keeps
+   returning cached answers until they expire, under the default key too, which
+   hashes the raw input. An edit to `buildUser` misses under the default key,
+   which hashes the message; a custom `computeCacheKey` must change with it.
 2. **Trace attribution (automatic).** LLM spans carry `ai.prompt_hash`, so a
    trace identifies exactly which prompt version produced an output.
 3. **Explicit versions (opt-in).** Add prompts/registry.json next to the

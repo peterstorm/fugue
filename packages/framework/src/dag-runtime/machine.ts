@@ -10,7 +10,7 @@ import type { DagPhase, DagEvent, DagMachineContext } from "./types.js";
 import { dagTransition } from "./transition.js";
 import { topoSort } from "../shared/topo.js";
 import { DEFAULT_JITTER_RATIO } from "../shared/jitter.js";
-import { computeIncomingByNode, computeOutgoingByNode, computeUnconditionalAdj, seedInitialActiveSet } from "./topology.js";
+import { computeIncomingByNode, computeOutgoingByNode, computeUnconditionalAdj, reviewPromptsOf, seedInitialActiveSet } from "./topology.js";
 import { match, P } from "ts-pattern";
 import { freshnessExecutionEpoch } from "../types/witness.js";
 
@@ -132,12 +132,8 @@ const initialContextOf = (
   outputNodeId: dag.outputNodeId,
   defaultRetryLimit: dag.defaultRetryLimit,
   retryLimits: dag.retryLimits,
-  humanReviewNodeIds: new Set(dag.nodes.filter(n => n.humanReview !== undefined).map(n => n.id)),
-  humanReviewPrompts: new Map(
-    dag.nodes.flatMap((n) =>
-      n.humanReview !== undefined ? [[n.id, n.humanReview.prompt] as const] : [],
-    ),
-  ),
+  humanReviewNodeIds: new Set(reviewPromptsOf(dag).keys()),
+  humanReviewPrompts: reviewPromptsOf(dag),
   edges: dag.edges,
   confidenceByNode: new Map(),
   priorWitnesses: new Map(),

@@ -7,6 +7,7 @@ import {
   type NODE_FIELD_EFFECTS,
   behaviourManifest,
   diffBehaviour,
+  keepKnownPrompts,
   manifestContractHash,
   parseBehaviourManifest,
   resumeContractHash,
@@ -110,6 +111,13 @@ describe("each node field changes the manifest and gets its classified outcome",
     });
   }
 
+  it("another read resource, or a write where there was a read, refuses", () => {
+    const effect = (kind: string, resource: string) => transform({ sideEffects: { kind, resource: resourceName(resource) } });
+    const reads = effect("reads", "pg:orders");
+    expect(fieldsOf(diffOf(reads, effect("reads", "pg:refunds")).refused)).toEqual(["sideEffect"]);
+    expect(fieldsOf(diffOf(reads, effect("writes", "pg:orders")).refused)).toEqual(["sideEffect"]);
+  });
+
   it("adding a gate refuses too: the stored run would skip it", () => {
     expect(fieldsOf(diffOf(transform(), gated).refused)).toEqual(["gate"]);
   });
@@ -157,6 +165,30 @@ describe("each LLM setting is recorded, never refused", () => {
       diffBehaviour(behaviourManifest(one(node), before), behaviourManifest(one(node), after));
     expect(fieldsOf(diff(registry("v1"), registry("v2")).recorded)).toEqual(["llm.prompt"]);
     expect(diff(registry("v1"), null)).toEqual({ refused: [], recorded: [] });
+  });
+
+  it("a tool's input or output schema is recorded", () => {
+    for (const over of [{ inputSchema: z.string() }, { outputSchema: z.string() }]) {
+      expect(fieldsOf(diffOf(tools(), tools({ tools: [tool(over)] })).recorded)).toEqual(["llm.tools"]);
+    }
+  });
+
+  it("swapping declared LLM behaviour for an opaque external call is recorded, both ways", () => {
+    const opaque = transform({ kind: "llm", sideEffects: { kind: "external-call", resource: resourceName("llm:m1") } });
+    for (const diff of [diffOf(llm(), opaque), diffOf(opaque, llm())]) {
+      expect(fieldsOf(diff.recorded)).toEqual(["externalResource"]);
+      expect(diff.refused).toEqual([]);
+    }
+  });
+
+  it("an unresolved prompt keeps the hash that was known, in a map's child too", () => {
+    for (const node of [llm(), fan({ child: llm({ id: "child" }) })]) {
+      const known = behaviourManifest(one(node), prompts);
+      const unresolved = behaviourManifest(one(node), brokenRegistry);
+      expect(unresolved).not.toEqual(known);
+      expect(keepKnownPrompts(known, unresolved)).toEqual(known);
+      expect(keepKnownPrompts(unresolved, known)).toEqual(known);
+    }
   });
 
   it("tool order does not count", () => {
@@ -299,6 +331,35 @@ describe("schema identity", () => {
     });
   }
 
+  it("sees a change anywhere in schemas that all refer to each other", () => {
+    const clique = (size: number, changed: number): z.ZodType => {
+      const entities: z.ZodType[] = Array.from({ length: size }, (_, i) => z.object({
+        value: i === changed ? z.number() : z.string(),
+        ...Object.fromEntries(Array.from({ length: size }, (_, j) => [`to${j}`, z.lazy(() => entities[j] as z.ZodType).optional()])),
+      }));
+      return entities[0] as z.ZodType;
+    };
+    const unchanged = schemaShapeHash(clique(12, -1));
+    expect(schemaShapeHash(clique(12, -1))).toBe(unchanged);
+    for (const changed of [0, 5, 11]) expect(schemaShapeHash(clique(12, changed))).not.toBe(unchanged);
+  });
+
+  it("does not care whether equal parts are one shared object or several", () => {
+    const shared = z.string().min(1);
+    expect(schemaShapeHash(z.object({ a: shared, b: shared, c: z.array(shared) })))
+      .toBe(schemaShapeHash(z.object({ a: z.string().min(1), b: z.string().min(1), c: z.array(z.string().min(1)) })));
+    // Recursion written once, and the same recursion with its first step unrolled.
+    const list: z.ZodType = z.object({ v: z.string(), next: z.lazy(() => list) });
+    expect(schemaShapeHash(z.object({ v: z.string(), next: z.lazy(() => list) }))).toBe(schemaShapeHash(list));
+    const alternating: z.ZodType = z.object({ v: z.string(), next: z.lazy(() => z.object({ v: z.number(), next: z.lazy(() => alternating) })) });
+    expect(schemaShapeHash(alternating)).not.toBe(schemaShapeHash(list));
+  });
+
+  it("orders checks only when one of them rewrites the value", () => {
+    expect(schemaShapeHash(z.string().trim().min(3))).not.toBe(schemaShapeHash(z.string().min(3).trim()));
+    expect(schemaShapeHash(z.string().max(9).min(3))).toBe(schemaShapeHash(z.string().min(3).max(9)));
+  });
+
   it("terminates on recursive schemas and still sees inside them", () => {
     const tree = (leaf: z.ZodType): z.ZodType => {
       const node: z.ZodType = z.object({ leaf, left: z.lazy(() => node).optional(), right: z.lazy(() => node).optional() });
@@ -309,6 +370,17 @@ describe("schema identity", () => {
     // A getter that builds a new schema each time never repeats an object.
     const fresh = (): z.ZodType => z.object({ a: z.lazy(() => fresh()), b: z.lazy(() => fresh()) });
     expect(schemaShapeHash(fresh())).toBe(schemaShapeHash(fresh()));
+    const line = (): z.ZodType => z.object({ a: z.lazy(() => line()) });
+    expect(schemaShapeHash(line())).toBe(schemaShapeHash(line()));
+  });
+
+  it("sees a change, or one more level, at the bottom of a deep schema", () => {
+    const nested = (leaf: z.ZodType, depth = 300) => Array.from({ length: depth }).reduce<z.ZodType>((inner) => z.object({ inner }), leaf);
+    expect(schemaShapeHash(nested(z.string()))).toBe(schemaShapeHash(nested(z.string())));
+    expect(schemaShapeHash(nested(z.string()))).not.toBe(schemaShapeHash(nested(z.number())));
+    expect(schemaShapeHash(nested(z.string()))).not.toBe(schemaShapeHash(nested(z.string(), 301)));
+    const list: z.ZodType = z.object({ next: z.lazy(() => list) });
+    expect(schemaShapeHash(nested(list))).not.toBe(schemaShapeHash(nested(list, 301)));
   });
 
   it("tells constraint values, literal types and strictness apart", () => {
@@ -376,12 +448,15 @@ describe("manifest laws", () => {
   it("resumeContractHash moves with a schema and not with a model", () => {
     expect(resumeContractHash(one(transform()))).not.toBe(resumeContractHash(one(transform({ outputSchema: other }))));
     expect(resumeContractHash(one(llm()))).toBe(resumeContractHash(one(llm({ model: "m2" }))));
+    expect(resumeContractHash({ ...one(transform()), id: "other" } as DagDef)).not.toBe(resumeContractHash(one(transform())));
   });
 });
 
 // A changed value means stored manifests no longer compare: bump
 // BEHAVIOUR_MANIFEST_VERSION. A Zod upgrade can do this on its own.
 describe("manifest byte-stability", () => {
+  const pinnedDag = one(fan({ child: llm({ id: "child" }) }));
+
   it("matches the pinned hashes for this manifest version", () => {
     const zoo = z.object({
       s: z.string().min(1).regex(/a/), e: z.enum(["b", "a"]), n: z.number().int().optional(), d: z.date().nullable(),
@@ -389,9 +464,11 @@ describe("manifest byte-stability", () => {
       r: z.record(z.string(), z.unknown()), t: z.tuple([z.string(), z.number()]), f: z.string().default("q").describe("doc"),
       p: z.string().transform((v) => v.length), c: z.string().refine(() => true), l: z.array(z.email()),
     });
-    expect({ version: BEHAVIOUR_MANIFEST_VERSION, zoo: schemaShapeHash(zoo), provider: schemaContractHash(zoo), contract: manifestContractHash(manifestOf()) }).toEqual({
-      version: 1, zoo: "f384ef63f0135a08", provider: "194a2c3d53bbe167", contract: "3b6ffd09183f51aa",
+    expect({
+      version: BEHAVIOUR_MANIFEST_VERSION, zoo: schemaShapeHash(zoo), provider: schemaContractHash(zoo),
+      contract: manifestContractHash(behaviourManifest(pinnedDag, prompts)), resume: resumeContractHash(pinnedDag),
+    }).toEqual({
+      version: 1, zoo: "65ac668d6f4eef9e", provider: "4d1df6365410afa2", contract: "c7c439dfa66cd9a5", resume: "04ae7468a138510b",
     });
   });
-  const manifestOf = () => behaviourManifest(one(fan({ child: llm({ id: "child" }) })), prompts);
 });

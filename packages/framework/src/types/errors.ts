@@ -10,7 +10,8 @@
 import { type BehaviourChange, BehaviourChangeSchema } from "./behaviour-change.js";
 import { match, P } from "ts-pattern";
 import { z } from "zod";
-import { tryNodeId, tryRunId } from "./ids.js";
+import { tryRunId } from "./ids.js";
+import { PersistedNodeIdSchema, persistedBrandedId } from "./persisted-id.js";
 import { buildCheckpointWriteFailed } from "./checkpoint-address.js";
 import type { CheckpointWriteFailedError } from "./checkpoint-address.js";
 import type { RunId, NodeId } from "./ids.js";
@@ -454,15 +455,6 @@ export type FrameworkErrorKind = FrameworkError["kind"];
 
 // The framework owns the wire parser for its error ADT; persistence adapters
 // compose it into their own records instead of duplicating every variant.
-const persistedBrandedId = <T>(parse: (raw: string) => { readonly ok: true; readonly value: T } | { readonly ok: false }): z.ZodType<T> =>
-  z.string().transform((value, context) => {
-    const parsed = parse(value);
-    if (parsed.ok) return parsed.value;
-    context.addIssue({ code: "custom", message: "value is not a valid branded id" });
-    return z.NEVER;
-  });
-
-const PersistedNodeIdSchema = persistedBrandedId(tryNodeId);
 const PersistedRunIdSchema = persistedBrandedId(tryRunId);
 // A usage record written before prompt caching carries only the two token
 // counts; the cache figures default to zero on the wire schema only, so the
