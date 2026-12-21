@@ -19,6 +19,9 @@
  * (by number format) → `Date`, error cells → `null`.
  *
  * ```ts
+ * import { z } from "zod";
+ * import { openWorkbook, foldRows, parseWorkbook } from "@fuguejs/xlsx";
+ *
  * const RowSchema = z.object({ customerId: z.string(), revenue: z.coerce.number() });
  *
  * // inside a createFetchNode `fetch`, after ctx.documents.getContent(ref):

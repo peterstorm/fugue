@@ -66,7 +66,6 @@ export type RunScopedLlmOperations<T extends LlmClient> = {
  * are strings, so a symbol-keyed extra could smuggle an operation past the
  * run-scoped facade.
  */
-
 export type HasNoExtraSymbolMembers<T extends LlmClient> =
   [Extract<Exclude<keyof T, keyof LlmClient>, symbol>] extends [never] ? true : false;
 

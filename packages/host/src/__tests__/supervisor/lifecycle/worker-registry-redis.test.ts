@@ -290,6 +290,25 @@ describe("worker-registry: fail-closed on Redis error", () => {
     if (label === "throws") expect(threw[0]!.data).toMatchObject({ key: `${WORKER_KEY_PREFIX}acme`, error: "ECONNRESET" });
   });
 
+  const econnreset = async (): Promise<never> => { throw new Error("ECONNRESET"); };
+  test.each<[string, (redis: RedisPort) => RedisPort, (reg: ReturnType<typeof createWorkerRegistry>) => Promise<unknown>, string, string, Record<string, unknown>]>([
+    ["set", (redis) => ({ ...redis, set: econnreset }), (reg) => reg.put(rec("acme", 1)), "worker-registry-put", "Redis set threw", { tenant: tid("acme"), error: "ECONNRESET" }],
+    ["del", (redis) => ({ ...redis, del: econnreset }), (reg) => reg.remove(tid("acme")), "worker-registry-remove", "Redis del threw", { tenant: tid("acme"), error: "ECONNRESET" }],
+    ["scan", (redis) => ({ ...redis, scan: econnreset }), (reg) => reg.reconcileReadopt(), "worker-registry-reconcile", "Redis scan threw", { error: "ECONNRESET" }],
+  ])("a throwing redis.%s is redis-unavailable with one onRedisDead and one warning", async (_method, throwing, call, op, threw, data) => {
+    const fake = createInMemoryWorkerRedisFake();
+    let deadCalls = 0;
+    const { logger, logs } = capturingLogPort();
+    const reg = createWorkerRegistry(throwing(fake.redis), alwaysLive, { onRedisDead: () => { deadCalls++; } }, logger);
+
+    expect(await call(reg)).toEqual(err(redisUnavailable(op)));
+    expect(deadCalls).toBe(1);
+    const warnings = logs.filter(({ level }) => level === "warn");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.msg).toContain(threw);
+    expect(warnings[0]!.data).toEqual(data);
+  });
+
   test("a successful op fires onRedisAlive", async () => {
     const fake = createInMemoryWorkerRedisFake();
     let aliveCalls = 0;

@@ -155,8 +155,7 @@ export const frameworkError = {
     ({ kind: "checkpoint-version-mismatch", runId: toRunId(rid), expected, actual }),
 
   // Truthful branding: never throws on an invalid id.
-  checkpointWriteFailed
-: (rid: string | RunId, nid: string | NodeId, message: string): FrameworkError =>
+  checkpointWriteFailed: (rid: string | RunId, nid: string | NodeId, message: string): FrameworkError =>
     buildCheckpointWriteFailed(rid, nid, message),
 
   // --- Structural errors ---

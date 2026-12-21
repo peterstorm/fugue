@@ -980,7 +980,8 @@ export const SERVER_STATUS_DISCLOSURE = Object.freeze({
  * reads one authority.
  *
  * Security (OWASP A09/A05): 5xx text can interpolate internal state (e.g.
- * `internal-invariant-violated` splices its message and context), so a 5xx
+ * `internal-invariant-violated` splices its message; its `context` can carry
+ * forged or internal ids, such as markTenant's, and is never sent), so a 5xx
  * discloses only a generic message unless `SERVER_STATUS_DISCLOSURE` curates
  * it. 4xx messages are curated caller-facing outcomes and are kept.
  */

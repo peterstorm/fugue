@@ -51,6 +51,5 @@ export interface EvalJudgeNodeDef {
   readonly kind: "eval-judge";
   readonly config: EvalJudgeNodeConfig;
   /** Judge the DAG's input and output; never throws. */
-
   readonly run: (dagInput: unknown, dagOutput: unknown, ctx: NodeContext) => Promise<EvalJudgeResult>;
 }

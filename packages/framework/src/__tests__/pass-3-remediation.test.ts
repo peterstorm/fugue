@@ -575,6 +575,42 @@ describe("Wave 1.4 — eval-judge orchestrator exception flips passed to false",
     }
   });
 
+  it("a throwing rootSpan.end() still lets emitRunEnd fire", async () => {
+    let statusSet = 0;
+    let emitted = 0;
+    const { runFinalizeInBackground } = await import("../dag-runtime/eval-judges.js");
+    const result = await runFinalizeInBackground(
+      async () => { throw new Error("finalize failed"); },
+      {
+        setStatus: () => { statusSet += 1; },
+        end: () => { throw new Error("end failed"); },
+      } as unknown as import("@opentelemetry/api").Span,
+      () => { emitted += 1; },
+    );
+
+    expect(statusSet).toBe(1);
+    expect(emitted).toBe(1);
+    expect(result.judgesPassed).toBe(false);
+    expect(result.judgesCrashed).toBe(true);
+  });
+
+  it("a throwing emitRunEnd still resolves the typed crash result after the span is closed", async () => {
+    let ended = 0;
+    const { runFinalizeInBackground } = await import("../dag-runtime/eval-judges.js");
+    const result = await runFinalizeInBackground(
+      async () => { throw new Error("finalize failed"); },
+      {
+        setStatus: () => {},
+        end: () => { ended += 1; },
+      } as unknown as import("@opentelemetry/api").Span,
+      () => { throw new Error("emitRunEnd failed"); },
+    );
+
+    expect(ended).toBe(1);
+    expect(result.judgesPassed).toBe(false);
+    expect(result.judgesCrashed).toBe(true);
+  });
+
   it("a healthy judge that scores below threshold returns outcome:failed (not a crash)", async () => {
     const lowScoreJudge: EvalJudgeNodeDef = {
       id: N("low-judge"),

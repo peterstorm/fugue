@@ -287,7 +287,6 @@ const refusalSchema = z.discriminatedUnion("axis", [
  * fails closed. Enforces at most one ceiling per axis and that the refusal's
  * ceiling is one of `ceilings`; `estimator` and `estimatorApplied` may differ
  * (a percentile falls back below 5 children, FR-046).
-
  */
 export const FanRefusalSeedSchema: z.ZodType<FanRefusalSeed> = z
   .strictObject({

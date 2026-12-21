@@ -30,7 +30,6 @@ export type SideEffectProfile<I = unknown, O = unknown> =
        * node's `resource`. Absent skips freshness tracking.
        * Example: `(output) => witnessValue("version", String(output.xmin))`
        */
-
       readonly extractWitness?: (output: O) => WitnessValue;
     }
   | ({

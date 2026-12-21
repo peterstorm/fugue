@@ -37,7 +37,6 @@ export type CeilingHeadroom =
       readonly observedAtLeast: MicroUsd;
     }
   /** Usage was untrustworthy, so the consumed amount is a lower bound (one member per unit). */
-
   | {
       readonly kind: "unknown-usage";
       readonly ceiling: TokensCeiling;

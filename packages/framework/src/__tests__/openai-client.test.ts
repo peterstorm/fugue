@@ -1055,6 +1055,30 @@ describe("OpenAILlmClient.sendWithTools", () => {
     expect(body.reasoning).toEqual({ effort: "high", summary: "auto" });
   });
 
+  it.each([
+    ["any", "required"],
+    ["none", "none"],
+    ["auto", "auto"],
+    [undefined, "auto"],
+  ] as const)("toolChoice %p → wire tool_choice %p", async (toolChoice, wire) => {
+    handler = async () =>
+      jsonResponse({ output: [makeMessageOutput(JSON.stringify({ greeting: "x" }))], usage: {} });
+    await makeClient().sendWithTools<SchemaType>(
+      {
+        system: "s",
+        user: "u",
+        model: "gpt-test",
+        tools: [],
+        schema: Schema,
+        nodeId: "tool-choice" as NodeId,
+        ...(toolChoice === undefined ? {} : { toolChoice }),
+      },
+      RUNTIME,
+    );
+    const body = JSON.parse(fetchCalls[0]!.init.body as string);
+    expect(body.tool_choice).toBe(wire);
+  });
+
   it("echoes a successful turn's output items into the next request's conversation", async () => {
     let turn = 0;
     const call = makeFunctionCallOutput("c1", "lookup", JSON.stringify({ id: "abc" }));

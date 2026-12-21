@@ -8,7 +8,8 @@
 // project's node_modules. Cleanup is best-effort and never masks the verdict.
 //
 // Every import adds one un-unloadable ESM module record to the process; a
-// compose session accumulates one per draft, bounded by `maxRepairs`.
+// compose session accumulates one per draft or repair round. `maxRepairs`
+// bounds repairs per draft, and each refinement starts a fresh budget.
 
 import { mkdir, mkdtemp, rm, rmdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";

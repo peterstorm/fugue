@@ -1,6 +1,6 @@
 /**
- * Lazy, single-flight JWKS resolver with reset-on-failure, shared by the Bot
- * Framework verifier (`hitl/adapters/bot/verify.ts`) and the realm verifier.
+ * Lazy, single-flight JWKS resolver with reset-on-failure, shared by the JWT
+ * verifiers (Bot Framework `hitl/adapters/bot/verify.ts`, realm, Entra user token).
  *
  *   - Single flight: the promise is cached, so concurrent cold-cache requests share
  *     one construction instead of stampeding the identity provider.

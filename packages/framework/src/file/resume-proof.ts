@@ -4,20 +4,23 @@
 // The event log is authoritative; the checkpoint is a projection a crash may
 // leave behind. This module proves the checkpoint agrees with the log and
 // returns the state to resume from. Pure: the shell (`resume.ts`) hands in the
-// strictly-read log and the raw checkpoint JSON (FR-011). Step numbers cited
-// as `ADR-0077 step N` follow ADR-0077's enumeration (agreement = 6,
-// strict-prefix lag = 7):
+// strictly-read log and the raw checkpoint JSON (FR-011). `ADR-0077 step N`
+// cites ADR-0077's own enumeration (1 read checkpoint → 8 checkpoint-corrupt);
+// the lettered phases below and the numbered comments in the code are local.
 //
-//   1. Replay the log through the pure machine (never the executor,
+//   a. Replay the log through the pure machine (never the executor,
 //      FR-011/NFR-002). No checkpoint ⇒ resume from the replay.
-//   2. Decode the checkpoint (JSON → canonical grammar → envelope →
-//      schemaVersion → the caller's `parseCheckpoint`). Equal state keys ⇒
-//      resume from the replay (the log, not the projection, FR-010).
-//   3. Otherwise one O(n) pass folds the log comparing each strict-prefix state
-//      key (genesis included) to the checkpoint's. A match is the benign
-//      append-before-checkpoint lag (runner FR-005) ⇒ resume from the replay.
-//      Loom's `resumeProgram` re-replays prefixes, O(n²); the result is the same.
-//   4. Otherwise ⇒ `checkpoint-corrupt` naming both keys (FR-010).
+//   b. Decode the checkpoint (JSON → canonical grammar → envelope →
+//      schemaVersion → the caller's `parseCheckpoint`). Equal state keys
+//      (ADR-0077 step 6) ⇒ resume from the replay (the log, not the
+//      projection, FR-010).
+//   c. Otherwise one O(n) pass folds the log comparing each strict-prefix state
+//      key (genesis included) to the checkpoint's (ADR-0077 step 7). A match is
+//      the benign append-before-checkpoint lag (runner FR-005) ⇒ resume from
+//      the replay. Loom's `resumeProgram` re-replays prefixes, O(n²); the
+//      result is the same.
+//   d. Otherwise ⇒ `checkpoint-corrupt` naming both keys (ADR-0077 step 8,
+//      FR-010).
 //
 // Failed states are never checkpointed, so a manufactured failed-state
 // checkpoint matches no prefix (FR-012).

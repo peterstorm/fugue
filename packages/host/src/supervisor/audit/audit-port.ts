@@ -47,11 +47,13 @@ export const rawAttemptedTenantId = (raw: string): RawAttemptedTenantId => {
 export type AuditAction = "register" | "deregister" | "reconfigure";
 
 /**
+ * Whether the audited operation took effect.
+ *   - `succeeded`: the op completed in full.
  *   - `refused`: an authz denial or fail-closed rejection; the trail records
  *     attempts, not just successes (multi-tenant spec SC-008).
  *   - `partial`: the primary transition landed but a follow-on side effect failed
  *     (e.g. deregister tombstoned but the evict or token-revoke half failed); a
- *     `detail` names the half (multi-tenant spec FR-029, SC-008).
+ *     `detail` names the half, never `succeeded` (multi-tenant spec FR-029, SC-008).
  */
 export type AuditOutcome = "succeeded" | "refused" | "partial";
 

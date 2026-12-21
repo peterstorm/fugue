@@ -8,7 +8,6 @@ export const asNonEmptyString = (s: string): NonEmptyString | undefined =>
   s.trim() !== "" ? (s as NonEmptyString) : undefined;
 
 /** Throwing form of `asNonEmptyString`, for callers asserting a precondition. */
-
 export const nonEmptyString = (s: string): NonEmptyString => {
   const parsed = asNonEmptyString(s);
   if (parsed === undefined) {

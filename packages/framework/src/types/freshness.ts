@@ -47,6 +47,11 @@ export const freshnessWriteIdentityOf = (
   newWitness: event.newWitness,
 });
 
+/**
+ * Adapters, which must agree on one contract: in-memory
+ * (`dag-runtime/freshness-check.ts`), Redis (`checkpoint/redis-freshness-index.ts`)
+ * and file (`file/freshness-index.ts`).
+ */
 export interface FreshnessIndex {
   /** Record a successful write for future conflict detection. */
   recordWrite(event: WriteAttemptedEvent): Promise<Result<void, FrameworkError>>;
@@ -171,5 +176,4 @@ export const compareFreshnessMemberKeys = (left: string, right: string): number 
  * The freshness singleton lifetime (FR-032). Independent of the checkpoint
  * TTL (`TTL_SECONDS`, FR-027) though currently equal to it (ADR-0079).
  */
-
 export const FRESHNESS_TTL_SECONDS = 86_400;

@@ -645,6 +645,7 @@ export const FRAMEWORK_ERROR_KINDS: readonly FrameworkErrorKind[] =
   Object.keys(FRAMEWORK_ERROR_KIND_TABLE) as FrameworkErrorKind[];
 
 const persistedFrameworkErrorKinds = z.enum(
+  // Tuple-shape cast only; the values are the compiler-checked table's keys.
   FRAMEWORK_ERROR_KINDS as unknown as [FrameworkErrorKind, ...FrameworkErrorKind[]],
 );
 

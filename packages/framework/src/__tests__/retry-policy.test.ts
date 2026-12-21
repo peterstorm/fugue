@@ -202,6 +202,34 @@ describe("computeBackoffMs", () => {
   });
 });
 
+describe("spendRetry wires the attempt index, not the attempt count, into the backoff schedule", () => {
+  const SCHEDULE = [
+    { retries: 0, attempt: 1, nextDelayMs: 100 },
+    { retries: 1, attempt: 2, nextDelayMs: 500 },
+    { retries: 2, attempt: 3, nextDelayMs: 2000 },
+  ] as const;
+  const ctxAt = (retries: number): DagMachineContext =>
+    mkCtx({
+      retries: nodeMap([["n", retries]]),
+      retryConfigs: new Map([[N("n"), { backoffMs: [100, 500, 2000], jitterRatio: 0 }]]),
+      dag: { id: D("test"), nodes: [], edges: [], retryLimits: { [N("n")]: 3 }, defaultRetryLimit: 0 } as unknown as DagDef,
+    });
+
+  for (const { retries, attempt, nextDelayMs } of SCHEDULE) {
+    it(`handleNodeFailed at retries=${retries} → attempt ${attempt}, ${nextDelayMs} ms`, () => {
+      const error: FrameworkError = { kind: "transient", nodeId: N("n"), message: "timeout" };
+      const result = handleNodeFailed(0, N("n"), error, ctxAt(retries));
+      expect(result.state).toMatchObject({ kind: "retrying", attempt, nextDelayMs });
+    });
+
+    it(`handleHookCrash at retries=${retries} → attempt ${attempt}, ${nextDelayMs} ms`, () => {
+      const error: FrameworkError = { kind: "node-crash", nodeId: N("n"), message: "hook threw", retriability: "retriable" };
+      const result = handleHookCrash(N("n"), "output", nonEmptyString("prompt"), error, ctxAt(retries));
+      expect(result.state).toMatchObject({ kind: "retrying-hook", attempt, nextDelayMs });
+    });
+  }
+});
+
 describe("getRetryLimit", () => {
   it("uses per-node override when present", () => {
     const ctx = mkCtx({

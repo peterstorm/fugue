@@ -31,7 +31,6 @@ export interface AuthDeps {
  * then team token, else unauthorized. An auth-infrastructure failure surfaces
  * as `redis-unavailable` (503), never a 401 that would imply a bad credential.
  */
-
 export const authenticateIdentity = async (
   deps: AuthDeps,
   authHeader: string | undefined,

@@ -33,6 +33,5 @@ export const fixedClock = (at: Date): ClockCapability => {
  * that never convert to `Date` check finiteness only (`clock-parity.test.ts`).
  * `typeof` first, so a non-number never reaches `new Date`'s coercion.
  */
-
 export const isRepresentableTimestampMs = (ms: unknown): boolean =>
   typeof ms === "number" && Number.isFinite(ms) && !Number.isNaN(new Date(ms).getTime());

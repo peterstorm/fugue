@@ -91,7 +91,6 @@ const checkpointNodeAddress = (
 };
 
 /** The one `checkpoint-write-failed` construction path. */
-
 export const buildCheckpointWriteFailed = (
   runIdRaw: unknown,
   nodeIdRaw: unknown | undefined,

@@ -30,6 +30,5 @@ export interface HttpCapability {
   post<T>(url: string, body: unknown, opts: HttpBodyRequestOpts<T>): Promise<Result<T, FrameworkError>>;
   put<T>(url: string, body: unknown, opts: HttpBodyRequestOpts<T>): Promise<Result<T, FrameworkError>>;
   patch<T>(url: string, body: unknown, opts: HttpBodyRequestOpts<T>): Promise<Result<T, FrameworkError>>;
-  delete<T>
-(url: string, opts: HttpRequestOpts<T>): Promise<Result<T, FrameworkError>>;
+  delete<T>(url: string, opts: HttpRequestOpts<T>): Promise<Result<T, FrameworkError>>;
 }
