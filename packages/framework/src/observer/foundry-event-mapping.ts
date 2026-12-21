@@ -187,6 +187,7 @@ export function mapEventToFoundry(
       { type: "fan-start" },
       { type: "fan-projection" },
       { type: "fan-refused" },
+      { type: "behaviour-changed" },
       () => [],
     )
     .exhaustive();

@@ -87,7 +87,7 @@ Configuration aliases cannot replace the captured child, schemas or reducer.
 snapshots, not merely a copied outer array. Captured evaluator functions and schemas
 remain opaque references; implementations/closure state are not recursively cloned,
 and caller-owned values are not frozen.
-This is definition consistency, not a new recursive fingerprint guarantee.
+This is definition consistency only; what a resume compares is the behaviour manifest (ADR-0116).
 See [mapped execution](./llm-dag-authoring.md#createmapnode--runtime-width-fan-out).
 
 ### Why this works

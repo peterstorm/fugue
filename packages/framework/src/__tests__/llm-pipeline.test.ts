@@ -1,4 +1,5 @@
 import { describe, it, expect } from "bun:test";
+import { testLlmBehaviour } from "./_llm-behaviour.js";
 import { tokensOnly } from "../types/token-usage.js";
 import { testNodeContext } from "./_context-factories.js";
 import { z } from "zod";
@@ -21,11 +22,10 @@ type Output = z.infer<typeof schema>;
 
 const baseConfig: LlmPipelineConfig<Output> = {
   nodeId: N("test-llm"),
-  model: "gpt-4o",
+  behaviour: testLlmBehaviour(),
   outputSchema: schema,
   prompts: { system: "sys", user: "usr" },
   cacheKey: "test-key",
-  promptFingerprint: "f0f0",
 };
 
 const makeLlmResponse = (output: Output): LlmResponse<Output> => ({
@@ -108,7 +108,7 @@ describe("runLlmCallPipeline", () => {
     if (result.ok) expect(result.value).toEqual({ answer: "hi" });
   });
 
-  it("promptFingerprint is appended to the cache key — a prompt edit misses the old cache", async () => {
+  it("the behaviour is appended to the cache key — a prompt edit misses the old cache", async () => {
     const seenKeys: string[] = [];
     const cache = makeCache({
       get: async () => ({ hit: false }),
@@ -119,9 +119,9 @@ describe("runLlmCallPipeline", () => {
     });
 
     await runLlmCallPipeline(
-      { ...baseConfig, promptFingerprint: "aaaa" }, makeCallFn({ answer: "v1" }), makeCtx(cache));
+      { ...baseConfig, behaviour: testLlmBehaviour({ prompt: "aaaa" }) }, makeCallFn({ answer: "v1" }), makeCtx(cache));
     await runLlmCallPipeline(
-      { ...baseConfig, promptFingerprint: "bbbb" }, makeCallFn({ answer: "v2" }), makeCtx(cache));
+      { ...baseConfig, behaviour: testLlmBehaviour({ prompt: "bbbb" }) }, makeCallFn({ answer: "v2" }), makeCtx(cache));
 
     expect(seenKeys).toHaveLength(2);
     for (const key of seenKeys) expect(key).toMatch(/^test-key:[0-9a-f]{16}$/);
@@ -137,7 +137,7 @@ describe("runLlmCallPipeline", () => {
           return ok(undefined) as Result<void, FrameworkError>;
         },
       });
-      await runLlmCallPipeline({ ...baseConfig, cacheKey, model }, makeCallFn({ answer: "v" }), makeCtx(cache));
+      await runLlmCallPipeline({ ...baseConfig, cacheKey, behaviour: testLlmBehaviour({ model }) }, makeCallFn({ answer: "v" }), makeCtx(cache));
       return seen;
     };
 

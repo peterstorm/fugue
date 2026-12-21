@@ -17,7 +17,8 @@ import { isConditionalEdge, isDefaultEdge } from "../types/dag.js";
  */
 export const FRAMEWORK_VERSION = "2";
 
-const edgeKey = (e: EdgeDef): string => {
+/** One edge's stable identity: endpoints, kind, and a predicate's label and version. */
+export const edgeKey = (e: EdgeDef): string => {
   if (isConditionalEdge(e)) return `${e.from}->${e.to}|when:${e.when.label}:${e.when.version}`;
   if (isDefaultEdge(e)) return `${e.from}->${e.to}|default`;
   return `${e.from}->${e.to}`;
@@ -26,8 +27,9 @@ const edgeKey = (e: EdgeDef): string => {
 /**
  * Stable structural hash of a DAG gating resume: node IDs and kinds, sorted
  * edges (with predicate label/version and the default marker) and the output
- * node. Zod schemas have no stable identity, so they are not included;
- * structural drift catches the realistic deploy-time risk.
+ * node. Topology only, and byte-stable: checkpoints written before the
+ * behaviour manifest (ADR-0116) carry nothing else. `behaviour-manifest.ts`
+ * covers schemas, gates, side effects, mapped children and LLM settings.
  */
 export const dagFingerprint = (dag: DagDef): string => {
   const nodes = dag.nodes

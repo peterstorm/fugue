@@ -310,7 +310,7 @@ without extractors remain supported. Gather, then review at root level (includin
 rubric records are owned frozen snapshots, so alias mutation cannot replace the
 captured evaluator definition. Opaque schema/function references and closure state
 are not recursively cloned, and caller-owned values are not frozen. This adds no
-recursive child fingerprint, indexed broker audit
+indexed broker audit
 dimension, or root aggregation of child judge/guardrail summaries. Whole-fan budget
 projection is described above (ADR-0090); `defineFanOut` remains author-time
 parallel sibling width.
@@ -1162,18 +1162,40 @@ Generate a summary with key points.
 
 Loaded by the host at discovery time. Accessed via `promptName` in `createLlmNode`.
 
+### Changing a DAG while runs are parked
+
+A checkpoint stores what it assumes about each node, and a resume compares that
+with the deployed DAG (ADR-0116):
+
+| Changed | A parked run |
+|---|---|
+| Nodes, edges, predicate `version`, output node | is refused |
+| Node kind, `inputSchema`, `outputSchema`, confidence mode, read or written resource | is refused |
+| `humanReview` added or removed | is refused |
+| A map's `widthFrom` or `childOutputSchema`, or any of the above in its child | is refused |
+| Model, prompt, thinking budget, tools, tool choice, iteration limit | continues, and records the change |
+| The reviewer's prompt, an external call's resource, a map's `maxWidth` | continues, and records the change |
+| `retry`, `childConcurrency`, provider `cache`, judges | continues |
+| The code of `run`, `buildInput`, `buildUser`, `reduce`, a refinement or a transform | continues, **undetected** |
+
+A refusal is `checkpoint-version-mismatch`, whose `changes` name each node and
+field. A recorded change is kept in the checkpoint and emitted as a
+`behaviour-changed` observer event. Rewording a schema's `.describe()` never
+refuses a run. To ship a refused change, let the parked runs finish or start
+them again.
+
 ### Prompt versioning
 
 Three layers, two automatic and one opt-in:
 
-1. **Cache safety (automatic).** Every LLM cache key gets the model and a
-   prompt fingerprint appended, even with a custom `computeCacheKey`. For
-   `createLlmNode` the fingerprint covers the system prompt and the
-   un-interpolated user template, so changing the model, the prompt or the
-   `system` string always misses the old cache. For `createLlmWithToolsNode` it
-   covers the system prompt only: the default key also hashes the user message
-   and the tool names, but a custom `computeCacheKey` must change when
-   `buildUser` or the tools do.
+1. **Cache safety (automatic).** Every LLM cache key gets the call's behaviour
+   appended, even with a custom `computeCacheKey`: model, prompt, thinking
+   budget and output schema (descriptions included), and for
+   `createLlmWithToolsNode` the tools, tool choice and iteration limit.
+   Changing any of them misses the old cache. The prompt is the system prompt,
+   plus the un-interpolated user template for `createLlmNode`. The code of
+   `buildInput` and `buildUser` is not covered; a custom `computeCacheKey` must
+   change when `buildUser` does.
 2. **Trace attribution (automatic).** LLM spans carry `ai.prompt_hash`, so a
    trace identifies exactly which prompt version produced an output.
 3. **Explicit versions (opt-in).** Add prompts/registry.json next to the

@@ -470,7 +470,7 @@ After each successful node, the runtime optionally writes a checkpoint (node out
 
 1. Load the checkpoint
 2. Validate each cached output against the **current** output schema
-3. Verify the DAG fingerprint (topology + predicate versions) matches
+3. Verify the DAG still matches: topology, predicate versions, schemas and gates refuse a changed DAG; a model or prompt change continues and is recorded ([ADR-0116](adr/0116-one-behaviour-manifest-decides-what-a-changed-dag-may-resume.md))
 4. Verify the framework version matches
 5. Skip validated nodes (emit `node-skipped`), run remaining nodes normally
 

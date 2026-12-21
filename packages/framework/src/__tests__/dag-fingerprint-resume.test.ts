@@ -1,7 +1,7 @@
 // Wave 4.6 — DAG topology fingerprint check on resume.
 //
 // When a worker enqueues a run against DAG v1 then a redeploy swaps in DAG v2
-// (different edges or output node), `wrapDagJobLike.verifyDagFingerprint`
+// (different edges or output node), `wrapDagJobLike.verifyBehaviour`
 // surfaces the mismatch as `checkpoint-version-mismatch` rather than letting
 // stale cached outputs replay against a topology they were not computed under.
 
@@ -98,8 +98,8 @@ describe("§4.6 — DAG fingerprint mismatch on resume", () => {
       context: compiled.value.initialContext,
     });
 
-    const wrapped = wrapDagJobLike(innerJob, v1, "legacy-run" as RunId);
-    const check = wrapped.verifyDagFingerprint();
+    const wrapped = wrapDagJobLike(innerJob, v1, "legacy-run" as RunId, null);
+    const check = wrapped.verifyBehaviour();
     expect(check.ok).toBe(true);
   });
 
@@ -113,17 +113,17 @@ describe("§4.6 — DAG fingerprint mismatch on resume", () => {
       context: compiled.value.initialContext,
     });
 
-    const wrappedV1 = wrapDagJobLike(innerJob, v1, "rt-run" as RunId);
+    const wrappedV1 = wrapDagJobLike(innerJob, v1, "rt-run" as RunId, null);
     await wrappedV1.job.updateData(wrappedV1.job.data);
 
     // Re-wrap (simulating a reopen on the same DAG) and verify — must accept.
-    const wrappedV1Again = wrapDagJobLike(innerJob, v1, "rt-run" as RunId);
-    expect(wrappedV1Again.verifyDagFingerprint().ok).toBe(true);
+    const wrappedV1Again = wrapDagJobLike(innerJob, v1, "rt-run" as RunId, null);
+    expect(wrappedV1Again.verifyBehaviour().ok).toBe(true);
 
     // Wrap with v2 — must reject.
     const v2 = dagV2();
-    const wrappedV2 = wrapDagJobLike(innerJob, v2, "rt-run" as RunId);
-    const v2Check = wrappedV2.verifyDagFingerprint();
+    const wrappedV2 = wrapDagJobLike(innerJob, v2, "rt-run" as RunId, null);
+    const v2Check = wrappedV2.verifyBehaviour();
     expect(v2Check.ok).toBe(false);
     if (!v2Check.ok && v2Check.error.kind === "checkpoint-version-mismatch") {
       expect(v2Check.error.actual).toBeDefined();

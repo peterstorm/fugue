@@ -35,6 +35,7 @@ export {
 // Also re-exported for its side effect: the CapabilityRegistry augmentation.
 export { CHECKPOINTER_CAPABILITY } from "./capability.js";
 export { dagFingerprint, FRAMEWORK_VERSION } from "./fingerprint.js";
+export { resumeContractHash } from "./behaviour-manifest.js";
 export {
   compositeNodeKey,
   parseCompositeNodeKey,

@@ -172,7 +172,7 @@ const runTelemetryOf = (observer: RecordingObserver) => ({
 const seedOf = (dag: DagDef) => {
   const compiled = compileDagToMachine(dag, null);
   if (!compiled.ok) throw new Error("compile failed in test setup");
-  return { state: compiled.value.initialState, context: persistDagContext(compiled.value.initialContext, dag) };
+  return { state: compiled.value.initialState, context: persistDagContext(compiled.value.initialContext, dag, null) };
 };
 
 const runDirectories: string[] = [];

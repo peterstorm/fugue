@@ -5,6 +5,7 @@ import type { SideEffectProfile } from "./side-effects.js";
 import type { Confidence } from "./confidence.js";
 import type { Witness, WriteEntry, FreshnessExecutionEpoch } from "./witness.js";
 import type { SideEffectKind } from "./side-effects.js";
+import type { BehaviourChange } from "./behaviour-change.js";
 import type { JsonPatch } from "./json-patch.js";
 import type {
   ChildConcurrency,
@@ -261,6 +262,20 @@ export interface FanRefusedEvent {
   readonly timestamp: Date;
 }
 
+/**
+ * Emitted once per changed field when a run resumes after its DAG changed in a
+ * way that keeps stored outputs valid (a model, prompt or thinking edit). The
+ * checkpoint keeps the same list, so the run carries it without an observer.
+ *
+ * @see docs/adr/0116-one-behaviour-manifest-decides-what-a-changed-dag-may-resume.md
+ */
+export interface BehaviourChangedEvent extends BehaviourChange {
+  readonly type: "behaviour-changed";
+  readonly runId: RunId;
+  readonly dagId: DagId;
+  readonly timestamp: Date;
+}
+
 export type ObserverEvent =
   | RunStartEvent
   | NodeStartEvent
@@ -277,4 +292,5 @@ export type ObserverEvent =
   | HumanInterventionEvent
   | FanStartEvent
   | FanProjectionEvent
-  | FanRefusedEvent;
+  | FanRefusedEvent
+  | BehaviourChangedEvent;

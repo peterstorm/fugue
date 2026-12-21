@@ -4,6 +4,7 @@ import { createLlmNode } from "../nodes/llm.js";
 import { createLlmWithToolsNode } from "../nodes/llm-with-tools.js";
 import type { LlmClient } from "../types/llm.js";
 import type { ContextCacheAdapter } from "../types/node.js";
+import { tool, toolName } from "../llm/tools.js";
 import { ok } from "../types/result.js";
 import { tokensOnly } from "../types/token-usage.js";
 import { testNodeContext } from "./_context-factories.js";
@@ -135,4 +136,46 @@ describe("the Response Cache key covers the prompt under a custom computeCacheKe
     await run(factories.createLlmNode, "system", "template v2");
     expect(calls).toHaveLength(2);
   });
+});
+
+describe("the Response Cache key covers the rest of the call under a custom computeCacheKey", () => {
+  const described = z.object({ answeredBy: z.string().describe("The model's own name.") });
+  const search = (description: string) => tool({
+    name: toolName("search"), description, inputSchema: z.unknown(), outputSchema: z.unknown(), run: async () => "",
+  });
+  const custom = keyConfigs["custom computeCacheKey"];
+  const plain = (over: Partial<Parameters<typeof createLlmNode<Input, z.infer<typeof OutputSchema>>>[0]> = {}) =>
+    createLlmNode({
+      id: "answer", inputSchema: InputSchema, outputSchema: OutputSchema, promptName: "p", model: "m",
+      buildInput: () => ({}), ...custom, ...over,
+    } as Parameters<typeof createLlmNode<Input, z.infer<typeof OutputSchema>>>[0]);
+  const looped = (over: Partial<Parameters<typeof createLlmWithToolsNode<Input, z.infer<typeof OutputSchema>>>[0]> = {}) =>
+    createLlmWithToolsNode({
+      id: "answer", inputSchema: InputSchema, outputSchema: OutputSchema, model: "m", tools: [search("v1")],
+      buildUser: ({ topic }: Input) => topic, ...custom, ...over,
+    } as Parameters<typeof createLlmWithToolsNode<Input, z.infer<typeof OutputSchema>>>[0]);
+  const thinking = { type: "enabled", budgetTokens: 2048 } as const;
+
+  const cases = {
+    "createLlmNode: thinking": [plain(), plain({ thinking })],
+    "createLlmNode: output schema description": [plain(), plain({ outputSchema: described })],
+    "createLlmWithToolsNode: thinking": [looped(), looped({ thinking })],
+    "createLlmWithToolsNode: tool description": [looped(), looped({ tools: [search("v2")] })],
+    "createLlmWithToolsNode: tool choice": [looped(), looped({ toolChoice: "required" as never })],
+    "createLlmWithToolsNode: iteration limit": [looped(), looped({ maxIterations: 2 })],
+  } as const;
+
+  for (const [name, [before, after]] of Object.entries(cases)) {
+    it(`${name}: a change misses, the same call hits`, async () => {
+      const calls: string[] = [];
+      const ctx = testNodeContext({
+        runId: R("r1"), dagId: D("d1"), cache: memoryCache(), llm: modelEchoClient(calls), prompts: { get: () => "prompt" },
+      });
+      await before.run({ topic: "t" }, ctx as never);
+      await before.run({ topic: "t" }, ctx as never);
+      expect(calls).toHaveLength(1);
+      await after.run({ topic: "t" }, ctx as never);
+      expect(calls).toHaveLength(2);
+    });
+  }
 });

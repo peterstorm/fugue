@@ -13,6 +13,7 @@ import type { ClockCapability } from "./clock.js";
 import type { NonEmptyString } from "./non-empty-string.js";
 import type { BudgetCapability } from "./budget-capability.js";
 import type { MappedChildScope } from "./mapped-child-scope.js";
+import type { LlmBehaviour } from "./llm-behaviour.js";
 
 export type { Tracer };
 export type { HttpCapability } from "./http-capability.js";
@@ -334,6 +335,13 @@ export interface NodeDef<
    * `DagDef.retryLimits` / `DagDef.defaultRetryLimit`, not from here.
    */
   readonly retry?: NodeRetryConfig;
+  /**
+   * What this node sends a model, for the resume check (ADR-0116). The LLM
+   * factories set it; a hand-written node that calls a model without it has its
+   * model and prompt changes go unnoticed. `prompts` is `null` when no registry
+   * is available, and an unresolved prompt is reported as `null`.
+   */
+  readonly llmBehaviour?: (prompts: PromptAccess | null) => LlmBehaviour;
 }
 
 /**

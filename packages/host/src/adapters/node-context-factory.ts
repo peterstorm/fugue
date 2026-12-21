@@ -22,6 +22,7 @@ import type {
   NodeId,
   Result,
   FrameworkError,
+  PromptAccess,
   Ceilings,
 } from "@fuguejs/framework";
 import {
@@ -663,7 +664,7 @@ const createRunStorage = (
 };
 
 /** Per-DAG prompts take precedence; fall back to shared (host-level) prompts. */
-const promptAccess = (dag: RegisteredDag, shared: SharedInfra) => {
+export const promptAccess = (dag: Pick<RegisteredDag, "prompts">, shared: Pick<SharedInfra, "prompts">): PromptAccess => {
   const dagPrompts = dag.prompts;
   return dagPrompts.size > 0
     ? { get: (name: string) => dagPrompts.get(name) ?? null }

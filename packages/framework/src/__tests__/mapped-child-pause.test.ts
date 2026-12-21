@@ -128,7 +128,7 @@ const durableJobOf = (dag: DagDef, input: unknown) => {
   if (!compiled.ok) throw new Error("compile failed in test setup");
   return createInMemoryJob<DagPhase, DagMachineContextPersisted>({
     state: compiled.value.initialState,
-    context: persistDagContext(compiled.value.initialContext, dag),
+    context: persistDagContext(compiled.value.initialContext, dag, null),
   });
 };
 

@@ -11,6 +11,17 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ### Added
 
+- **Behaviour manifest (#106, ADR-0116).** A durable checkpoint now stores what
+  it assumes about each node, and a resume compares it with the deployed DAG. A
+  changed schema, human-review gate, resource, confidence mode or map field
+  refuses the run with `checkpoint-version-mismatch`, whose new optional
+  `changes` name each node and field. A changed model, prompt, thinking budget
+  or tool continues; the change is kept in the checkpoint and emitted as the new
+  `behaviour-changed` observer event. Checkpoints already in flight are held to
+  their topology, as before, and stamped at their next write.
+- **`resumeContractHash(dag)`** from the checkpoint module, for callers that
+  drive a `Checkpointer` themselves.
+
 - **Budget capability.** `budget` is the seventh built-in capability. Its
   read-only `spent()` and `remaining()` views expose settled spend and
   admission-safe projected headroom. `fixedBudgetCapability` is available from
@@ -166,8 +177,10 @@ pre-1.0, so a minor bump may carry breaking changes.
   `createLlmWithToolsNode`, with the default key and with a custom
   `computeCacheKey`. Before, a changed `model` could keep returning the
   previous model's cached output until the entry expired (`createLlmNode`, and
-  `createLlmWithToolsNode` with a custom `computeCacheKey`). Existing entries
-  miss once after the upgrade.
+  `createLlmWithToolsNode` with a custom `computeCacheKey`). It also includes the prompt,
+  thinking budget, output schema and, for `createLlmWithToolsNode`, the tools,
+  tool choice and iteration limit (#106). Existing entries miss once after the
+  upgrade.
 - `resumeRun` resumed every run with an `undefined` DAG input, so any node that
   ran again and read `$input` (the root of a run that failed at its root, or a
   sibling of a checkpointed node) failed its input validation (#57).
