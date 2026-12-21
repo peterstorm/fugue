@@ -29,6 +29,7 @@ const baseConfig: LlmPipelineConfig<Output> = {
   outputSchema: schema,
   prompts: { system: "sys", user: "usr" },
   cacheKey: "test-key",
+  promptFingerprint: "f0f0",
 };
 
 /** Collects everything the pipeline logged at `warn`. */

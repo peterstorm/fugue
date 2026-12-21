@@ -137,7 +137,7 @@ describe("the provider reaches every LLM span", () => {
     const run = (client: LlmClient) =>
       attributesSetDuring(() =>
         runLlmCallPipeline(
-          { nodeId: nodeId("classify"), model: "gpt-4o-mini", outputSchema: schema, prompts: { system: "s", user: "u" }, cacheKey: "k" },
+          { nodeId: nodeId("classify"), model: "gpt-4o-mini", outputSchema: schema, prompts: { system: "s", user: "u" }, cacheKey: "k", promptFingerprint: "f0f0" },
           () => client.sendStructured({ system: "s", user: "u", model: "gpt-4o-mini", schema, nodeId: nodeId("classify") }),
           makeNodeContext({ runId: "r", dagId: "d", llm: client }),
         ));

@@ -164,9 +164,10 @@ pre-1.0, so a minor bump may carry breaking changes.
 - **The LLM response cache no longer answers for another model.** The cache key
   now always includes the model, for `createLlmNode` and
   `createLlmWithToolsNode`, with the default key and with a custom
-  `computeCacheKey`. Before, a changed `model` kept returning the previous
-  model's cached output until the entry expired. Existing entries miss once
-  after the upgrade.
+  `computeCacheKey`. Before, a changed `model` could keep returning the
+  previous model's cached output until the entry expired (`createLlmNode`, and
+  `createLlmWithToolsNode` with a custom `computeCacheKey`). Existing entries
+  miss once after the upgrade.
 - `resumeRun` resumed every run with an `undefined` DAG input, so any node that
   ran again and read `$input` (the root of a run that failed at its root, or a
   sibling of a checkpointed node) failed its input validation (#57).

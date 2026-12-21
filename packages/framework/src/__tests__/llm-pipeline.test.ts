@@ -25,6 +25,7 @@ const baseConfig: LlmPipelineConfig<Output> = {
   outputSchema: schema,
   prompts: { system: "sys", user: "usr" },
   cacheKey: "test-key",
+  promptFingerprint: "f0f0",
 };
 
 const makeLlmResponse = (output: Output): LlmResponse<Output> => ({
@@ -123,9 +124,28 @@ describe("runLlmCallPipeline", () => {
       { ...baseConfig, promptFingerprint: "bbbb" }, makeCallFn({ answer: "v2" }), makeCtx(cache));
 
     expect(seenKeys).toHaveLength(2);
-    expect(seenKeys[0]).toBe(`${baseConfig.cacheKey}:model:${baseConfig.model}:pf:aaaa`);
-    expect(seenKeys[1]).toBe(`${baseConfig.cacheKey}:model:${baseConfig.model}:pf:bbbb`);
+    for (const key of seenKeys) expect(key).toMatch(/^test-key:[0-9a-f]{16}$/);
     expect(seenKeys[0]).not.toBe(seenKeys[1]); // same caller key, different prompt version
+  });
+
+  it("a caller key and model containing the separator cannot spell another pair's key", async () => {
+    const keyFor = async (cacheKey: string, model: string): Promise<string | undefined> => {
+      let seen: string | undefined;
+      const cache = makeCache({
+        set: async (key) => {
+          seen = key;
+          return ok(undefined) as Result<void, FrameworkError>;
+        },
+      });
+      await runLlmCallPipeline({ ...baseConfig, cacheKey, model }, makeCallFn({ answer: "v" }), makeCtx(cache));
+      return seen;
+    };
+
+    const left = await keyFor("a:model:x", "y");
+    const right = await keyFor("a", "x:model:y");
+    expect(left).toBeDefined();
+    expect(right).toBeDefined();
+    expect(left).not.toBe(right);
   });
 
   it("cache write passes NO per-call TTL — the adapter's configured default governs", async () => {

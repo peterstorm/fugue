@@ -10,6 +10,7 @@ import type { NodeContext } from "../types/node.js";
 import { type Result, ok, err } from "../types/result.js";
 import { enrichLlmSpan } from "../tracing/index.js";
 import { formatFrameworkError } from "../types/errors.js";
+import { stableHash } from "../shared/hash.js";
 
 export interface LlmPipelineConfig<O> {
   readonly nodeId: NodeId;
@@ -24,7 +25,7 @@ export interface LlmPipelineConfig<O> {
    * Fingerprint of the prompt sources (not the interpolated message). Part of
    * the Response Cache key, and stamped on the span as `ai.prompt_hash`.
    */
-  readonly promptFingerprint?: string;
+  readonly promptFingerprint: string;
   readonly thinking?: { type: "enabled"; budgetTokens: number };
   /** The declared prompt-cache policy, stamped on the span and checked for inertness. */
   readonly cache?: ConversationCachePolicy;
@@ -33,10 +34,11 @@ export interface LlmPipelineConfig<O> {
 /**
  * The Response Cache key. The model and prompt fingerprint are added here, not
  * by the factories, so changing either misses the old outputs even under a
- * custom `computeCacheKey`.
+ * custom `computeCacheKey`. They form one fixed-length suffix, so no choice of
+ * caller key and model name can spell another pair's key.
  */
 const responseCacheKey = <O>({ cacheKey, model, promptFingerprint }: LlmPipelineConfig<O>): string =>
-  `${cacheKey}:model:${model}${promptFingerprint === undefined ? "" : `:pf:${promptFingerprint}`}`;
+  `${cacheKey}:${stableHash({ model, promptFingerprint })}`;
 
 /** The call-strategy seam (`sendStructured` or `sendWithTools`); the caller closes over client, prompts and ctx. */
 export type LlmCallFn<O> = () => Promise<Result<LlmResponse<O>, FrameworkError>>;

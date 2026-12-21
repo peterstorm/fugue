@@ -9,7 +9,7 @@ import { tokensOnly } from "../types/token-usage.js";
 import { testNodeContext } from "./_context-factories.js";
 import { D, R } from "./_id-helpers.js";
 
-// The Response Cache must never answer for one model with another model's
+// The Response Cache must never answer for one model or prompt with another's
 // output, whichever factory built the node and whoever wrote the cache key.
 
 const InputSchema = z.object({ topic: z.string() });
@@ -40,7 +40,10 @@ const modelEchoClient = (calls: string[]): LlmClient => {
   };
 };
 
-type KeyConfig = { readonly computeCacheKey?: (input: Input) => string };
+type KeyConfig = {
+  readonly computeCacheKey?: (input: Input) => string;
+  readonly system?: string;
+};
 
 const factories = {
   createLlmNode: (model: string, key: KeyConfig) =>
@@ -91,4 +94,45 @@ describe("the Response Cache key covers the model", () => {
       });
     }
   }
+});
+
+describe("the Response Cache key covers the prompt under a custom computeCacheKey", () => {
+  const key = keyConfigs["custom computeCacheKey"];
+  const harness = () => {
+    const calls: string[] = [];
+    const shared = { cache: memoryCache(), llm: modelEchoClient(calls) };
+    const run = (
+      build: (typeof factories)[keyof typeof factories],
+      system: string,
+      template: string,
+    ) =>
+      build("model-a", { ...key, system }).run(
+        { topic: "t" },
+        testNodeContext({
+          runId: R("r1"),
+          dagId: D("d1"),
+          ...shared,
+          prompts: { get: () => template },
+        }) as never,
+      );
+    return { calls, run };
+  };
+
+  for (const [factoryName, build] of Object.entries(factories)) {
+    it(`${factoryName}: a system prompt edit misses, the same prompt hits`, async () => {
+      const { calls, run } = harness();
+      await run(build, "system v1", "template");
+      await run(build, "system v1", "template");
+      expect(calls).toHaveLength(1);
+      await run(build, "system v2", "template");
+      expect(calls).toHaveLength(2);
+    });
+  }
+
+  it("createLlmNode: a prompt template edit misses", async () => {
+    const { calls, run } = harness();
+    await run(factories.createLlmNode, "system", "template v1");
+    await run(factories.createLlmNode, "system", "template v2");
+    expect(calls).toHaveLength(2);
+  });
 });
