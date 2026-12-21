@@ -113,6 +113,5 @@ export type CapabilityBroker = {
    * Whether this broker mints `cap` at dispatch, so `validateCapabilities`
    * does not require it on the base context. Absent means it provides nothing.
    */
-
   readonly provides?: (cap: Capability) => boolean;
 };

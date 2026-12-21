@@ -219,6 +219,5 @@ export const formatBreach = (b: Breach): string =>
     .exhaustive();
 
 /** The figure a breach compared (exact `observed` or lower-bound `observedAtLeast`), in the ceiling's unit. */
-
 export const observedOf = (b: Breach): number =>
   b.kind === "reached" ? b.observed : b.observedAtLeast;

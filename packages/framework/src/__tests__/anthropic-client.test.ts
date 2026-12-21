@@ -669,6 +669,34 @@ describe("AnthropicLlmClient.sendWithTools", () => {
       expect(result.error.kind).toBe("node-crash");
     }
   });
+
+  it.each([
+    ["any", { type: "any" }],
+    ["none", { type: "none" }],
+    ["auto", { type: "auto" }],
+    [undefined, { type: "auto" }],
+  ] as const)("toolChoice %p → wire tool_choice %p", async (toolChoice, wire) => {
+    const sent: Anthropic.MessageCreateParams[] = [];
+    const client = new AnthropicLlmClient(
+      makeStub(async (params) => {
+        sent.push(params);
+        return makeTextResponse(`{"greeting":"x"}`);
+      }),
+    );
+    await client.sendWithTools<SchemaType>(
+      {
+        system: "s",
+        user: "u",
+        model: "claude-test",
+        tools: [],
+        schema: Schema,
+        nodeId: "tool-choice" as NodeId,
+        ...(toolChoice === undefined ? {} : { toolChoice }),
+      },
+      RUNTIME,
+    );
+    expect(sent[0]?.tool_choice).toEqual(wire);
+  });
 });
 
 // Round 15: non-429 4xx (401/400/…) is a deterministic client error — the

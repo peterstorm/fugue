@@ -167,7 +167,8 @@ declare module "@fuguejs/framework" {
  * - One entry per `FileRef` (latest fingerprint wins): memory is bounded by
  *   distinct files, not refresh count.
  *
- * Create the parser at module scope. Under hot reload (only the DAG entry is
+ * Create the parser at module scope so the memo is shared across DAG instances
+ * and runs. Under hot reload (only the DAG entry is
  * re-imported, as `dag.ts?v=<sha>`): in a lib/ module or package it is
  * evaluated once per worker, so the memo survives deploys and changes to
  * `parse` apply only on worker restart; in the DAG entry module each deploy
@@ -269,6 +270,7 @@ const fakeMiss = (ref: FileRef, op: string): FrameworkError => ({
  * In-memory fake for unit-testing nodes that use `ctx.documents`, keyed by
  * `fileRefKey(ref)`. Wire its `.client` onto the node context.
  *
+ * @example
  * ```ts
  * const fakeDocs = createFakeDocumentSource({
  *   [fileRefKey(localPathRef("reports/q2.xlsx"))]: { content: new Uint8Array([1, 2, 3]) },

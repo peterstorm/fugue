@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { z } from "zod";
 import { ok } from "../types/result.js";
-import type { DagDefInput } from "../types/dag.js";
+import type { DagDefInput, Predicate } from "../types/dag.js";
 import { DAG_INPUT, nodeId } from "../types/ids.js";
 import { validateDagShape, withRetryLimits } from "../executor/validate-dag.js";
 import { createTransformNode } from "../nodes/transform.js";
@@ -544,5 +544,111 @@ describe("validateDagShape — writes-node freshness extractors come in pairs", 
       extractNewWitness: newWitness,
     });
     expect(r.ok).toBe(true);
+  });
+});
+
+describe("validateDagShape — check precedence", () => {
+  const RESOURCE = resourceName("postgres:orders");
+  // A writes node with one freshness extractor; the types forbid it, so it is handed over untyped.
+  const halfFresh = (id: string) => ({
+    ...mkNode(id),
+    sideEffects: { kind: "writes", resource: RESOURCE, extractNewWitness: () => witnessValue("version", "2") } as object as SideEffectProfile,
+  });
+  const pred = (label: string) => ({ label, version: 1, check: () => true }) as unknown as Predicate<unknown>;
+  const badBackoff = { ...mkNode("A"), retry: { backoffMs: [-1] as [number] } };
+
+  type Case = readonly [name: string, dag: DagDefInput, kind: string, message?: string];
+  const cases: readonly Case[] = [
+    [
+      "a retry budget fault before an unknown edge endpoint",
+      { id: "p1", nodes: { A: badBackoff }, edges: [{ from: "A", to: "ghost" as never }] },
+      "validation",
+      "retry.backoffMs must be a non-empty ladder",
+    ],
+    [
+      "an unknown edge endpoint before a duplicate edge",
+      {
+        id: "p2",
+        nodes: { A: mkNode("A"), B: mkNode("B") },
+        edges: [{ from: "A", to: "B" }, { from: "A", to: "B" }, { from: "A", to: "ghost" as never }],
+      },
+      "validation",
+      "unknown target node 'ghost'",
+    ],
+    [
+      "a duplicate edge before a malformed predicate",
+      {
+        id: "p3",
+        nodes: { A: mkNode("A"), B: mkNode("B") },
+        edges: [{ from: DAG_INPUT, to: "A" }, { from: "A", to: "B", when: pred("") }, { from: "A", to: "B", kind: "default" }],
+      },
+      "duplicate-edge",
+    ],
+    [
+      "a malformed predicate before a missing default edge",
+      {
+        id: "p4",
+        nodes: { A: mkNode("A"), B: mkNode("B") },
+        edges: [{ from: DAG_INPUT, to: "A" }, { from: "A", to: "B", when: pred("") }],
+      },
+      "validation",
+      "predicate is missing a non-empty 'label'",
+    ],
+    [
+      "a missing default edge before an outputNodeId that is not a node",
+      {
+        id: "p5",
+        nodes: { A: mkNode("A"), B: mkNode("B") },
+        edges: [{ from: DAG_INPUT, to: "A" }, { from: "A", to: "B", when: pred("p") }],
+        outputNodeId: "ZZ" as never,
+      },
+      "missing-default-edge",
+    ],
+    [
+      "an outputNodeId that is not a node before a half-declared freshness extractor",
+      { id: "p6", nodes: { W: halfFresh("W") }, edges: [{ from: DAG_INPUT, to: "W" }], outputNodeId: "ZZ" as never },
+      "validation",
+      "outputNodeId 'ZZ' is not a node",
+    ],
+    [
+      "a half-declared freshness extractor before an unreachable output",
+      {
+        id: "p7",
+        nodes: { A: mkNode("A"), B: mkNode("B"), C: mkNode("C"), W: halfFresh("W") },
+        edges: [
+          { from: DAG_INPUT, to: "A" },
+          { from: "A", to: "B", when: pred("p") },
+          { from: "A", to: "C", kind: "default" },
+          { from: DAG_INPUT, to: "W" },
+        ],
+        outputNodeId: "B" as never,
+      },
+      "validation",
+      "declares extractNewWitness but is missing extractConditionedOn",
+    ],
+  ];
+
+  // A plain loop, not it.each: bun passes a `done` callback in place of an absent trailing column.
+  for (const [name, dag, kind, message] of cases) {
+    it(`reports ${name}`, () => {
+      const r = validateDagShape(dag);
+      if (r.ok) throw new Error("expected a violation, got ok");
+      expect(r.error.kind).toBe(kind as typeof r.error.kind);
+      if (message !== undefined) expect("message" in r.error ? r.error.message : "").toContain(message);
+    });
+  }
+
+  it("the unreachable-output case alone is reported as output-unreachable-under-routing", () => {
+    const r = validateDagShape({
+      id: "p7-control",
+      nodes: { A: mkNode("A"), B: mkNode("B"), C: mkNode("C") },
+      edges: [
+        { from: DAG_INPUT, to: "A" },
+        { from: "A", to: "B", when: pred("p") },
+        { from: "A", to: "C", kind: "default" },
+      ],
+      outputNodeId: "B" as never,
+    });
+    expect(r.ok ? "ok" : r.error.kind).toBe("output-unreachable-under-routing");
   });
 });

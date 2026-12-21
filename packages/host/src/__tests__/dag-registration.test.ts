@@ -295,6 +295,16 @@ describe("validateDagRegistration", () => {
     }
   });
 
+  test("a colon-bearing dag.id is rejected with dagId 'unknown', never echoed as the id", () => {
+    const result = validateDagRegistration({ dag: makeFakeDag("a:b"), inputSchema: testInputSchema });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.kind).toBe("dag-validation-failed");
+    if (result.error.kind === "dag-validation-failed") {
+      expect(result.error.dagId as string).toBe("unknown");
+    }
+  });
+
   test("completely invalid value (null) returns Err", () => {
     const result = validateDagRegistration(null);
     expect(result.ok).toBe(false);

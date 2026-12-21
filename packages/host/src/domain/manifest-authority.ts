@@ -90,7 +90,7 @@ const publishedCapabilityOf = ({ nodeId, scope }: CapabilityRequirement): Publis
   ...grantOf(scope),
 });
 
-/** Never the leg's clients. */
+/** The delegated-token header requirement, with the leg's tenant and scope; never its clients. */
 const requiredOver = (leg: DelegatingEntraLeg, audience: PublishedAudience): DelegatedHeaderRequirement => ({
   kind: "required",
   header: DELEGATED_AUTHORIZATION_HEADER,

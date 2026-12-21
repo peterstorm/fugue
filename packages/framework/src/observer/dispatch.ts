@@ -4,9 +4,10 @@ import { logFrameworkWithoutThrowing } from "../logger.js";
 import { safeErrorMessage, safeErrorStack } from "../types/safe-error.js";
 
 /**
- * When `OBSERVER_STRICT=1` is set, dispatchEvent rethrows any synchronous observer
- * failure instead of absorbing it, so tests surface observer bugs. Read per call
- * so a test can toggle it around a single pin.
+ * When `OBSERVER_STRICT=1` is set, dispatchEvent rethrows a synchronous observer
+ * throw instead of absorbing it, so tests surface observer bugs. An async
+ * rejection is only logged, strict or not. Read per call so a test can toggle it
+ * around a single pin.
  */
 const isStrictMode = (): boolean =>
   typeof process !== "undefined" && process.env?.OBSERVER_STRICT === "1";

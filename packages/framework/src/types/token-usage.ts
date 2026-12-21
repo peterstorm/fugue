@@ -92,7 +92,6 @@ export const cacheHitRatio = (u: TokenUsage): number =>
 /**
  * True when this call neither wrote nor read a cache entry. Paired with a
  * declared policy, it detects caching that silently did nothing (FR-PC-009).
-
  */
 export const isCacheInert = (u: TokenUsage): boolean =>
   u.cacheWriteTokens === 0 && u.cacheReadTokens === 0;

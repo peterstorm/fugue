@@ -172,7 +172,6 @@ export interface WriteEntry {
 /**
  * Project a `WriteEntry` out of any value carrying its fields. A fresh object,
  * so an observer event never aliases an index's internal entry.
-
  */
 export const writeEntryOf = (source: WriteEntry): WriteEntry => ({
   runId: source.runId,

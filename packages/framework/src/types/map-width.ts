@@ -146,8 +146,7 @@ export const resolveMappedItems = (
   // Copied by bounded index, not spread: the iterator re-reads `length`, so a
   // growing array would bypass `maxWidth`. A copy, not an alias, so later
   // mutation cannot change the fan.
-  const
- items: unknown[] = [];
+  const items: unknown[] = [];
   try {
     for (let i = 0; i < width; i++) items.push(array[i]);
   } catch (error) {

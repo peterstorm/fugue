@@ -91,7 +91,7 @@ Domain event bus (typed). Tracing-specific concerns (OTel exporters, span helper
 - `BufferedObserver`, `computeRunSummary`, `dispatchEvent`, `RunSummary`, `AggregateCounters` — durable summary + dispatch helpers.
 - `PersistencePolicy` plus the policy combinators `alwaysOn`, `errorOnly`, `ratio`, `hadRetry`, `anyOf`, `allOf`, `custom`.
 - `TailSamplingProcessor` — span tail-sampling (forwards to `src/tracing/`).
-- The `OBSERVER_STRICT` env toggle rethrows observer exceptions in tests.
+- The `OBSERVER_STRICT` env toggle rethrows synchronous observer throws in tests; async (Promise-returning) observer rejections are only logged, in strict mode too.
 
 ### `src/tracing/`
 

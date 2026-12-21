@@ -243,7 +243,6 @@ export {
 } from "./map-width.js";
 // ── Fan scheduling (F1 PR-D) ───────────────────────────────────────────────
 // The refusal constructor and the refusal-seed persistence types stay internal.
-
 export type {
   ChildConcurrency,
   FanConcurrencyCap,

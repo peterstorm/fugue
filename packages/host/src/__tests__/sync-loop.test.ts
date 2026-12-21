@@ -127,16 +127,20 @@ describe("executeSyncCycle", () => {
     expect(installCalled).toBe(true);
   });
 
-  it("returns error when defensive install fails", async () => {
+  it("returns error when defensive install fails, logging the defensive failure", async () => {
+    const errors: string[] = [];
+    const logger: SyncLogger = { ...noopLogger, error: (msg) => { errors.push(msg); } };
     const git = fakeGit({
       currentSha: async () => ok(sha2),
       hasLockfileChanged: async () => err({ kind: "git-spawn-failed", operation: "diff", message: "fail" } as HostError),
       install: async () => err({ kind: "bun-install-failed", message: "install failed" } as HostError),
     });
-    const result = await executeSyncCycle(git, fakeLoader(), config, sha1, noopLogger);
+    const result = await executeSyncCycle(git, fakeLoader(), config, sha1, logger);
     expect(result.kind).toBe("error");
     if (result.kind !== "error") return;
     expect(result.syncError.kind).toBe("bun-install-failed");
+    expect(errors).toContain("bun install failed (defensive)");
+    expect(errors).not.toContain("bun install failed");
   });
 
   it("returns error when install fails after a lockfile change, logging the non-defensive failure", async () => {

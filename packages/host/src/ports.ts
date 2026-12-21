@@ -275,6 +275,9 @@ export type SharedInfra = {
   readonly capabilities: readonly CapabilityHandle[];
 }
 
+// CircuitPort / CircuitConfig live in domain/circuit-guard.ts, not here: they are
+// domain concepts, and keeping them there preserves the ports → domain direction.
+
 export type SpendLedgerMetadata =
   | {
       readonly role: "redis-fallback";

@@ -29,6 +29,5 @@ export type WithoutAadsts<T> = T extends unknown ? Omit<T, "aadsts"> : never;
  * `value` without its `aadsts` key, every other field kept. `kind` keeps the
  * constraint from being a weak type, so a variant with no code is accepted.
  */
-
 export const omitAadsts = <T extends { readonly kind: string; readonly aadsts?: AadstsCode }>({ aadsts: _omitted, ...rest }: T): Omit<T, "aadsts"> =>
   rest;

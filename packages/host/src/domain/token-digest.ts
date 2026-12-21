@@ -23,6 +23,8 @@
  *
  * The spellings are disjoint (an unkeyed suffix has no `:`), so a record's key
  * says which digest it is under.
+ *
+ * Pure: node:crypto hashing is deterministic; no Redis, no clock.
  */
 
 import { createHash, createHmac, hkdfSync } from "node:crypto";

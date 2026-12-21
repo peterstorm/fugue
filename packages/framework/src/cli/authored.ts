@@ -678,7 +678,8 @@ const MapNodeSchema = z
   )
   .strict();
 
-// The order is the pinned KIND_LIST vocabulary in error messages.
+// Array order fixes the kind order in the `node kind must be one of …`
+// message (pinned by tests).
 const authoredNodeVariants = [
   outputNode("fetch"),
   outputNode("transform"),

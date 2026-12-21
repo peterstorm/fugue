@@ -487,9 +487,11 @@ export type RunAuthorityLifecycleDeps = {
 };
 
 /**
- * What gateAdmitted reads: the first on-behalf-of exchange is requested for a
- * GatedCapability's audience, which only gateAdmitted builds. The same inputs
- * CapabilityAuthorityDeps takes, so the two paths gate alike.
+ * The agent's Entra identity resolver plus what gateAdmitted reads (the
+ * realm-side assigned scopes and the Dynamics host): the first on-behalf-of
+ * exchange is requested for a GatedCapability's audience, which only
+ * gateAdmitted builds. The same inputs CapabilityAuthorityDeps takes, so the
+ * two paths gate alike.
  */
 type EstablishmentGate = {
   readonly identityOf: EntraIdentityResolver;

@@ -974,7 +974,6 @@ describe("createNodeContextForDag — static client wiring (SC-005)", () => {
 
 describe("createNodeContextForDag — metered LLM wiring (FR-001/FR-101..106)", () => {
   /** A fake inner LlmClient reporting fixed usage per call — call-recording, no mocks. */
-
   const sharedWithLlm = (llm: LlmClient): SharedInfra => ({ ...baseSharedInfra(), llm });
 
 

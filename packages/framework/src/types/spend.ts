@@ -364,7 +364,6 @@ export const scaleSpend = (s: Spend, n: number): Spend => {
 };
 
 /** Per-axis maximum: the learned per-call estimate. `unpriced` wins on the cost axis. */
-
 export const maxSpend = (a: Spend, b: Spend): Spend => makeSpend({
   usage: a.usage === "unknown" || b.usage === "unknown" ? "unknown" : "known",
   tokens: Math.max(a.tokens, b.tokens),

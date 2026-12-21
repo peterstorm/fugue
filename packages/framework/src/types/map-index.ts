@@ -18,7 +18,6 @@ export const asMapIndex = (raw: number): MapIndex | undefined =>
   typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 ? (raw as MapIndex) : undefined;
 
 /** Throwing gateway to {@link MapIndex}; indices come from the fan's own loop, so a rejection is a framework bug. */
-
 export const mapIndex = (raw: number): MapIndex => {
   const parsed = asMapIndex(raw);
   if (parsed === undefined) {

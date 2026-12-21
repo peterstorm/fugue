@@ -85,7 +85,8 @@ export const parseCapabilityName = (raw: string): Result<CapabilityName, Capabil
 
 /**
  * Why a catalog was refused. An entry fault names the capability (the key as given), never a
- * value. `*-missing` also covers an entry that is not a plain object;
+ * value. `authority-missing` and `resource-missing` also cover an entry that is not a plain
+ * object; `permissions-missing` is a delegated entry with no `permissions`, or an empty list;
  * `permissions-not-delegated` is an app entry naming permissions; `override-uncatalogued` is a
  * CAPABILITY_AUTHORITY key the catalog does not define; `override-field-forbidden` is an
  * override setting anything but `authority` and `permissions`.

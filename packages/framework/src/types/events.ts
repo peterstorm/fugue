@@ -195,9 +195,10 @@ export interface HumanInterventionEvent {
 // Fan scheduling events (ADR-0090, FR-060). Outside the FR-004 trace (AD-13),
 // so they cannot break C=1 equivalence. Closed but extensible (AD-2): D3 adds
 // a `throttle` event and an `adaptiveTarget` field without reshaping any
-// variant, so keep field shapes stable and additive. Facts only — no phase literals (INV-1),
-
-// error objects (INV-2) or brand casts (INV-3).
+// variant, so keep field shapes stable and additive. Facts only: no phase
+// literals (INV-1; they live in the LC-1 machine file), no error objects
+// (INV-2; minted only by the error factories), no brand casts (INV-3; the
+// concurrency brands are minted only in `types/fan-scheduling.ts`).
 
 /**
  * Emitted once per fan start: the structured half of the FR-033 clamp
@@ -249,7 +250,6 @@ export interface FanProjectionEvent {
  * `attachedToChildFailure` means reported as a cause of `fan-child-failed`
  * rather than as `fan-budget-refused`.
  */
-
 export interface FanRefusedEvent {
   readonly type: "fan-refused";
   readonly runId: RunId;
