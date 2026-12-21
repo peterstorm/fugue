@@ -267,5 +267,30 @@ describe("TailSamplingProcessor", () => {
       await Bun.sleep(0);
       expect(proc.exportFailed).toBe(1);
     });
+
+    it("a buffer evicted over the size cap is counted and span.end() never sees the logger's throw", () => {
+      let clock = 0;
+      const proc = new TailSamplingProcessor(createCollector().exporter, alwaysOn(), { now: () => clock });
+      for (let i = 0; i < 1000; i++) {
+        proc.onEnd(fakeSpan({ traceId: `open-${i}`, spanId: `c${i}`, parentSpanId: "never-ends" }));
+      }
+
+      // Past the sweep throttle, well inside the TTL: only the size cap evicts.
+      clock = 60_000;
+      expect(() => proc.onEnd(fakeSpan({ traceId: "open-1000", spanId: "c1000", parentSpanId: "never-ends" }))).not.toThrow();
+      expect(proc.evicted).toBe(1);
+    });
+
+    it("an exporter.forceFlush rejection is counted and the flush still resolves", async () => {
+      const rejectingFlush: SpanExporter = {
+        export: (_spans, cb) => cb({ code: 0 }),
+        forceFlush: () => Promise.reject(new Error("flush down")),
+        shutdown: () => Promise.resolve(),
+      };
+      const proc = new TailSamplingProcessor(rejectingFlush, alwaysOn());
+
+      await expect(proc.forceFlush()).resolves.toBeUndefined();
+      expect(proc.exportFailed).toBe(1);
+    });
   });
 });

@@ -54,6 +54,10 @@ const lifetimeMsOf = (expiresIn: unknown): number | undefined => {
   return typeof expiresIn === "number" && Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn * 1000 : undefined;
 };
 
+/** One field of an untrusted JSON body; undefined when the body is not an object. */
+const fieldOf = (value: unknown, key: string): unknown =>
+  typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
+
 interface CachedToken {
   readonly accessToken: string;
   readonly expiresAtMs: number;
@@ -108,13 +112,12 @@ export const createMsGraphTokenProvider = (
       // A parser error can echo the POST body: keep only the endpoint host.
       throw new Error(`MS Graph token endpoint ${endpointHost} returned a non-JSON body`);
     }
-    const field = (key: string): unknown => (typeof json === "object" && json !== null ? Reflect.get(json, key) : undefined);
-    const rawToken = field("access_token");
+    const rawToken = fieldOf(json, "access_token");
     const accessToken = typeof rawToken === "string" ? rawToken : "";
     if (accessToken.length === 0) {
       throw new Error(`MS Graph token endpoint ${endpointHost} returned no access_token`);
     }
-    const expiresInMs = lifetimeMsOf(field("expires_in"));
+    const expiresInMs = lifetimeMsOf(fieldOf(json, "expires_in"));
     if (expiresInMs === undefined) {
       throw new Error(`MS Graph token endpoint ${endpointHost} returned a malformed expires_in`);
     }

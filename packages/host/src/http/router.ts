@@ -11,6 +11,7 @@
 import { Hono } from "hono";
 import type { HostState } from "../domain/host-state.js";
 import { servingRegistry } from "../domain/host-state.js";
+import type { Registry } from "../domain/registry.js";
 import { createErrorHandler } from "./middleware/error-handler.js";
 import { createAuthMiddleware } from "./middleware/auth.js";
 import { noStoreMiddleware } from "./middleware/no-store.js";
@@ -93,14 +94,22 @@ const registerDagRoutes = (app: Router, deps: RouterDeps): void => {
   app.post("/runs/:runId/delegation", createReauthorizeRunHandler(deps));
 };
 
-/** The DAG id owning the request path's custom route ("" when none). */
-const routeOf = (c: { get: (k: "hostState") => HostState; req: { path: string } }): string => {
-  const registry = servingRegistry(c.get("hostState"));
-  if (!registry) return "";
+/** Pure: the DAG id in `registry` owning custom route `path` ("" when none). */
+const dagIdOwningRoute = (registry: Registry, path: string): string => {
   for (const dag of registry.dags.values()) {
-    if (dag.route === c.req.path) return dag.id;
+    if (dag.route === path) return dag.id;
   }
   return "";
+};
+
+/**
+ * The handler's raw-id resolver, which runs before its own serving check:
+ * the DAG id owning the request path's custom route ("" when none, or when no
+ * registry is serving).
+ */
+const routeOf = (c: { get: (k: "hostState") => HostState; req: { path: string } }): string => {
+  const registry = servingRegistry(c.get("hostState"));
+  return registry ? dagIdOwningRoute(registry, c.req.path) : "";
 };
 
 /**
@@ -113,7 +122,7 @@ const registerCustomRouteFallback = (app: Router, deps: RouterDeps): void => {
   app.post("*", async (c) => {
     const serving = requireServingRegistry(c, c.get("hostState"));
     if (!serving.ok) return serving.response;
-    if (routeOf(c) === "") {
+    if (dagIdOwningRoute(serving.value, c.req.path) === "") {
       return errorResponse(c, 404, "not-found", `No DAG is registered at route '${c.req.path}'`);
     }
     return runDagByRouteHandler(c);

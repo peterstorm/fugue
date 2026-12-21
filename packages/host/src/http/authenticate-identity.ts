@@ -33,7 +33,6 @@ export interface AuthDeps {
  * when the JWT verifier cannot judge a token, `redis-unavailable` when the
  * team-token store cannot be read.
  */
-
 export const authenticateIdentity = async (
   deps: AuthDeps,
   authHeader: string | undefined,

@@ -147,11 +147,11 @@ const RULES: BoundaryRule[] = [
 const FILE_BACKEND_SCOPE = ["file", "file.ts"] as const;
 const FILE_IMPLEMENTATION_SCOPE = ["file"] as const;
 const FILE_CACHE_ERROR_BRIDGE = "file/boundary-error.ts";
-const FILE_BACKEND_NODE_BUILTINS = ["node:fs", "node:crypto", "node:path"] as const;
+const FILE_BACKEND_NODE_BUILTINS: readonly string[] = ["node:fs", "node:crypto", "node:path"];
 const NODE_SCHEME = "node:";
 
 const isAllowedFileBuiltin = (canonical: string): boolean =>
-  (FILE_BACKEND_NODE_BUILTINS as readonly string[]).includes(canonical);
+  FILE_BACKEND_NODE_BUILTINS.includes(canonical);
 
 /**
  * Scheme-free built-in names, so `node:fs` and bare `fs` (and subpaths) are

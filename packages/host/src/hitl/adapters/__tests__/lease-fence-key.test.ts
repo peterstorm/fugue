@@ -17,19 +17,12 @@ import { createRunQueue } from "../run-queue.js";
 import { createRedisRunStore } from "../run-store.js";
 import { runLeaseKey } from "../run-lease-key.js";
 import { createInMemoryHitlRedis } from "./fixtures/in-memory-hitl-redis.js";
+import { unwrap } from "../../__tests__/fixtures/identity-generators.js";
 
-const TENANT = ((): TenantId => {
-  const parsed = tenantId("tenant-a");
-  if (!parsed.ok) throw new Error("test tenant id");
-  return parsed.value;
-})();
+const TENANT = unwrap(tenantId("tenant-a"));
 const RUN = "run-1" as RunId;
 
-const createdAt = (() => {
-  const parsed = tryRunTimestampMs(100);
-  if (!parsed.ok) throw new Error("test timestamp");
-  return parsed.value;
-})();
+const createdAt = unwrap(tryRunTimestampMs(100));
 
 const RECORD: QueuedRunRecord = {
   runId: RUN,

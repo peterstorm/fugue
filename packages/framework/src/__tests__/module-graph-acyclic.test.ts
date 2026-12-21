@@ -61,8 +61,8 @@ const isKnown = (cycle: readonly string[]): boolean =>
  * such as `llm/**` in a line comment, which a regex took for a block-comment
  * opener) can neither add an edge nor hide one.
  */
-function relativeImportsOf(file: string): string[] {
-  const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest);
+function relativeImportsOf(file: string, text: string): string[] {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
   return source.statements.flatMap((statement) => {
     if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) return [];
     const specifier = statement.moduleSpecifier;
@@ -78,6 +78,20 @@ function tsFiles(dir: string): string[] {
   });
 }
 
+describe("relativeImportsOf", () => {
+  it("reads every relative import and export-from, and no comment can add or hide one", () => {
+    const text = [
+      `// Must not import queue-bullmq/** (a glob a regex took for a block comment)`,
+      `import type { X } from "./a.js";`,
+      `// import { Ghost } from "./only-in-a-comment.js";`,
+      `/* export * from "./also-only-in-a-comment.js"; */`,
+      `import { z } from "zod";`,
+      `export * from "./b.js";`,
+    ].join("\n");
+    expect(relativeImportsOf("fixture.ts", text)).toEqual(["./a.js", "./b.js"]);
+  });
+});
+
 describe("framework module graph", () => {
   it("has no import cycles beyond the two known modelling ones", () => {
     const files = tsFiles(SRC);
@@ -85,7 +99,7 @@ describe("framework module graph", () => {
     const graph = new Map<string, string[]>();
     for (const f of files) {
       const deps: string[] = [];
-      for (const specifier of relativeImportsOf(f)) {
+      for (const specifier of relativeImportsOf(f, readFileSync(f, "utf8"))) {
         const base = normalize(join(dirname(f), specifier)).replace(/\.js$/, "");
         for (const cand of [`${base}.ts`, join(base, "index.ts")]) {
           if (set.has(cand)) { deps.push(cand); break; }
