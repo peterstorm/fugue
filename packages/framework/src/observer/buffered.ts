@@ -3,7 +3,7 @@ import type { Observer } from "./observer.js";
 import type { PersistencePolicy } from "./policy.js";
 import { fwLogger } from "../logger.js";
 import { attemptDispatchEvent } from "./dispatch.js";
-import { requireSweepDuration } from "./sweep-duration.js";
+import { requireBufferLifetime, requireSweepInterval, type BufferLifetimeMs } from "./sweep-duration.js";
 import { match } from "ts-pattern";
 import { safeDiagnosticRender, safeErrorMessage } from "../types/safe-error.js";
 
@@ -98,7 +98,7 @@ export class BufferedObserver implements Observer, Disposable {
   private runCount = 0;
   private evictedCount = 0;
   private dispatchErrorCount = 0;
-  private readonly ttlMs: number;
+  private readonly ttlMs: BufferLifetimeMs;
   private readonly sweepHandle: ReturnType<typeof setInterval> | null;
   private readonly now: () => number;
 
@@ -109,10 +109,10 @@ export class BufferedObserver implements Observer, Disposable {
     private readonly policy: PersistencePolicy,
     opts?: BufferedObserverOpts,
   ) {
-    this.ttlMs = requireSweepDuration("BufferedObserver", "ttlMs", opts?.ttlMs ?? DEFAULT_TTL_MS, false);
+    this.ttlMs = requireBufferLifetime("BufferedObserver", opts?.ttlMs ?? DEFAULT_TTL_MS);
     this.now = opts?.now ?? Date.now;
     this.onReplayFailure = opts?.onReplayFailure ?? null;
-    const sweepMs = requireSweepDuration("BufferedObserver", "sweepIntervalMs", opts?.sweepIntervalMs ?? DEFAULT_SWEEP_MS, true);
+    const sweepMs = requireSweepInterval("BufferedObserver", opts?.sweepIntervalMs ?? DEFAULT_SWEEP_MS);
     if (sweepMs > 0) {
       this.sweepHandle = setInterval(() => this.evictStale(), sweepMs);
       // Don't keep the event loop alive purely to sweep an idle observer.

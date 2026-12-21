@@ -1061,6 +1061,30 @@ describe("OpenAILlmClient.sendWithTools", () => {
     }
   });
 
+  it("response.status incomplete WITHOUT usage → node-crash with no usage (unmeasured, never a fabricated zero)", async () => {
+    // A truncated tool-loop turn whose body reports no usage must leave
+    // `error.usage` undefined, like the failed and residual-status arms.
+    handler = async () =>
+      jsonResponse({
+        output: [makeMessageOutput('{"greeting": "cut off')],
+        status: "incomplete",
+        incomplete_details: { reason: "content_filter" },
+      });
+    const result = await makeClient().sendWithTools<SchemaType>(
+      { system: "s", user: "u", model: "gpt-test", tools: [], schema: Schema, nodeId: "trunc-no-usage" as NodeId },
+      RUNTIME,
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.kind).toBe("node-crash");
+      if (result.error.kind === "node-crash") {
+        expect(result.error.retriability).toBe("non-retriable");
+        expect(result.error.message).toContain("reason: content_filter");
+        expect(result.error.usage).toBeUndefined();
+      }
+    }
+  });
+
   it("wires text.format json_schema strict and reasoning effort when thinking is enabled", async () => {
     handler = async () =>
       jsonResponse({ output: [makeMessageOutput(JSON.stringify({ greeting: "x" }))], usage: {} });

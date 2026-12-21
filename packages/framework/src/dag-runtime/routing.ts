@@ -34,6 +34,9 @@ export const evaluatePredicate = <T>(
   }
 };
 
+const isThrew = (r: PredicateResult): r is Extract<PredicateResult, { readonly outcome: "threw" }> =>
+  r.outcome === "threw";
+
 export type Decision =
   | {
       readonly kind: "decided";
@@ -93,13 +96,14 @@ export const decideRoute = (
     }
   }
 
-  const predicateResults = guarded.map((e) => evaluatePredicate(e.when, output, upstreamConfidence));
-  const threw = predicateResults.find((r) => r.outcome === "threw");
-  if (threw?.outcome === "threw") {
+  // Each edge travels with its own result, so the match needs no index sentinel.
+  const evaluated = guarded.map((edge) => ({ edge, result: evaluatePredicate(edge.when, output, upstreamConfidence) }));
+  const predicateResults = evaluated.map((e) => e.result);
+  const threw = predicateResults.find(isThrew);
+  if (threw !== undefined) {
     return malformed(`Predicate '${threw.predicateLabel}' threw an exception: ${threw.message}`);
   }
-  const matchedIndex = predicateResults.findIndex((r) => r.outcome === "matched");
-  const matchedEdge = guarded[matchedIndex] ?? null;
+  const matchedEdge = evaluated.find((e) => e.result.outcome === "matched")?.edge ?? null;
 
   if (matchedEdge !== null) {
     const pruned = new Set<NodeId>();

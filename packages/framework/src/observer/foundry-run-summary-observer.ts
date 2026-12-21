@@ -12,7 +12,7 @@ import { computeRunSummary } from "./buffered.js";
 import { isCacheHit, mapRunSummaryToFoundry, type RunSummaryExtras } from "./foundry-event-mapping.js";
 import { logFrameworkWithoutThrowing } from "../logger.js";
 import { safeErrorMessage } from "../types/safe-error.js";
-import { requireSweepDuration } from "./sweep-duration.js";
+import { requireBufferLifetime, requireSweepInterval, type BufferLifetimeMs } from "./sweep-duration.js";
 
 /** Tuning for {@link FoundryRunSummaryObserver}'s orphan-buffer sweep. */
 export interface FoundryRunSummaryObserverOpts {
@@ -45,7 +45,7 @@ export class FoundryRunSummaryObserver implements Observer {
   private readonly buffered = new Map<string, RunSummaryBuffer>();
   private evictedCount = 0;
   private droppedEventCount = 0;
-  private readonly ttlMs: number;
+  private readonly ttlMs: BufferLifetimeMs;
   private readonly sweepHandle: ReturnType<typeof setInterval> | null;
   private readonly now: () => number;
 
@@ -54,9 +54,9 @@ export class FoundryRunSummaryObserver implements Observer {
     opts?: FoundryRunSummaryObserverOpts,
   ) {
     this.inner = new AiFoundryObserver(sink);
-    this.ttlMs = requireSweepDuration("FoundryRunSummaryObserver", "ttlMs", opts?.ttlMs ?? SUMMARY_TTL_MS, false);
+    this.ttlMs = requireBufferLifetime("FoundryRunSummaryObserver", opts?.ttlMs ?? SUMMARY_TTL_MS);
     this.now = opts?.now ?? Date.now;
-    const sweepMs = requireSweepDuration("FoundryRunSummaryObserver", "sweepIntervalMs", opts?.sweepIntervalMs ?? SUMMARY_SWEEP_MS, true);
+    const sweepMs = requireSweepInterval("FoundryRunSummaryObserver", opts?.sweepIntervalMs ?? SUMMARY_SWEEP_MS);
     if (sweepMs > 0) {
       this.sweepHandle = setInterval(() => this.evictStale(), sweepMs);
       // Don't keep the event loop alive purely to sweep an idle observer.

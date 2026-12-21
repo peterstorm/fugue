@@ -109,6 +109,10 @@ const openAiUsage = (usage: ResponsesApiResponse["usage"]): TokenUsage => {
 const reportedUsageField = (response: ResponsesApiResponse): { usage?: TokenUsage } =>
   response.usage ? { usage: openAiUsage(response.usage) } : {};
 
+/** A document's output items; an absent `output` is an empty list. */
+const outputItemsOf = (response: ResponsesApiResponse): readonly ResponsesOutputItem[] =>
+  response.output ?? [];
+
 /** Stamp a parsed document's usage and identity on the active LLM span. */
 const recordResponseAttributes = (response: ResponsesApiResponse): void => {
   setLlmUsageAttributes(openAiUsage(response.usage));
@@ -186,7 +190,7 @@ type TurnOutcome = Awaited<ReturnType<ToolLoopProvider["call"]>>;
  */
 const toTurnOutcome = (body: ResponsesBody, nodeId: NodeId): TurnOutcome => {
   const response = body.document;
-  const output: readonly ResponsesOutputItem[] = response.output ?? [];
+  const output = outputItemsOf(response);
   if (response.status === "failed") return responseFailedError(body, nodeId);
   if (response.status === "incomplete") {
     return err({
@@ -194,7 +198,7 @@ const toTurnOutcome = (body: ResponsesBody, nodeId: NodeId): TurnOutcome => {
       retriability: "non-retriable",
       nodeId,
       message: `Responses API returned an incomplete (truncated) response (${incompleteDetail(response)}): ${truncateErrorBody(JSON.stringify(body.json))}`,
-      usage: openAiUsage(response.usage),
+      ...reportedUsageField(response),
     });
   }
   const toolCalls = parseToolCalls(output);
@@ -360,7 +364,7 @@ export class OpenAILlmClient implements LlmClient {
       if (!httpResult.ok) return responsesFailureToError(httpResult.error, req.nodeId);
       const responseBody = httpResult.value;
       const response = responseBody.document;
-      const output: readonly ResponsesOutputItem[] = response.output ?? [];
+      const output = outputItemsOf(response);
 
       if (response.status === "failed") return responseFailedError(responseBody, req.nodeId);
 
@@ -368,7 +372,7 @@ export class OpenAILlmClient implements LlmClient {
       // below, for the reasons on `toTurnOutcome`.
       const truncated = response.status === "incomplete";
       const retriability = truncated ? ("non-retriable" as const) : ("retriable" as const);
-      const usage = reportedUsageField(response);
+      const reportedUsage = reportedUsageField(response);
 
       const messageBlock = output.find(isMessageBlock);
       const textPart = messageBlock?.content.find(isOutputTextPart);
@@ -380,7 +384,7 @@ export class OpenAILlmClient implements LlmClient {
           retriability,
           nodeId: req.nodeId,
           message: `Responses API returned no text output (response.status: ${response.status ?? "unknown"}): ${truncateErrorBody(JSON.stringify(responseBody.json))}`,
-          ...usage,
+          ...reportedUsage,
         });
       }
 
@@ -394,7 +398,7 @@ export class OpenAILlmClient implements LlmClient {
           retriability,
           nodeId: req.nodeId,
           message: `Not valid JSON (${parseMsg})${truncated ? ` (${incompleteDetail(response)})` : ""}: ${rawText.slice(0, 200)}`,
-          ...usage,
+          ...reportedUsage,
         });
       }
 
@@ -405,13 +409,13 @@ export class OpenAILlmClient implements LlmClient {
           retriability,
           nodeId: req.nodeId,
           message: `Schema validation failed${truncated ? ` (${incompleteDetail(response)})` : ""}: ${parsed.error.message}`,
-          ...usage,
+          ...reportedUsage,
         });
       }
 
       return ok({
         output: parsed.data as O,
-        ...(usage.usage ?? NO_TOKENS),
+        ...(reportedUsage.usage ?? NO_TOKENS),
         thinking: extractReasoning(output),
         rawText,
       });
@@ -473,7 +477,7 @@ export class OpenAILlmClient implements LlmClient {
 
         // Classify first: only a successful turn's output enters the transcript.
         const outcome = toTurnOutcome(httpResult.value, req.nodeId);
-        if (outcome.ok) for (const item of httpResult.value.document.output ?? []) conversation.push(item);
+        if (outcome.ok) for (const item of outputItemsOf(httpResult.value.document)) conversation.push(item);
         return outcome;
       },
       appendToolResults: (results) => {
