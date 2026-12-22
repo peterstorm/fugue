@@ -229,12 +229,6 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ### Fixed
 
-- **A collect map runs on the host.** `createCollectMapNode` returned an object
-  without a prototype. The host refuses to store an output it cannot restore
-  exactly, so every run of a DAG with a collect map failed there with
-  `checkpoint-write-failed`. The map now returns a plain frozen object.
-  **Breaking (source):** `CollectedMapOutput` no longer types `toString` and the
-  other names of `Object.prototype` as `undefined`.
 - **The LLM response cache no longer answers for another model.** The cache key
   now always includes the model, for `createLlmNode` and
   `createLlmWithToolsNode`, with the default key and with a custom
@@ -247,6 +241,12 @@ pre-1.0, so a minor bump may carry breaking changes.
 - `resumeRun` resumed every run with an `undefined` DAG input, so any node that
   ran again and read `$input` (the root of a run that failed at its root, or a
   sibling of a checkpointed node) failed its input validation (#57).
+- **A collect map runs on the host.** `createCollectMapNode` returned an object
+  without a prototype. The host refuses to store an output it cannot restore
+  exactly, so every run of a DAG with a collect map failed there with
+  `checkpoint-write-failed`. The map now returns a plain frozen object.
+  **Breaking (source):** `CollectedMapOutput` no longer types `toString` and the
+  other names of `Object.prototype` as `undefined`.
 - **Host:** a mapped child that needs re-authorization parks the run at the map
   node instead of failing it, and a resume runs only the unfinished items (#77).
 - The OpenAI client's timeout now covers reading the response body; a stalled
