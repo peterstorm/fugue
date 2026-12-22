@@ -171,6 +171,9 @@ spec:
             # below reads the SAME three keys, so it proves the EXACT creds the host
             # will use.
             #
+            # POSTGRES_URL (the `db` capability) does NOT belong here: it can write, and
+            # every worker would inherit it. Put it in a tenant's own secrets file.
+            #
             # CDRATOR_* (authedHttp) wire the same way: seal CDRATOR_URL /
             # CDRATOR_AUTH_URL / CDRATOR_BRAND_KEY / CDRATOR_GRANT_TYPE /
             # CDRATOR_CLIENT_ID / CDRATOR_CLIENT_SECRET / CDRATOR_OPERATOR into this

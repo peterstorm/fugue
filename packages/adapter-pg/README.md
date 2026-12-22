@@ -13,7 +13,12 @@ bun add @fuguejs/pg pg zod
 
 ## Usage
 
-### Register with the host
+### On the Fugue host
+
+Set `POSTGRES_URL`; the host registers this adapter as `db`. See the host's
+deployment guide.
+
+### Register it yourself
 
 ```ts
 import { createPgAdapter } from "@fuguejs/pg";
@@ -65,10 +70,11 @@ const fetchUser = createFetchNode({
 import { createFakePgCapability } from "@fuguejs/pg";
 
 const fakeDb = createFakePgCapability({
-  "SELECT * FROM users WHERE id": [
-    { id: "1", name: "Alice", email: "alice@example.com" },
-  ],
-  "INSERT INTO orders": { rowCount: 1 },
+  "SELECT id, name, email FROM users WHERE id = $1": {
+    rows: [{ id: "1", name: "Alice", email: "alice@example.com" }],
+    params: ["1"],
+  },
+  "INSERT INTO orders (id) VALUES ($1)": { rowCount: 1 },
 });
 
 // Use in tests via makeNodeContext:
@@ -92,15 +98,20 @@ const ctx = makeNodeContext({
 
 All methods return `Result<T, FrameworkError>` — no exceptions escape.
 
+A lost or refused connection is `transient`, so the framework may run the node
+again. The statement may already have run, so make a write safe to repeat, for
+example `INSERT … ON CONFLICT DO NOTHING` on the node's idempotency key.
+
 ### `createPgAdapter(config)`
 
 Creates a `CapabilityHandle<"db">` with lifecycle management:
 - `connect()`: validates connectivity with SELECT 1
 - `close()`: drains the connection pool
+- A connection lost while idle is logged and replaced on the next query
 - `healthCheck()`: SELECT 1, racing a 5s timeout (a hung pool reports unhealthy)
 
 Config options: `poolSize` (default 10), `statementTimeoutMs` (default 30000, applied as the pool's `statement_timeout`), `connectionTimeoutMs` (default 5000), `idleTimeoutMs` (default 10000).
 
 ### `createFakePgCapability(routes)`
 
-In-memory fake for testing. Routes are matched by exact SQL or longest prefix match.
+In-memory fake for testing. A route matches its exact SQL and, when it names `params`, its exact bindings.

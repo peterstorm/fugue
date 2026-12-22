@@ -76,21 +76,35 @@ export interface PgAdapterConfig {
   readonly idleTimeoutMs?: number;
 }
 
+/** SQLSTATEs of a server going down or coming up, and the socket's own error codes. */
+const CONNECTION_LOST_CODES: ReadonlySet<string> = new Set([
+  "57P01", "57P02", "57P03",
+  "ECONNREFUSED", "ECONNRESET", "EPIPE", "ETIMEDOUT", "EAI_AGAIN",
+]);
+
+/** The driver reports these connection failures without a code. */
+const CODELESS_CONNECTION_FAILURE = /^(?:Connection terminated|timeout exceeded when trying to connect)/;
+
+const isTransientCode = (code: string): boolean =>
+  code.startsWith("08") || code.startsWith("53") || CONNECTION_LOST_CODES.has(code);
+
 /**
- * Connection-class SQLSTATEs (08xxx), insufficient resources (53xxx) and admin
- * shutdown (57P01) map to `transient`; everything else is a non-retriable
- * `node-crash`. Exported for testing — this classification drives retry behavior.
+ * A lost or refused connection and insufficient resources (53xxx) map to
+ * `transient`; everything else is a non-retriable `node-crash`. A lost
+ * connection does not say whether the statement ran, so a retried write must be
+ * safe to repeat, which its node declares (ADR-0118). Exported for testing —
+ * this classification drives retry behavior.
  */
 export const mapPgError = (error: unknown, sql: string): FrameworkError => {
   const message = safeErrorMessage(error);
   // The total probe keeps the Result boundary even for hostile proxies and
   // throwing accessors.
   const code = probeErrorCode(error);
-  if (code.kind === "code") {
-    const pgCode = code.code;
-    if (pgCode.startsWith("08") || pgCode.startsWith("53") || pgCode === "57P01") {
-      return { kind: "transient", nodeId: PG_NODE_ID, message: `PG transient: ${message} (${pgCode})` };
-    }
+  if (code.kind === "code" && isTransientCode(code.code)) {
+    return { kind: "transient", nodeId: PG_NODE_ID, message: `PG transient: ${message} (${code.code})` };
+  }
+  if (code.kind !== "code" && CODELESS_CONNECTION_FAILURE.test(message)) {
+    return { kind: "transient", nodeId: PG_NODE_ID, message: `PG transient: ${message}` };
   }
   return pgCrash(`PG error: ${message} [sql: ${sql.slice(0, 100)}]`);
 };
@@ -180,18 +194,17 @@ export const createPgAdapter = (config: PgAdapterConfig): CapabilityHandle<"db">
   };
 
   const pool = new Pool(poolConfig);
+  // The pool has already dropped the connection and opens a new one on demand.
+  // Without a listener the error is uncaught: it ends the process, and Bun
+  // prints the driver's client object, password included.
+  pool.on("error", (error) => warnPgWithoutThrowing("idle connection lost", error));
 
   return {
     name: "db",
     client: createPgClient(pool),
 
     connect: async () => {
-      const client = await pool.connect();
-      try {
-        await client.query("SELECT 1");
-      } finally {
-        client.release();
-      }
+      await pool.query("SELECT 1");
     },
 
     close: async () => {
@@ -202,11 +215,11 @@ export const createPgAdapter = (config: PgAdapterConfig): CapabilityHandle<"db">
   };
 };
 
-const warnPgWithoutThrowing = (error: unknown): void => {
+const warnPgWithoutThrowing = (context: string, error: unknown): void => {
   try {
-    console.warn(`[pg] health check: late probe failure after timeout: ${safeErrorMessage(error)}`);
+    console.warn(`[pg] ${context}: ${safeErrorMessage(error)}`);
   } catch {
-    // Diagnostics are subordinate to the already-decided timeout verdict.
+    // Diagnostics never change the outcome they describe.
   }
 };
 
@@ -223,7 +236,7 @@ export const healthCheckWithTimeout = async (
   try {
     const query = pool.query("SELECT 1");
     query.catch((lateError: unknown) => {
-      if (timedOut) warnPgWithoutThrowing(lateError);
+      if (timedOut) warnPgWithoutThrowing("health check: late probe failure after timeout", lateError);
     });
     await Promise.race([
       query,

@@ -174,6 +174,8 @@ ADR [0119](0119-a-dag-is-tested-by-killing-it-at-every-durable-write.md) (2026-1
 ADR [0120](0120-a-dag-version-is-compared-with-the-deployed-one-before-the-deploy.md) (2026-12-22) adds `fugue snapshot` and `fugue diff`: before a deploy, they say which parked runs the new version refuses, with the check a resume uses, and which LLM nodes lose their cached answers.
 ADR [0121](0121-a-recorded-run-is-replayed-asking-only-the-models-that-changed.md) (2026-12-22) adds `replayRun` to the testing subpath: it runs a changed DAG on a completed run's checkpoint, asks a model only where its settings, prompt or input changed, and answers everything else outside from the recording.
 
+ADR [0122](0122-the-host-wires-postgres-from-one-url.md) (2026-12-22) registers `@fuguejs/pg` as the host's `db` capability from `POSTGRES_URL`. It is the host's first capability that can write to a database, and every DAG on a host shares its role.
+
 The ADR records:
 
 - bounded child concurrency (`childConcurrency`, capped host-wide by `FAN_CHILD_CONCURRENCY_MAX`);

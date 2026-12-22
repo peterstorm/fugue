@@ -257,6 +257,8 @@ All configuration is via environment variables, validated at startup with Zod. T
 | `DEFAULT_CHECKPOINT_TTL_MS` | `86400000` | Default checkpoint TTL (24 hr) |
 | `DOCUMENTS_ADAPTER` | — | Documents capability adapter (`fs`) |
 | `DOCUMENTS_FS_ROOT` | — | Root dir for fs documents (required when adapter=fs) |
+| `POSTGRES_URL` | — | Wires the `db` capability (`@fuguejs/pg`): `postgres://user:password@host[:port]/database` (sensitive). Every DAG on the host shares its role. See the [deployment guide](docs/deployment.md#postgres-capability) |
+| `POSTGRES_POOL_MAX` | `10` | Postgres connections per process |
 | `OBSERVABILITY_TRACE_BACKENDS` | — | Trace backends: `mlflow`, `foundry`, or both. Unset → tracing off. See [Observability Backends](../../docs/observability-backends.md) |
 | `MLFLOW_TRACKING_URI` | — | MLflow server (http/https); required when `mlflow` is selected |
 | `MLFLOW_EXPERIMENT_ID` | `0` | MLflow experiment |

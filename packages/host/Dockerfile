@@ -42,9 +42,9 @@ RUN bun install --frozen-lockfile --production
 # @fuguejs/fs when DOCUMENTS_ADAPTER=fs (which the lead DAGs require); @fuguejs/fs
 # pulls in @fuguejs/document-source, and everything depends on @fuguejs/framework.
 # @fuguejs/ms-graph is the DOCUMENTS_ADAPTER=ms-graph adapter (dynamically imported
-# when configured); @fuguejs/oracle + @fuguejs/http-auth are host runtime deps
-# (workspace:*) wired in main.ts/worker-main.ts (the `oracle` / `authedHttp`
-# capabilities) — their source MUST be present or the worker import fails when
+# when configured); @fuguejs/oracle, @fuguejs/pg and @fuguejs/http-auth are host runtime
+# deps (workspace:*) wired in main.ts/worker-main.ts (the `oracle`, `db` and
+# `authedHttp` capabilities) — their source MUST be present or the worker import fails when
 # those capabilities are configured.
 COPY packages/framework/ packages/framework/
 COPY packages/host/ packages/host/
@@ -52,6 +52,7 @@ COPY packages/adapter-fs/ packages/adapter-fs/
 COPY packages/document-source/ packages/document-source/
 COPY packages/adapter-ms-graph/ packages/adapter-ms-graph/
 COPY packages/adapter-oracle/ packages/adapter-oracle/
+COPY packages/adapter-pg/ packages/adapter-pg/
 COPY packages/http-auth/ packages/http-auth/
 
 # Oracle in-cluster smoke-connect (the real SC-006 check, run by the OpenShift

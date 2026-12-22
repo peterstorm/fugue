@@ -167,6 +167,9 @@ pre-1.0, so a minor bump may carry breaking changes.
 - **Host: team tokens can be stored under a keyed digest (#92, ADR-0113).** Set
   `FUGUE_TOKEN_STORE_KEYS`; existing tokens keep working and move on their next
   use. `FUGUE_TOKEN_STORE_LEGACY_READ=false` ends the move.
+- **Host: a Postgres capability (ADR-0122).** `POSTGRES_URL` wires `@fuguejs/pg`
+  as `db`, so a DAG can declare `requires: ["db"]` and read and write. The role
+  in that URL is shared by every DAG on the host.
 - **Host:** a boot warning when `REDIS_URL` sends no password to a Redis that is
   not on this machine (#69).
 
@@ -229,6 +232,13 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ### Fixed
 
+- **`@fuguejs/pg`: a lost idle connection no longer ends the process.** A database
+  restart was enough to trigger it, in every earlier version, and Bun printed the
+  database password with the error. The loss is now logged without credentials, and
+  the next query opens a new connection. If an earlier version ran under Bun
+  against a real database, check its logs for the password.
+- **`@fuguejs/pg`:** a refused, reset or timed-out connection is `transient`, so it
+  is retried. It failed the run at once before.
 - **The LLM response cache no longer answers for another model.** The cache key
   now always includes the model, for `createLlmNode` and
   `createLlmWithToolsNode`, with the default key and with a custom

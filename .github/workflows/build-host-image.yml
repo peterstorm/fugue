@@ -22,6 +22,7 @@ on:
       - "packages/adapter-fs/**"
       - "packages/document-source/**"
       - "packages/adapter-oracle/**"
+      - "packages/adapter-pg/**"
       - "packages/http-auth/**"
       - "scripts/oracle-smoke-connect.ts"
       - "package.json"
