@@ -65,7 +65,8 @@ const bumpPatch = (version: string): string => {
   return `${m[1]}.${m[2]}.${Number(m[3]) + 1}`;
 };
 
-const readPromptFiles = async (dagDir: string): Promise<ReadonlyMap<string, string>> => {
+/** Each prompt file of a DAG directory, by prompt name; empty without a prompts/ directory. */
+export const readPromptFiles = async (dagDir: string): Promise<ReadonlyMap<string, string>> => {
   const dir = join(dagDir, PROMPTS_DIR);
   const map = new Map<string, string>();
   let entries: string[];

@@ -482,7 +482,7 @@ After each successful node, the runtime optionally writes a checkpoint (node out
 
 1. Load the checkpoint
 2. Validate each cached output against the **current** output schema
-3. Verify the DAG still matches. A durable `jobLike` run compares the stored behaviour manifest: a changed topology, predicate version, schema or gate refuses, and a model or prompt change continues and is recorded. A caller driving a `Checkpointer` itself compares one hash: `dagFingerprint` for topology only, or `resumeContractHash` for the same refusals without a record ([ADR-0116](adr/0116-one-behaviour-manifest-decides-what-a-changed-dag-may-resume.md))
+3. Verify the DAG still matches. A durable `jobLike` run compares the stored behaviour manifest: a changed topology, predicate version, schema or gate refuses, and a model or prompt change continues and is recorded. A caller driving a `Checkpointer` itself compares one hash: `dagFingerprint` for topology only, or `resumeContractHash` for the same refusals without a record ([ADR-0116](adr/0116-one-behaviour-manifest-decides-what-a-changed-dag-may-resume.md)). `fugue diff` tells you before the deploy (ADR-0120).
 4. Verify the framework version matches
 5. Skip validated nodes (emit `node-skipped`), run remaining nodes normally
 

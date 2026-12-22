@@ -1211,7 +1211,7 @@ field. A recorded change is kept in the checkpoint and emitted as a
 resume. Rewording a schema's `.describe()` never
 refuses a run. A changed reviewer prompt is shown at gates the run has not
 reached; a gate already waiting keeps the question it asked. To ship a refused change, let the parked runs finish or start
-them again.
+them again. [`fugue diff`](#fugue-diff) says which of these happens before you deploy.
 
 ### Prompt versioning
 
@@ -1600,6 +1600,82 @@ On lint failure, `describe` returns the same `errors[]` array as `lint`.
 `sideEffects` is summarized here to its `kind` string only; the full profile
 (idempotency key or `safeToRepeat`, freshness witnesses) is set in `dag.ts` — see "Side effects,
 idempotency & freshness".
+
+### `fugue diff`
+
+Says what deploying `<after>` does to the runs parked under `<before>` and to
+its cached LLM answers (ADR-0120). Each version is a `dag.ts`, or a snapshot
+saved when that version was deployed:
+
+```bash
+bunx fugue snapshot dags/cx/letters/dag.ts > letters.deployed.json   # at each deploy
+bunx fugue diff letters.deployed.json dags/cx/letters/dag.ts         # before the next one
+```
+
+```json
+{
+  "ok": true,
+  "before": { "dagId": "letters", "unresolvedPrompts": [] },
+  "after": { "dagId": "letters", "unresolvedPrompts": [] },
+  "safe": false,
+  "parkedRun": "refused",
+  "changes": {
+    "refused": [{ "nodeId": "draft", "field": "gate", "from": "true", "to": "false" }],
+    "recorded": [{ "nodeId": "polish", "field": "llm.model", "from": "m1", "to": "m2" }]
+  },
+  "cache": { "missed": [{ "node": "polish", "fields": ["model"] }], "unknown": [] },
+  "runs": null
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `parkedRun` | What happens to a run parked under `<before>`: `refused` or `continues`. A changed DAG id refuses too, and shows only in `dagId`. |
+| `changes` | What refuses a resume, and what the run continues across and records. See [the table](#changing-a-dag-while-runs-are-parked). |
+| `cache.missed` | LLM nodes that will not find their stored answers, so each call is paid again. On the host a changed DAG id misses them all, and is not listed here. |
+| `cache.unknown` | LLM nodes for which this cannot be told, usually because a prompt is unresolved. |
+| `unresolvedPrompts` | Nodes whose prompt is not in the prompts/ directory beside the `dag.ts`, so a prompt change there is not seen. A tool-loop node is never listed: without its file it is compared by its `system` text, also where the host has a shared prompt for it. |
+| `safe` | No parked run is refused; with `--runs`, none is unreadable either. A cache miss does not count. |
+
+Add `--check` in CI to exit `1` when `safe` is false. Without it, the exit code
+is `1` only when the versions could not be compared.
+
+**Checking the actual runs.** `--runs <dir>` holds every stored run to `<after>`,
+each by the version it was written under, and `safe` is then about those runs.
+The directory holds the run directories of the file runtime, or checkpoints
+saved from the host's Redis as `<run>.json`:
+
+```bash
+set -euo pipefail                       # a lookup that fails must not leave a run out
+mkdir runs
+active=$(redis-cli -e SMEMBERS "fugue:${TENANT:?}:hitl:active")
+for run in $active; do
+  dag=$(redis-cli -e GET "fugue:$TENANT:hitl:run:$run" | jq -er .dagId)
+  if [ "$dag" = letters ]; then
+    redis-cli -e GET "fugue:$TENANT:hitl:ckpt:$run" > "runs/$run.json"
+  fi
+done
+echo "$(ls runs | wc -l) runs of letters, of $(wc -w <<< "$active") active"
+bunx fugue diff letters.deployed.json dags/cx/letters/dag.ts --runs runs --check
+```
+
+`runs.checked` has each unfinished run with its `verdict`, its `changes` and the
+`phase` it stopped in. No checkpoint is written for a failure, so a failed run
+shows the phase before it. `recognised: false` means the run has the topology of
+neither version: it is from an older one, of another DAG, or unstamped. Give only
+this DAG's runs. `against: "topology"` means the checkpoint has no comparable
+manifest, and a changed schema or gate would go unseen. `against: "nothing"`
+means it carries no stamp at all, so nothing was compared. `unreadable` and
+`ignored` list what was not checked. An unreadable run is not safe, nor is a
+directory with only ignored entries, which is most likely the wrong one. An empty
+directory is safe: it says there are no parked runs.
+
+The saved checkpoints hold everything the runs do, inputs and outputs included.
+Delete them when you are done.
+
+The diff sees what a resume sees, so a change the table calls **undetected** is
+not reported here either. A model read from the environment is compared as set
+where you run the command.
 
 ### `fugue capabilities`
 

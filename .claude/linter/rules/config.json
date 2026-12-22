@@ -787,6 +787,7 @@
     "packages/framework/src/dag-runtime/idempotency-key.ts",
     "packages/framework/src/shared/validate.ts",
     "packages/framework/src/dag-runtime/transition.ts",
+    "packages/framework/src/dag-runtime/checkpoint-envelope.ts",
     "packages/framework/src/dag-runtime/routing.ts",
     "packages/framework/src/dag-runtime/wave-resolution.ts",
     "packages/framework/src/dag-runtime/retry-policy.ts",
@@ -800,6 +801,9 @@
     "packages/host/src/supervisor/lifecycle/worker-lifecycle.ts",
     "packages/host/src/supervisor/lifecycle/supervisor-exit.ts",
     "packages/framework/src/cli/arg-parsing.ts",
+    "packages/framework/src/cli/version-diff.ts",
+    "packages/framework/src/cli/stored-version.ts",
+    "packages/framework/src/checkpoint/dag-stamp.ts",
     "packages/framework/src/file/append-plan.ts",
     "packages/host/src/supervisor/secrets/redis-acl.ts"
   ],

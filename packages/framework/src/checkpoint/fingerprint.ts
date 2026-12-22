@@ -24,6 +24,10 @@ export const edgeKey = (e: EdgeDef): string => {
   return `${e.from}->${e.to}`;
 };
 
+/** Whether a stored value has the form `dagFingerprint` gives. */
+export const isDagFingerprint = (value: unknown): value is string =>
+  typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+
 /**
  * Stable structural hash of a DAG gating resume: node IDs and kinds, sorted
  * edges (with predicate label/version and the default marker) and the output

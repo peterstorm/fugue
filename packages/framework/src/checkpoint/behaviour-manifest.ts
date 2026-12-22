@@ -251,12 +251,16 @@ export const behaviourManifest = (dag: DagDef, prompts: PromptAccess | null): Be
   })),
 });
 
+/** What each node declares about its LLM call, a map's children as `map.child`. */
+export const llmByNode = (manifest: BehaviourManifest): readonly (readonly [node: string, llm: LlmBehaviour | null])[] =>
+  manifest.nodes.flatMap(({ id, llm, map }) => [
+    [id, llm] as const,
+    ...(map?.nodes ?? []).map((child) => [`${id}.${child.id}`, child.llm] as const),
+  ]);
+
 /** The LLM nodes, a map's children included, whose prompt could not be resolved. */
 export const unresolvedPrompts = (manifest: BehaviourManifest): readonly string[] =>
-  manifest.nodes.flatMap(({ id, llm, map }) => [
-    ...(llm?.prompt === null ? [id] : []),
-    ...(map?.nodes ?? []).filter((child) => child.llm?.prompt === null).map((child) => `${id}.${child.id}`),
-  ]);
+  llmByNode(manifest).filter(([, llm]) => llm?.prompt === null).map(([node]) => node);
 
 const keepKnownPrompt = <N extends LeafManifest>(stored: LeafManifest | undefined, live: N): N => {
   const known = stored?.llm?.prompt ?? null;
