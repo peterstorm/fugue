@@ -437,7 +437,7 @@ describe("map construction snapshots", () => {
   const resource = resourceName("orders");
   const freshnessProfiles = [
     { kind: "reads", resource, extractWitness: () => witnessValue("version", "1") },
-    { kind: "writes", resource, extractConditionedOn: () => witness("version", resource, "1"), extractNewWitness: () => witnessValue("version", "2") },
+    { kind: "writes", safeToRepeat: "test fixture", resource, extractConditionedOn: () => witness("version", resource, "1"), extractNewWitness: () => witnessValue("version", "2") },
   ] satisfies readonly SideEffectProfile[];
   for (const sideEffects of freshnessProfiles) it(`rejects child ${sideEffects.kind} freshness extractors at construction AND DAG snapshot`, () => {
     const work = createFetchNode({ id: "work", inputSchema: z.number(), outputSchema: z.number(), fetch: async n => ok(n), sideEffects });
@@ -457,7 +457,7 @@ describe("map construction snapshots", () => {
       recordWrite: async () => { throw new Error("no extractor should record freshness"); },
     };
     const read = createFetchNode({ id: "read", inputSchema: z.number(), outputSchema: z.number(), fetch: async n => ok(n) });
-    const write = createFetchNode({ id: "write", inputSchema: z.number(), outputSchema: z.number(), fetch: async n => ok(n * 2), sideEffects: { kind: "writes", resource } });
+    const write = createFetchNode({ id: "write", inputSchema: z.number(), outputSchema: z.number(), fetch: async n => ok(n * 2), sideEffects: { kind: "writes", safeToRepeat: "test fixture", resource } });
     const c = defineDag({ id: "child", nodes: { read, write }, edges: [{ from: DAG_INPUT, to: "read" }, { from: "read", to: "write" }], outputNodeId: "write" });
     expect(await runDag(wrap(c), { items: [1, 2] }, context(), { freshnessIndex: index })).toEqual(ok([2, 4]));
   });

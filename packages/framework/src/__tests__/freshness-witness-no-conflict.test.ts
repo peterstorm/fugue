@@ -73,7 +73,7 @@ describe("freshness witness — no conflict (Phase 3)", () => {
       inputSchema: z.object({ version: z.number(), data: z.string() }),
       outputSchema: z.object({ newVersion: z.number() }),
       requires: [],
-      sideEffects: { kind: "writes", resource: RN("postgres:orders"), extractConditionedOn: (input: unknown) => witness("version", RN("postgres:orders"), String((input as { version: number }).version)), extractNewWitness: (output: unknown) => witnessValue("version", String((output as { newVersion: number }).newVersion)) },
+      sideEffects: { kind: "writes", safeToRepeat: "test fixture", resource: RN("postgres:orders"), extractConditionedOn: (input: unknown) => witness("version", RN("postgres:orders"), String((input as { version: number }).version)), extractNewWitness: (output: unknown) => witnessValue("version", String((output as { newVersion: number }).newVersion)) },
       confidence: { mode: "none" },
       run: async () => ok({ newVersion: 43 }),
     };

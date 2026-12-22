@@ -104,9 +104,9 @@ describe("createSourceNode field defaults", () => {
     const writer = createSourceNode({
       id: "writer",
       outputSchema: V,
-      sideEffects: { kind: "writes", resource: resourceName("postgres:audit") },
+      sideEffects: { kind: "writes", safeToRepeat: "test fixture", resource: resourceName("postgres:audit") },
       fetch: async () => ok({ v: 1 }),
     });
-    expect(writer.sideEffects).toEqual({ kind: "writes", resource: resourceName("postgres:audit") });
+    expect(writer.sideEffects).toEqual({ kind: "writes", safeToRepeat: "test fixture", resource: resourceName("postgres:audit") });
   });
 });

@@ -5,7 +5,7 @@
 import { INVALID_SPAN_CONTEXT, type Span, SpanStatusCode, trace } from "@opentelemetry/api";
 import { fwTracer } from "../tracing/global-tracer.js";
 import type { Result } from "../types/result.js";
-import { err, ok } from "../types/result.js";
+import { err } from "../types/result.js";
 import type { FrameworkError } from "../types/errors.js";
 import type { EvalJudgeResult } from "../nodes/eval-judge.js";
 import type { ContentFilter } from "../tracing/content-filter.js";
@@ -116,36 +116,6 @@ const baseSpanAttributes = (
   return attrs;
 };
 
-// Fail closed: the idempotency key is the dedup signal for writes / external
-// calls, so an extractor that throws aborts the node rather than risk a double write.
-const evaluateIdempotencyKey = (
-  nodeId: string,
-  input: unknown,
-  sideEffects: SideEffectProfile,
-): Result<string | undefined, FrameworkError> => {
-  if (
-    (sideEffects.kind !== "writes" && sideEffects.kind !== "external-call") ||
-    !sideEffects.idempotencyKey
-  ) {
-    return ok(undefined);
-  }
-  try {
-    return ok(sideEffects.idempotencyKey(input));
-  } catch (e) {
-    const message = safeErrorMessage(e);
-    bestEffortLog(
-      "error",
-      `[withTracedNodeSpan] idempotencyKey evaluation failed for node '${nodeId}': ${message}`,
-    );
-    return err({
-      kind: "node-crash",
-      nodeId: brandNodeId(nodeId),
-      retriability: "non-retriable",
-      message: `idempotencyKey extractor threw for node '${nodeId}': ${message}`,
-    });
-  }
-};
-
 const contentEventAttributes = (contentFilter: ContentFilter | null, value: unknown) =>
   contentFilter ? { data: contentFilter(JSON.stringify(value)) } : { data_redacted: "true" };
 
@@ -245,11 +215,12 @@ export const withTracedNodeSpan = async (
   contentFilter: ContentFilter | null,
   sideEffects: SideEffectProfile,
   fn: () => Promise<Result<unknown, FrameworkError>>,
+  idempotencyKey?: string,
 ): Promise<{ result: Result<unknown, FrameworkError>; outcome: NodeSpanOutcome }> => {
-  const attrs = baseSpanAttributes(nodeId, kind, sideEffects);
-  const idempotencyKey = evaluateIdempotencyKey(nodeId, input, sideEffects);
-  if (!idempotencyKey.ok) return { result: err(idempotencyKey.error), outcome: EMPTY_OUTCOME };
-  if (idempotencyKey.value !== undefined) attrs[AI_NODE_IDEMPOTENCY_KEY] = idempotencyKey.value;
+  const attrs = {
+    ...baseSpanAttributes(nodeId, kind, sideEffects),
+    ...(idempotencyKey !== undefined ? { [AI_NODE_IDEMPOTENCY_KEY]: idempotencyKey } : {}),
+  };
 
   const executeNode = (span: Span): Promise<TracedNodeOutcome> =>
     executeNodeInSpan(span, nodeId, kind, input, contentFilter, fn);

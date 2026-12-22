@@ -504,7 +504,7 @@ describe("createMapNode — the side-effect profile", () => {
   //
   // The mislabel is structural, not cosmetic: `side-effects.ts`'s union admits
   // `idempotencyKey` and the write-freshness extractors ONLY on the
-  // `writes`/`external-call` arms, and `node-span.ts` gates its idempotency-key
+  // `writes`/`external-call` arms, and `validate-dag.ts` gates its repeat
   // handling on those kinds — so `"reads"` silently excludes a state-mutating
   // node from idempotency handling and misreports it to freshness contracts,
   // operator dashboards and routing-safety analysis alike.

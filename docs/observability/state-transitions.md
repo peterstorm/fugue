@@ -175,6 +175,7 @@ const dag = defineDag({
       sideEffects: {
         kind: "writes",
         resource: resourceName("postgres:orders"),
+        safeToRepeat: "sets the status to refunded; a repeat leaves it so",
         // conditionedOn keeps a full witness (its resource is a free variable);
         // newWitness is this node's own resource, so it's resource-free.
         extractConditionedOn: (input) => witness("version", resourceName("postgres:orders"), String(input.orderVersion)),
@@ -417,12 +418,12 @@ const writeNode = {
   sideEffects: {
     kind: "writes",
     resource: resourceName("postgres:orders"),
-    idempotencyKey: (input) => `refund-${input.orderId}`,
+    idempotencyKey: (input) => `refund-${input.orderId}`, // the node passes ctx.idempotencyKey on
   },
   // ...
 };
 
-// Calls an external API (non-idempotent)
+// Calls an external API that has an effect
 const apiNode = {
   sideEffects: {
     kind: "external-call",
@@ -432,6 +433,8 @@ const apiNode = {
   // ...
 };
 ```
+
+A `writes` or `external-call` node declares either `idempotencyKey` or `safeToRepeat: "<why>"`; `defineDag` refuses one with neither, LLM nodes excepted (ADR-0118).
 
 The `resource` string should be a stable identifier matching the pattern `{system}:{entity}` — e.g. `postgres:orders`, `s3:receipts`, `stripe:charges`. This enables cross-run freshness detection and MLflow filtering.
 
@@ -523,6 +526,7 @@ const executeRefundNode = {
   sideEffects: {
     kind: "writes",
     resource: resourceName("postgres:orders"),
+    safeToRepeat: "sets the status to refunded; a repeat leaves it so",
     // conditionedOn returns a full witness — its resource is a free variable
     // (a write may condition on a resource read upstream).
     extractConditionedOn: (input) => witness("version", resourceName("postgres:orders"), String(input.orderVersion)), // version from upstream fetch

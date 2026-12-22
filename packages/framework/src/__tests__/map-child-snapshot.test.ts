@@ -240,7 +240,7 @@ describe("mapped child eligibility covers the owned execution snapshot", () => {
     const extract = () => { extractorCalls++; return witnessValue("version", "v1"); };
     const unsupported: SideEffectProfile = kind === "reads"
       ? { kind, resource, extractWitness: extract }
-      : { kind, resource,
+      : { kind, resource, safeToRepeat: "test fixture",
           extractConditionedOn: () => { extractorCalls++; return witness("version", resource, "v1"); },
           extractNewWitness: extract };
     const work = { ...f.work, get sideEffects(): SideEffectProfile {

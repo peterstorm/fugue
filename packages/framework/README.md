@@ -186,7 +186,7 @@ Adding a new layer? Add a rule. Adding a cross-layer import? It will fail CI.
 
 Fugue implements Level 3 observability: for any production failure, a single event-log query answers *why the system believed the next step was safe*. Five primitives close the gap between "what happened" and "why it was believed safe":
 
-1. **Side-effects taxonomy** — every node declares `none`, `reads`, `writes`, or `external-call` with a resource identifier. Required field on `NodeDef`.
+1. **Side-effects taxonomy** — every node declares `none`, `reads`, `writes`, or `external-call` with a resource identifier. Required field on `NodeDef`. An effect also declares an `idempotencyKey`, which the node reads as `ctx.idempotencyKey`, or why it is `safeToRepeat`.
 2. **Bucketed confidence** — routing decisions carry colocated evidence: upstream output, confidence bucket (`high`/`medium`/`low`/`unknown`) with declared source, and per-predicate evaluation results.
 3. **Freshness witness contract** — `reads` nodes emit version witnesses; `writes` nodes declare which witness they're conditioned on; framework detects stale-read→write skew and emits `FreshnessViolationEvent`.
 4. **Human intervention telemetry** — `HumanInterventionEvent` captures what the human saw (confidence, side-effects, freshness state) alongside what they decided.

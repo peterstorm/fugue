@@ -3,7 +3,7 @@
 
 import type { NodeId, RunId, DagId } from "../types/ids.js";
 import { __brandNodeId, __brandRunId, __brandDagId } from "../types/ids.js";
-import type { SideEffectProfile } from "../types/side-effects.js";
+import type { UnkeyedSideEffects } from "../types/side-effects.js";
 import type { ConfidenceMode } from "../types/node.js";
 
 /** Brand a string as `NodeId` — test shorthand, skips regex validation. */
@@ -16,7 +16,7 @@ export const R = (s: string): RunId => __brandRunId(s);
 export const D = (s: string): DagId => __brandDagId(s);
 
 /** Default side-effects for test nodes — pure transform, no effects. */
-export const NO_SIDE_EFFECTS: SideEffectProfile = { kind: "none" } as const;
+export const NO_SIDE_EFFECTS: UnkeyedSideEffects = { kind: "none" } as const;
 
 /** Default confidence for test nodes — no confidence signal. */
 export const NO_CONFIDENCE: ConfidenceMode<unknown> = { mode: "none" } as const;

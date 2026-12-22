@@ -173,7 +173,7 @@ describe("Full pipeline: reads → freshness violation → human intervention", 
           run: async () => ok({ version: 42 }),
         }),
         writer: makeNode("writer", {
-          sideEffects: { kind: "writes", resource: RN("postgres:orders"), extractConditionedOn: (input: unknown) => witness("version", RN("postgres:orders"), String((input as { version: number }).version)), extractNewWitness: (output: unknown) => witnessValue("version", String((output as { newVersion: number }).newVersion)) },
+          sideEffects: { kind: "writes", safeToRepeat: "test fixture", resource: RN("postgres:orders"), extractConditionedOn: (input: unknown) => witness("version", RN("postgres:orders"), String((input as { version: number }).version)), extractNewWitness: (output: unknown) => witnessValue("version", String((output as { newVersion: number }).newVersion)) },
           run: async () => ok({ newVersion: 44 }),
         }),
         review: makeNode("review", {
@@ -283,7 +283,7 @@ describe("Freshness extractor failure (fail-closed)", () => {
       id: "conditioned-fail",
       nodes: {
         writer: makeNode("writer", {
-          sideEffects: { kind: "writes", resource: RN("postgres:orders"), extractConditionedOn: () => {
+          sideEffects: { kind: "writes", safeToRepeat: "test fixture", resource: RN("postgres:orders"), extractConditionedOn: () => {
             throw new Error("conditionedOn boom");
           }, extractNewWitness: () => witnessValue("version", "99") },
           run: async () => ok({ written: true }),

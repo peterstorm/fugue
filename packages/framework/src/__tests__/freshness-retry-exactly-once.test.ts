@@ -47,6 +47,7 @@ const makeNode = (id: string, overrides: NodeOverride = {}): NodeDef<unknown, un
 
 const writesTo = (resource: string, version: string) => ({
   kind: "writes" as const,
+  safeToRepeat: "test fixture",
   resource: RN(resource),
   extractConditionedOn: () => witness("version", RN(resource), "1"),
   extractNewWitness: () => witnessValue("version", version),

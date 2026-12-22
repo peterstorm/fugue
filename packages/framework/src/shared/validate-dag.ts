@@ -473,6 +473,35 @@ const checkElseTotality = (id: NodeId, out: readonly EdgeDef[]): Violation => {
   return defaults === 1 ? undefined : { kind: "missing-default-edge", nodeId: id };
 };
 
+/**
+ * A node can run again after its effect happened, so an effect declares a key or
+ * why a repeat is harmless. A model call changes nothing and needs neither. A
+ * map's profile is fixed (`checkMapProfile`).
+ */
+const checkRepeatDeclared = (node: NodeDefOf): Violation => {
+  if (node.kind === "map") return undefined;
+  const { kind, idempotencyKey, safeToRepeat } = node.sideEffects as Readonly<Record<string, unknown>>;
+  if (kind !== "writes" && kind !== "external-call") return undefined;
+  const refuse = (problem: string): FrameworkError => validationErr(node.id, `Node '${node.id}' ${problem}`);
+  if (idempotencyKey === undefined && safeToRepeat === undefined) {
+    return kind === "external-call" && node.kind === "llm" ? undefined : refuse(
+      `declares '${kind}' but not what happens when it runs twice, and a retry or resume can do that. ` +
+      `Add to sideEffects either idempotencyKey: (input) => string, and pass ctx.idempotencyKey to the system that ` +
+      `deduplicates, or safeToRepeat: "<why a repeat is harmless>"`,
+    );
+  }
+  if (idempotencyKey !== undefined && safeToRepeat !== undefined) {
+    return refuse("declares both idempotencyKey and safeToRepeat; keep one");
+  }
+  if (idempotencyKey !== undefined && typeof idempotencyKey !== "function") {
+    return refuse("sideEffects.idempotencyKey must be a function of the input");
+  }
+  if (safeToRepeat !== undefined && (typeof safeToRepeat !== "string" || safeToRepeat.trim() === "")) {
+    return refuse("sideEffects.safeToRepeat must say why a repeat is harmless");
+  }
+  return undefined;
+};
+
 /** A writes node declaring one freshness extractor must declare its twin. */
 const checkFreshnessExtractors = (node: NodeDefOf): Violation => {
   const se = node.sideEffects;
@@ -595,6 +624,7 @@ export const validateDagShape = (
     (outputNodeId !== undefined && !nodeIds.has(outputNodeId)
       ? validationErr(outputNodeId, `outputNodeId '${outputNodeId}' is not a node in DAG '${dag.id}'`)
       : undefined) ??
+    firstViolation(nodes, checkRepeatDeclared) ??
     firstViolation(nodes, checkFreshnessExtractors) ??
     (outputNodeId !== undefined ? checkOutputReachable(outputNodeId, nodeIds, edges, outgoingByNode) : undefined);
   if (violation !== undefined) return err(violation);

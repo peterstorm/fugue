@@ -67,6 +67,7 @@ export const makeNodeContext = (init: NodeContextInit): NodeContext => {
     budget: builtInCapability(init, caps, "budget"),
     ...(init.signal !== undefined ? { signal: init.signal } : {}),
     ...(init.contentFilter !== undefined ? { contentFilter: init.contentFilter } : {}),
+    ...(init.idempotencyNamespace !== undefined ? { idempotencyNamespace: init.idempotencyNamespace } : {}),
   } as NodeContext, []);
 
   // Custom capabilities; augmentation could name one like a reserved field.

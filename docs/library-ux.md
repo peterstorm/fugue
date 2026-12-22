@@ -447,23 +447,25 @@ author has to make the node idempotent. Common patterns:
 - **LLM calls**: cache by input hash via `ctx.cache` *before* the call
   so a re-run is a cache hit. The framework wires `ctx.cache` for
   exactly this.
-- **Paid APIs / charges / emails**: pass an idempotency key derived from
-  `(runId, nodeId)` so the downstream service deduplicates the request.
+- **Paid APIs / charges / emails**: declare an `idempotencyKey` and pass
+  `ctx.idempotencyKey` so the downstream service deduplicates the request.
   Stripe, SendGrid, etc. all support this.
-- **DB writes**: upsert by `(runId, nodeId)` or use
-  `INSERT ... ON CONFLICT DO NOTHING`, so a second invocation is a
-  no-op.
+- **DB writes**: upsert by a key the input determines, or store
+  `ctx.idempotencyKey` in a unique column and use
+  `INSERT ... ON CONFLICT DO NOTHING`, so a second invocation is a no-op.
 
 The `outputs` Map *is* the resume cache for the read-only / pure side of
 the graph. For nodes whose `run` has external side effects, idempotency
 is the node author's contract with the framework.
 
-Make that contract **declarative** rather than ad-hoc: a `writes` /
-`external-call` node can carry `idempotencyKey: (input) => string` on its
-`sideEffects` profile. The framework computes it every run, emits it as the
-`ai.node.idempotency_key` span, and fails the node closed if the closure
-throws — but the dedupe itself is the downstream sink's job (the framework does
-not store the key). For the read-then-write lost-update race, declare freshness
+The contract is **declared**: a `writes` or `external-call` node carries either
+`idempotencyKey: (input) => string` or `safeToRepeat: "<why>"` on its
+`sideEffects` profile, and `defineDag` refuses one with neither (LLM nodes are
+exempt; ADR-0118). A declared key reaches the node as `ctx.idempotencyKey`,
+scoped to tenant, DAG, node and map item, and the span as
+`ai.node.idempotency_key`. If it cannot be computed the node fails before it
+runs. The dedupe itself is the downstream sink's job: the framework does not
+store the key. For the read-then-write lost-update race, declare freshness
 witnesses (`extractWitness` on the read, `extractConditionedOn` /
 `extractNewWitness` on the write) and the framework detects the conflict. See
 `features.md` §9 and the "Side effects, idempotency & freshness" section of

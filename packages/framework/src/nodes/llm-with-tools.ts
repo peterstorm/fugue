@@ -2,6 +2,7 @@ import type { z } from "zod";
 import type { NodeDef } from "../types/node.js";
 import type { FrameworkError } from "../types/errors.js";
 import type { NodeId } from "../types/ids.js";
+import type { ModelCallSideEffects } from "../types/side-effects.js";
 import type {
   ConversationCachePolicy,
   LlmClient,
@@ -86,7 +87,7 @@ const DEFAULT_SYSTEM_PROMPT =
 
 /** Tool-using LLM node; `promptName` is exposed for describe/manifest tooling. */
 export type LlmWithToolsNodeDef<I, O> =
-  NodeDef<I, O, FrameworkError, readonly ["llm"]> & {
+  NodeDef<I, O, FrameworkError, readonly ["llm"], ModelCallSideEffects> & {
     readonly id: NodeId;
     readonly promptName?: string;
   };

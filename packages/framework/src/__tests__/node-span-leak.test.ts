@@ -4,7 +4,6 @@ import { withTracedNodeSpan } from "../dag-runtime/node-span.js";
 import { err, ok } from "../types/result.js";
 import { __resetFrameworkLogger, setFrameworkLogger } from "../logger.js";
 import { UNPRINTABLE_ERROR } from "../types/safe-error.js";
-import { resourceName } from "../types/freshness.js";
 
 /**
  * Wave 1.1 regression test. Before the fix, `withTracedNodeSpan` did
@@ -248,36 +247,6 @@ describe("withTracedNodeSpan span leak under thrown fn (Wave 1.1)", () => {
     expect(result).toEqual(ok("authoritative"));
     expect(recorded).toHaveLength(1);
     expect(recorded[0]?.ended).toBe(true);
-  });
-
-  test("idempotency extractor failures stay modeled when diagnostics are hostile", async () => {
-    setFrameworkLogger({
-      debug: () => { throw new Error("logger down"); },
-      info: () => { throw new Error("logger down"); },
-      warn: () => { throw new Error("logger down"); },
-      error: () => { throw new Error("logger down"); },
-    });
-    const revoked = Proxy.revocable({}, {});
-    revoked.revoke();
-
-    const { result } = await withTracedNodeSpan(
-      "n1",
-      "transform",
-      null,
-      null,
-      {
-        kind: "writes",
-        resource: resourceName("document"),
-        idempotencyKey: () => { throw revoked.proxy; },
-      },
-      async () => ok("must not run"),
-    );
-
-    expect(result.ok).toBe(false);
-    if (!result.ok && result.error.kind === "node-crash") {
-      expect(result.error.retriability).toBe("non-retriable");
-      expect(result.error.message).toContain(UNPRINTABLE_ERROR);
-    }
   });
 
   test("span.end() runs on the normal (non-throwing) path", async () => {

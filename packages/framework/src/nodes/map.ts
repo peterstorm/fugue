@@ -136,7 +136,11 @@ const createCapturedMapNode = <I, ChildOut, O, WidthField extends string>(
     inputSchema: config.inputSchema,
     outputSchema: config.outputSchema,
     requires: Object.freeze(["checkpointer"] as const),
-    sideEffects: Object.freeze({ kind: "writes", resource: MAP_FAN_RESOURCE }),
+    sideEffects: Object.freeze({
+      kind: "writes",
+      resource: MAP_FAN_RESOURCE,
+      safeToRepeat: "a finished item is stored once, under its index",
+    }),
     confidence: Object.freeze({ mode: "none" }),
     mapping: Object.freeze({
       child: child.value,

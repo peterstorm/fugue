@@ -126,7 +126,7 @@ describe("emitFreshnessWitnessEvents", () => {
   it("emits write-attempted for writes node with both extractors", async () => {
     const obs = new RecordingObserver();
     const writeNode = makeNodeDef("write-node", {
-      sideEffects: { kind: "writes", resource: RN("pg:orders"), extractConditionedOn: () => (witness("version", RN("pg:orders"), "42")), extractNewWitness: () => (witnessValue("version", "43")) },
+      sideEffects: { kind: "writes", safeToRepeat: "test fixture", resource: RN("pg:orders"), extractConditionedOn: () => (witness("version", RN("pg:orders"), "42")), extractNewWitness: () => (witnessValue("version", "43")) },
     });
     const nodeMap = new Map([[NID_WRITE, writeNode]]);
     const machineCtx = makeMachineCtx();
@@ -188,7 +188,7 @@ describe("emitFreshnessWitnessEvents", () => {
   it("emits freshness-violation when conflict detected", async () => {
     const obs = new RecordingObserver();
     const writeNode = makeNodeDef("write-node", {
-      sideEffects: { kind: "writes", resource: RN("pg:orders"), extractConditionedOn: () => (witness("version", RN("pg:orders"), "42")), extractNewWitness: () => (witnessValue("version", "44")) },
+      sideEffects: { kind: "writes", safeToRepeat: "test fixture", resource: RN("pg:orders"), extractConditionedOn: () => (witness("version", RN("pg:orders"), "42")), extractNewWitness: () => (witnessValue("version", "44")) },
     });
     const nodeMap = new Map([[NID_WRITE, writeNode]]);
     const machineCtx = makeMachineCtx();
@@ -345,6 +345,7 @@ describe("emitFreshnessWitnessEvents", () => {
     const writeNode = makeNodeDef("write-node", {
       sideEffects: {
         kind: "writes",
+        safeToRepeat: "test fixture",
         resource: RN("pg:orders"),
         extractConditionedOn: () => witness("version", RN("pg:orders"), "1"),
         extractNewWitness: () => witnessValue("version", "2"),
@@ -381,11 +382,13 @@ describe("emitFreshnessWitnessEvents", () => {
     expect(obs.events.some((event) => event.type === "freshness-violation")).toBe(false);
   });
 
-  it("returns Err when freshnessIndex.recordWrite fails", async () => {
+  /** One conditioned write, completed against `index`. */
+  const writeAgainst = async (index: FreshnessIndex) => {
     const obs = new RecordingObserver();
     const writeNode = makeNodeDef("write-node", {
       sideEffects: {
         kind: "writes",
+        safeToRepeat: "test fixture",
         resource: RN("pg:orders"),
         extractConditionedOn: () => (witness("version", RN("pg:orders"), "1")),
         extractNewWitness: () => (witnessValue("version", "2")),
@@ -393,19 +396,20 @@ describe("emitFreshnessWitnessEvents", () => {
     });
     const nodeMap = new Map([[NID_WRITE, writeNode]]);
     const machineCtx = makeMachineCtx();
-    // Provide read node output so buildNodeInput succeeds (Step 1)
+    // The read node's output is there, so buildNodeInput succeeds (Step 1).
     const ctxWithOutput = { ...machineCtx, outputs: new Map([[NID_READ, { version: 1 }]]) };
-    const newOutputs = new Map([[NID_WRITE, {}]]);
+    const ctx = makePostWaveCtx([NID_WRITE], nodeMap as any, ctxWithOutput, obs, index);
+    return { obs, result: await emitFreshnessWitnessEvents(ctx, new Map([[NID_WRITE, {}]]), new Set()) };
+  };
 
+  it("returns Err when freshnessIndex.recordWrite fails", async () => {
     // Failing freshness index — recordWrite returns Err
     const failingIndex: FreshnessIndex = {
       hasRecordedWrite: async () => ok(false),
       recordWrite: async () => err({ kind: "cache-error", operation: "recordWrite", message: "Redis down" }),
       findConflict: async () => ok(null),
     };
-
-    const ctx = makePostWaveCtx([NID_WRITE], nodeMap as any, ctxWithOutput, obs, failingIndex);
-    const result = await emitFreshnessWitnessEvents(ctx, newOutputs, new Set());
+    const { obs, result } = await writeAgainst(failingIndex);
 
     expectAbortedCrash(result, obs, "retriable");
   });
@@ -421,6 +425,7 @@ describe("emitFreshnessWitnessEvents", () => {
     const writeNode = makeNodeDef("write-node", {
       sideEffects: {
         kind: "writes",
+        safeToRepeat: "test fixture",
         resource: RN("pg:orders"),
         extractConditionedOn: () => witness("version", RN("pg:orders"), "1"),
         extractNewWitness: () => witnessValue("version", "2"),
@@ -470,6 +475,7 @@ describe("emitFreshnessWitnessEvents", () => {
     const writeNode = makeNodeDef("write-node", {
       sideEffects: {
         kind: "writes",
+        safeToRepeat: "test fixture",
         resource: RN("pg:orders"),
         extractConditionedOn: () => { throw new Error("broken extractor"); },
         extractNewWitness: () => (witnessValue("version", "2")),
@@ -490,20 +496,6 @@ describe("emitFreshnessWitnessEvents", () => {
   });
 
   it("returns Err and synthesizes no freshness-violation when findConflict fails (fail-closed)", async () => {
-    const obs = new RecordingObserver();
-    const writeNode = makeNodeDef("write-node", {
-      sideEffects: {
-        kind: "writes",
-        resource: RN("pg:orders"),
-        extractConditionedOn: () => (witness("version", RN("pg:orders"), "1")),
-        extractNewWitness: () => (witnessValue("version", "2")),
-      },
-    });
-    const nodeMap = new Map([[NID_WRITE, writeNode]]);
-    const machineCtx = makeMachineCtx();
-    const ctxWithOutput = { ...machineCtx, outputs: new Map([[NID_READ, { version: 1 }]]) };
-    const newOutputs = new Map([[NID_WRITE, {}]]);
-
     // findConflict fails (e.g. a Redis outage). Fail-closed: the wave must
     // abort rather than synthesize a fake conflict with succeededAtMs: 0.
     const failingIndex: FreshnessIndex = {
@@ -511,9 +503,7 @@ describe("emitFreshnessWitnessEvents", () => {
       recordWrite: async () => ok(undefined),
       findConflict: async () => err({ kind: "cache-error", operation: "findConflict", message: "Redis down" }),
     };
-
-    const ctx = makePostWaveCtx([NID_WRITE], nodeMap as any, ctxWithOutput, obs, failingIndex);
-    const result = await emitFreshnessWitnessEvents(ctx, newOutputs, new Set());
+    const { obs, result } = await writeAgainst(failingIndex);
 
     expectAbortedCrash(result, obs, "retriable");
     // A failed conflict check must NOT be reported as a freshness-violation.
@@ -553,6 +543,7 @@ describe("emitFreshnessWitnessEvents", () => {
     const writeNode = makeNodeDef("write-node", {
       sideEffects: {
         kind: "writes",
+        safeToRepeat: "test fixture",
         resource: RN("pg:orders"),
         extractConditionedOn: () => witness("version", RN("pg:accounts"), "7"),
         extractNewWitness: () => witnessValue("version", "8"),

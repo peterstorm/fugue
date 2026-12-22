@@ -37,6 +37,7 @@ import { beginRunTelemetry, closeRootSpan, startRunSpan } from "./run-telemetry.
 import { type FreshnessIndex, InMemoryFreshnessIndex } from "./freshness-check.js";
 import type { ExecutionScope, ExecuteMappedChild, FanRuntime } from "./execution-scope.js";
 import { sha256DedupKey } from "./dedup-key.js";
+import { mappedChildNamespace } from "./idempotency-key.js";
 import { fwLogger } from "../logger.js";
 import { bestEffort, bestEffortLog } from "./best-effort.js";
 import type { CompiledDagMachine } from "./machine.js";
@@ -705,6 +706,7 @@ const runDagStatefulResolving = async <I, O, P extends FrameworkError, T>(
       message: "mapped child was not included in root preparation" });
     // The base context (never the parent's minted overlay), with the child's identity.
     const childCtx = Object.freeze({ ...validatedCtx, dagId: child.id,
+      idempotencyNamespace: mappedChildNamespace({ ...validatedCtx, dagId: dag.id }, scope),
       eventTimestamp: () => new Date(resources.now()) });
     // A child has no park predicate and cannot pause. A failure the root's
     // `parkOn` holds reaches the map node as an ordinary error and parks the
