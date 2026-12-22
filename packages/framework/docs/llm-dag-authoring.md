@@ -670,6 +670,9 @@ sideEffects: {
   of your string with the tenant, the DAG id, the node id and, inside a map, the
   map node and item index. `ctx.idempotencyKey` exists only on a node that
   declares a key.
+- **Test it.** [`crashMatrix`](#testing-that-a-dag-survives-a-crash) finds a key
+  that changes or is never read and, through your `check` on the fakes, one that
+  is not sent and a wrong `safeToRepeat`.
 - **Name the command, not the attempt.** Return the same string for the same
   input: no clock, no random value. A second *run* with the same input also gets
   the same key, so asking twice charges once. If each run should act, put
@@ -1353,6 +1356,7 @@ fetch node should be caught there and converted straight into an
 - [ ] A fan-in node's `z.object` keys equal its incoming source ids (including `"$input"` when it has a `DAG_INPUT` edge)
 - [ ] Errors are built with `frameworkError.*`, not raw `err({ kind, … })` literals
 - [ ] No defensive try/catch around capabilities, `parseWorkbook`, or other documented operational `Result` APIs — branch on `.ok` (construction gateways may throw as documented above)
+- [ ] A DAG with an effect, a map or a human gate has a `crashMatrix` test
 - [ ] Required env vars are listed in `fugue.yaml` `env:`; optional defaulted config is a factory option, not a hidden `process.env` read
 - [ ] `export default` a `DagRegistration` object
 
@@ -1361,6 +1365,71 @@ reachability, and that no edge carries only values its consumer refuses, at
 module load, and throws `DagDefinitionError` immediately. Run `fugue lint` for
 fan-in keys and for edges where some values are refused. Refinements, bounds and
 transforms can only be judged by a parse, so cover those with execution tests.
+
+---
+
+## Testing that a DAG survives a crash
+
+`crashMatrix` runs the DAG once, then kills it before and after each write to
+durable storage, resumes it from what was saved, and reports what went wrong.
+Use it for every DAG with a `writes` or `external-call` node, a map or a human
+gate.
+
+```ts
+import { expect, it } from "bun:test";
+import { ok, type HttpCapability } from "@fuguejs/framework";
+import { crashMatrix, createFakeHttpCapability } from "@fuguejs/framework/testing";
+import { dag } from "../dag.js";
+
+it("charges once, whenever the worker dies", async () => {
+  const { failures } = await crashMatrix(() => {
+    const charges = new Set<unknown>(); // one per key, and one for every request without
+    const http = {
+      ...createFakeHttpCapability({}).client,
+      post: async (_url, _body, opts) => {
+        charges.add(opts.headers?.["Idempotency-Key"] ?? Symbol("no key"));
+        return ok(opts.schema.parse({ receiptId: "r-1" }));
+      },
+    } satisfies HttpCapability;
+    return {
+      dag,
+      input: { invoiceId: "inv-1", amount: 100 },
+      capabilities: { http },
+      check: () => expect(charges.size).toBe(1),
+    };
+  });
+  expect(failures).toEqual([]);
+});
+```
+
+| `kind` | Meaning | Usual cause |
+|---|---|---|
+| `run-failed` | the run fails without any crash | a missing fake or `onHumanReview` |
+| `crash-missed` | a run ended before its crash | a fake or a DAG that differs from one call of the callback to the next |
+| `call-unsettled` | a node call was still running a second after the crash, so it overlapped the resumed run | a slow fake |
+| `resume-failed` | the resumed run fails | a map item's output has a `Date`, which the store returns as a string |
+| `output-changed` | it returns something else | a fake or a node that answers differently each time |
+| `key-changed` | a node ran again under another key, so its effect happened twice | a clock or random value in the key; in a map, a key made from a model's answer |
+| `key-unused` | a node declares a key and never reads `ctx.idempotencyKey` | the key is not sent |
+| `check-failed` | your `check` threw | a key that is read and not sent, or a wrong `safeToRepeat` |
+
+`at` names the crash: `{ when: "before", write: 3, step: "event" }` died just
+before the third write, which would have logged an event.
+
+- **Build the fakes inside the callback.** It is called for every run, and a fake
+  shared between runs carries effects over.
+- **Let the fakes answer the same every time**, and deduplicate as the real system
+  does. A fake that ignores the key hides a missing one.
+- **Assert on the fakes in `check`.** Without it a key that is read and not sent,
+  or a wrong `safeToRepeat`, goes unnoticed. Copying the context
+  (`{ ...ctx }`) counts as reading the key.
+- Pass `logger` to see what the runtime and the nodes log.
+- With a human gate, pass `onHumanReview: () => ({ kind: "approve" })`. The
+  reviewer is asked again if the process died before the answer was saved.
+- Retry delays are skipped. The number of runs is twice the number of durable
+  writes, so keep maps in the input small: two or three items show the same
+  faults as a hundred.
+- It tries one crash per run. It does not cover the queue or two workers on one run.
 
 ---
 

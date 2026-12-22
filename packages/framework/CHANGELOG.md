@@ -11,6 +11,11 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ### Added
 
+- **Crash matrix for tests (ADR-0119).** `crashMatrix` on
+  `@fuguejs/framework/testing` runs a DAG, then kills it before and after each of
+  its durable writes, resumes it, and reports every crash after which the run
+  fails, returns something else, uses another idempotency key or fails the
+  author's own check. A declared key that no node reads is reported too.
 - **A node receives its idempotency key (#108, ADR-0118).** A node that declares
   `sideEffects.idempotencyKey` reads the key as `ctx.idempotencyKey`, the same on
   every retry and resume. It is a digest of the declared string with the tenant,
