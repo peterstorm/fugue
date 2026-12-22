@@ -42,6 +42,7 @@ Fugue is a DAG-shaped, durable runtime for LLM-bearing workflows. This document 
 - Every node with conditional out-edges has exactly one default edge (else-totality)
 - The output node is reachable along unconditional + default edges
 - No duplicate `(from, to)` edge pairs
+- No edge carries only values its consumer's `inputSchema` refuses (ADR-0117). An edge where *some* values are refused, such as a nullable field into a required one, still loads and is reported by `fugue lint`
 - Predicates have `label`, `version`, and `check` function
 - Writes nodes declare both freshness extractors or neither (never one without the other)
 - Every entry node receives the request explicitly: no node implicitly gets the DAG input (0.2.0). A request-consuming root needs an edge from the `DAG_INPUT` (`"$input"`) sentinel; a root that consumes nothing is built with `createSourceNode` (or declared via `defineSources`). The validator rejects an input-less non-source root with `root-expects-input`.
@@ -56,6 +57,16 @@ const dag = defineDag({
   edges: [
     { from: "fetch", to: "transform" },
     { from: "transform", to: "summarize" },  // 💥 DagDefinitionError: unknown target node 'summarize'
+  ],
+});
+
+// ❌ CAUGHT AT BOOT: The producer never returns what the consumer needs
+const dag = defineDag({
+  id: "wrong-shape",
+  nodes: { "invoice": invoiceNode, "pay": payNode },  // { total: string } → { amount: number }
+  edges: [
+    { from: "invoice", to: "pay" },
+    // 💥 DagDefinitionError: edge 'invoice' -> 'pay': schemas do not fit at 'amount' — required key is never produced
   ],
 });
 

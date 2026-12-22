@@ -15,6 +15,7 @@ import { frameworkError } from "../types/error-factories.js";
 import type { NodeId } from "../types/ids.js";
 import { nodeId, tryNodeId, tryDagId, DAG_INPUT, isDagInput } from "../types/ids.js";
 import { type Result, ok, err } from "../types/result.js";
+import { checkEdgeSchemas, describeEdgeSchemaMismatch, isEdgeSchemaMismatch } from "./edge-schemas.js";
 import { CONFIDENCE_ORDER, type ConfidenceBucket } from "../types/confidence.js";
 
 type NodeDefOf = DagDef["nodes"][number];
@@ -535,6 +536,18 @@ const routingFrontier = (outputNodeId: NodeId, nodeIds: ReadonlySet<NodeId>, edg
 };
 
 /**
+ * An edge whose consumer refuses every value its producer returns has never
+ * worked. One that refuses only some may work in practice, so `fugue lint`
+ * reports it and the DAG still loads.
+ */
+const checkEdgesCanWork = (dag: DagDef): Violation => {
+  const broken = checkEdgeSchemas(dag).filter(isEdgeSchemaMismatch).find(({ fit }) => fit.rejects === "every");
+  return broken === undefined
+    ? undefined
+    : frameworkError.validation(broken.nodeId, describeEdgeSchemaMismatch(broken), broken.fit.path.join(".") || undefined);
+};
+
+/**
  * Structural validation of a `DagDefInput`. On success, brands the input as a
  * runtime-shaped `DagDef` (nodes-as-array). The brand is the only path by which
  * `runDag` / `runDagStateful` accept a DAG, so this (or `defineDag`) is the
@@ -596,7 +609,7 @@ export const validateDagShape = (
   }
   const judges = snapshotEvalJudges(dag);
   if (!judges.ok) return judges;
-  return ok(Object.freeze({
+  const parsed = Object.freeze({
     id: parsedDagId.value,
     nodes: Object.freeze(snapshots),
     edges: Object.freeze(edges.map(snapshotEdge)),
@@ -605,7 +618,9 @@ export const validateDagShape = (
     ...(dag.retryLimits !== undefined ? { retryLimits: Object.freeze({ ...dag.retryLimits }) } : {}),
     ...(dag.defaultRetryLimit !== undefined ? { defaultRetryLimit: dag.defaultRetryLimit } : {}),
     ...(provenance !== undefined ? { provenance } : {}),
-  }) as DagDef);
+  }) as DagDef;
+  const brokenEdge = checkEdgesCanWork(parsed);
+  return brokenEdge === undefined ? ok(parsed) : err(brokenEdge);
 };
 
 /** Converts array-shape nodes to the authoring record (re-exported via `executor/`). */

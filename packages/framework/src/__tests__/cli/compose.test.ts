@@ -261,6 +261,25 @@ describe("runCompose", () => {
     expect(requests[1]).toContain("Return a corrected");
   });
 
+  it("sends an edge schema mismatch back to the model", async () => {
+    const root = join(tmpRoot, "repair-edge");
+    const repairedDag = { ...validDagInput, name: "compose-repair-edge" };
+    const { client, requests } = scriptedLlm([draft(repairedDag), draft(repairedDag)]);
+    const { io } = scriptedIo(["yes"]);
+    const mismatch = {
+      kind: "edge-schema-mismatch" as const, nodeId: nodeId("join-all"), message: "schemas do not fit",
+      sources: [nodeId("fetch-weather")], sourcesInside: [], path: ["temperature"], rejects: "some" as const,
+    };
+    let calls = 0;
+    const failsOnce = async (dag: AuthoredDag, at: string): Promise<GauntletResult> =>
+      ++calls === 1 ? { ok: false, errors: [mismatch], advisories: [] } : runGauntlet(dag, at);
+
+    const outcome = await runCompose({ intent: mustIntent("briefing"), team: assist, root }, client, io, failsOnce);
+    if (!outcome.ok) throw new Error(`compose failed: ${JSON.stringify(outcome)}`);
+    expect(outcome.rounds.repairs).toBe(1);
+    expect(requests[1]).toContain('"kind": "edge-schema-mismatch"');
+  });
+
   it("fails closed when repairs are exhausted", async () => {
     const root = join(tmpRoot, "exhausted");
     const alwaysFail = async (): Promise<GauntletResult> => ({

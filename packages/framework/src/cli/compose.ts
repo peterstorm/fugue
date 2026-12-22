@@ -313,6 +313,7 @@ const COMPOSE_NODE_ID = nodeId("fugue-compose");
 const REPAIRABLE_KINDS: ReadonlySet<LintError["kind"]> = new Set<LintError["kind"]>([
   "dag-definition-error",
   "fan-in-key-mismatch",
+  "edge-schema-mismatch",
 ]);
 
 const isRepairable = (e: LintError): boolean => REPAIRABLE_KINDS.has(e.kind);

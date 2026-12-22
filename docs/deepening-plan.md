@@ -71,7 +71,7 @@ Understanding "how the DAG routes" requires parsing 448 lines that are 50% topol
 
 ### Actions
 
-1. **Create `packages/framework/src/dag-runtime/topology.ts`** — move:
+1. **Create `packages/framework/src/shared/topology.ts`** — move:
    - buildOutgoing, buildIncoming (private helpers)
    - `seedInitialActiveSet` (both overloads)
    - `expandActive`
@@ -96,13 +96,13 @@ Understanding "how the DAG routes" requires parsing 448 lines that are 50% topol
 
    | File | Was importing from | Now imports from |
    |------|--------------------|------------------|
-   | `wave-resolution.ts` | ./conditional.js | `packages/framework/src/dag-runtime/topology.ts` |
+   | `wave-resolution.ts` | ./conditional.js | `packages/framework/src/shared/topology.ts` |
    | `route-emission.ts` | ./conditional.js | `packages/framework/src/dag-runtime/routing.ts` |
-   | `machine.ts` | ./conditional.js | `packages/framework/src/dag-runtime/topology.ts` |
-   | `reroute.ts` | ./conditional.js | `packages/framework/src/dag-runtime/routing.ts` + `packages/framework/src/dag-runtime/topology.ts` |
+   | `machine.ts` | ./conditional.js | `packages/framework/src/shared/topology.ts` |
+   | `reroute.ts` | ./conditional.js | `packages/framework/src/dag-runtime/routing.ts` + `packages/framework/src/shared/topology.ts` |
    | `run-dag-stateful.ts` | (no direct import) | unchanged |
    | `executor.ts` | ./conditional.js | `packages/framework/src/dag-runtime/routing.ts` (for `Decision` type only) |
-   | the dag-runtime barrel (since deleted) | ./conditional.js | `packages/framework/src/dag-runtime/topology.ts` + `packages/framework/src/dag-runtime/routing.ts` |
+   | the dag-runtime barrel (since deleted) | ./conditional.js | `packages/framework/src/shared/topology.ts` + `packages/framework/src/dag-runtime/routing.ts` |
 
 5. **Update barrel** (the dag-runtime `index.ts`, since deleted — this step is historical):
    ```ts

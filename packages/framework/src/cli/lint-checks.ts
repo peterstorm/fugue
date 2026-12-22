@@ -4,20 +4,30 @@
 //
 //   B1 (error)    fan-in-key-mismatch — a fan-in node's object-schema keys must
 //                 equal the set of incoming node ids.
+//   B4 (error)    edge-schema-mismatch — a consumer refuses a value its
+//                 producer can return.
 //   B2 (advisory) redundant-passthrough — a transform that only forwards the
 //                 DAG request; wire the consumer with a `DAG_INPUT` edge.
 //   B3 (advisory) shape-helper-hint — a manual `defineDag` isomorphic to a
 //                 shape helper; never fires on a helper-built DAG.
 
 import type { DagDef } from "../types/dag.js";
-import type { LintAdvisory, LintError } from "./types.js";
-import { computeIncomingByNode } from "../dag-runtime/topology.js";
+import type { EdgeSchemaCounts, LintAdvisory, LintError } from "./types.js";
+import type { z } from "zod";
+import { computeIncomingByNode } from "../shared/topology.js";
 import { fanInKeyCheck, describeFanInKeyMismatch } from "../executor/fan-in-keys.js";
 import { isDagInput } from "../types/ids.js";
+import {
+  checkEdgeSchemas,
+  describeEdgeSchemaMismatch,
+  isEdgeSchemaMismatch,
+  type EdgeSchemaCheck,
+} from "../shared/edge-schemas.js";
 
 interface DagAnalysis {
   readonly errors: readonly LintError[];
   readonly advisories: readonly LintAdvisory[];
+  readonly edgeSchemas: EdgeSchemaCounts;
 }
 
 // ---------------------------------------------------------------------------
@@ -49,6 +59,26 @@ const checkFanInKeys = (dag: DagDef): LintError[] => {
   }
   return errors;
 };
+
+// ---------------------------------------------------------------------------
+// B4 — edge schemas
+// ---------------------------------------------------------------------------
+
+const edgeSchemaErrors = (checks: readonly EdgeSchemaCheck[]): LintError[] =>
+  checks.filter(isEdgeSchemaMismatch).map((check) => ({
+    kind: "edge-schema-mismatch",
+    nodeId: check.nodeId,
+    message: describeEdgeSchemaMismatch(check),
+    sources: check.sources,
+    sourcesInside: check.sourcesInside,
+    path: check.fit.path,
+    rejects: check.fit.rejects,
+  }));
+
+const countEdgeSchemas = (checks: readonly EdgeSchemaCheck[]): EdgeSchemaCounts => ({
+  compatible: checks.filter(({ fit }) => fit.kind === "compatible").length,
+  unknown: checks.filter(({ fit }) => fit.kind === "unknown").length,
+});
 
 // ---------------------------------------------------------------------------
 // B3 — shape-helper hint (advisory)
@@ -213,11 +243,13 @@ const detectRedundantPassthrough = (dag: DagDef): LintAdvisory[] => {
   return advisories;
 };
 
-/** Errors fail `runLint`; advisories ride alongside. */
-export const analyzeDag = (dag: DagDef): DagAnalysis => {
+/** Errors fail `runLint`; advisories ride alongside. `requestSchema` describes what `DAG_INPUT` delivers. */
+export const analyzeDag = (dag: DagDef, requestSchema?: z.ZodType): DagAnalysis => {
   const shapeHint = detectShapeHelper(dag);
+  const edgeChecks = checkEdgeSchemas(dag, requestSchema);
   return {
-    errors: checkFanInKeys(dag),
+    errors: [...checkFanInKeys(dag), ...edgeSchemaErrors(edgeChecks)],
+    edgeSchemas: countEdgeSchemas(edgeChecks),
     advisories: [
       ...(shapeHint === null ? [] : [shapeHint]),
       ...detectRedundantPassthrough(dag),

@@ -17,6 +17,20 @@ const exampleFiles = readdirSync(dagsDir)
   .filter((name) => name.endsWith(".ts"))
   .sort();
 
+/** Edges lint can decide, and those only a parse can. */
+const EDGE_SCHEMAS: Readonly<Record<string, { readonly compatible: number; readonly unknown: number }>> = {
+  "01-linear.ts": { compatible: 2, unknown: 0 },
+  "02-fan-out.ts": { compatible: 5, unknown: 0 },
+  "03-diamond.ts": { compatible: 5, unknown: 0 },
+  "04-router.ts": { compatible: 4, unknown: 0 },
+  "05-guardrail.ts": { compatible: 2, unknown: 0 },
+  "06-http-capability.ts": { compatible: 1, unknown: 0 },
+  "07-documents-capability.ts": { compatible: 1, unknown: 0 },
+  "08-multi-source-join.ts": { compatible: 5, unknown: 0 },
+  "09-dag-factory-seams.ts": { compatible: 4, unknown: 0 },
+  "10-human-review.ts": { compatible: 3, unknown: 0 },
+};
+
 describe("golden DAG examples", () => {
   it("ships at least the documented set of examples", () => {
     // Guards against an empty glob silently passing the suite.
@@ -31,6 +45,7 @@ describe("golden DAG examples", () => {
         throw new Error(`${file} failed to lint: ${JSON.stringify(result.errors, null, 2)}`);
       }
       expect(result.ok).toBe(true);
+      expect(result.edgeSchemas).toEqual(EDGE_SCHEMAS[file]!);
     });
   }
 });

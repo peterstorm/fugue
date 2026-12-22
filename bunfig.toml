@@ -1,0 +1,6 @@
+# A `bun test` run started at the repository root reads this file, not a package's
+# own bunfig.toml. The Loom checks in .loom/verification-manifest.json start there,
+# so the host tests get their exit guard here too.
+# See packages/host/src/__tests__/preload/exit-guard.ts.
+[test]
+preload = ["./packages/host/src/__tests__/preload/exit-guard.ts"]

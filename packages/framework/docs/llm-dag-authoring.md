@@ -1140,7 +1140,8 @@ its input depends on its incoming edges:
 `"$input"` slot in a fan-in. It is never an edge *target*, and a `DAG_INPUT` edge
 is always unconditional (no `when`, no `kind: "default"`). Design your node's
 `inputSchema` accordingly — and remember `fugue lint` checks that a fan-in's
-object keys equal its incoming source ids (including `"$input"`).
+object keys equal its incoming source ids (including `"$input"`), and that each
+edge's output schema fits the input schema it arrives at.
 
 ---
 
@@ -1324,7 +1325,7 @@ fetch node should be caught there and converted straight into an
 - [ ] No duplicate edges (same `from`+`to` pair)
 - [ ] Output node is reachable via unconditional/default edges from roots
 - [ ] If conditional edges leave a node, a `kind: "default"` edge exists (else-totality)
-- [ ] `inputSchema` of downstream nodes matches what upstream produces
+- [ ] `inputSchema` of downstream nodes matches what upstream produces, including `null` and `undefined` (`fugue lint` checks it)
 - [ ] Roots are **source nodes** (`createSourceNode`, no `inputSchema`); the request is consumed only via `DAG_INPUT` edges (a single `$input` edge for a bare consumer, the `"$input"` key for a fan-in)
 - [ ] A fan-in node's `z.object` keys equal its incoming source ids (including `"$input"` when it has a `DAG_INPUT` edge)
 - [ ] Errors are built with `frameworkError.*`, not raw `err({ kind, … })` literals
@@ -1333,9 +1334,10 @@ fetch node should be caught there and converted straight into an
 - [ ] `export default` a `DagRegistration` object
 
 `defineDag()` validates node/edge identities, source roles, routing totality,
-and reachability at module load and throws `DagDefinitionError` immediately.
-Run `fugue lint` for fan-in schema-key checks, and use execution/schema tests
-for general upstream/downstream schema compatibility.
+reachability, and that no edge carries only values its consumer refuses, at
+module load, and throws `DagDefinitionError` immediately. Run `fugue lint` for
+fan-in keys and for edges where some values are refused. Refinements, bounds and
+transforms can only be judged by a parse, so cover those with execution tests.
 
 ---
 
@@ -1411,7 +1413,9 @@ diagnostic. Exits `0` on success, `1` on failure, `2` on bad CLI usage.
 $ bunx fugue lint dags/cx/customer-summary/dag.ts
 {
   "ok": true,
-  "path": "/abs/path/to/dag.ts"
+  "path": "/abs/path/to/dag.ts",
+  "advisories": [],
+  "edgeSchemas": { "compatible": 3, "unknown": 1 }
 }
 ```
 
@@ -1443,7 +1447,20 @@ Possible `errors[].kind` values:
 | `dag-definition-error` | `defineDag()` rejected the DAG. The typed `FrameworkError` is on `errors[].detail`. |
 | `describe-failed` | `defineDag` accepted the DAG but the describe step failed to assemble — usually a framework invariant bug. The `FrameworkError` is on `errors[].detail`. |
 | `fan-in-key-mismatch` | A fan-in node (≥2 incoming edges) has a `z.object` input schema whose keys don't equal the set of incoming node ids. Carries `nodeId`, `missingKeys`, `extraKeys`. This compiles but fails at runtime — the single most likely wiring mistake. |
+| `edge-schema-mismatch` | A producer can return a value its consumer's `inputSchema` refuses: a wrong type, a missing key, a possible `null`/`undefined`, a value outside an enum. Carries `nodeId` (the consumer, or the map node), `sources`, `sourcesInside` (the maps whose child DAG holds those sources, else empty), `path` and `rejects` (`"some"` or `"every"`). When every value is refused, `defineDag` throws first, so you see `dag-definition-error`; the exceptions are `DAG_INPUT` edges and boundaries inside a map. |
 | `analyzer-failed` | `defineDag` accepted the DAG but a structural lint check (`analyzeDag`) threw while inspecting it — a framework/analyzer bug, not an authoring error. Surfaced (never swallowed) so a real `fan-in-key-mismatch` can't silently pass behind a crashed analyzer. |
+
+**Edge schemas.** On success `edgeSchemas` counts the edges found `compatible`
+and those it could not decide (`unknown`). Usual causes: a refinement, bound,
+format, transform or coercion that only a parse can judge; `z.custom`,
+`z.instanceof` or an intersection; a `DAG_INPUT` edge when the registration has
+no Zod 4 `inputSchema`; a map child without a single output. A fan-in counts once
+per source, or once in all when its input schema is not one plain object; a map
+also counts its item, child output and gather.
+
+In a fan-in, the key of a node that may be skipped must accept `undefined`. That
+is a node behind a router, over any kind of edge, unless it always runs when the
+fan-in does. The router itself always arrives.
 
 **Advisories.** Lint may also attach a non-fatal `advisories` array (it never
 flips `ok` to `false`). Two kinds today:

@@ -1,4 +1,4 @@
-// Topology helpers — pure static graph analysis (adjacency, reachability, incoming sources).
+// Topology helpers — pure static graph analysis (adjacency, reachability, incoming sources, possible routes).
 
 import type { DagDef, EdgeDef } from "../types/dag.js";
 import {
@@ -8,10 +8,9 @@ import {
 } from "../types/dag.js";
 import type { NodeId } from "../types/ids.js";
 import { isDagInput } from "../types/ids.js";
-import type { IncomingSources } from "../shared/incoming.js";
+import type { IncomingSources } from "./incoming.js";
+import { topoSort } from "./topo.js";
 import type { NonEmptyString } from "../types/non-empty-string.js";
-
-export type { IncomingSources };
 
 /**
  * Seed the initial active set: every node reachable from a wave-0 entry point
@@ -140,4 +139,32 @@ export const computeIncomingByNode = (
     out.set(n.id, incomingSourcesFor(dag, n.id, alwaysActive));
   }
   return out;
+};
+
+/** Routers in a row multiply the ways a run can go; past this many the answer is not worked out. */
+const MAX_ACTIVE_SETS = 4096;
+
+/**
+ * Every set of nodes a run can end up activating, when each router may take any
+ * of its branches: `decideRoute` picks exactly one guarded or default target.
+ * `undefined` when there are too many to list.
+ */
+export const possibleActiveSets = (dag: DagDef): readonly ReadonlySet<NodeId>[] | undefined => {
+  const waves = topoSort(dag);
+  if (!waves.ok) return undefined;
+  const outgoing = computeOutgoingByNode(dag);
+  const unconditionalAdj = computeUnconditionalAdj(dag);
+  const keyOf = (active: ReadonlySet<NodeId>): string => dag.nodes.map(({ id }) => (active.has(id) ? "1" : "0")).join("");
+
+  let sets: readonly ReadonlySet<NodeId>[] = [seedInitialActiveSet(dag)];
+  // Upstream first, so whether a router itself runs is settled when it is reached.
+  for (const router of waves.value.flat()) {
+    const branches = (outgoing.get(router) ?? []).filter((e) => !isUnconditionalEdge(e));
+    if (branches.length === 0) continue;
+    const reached = sets.flatMap((active) =>
+      active.has(router) ? branches.map(({ to }) => expandActive(unconditionalAdj, active, [to])) : [active]);
+    sets = [...new Map(reached.map((active) => [keyOf(active), active])).values()];
+    if (sets.length > MAX_ACTIVE_SETS) return undefined;
+  }
+  return sets;
 };

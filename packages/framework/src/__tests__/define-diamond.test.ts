@@ -88,7 +88,8 @@ describe("defineDiamond", () => {
       id: "single-branch",
       source,
       branches: [branchA],
-      join,
+      // One source delivers its bare output, not an object keyed by branch id.
+      join: { ...join, inputSchema: branchA.outputSchema },
     });
 
     expect(dag.nodes).toHaveLength(3);

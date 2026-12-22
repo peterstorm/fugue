@@ -11,6 +11,12 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ### Added
 
+- **Edge schema check (#107, ADR-0117).** Each edge's output schema is compared
+  with the input schema it arrives at. `fugue lint` reports a value the consumer
+  can be sent but refuses as the new `edge-schema-mismatch` error, with node ids
+  and path, and counts decided and undecided edges in the new `edgeSchemas`.
+  **Breaking:** `defineDag` throws when an edge's consumer refuses every value
+  its producer returns; such an edge always failed at run time.
 - **Behaviour manifest (#106, ADR-0116).** A durable checkpoint now stores what
   it assumes about each node, and a resume compares it with the deployed DAG. A
   changed schema, human-review gate, read or written resource, confidence mode,
