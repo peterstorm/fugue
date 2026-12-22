@@ -1443,13 +1443,13 @@ call answer from the recording and are never made.
 ```ts
 import { readdirSync, readFileSync } from "node:fs";
 import { expect, it } from "bun:test";
-import { parseRecordedRun, replayRun } from "@fuguejs/framework/testing";
+import { parseRunRecording, replayRun } from "@fuguejs/framework/testing";
 import { dag } from "../dag.js";
 import { llm, prompts } from "./live-model.js"; // your own client and prompts/
 
 for (const file of readdirSync("recorded")) {
   it(`still names the customer: ${file}`, async () => {
-    const run = parseRecordedRun(readFileSync(`recorded/${file}`, "utf8"));
+    const run = parseRunRecording(readFileSync(`recorded/${file}`, "utf8"));
     if (!run.ok) throw new Error(`${file} ${run.error}`);
     const replay = await replayRun(run.value, { dag, capabilities: { llm, prompts } });
     expect(replay).toMatchObject({ kind: "completed", outdated: [] });
@@ -1465,7 +1465,7 @@ have one. It holds everything the run did, so do not commit real customers' data
 
 | `kind` | Meaning |
 |---|---|
-| `completed` | `output`, `recordedOutput` and `sameOutput`, plus `judgesPassed` when the DAG has judges (they are asked too). |
+| `completed` | `output`, `recordedOutput` and `sameOutput`. The DAG's own judges are asked too: `judges` is `passed`, `failed`, `not-evaluated` or `none`, and `judgeResults` has their reasons. |
 | `unrecorded` | The replay needed an answer the recording does not have; `node` and `reason` say which. |
 | `failed` | The run failed; `message` says why. |
 
@@ -1480,7 +1480,13 @@ means that the nodes after it worked with the answer to another question.
   whose model, prompt or input changed needs it, since its tool calls are not in
   the recording. Point its tools at something harmless.
 - A map whose child only calls models is always run again. One whose child reads,
-  writes or uses tools answers from the recording as a whole.
+  writes or uses tools answers from the recording as a whole, and the replay stops
+  if a step inside it changed. A change in the code of such a step is not seen.
+- A hand-written node that declares a read or write is never run, also when it
+  asks a model. One with an `external-call` and `llmBehaviour` is asked again like
+  any model node, so do not let it call anything else.
+- A checkpoint from before Fugue kept a behaviour manifest does not say what its
+  nodes reached: a replay stops at the first read, write or other external call.
 - Gates are approved; pass `onHumanReview` to decide otherwise.
 - A model does not answer the same every time. Replay a few times before you
   trust a difference, and compare what matters instead of the whole text.

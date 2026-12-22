@@ -9,6 +9,8 @@ import type { FrameworkError } from "../types/errors.js";
 import { type Result } from "../types/result.js";
 
 export type DagNode = DagDef["nodes"][number];
+export type MapNode = Extract<DagNode, { kind: "map" }>;
+export type LeafNode = Exclude<DagNode, MapNode>;
 
 /** The same DAG over other nodes, validated again. */
 export const withNodes = (dag: DagDef, nodes: readonly DagNode[]): Result<DagDef, FrameworkError> =>

@@ -11,7 +11,7 @@ import {
   DAG_INPUT, defineDag, defineLinearDag, ok, resourceName, toJson, withHumanReview,
 } from "../index.js";
 import type { DagDef, LlmRequest } from "../index.js";
-import { FakeLlmClient, parseRecordedRun, replayRun, type RecordedRun, type ReplayResult, type ReplayScenario } from "../testing.js";
+import { FakeLlmClient, parseRunRecording, replayRun, type RunRecording, type ReplayResult, type ReplayScenario } from "../testing.js";
 import { createDurableStore, runProcess } from "../testing/crash-process.js";
 import { confidence } from "../types/confidence.js";
 import { nodeId } from "../types/ids.js";
@@ -20,6 +20,9 @@ const Text = z.object({ text: z.string() });
 const INPUT = { text: "overdue" };
 type Prompts = Readonly<Record<string, string>>;
 const promptsOf = (prompts: Prompts) => ({ get: (name: string) => prompts[name] ?? null });
+
+/** What record and replay use unless a case says otherwise. */
+const PROMPTS: Prompts = { write: "Write {{text}}" };
 
 /** A model that answers with its own name and prompt, so a changed one shows. */
 const model = () => {
@@ -39,13 +42,13 @@ const checkpointOf = async (dag: DagDef, input: unknown, capabilities: object): 
   if (!result.ok) throw new Error(JSON.stringify(result.error));
   return toJson({ schemaVersion: 1, data: store.value.job.data });
 };
-const read = (text: string): RecordedRun => {
-  const run = parseRecordedRun(text);
+const read = (text: string): RunRecording => {
+  const run = parseRunRecording(text);
   if (!run.ok) throw new Error(run.error);
   return run.value;
 };
-const record = async (dag: DagDef, input: unknown = INPUT, capabilities: object = {}): Promise<RecordedRun> =>
-  read(await checkpointOf(dag, input, { llm: model().llm, prompts: promptsOf({ write: "Write {{text}}" }), ...capabilities }));
+const record = async (dag: DagDef, input: unknown = INPUT, capabilities: object = {}): Promise<RunRecording> =>
+  read(await checkpointOf(dag, input, { llm: model().llm, prompts: promptsOf(PROMPTS), ...capabilities }));
 
 /** Everything outside, counted. */
 const outside = () => {
@@ -84,8 +87,18 @@ const refunder = (world: Outside, name: string) => createLlmWithToolsNode({
   tools: [{ name: "refund", description: "Refund", inputSchema: Text, outputSchema: Text, run: async (input: { text: string }) => world.call("refund", input) }] as never,
 });
 
-const replay = async (recorded: RecordedRun, dag: DagDef, extra: Partial<ReplayScenario> & { prompts?: Prompts } = {}) => {
-  const { prompts = { write: "Write {{text}}" }, ...rest } = extra;
+/** A map that runs `steps` in turn for each item. */
+const fanOver = (steps: readonly unknown[], maxWidth = 5): DagDef => defineDag({
+  id: "fan",
+  nodes: { each: createMapNode({
+    id: "each", inputSchema: z.object({ items: z.array(Text) }), outputSchema: z.array(Text), widthFrom: "items", maxWidth,
+    child: defineLinearDag({ id: "one", nodes: steps as never }), childOutputSchema: Text, reduce: (items) => ok([...(items as { text: string }[])]),
+  }) },
+  edges: [{ from: DAG_INPUT, to: "each" }], outputNodeId: "each",
+});
+
+const replay = async (recorded: RunRecording, dag: DagDef, extra: Partial<ReplayScenario> & { prompts?: Prompts } = {}) => {
+  const { prompts = PROMPTS, ...rest } = extra;
   const { asked, llm } = model();
   return { asked, result: await replayRun(recorded, { dag, capabilities: { llm, prompts: promptsOf(prompts) }, ...rest }) };
 };
@@ -97,7 +110,7 @@ describe("replayRun", () => {
     const recorded = await record(letters(world));
     expect(world.calls).toEqual(["find", "send"]);
     const { asked, result } = await replay(recorded, letters(world));
-    expect(result).toMatchObject({ kind: "completed", sameOutput: true, recordedOutput: recorded.output, judgesPassed: null, outdated: [] });
+    expect(result).toMatchObject({ kind: "completed", sameOutput: true, recordedOutput: recorded.output, judges: "none", judgeResults: [], outdated: [] });
     expect(answers(result)).toEqual({ clean: "code", find: "recording", write: "recording", send: "recording" });
     expect(asked).toEqual([]);
     expect(world.calls).toHaveLength(2);
@@ -157,6 +170,10 @@ describe("replayRun", () => {
       ...letters(world).nodes,
       createFetchNode({ id: "log", inputSchema: Text, outputSchema: Text, sideEffects: { kind: "reads", resource: resourceName("pg:log") }, fetch: async (input) => world.call("log", input) }),
     ] as never });
+    expect((await replay({ ...recorded, manifest: undefined }, letters(world))).result)
+      .toMatchObject({ kind: "unrecorded", node: "find", reason: "the recording does not say what it reached" });
+    expect((await replay({ ...recorded, changedMidRun: new Set(["find"]) }, letters(world))).result)
+      .toMatchObject({ kind: "unrecorded", node: "find", reason: "it changed while the recorded run was parked" });
     expect((await replay(recorded, extended)).result).toMatchObject({ kind: "unrecorded", node: "log", reason: "the recorded run did not run it" });
     expect(world.calls).toHaveLength(2);
   });
@@ -164,7 +181,8 @@ describe("replayRun", () => {
   it("asks when it cannot know: no manifest, an unresolved prompt, or a node that changed mid-run", async () => {
     const world = outside();
     const recorded = await record(letters(world));
-    expect((await replay({ ...recorded, manifest: undefined }, letters(world))).asked).toEqual(["m1"]);
+    const alone = defineLinearDag({ id: "one", nodes: [createLlmNode({ id: "write", inputSchema: Text, outputSchema: Text, model: "m1", promptName: "write", buildInput: (input) => input })] });
+    expect((await replay({ ...await record(alone), manifest: undefined }, alone)).asked).toEqual(["m1"]);
     expect((await replay({ ...recorded, changedMidRun: new Set(["write"]) }, letters(world))).asked).toEqual(["m1"]);
     // A prompt that neither run could resolve is not the same prompt.
     const unresolved = { ...recorded.manifest!, nodes: recorded.manifest!.nodes.map((node) => ({ ...node, llm: node.llm && { ...node.llm, prompt: null } })) };
@@ -177,7 +195,7 @@ describe("replayRun", () => {
   it("reports a run that fails, with what had been answered", async () => {
     const world = outside();
     const recorded = await record(letters(world));
-    const { result } = await replay(recorded, letters(world, { model: "m2" }), { capabilities: { prompts: promptsOf({ write: "Write {{text}}" }) } });
+    const { result } = await replay(recorded, letters(world, { model: "m2" }), { capabilities: { prompts: promptsOf(PROMPTS) } });
     expect(result).toMatchObject({ kind: "failed", message: expect.stringContaining("llm") });
   });
 
@@ -201,30 +219,22 @@ describe("replayRun", () => {
     const world = outside();
     const llmStep = (name: string) => createLlmNode({ id: "write", inputSchema: Text, outputSchema: Text, model: name, promptName: "write", buildInput: (input) => input });
     const readStep = createFetchNode({ id: "find", inputSchema: Text, outputSchema: Text, sideEffects: { kind: "reads", resource: resourceName("pg:x") }, fetch: async (input) => world.call("find", input) });
-    const over = (nodes: readonly unknown[]) => defineDag({
-      id: "fan",
-      nodes: { each: createMapNode({
-        id: "each", inputSchema: z.object({ items: z.array(Text) }), outputSchema: z.array(Text), widthFrom: "items", maxWidth: 5,
-        child: defineLinearDag({ id: "one", nodes: nodes as never }), childOutputSchema: Text, reduce: (items) => ok([...(items as { text: string }[])]),
-      }) },
-      edges: [{ from: DAG_INPUT, to: "each" }], outputNodeId: "each",
-    });
     const input = { items: [{ text: "a" }, { text: "b" }] };
-    const asked = await replay(await record(over([llmStep("m1")]), input), over([llmStep("m2")]));
+    const asked = await replay(await record(fanOver([llmStep("m1")]), input), fanOver([llmStep("m2")]));
     expect(asked.asked).toEqual(["m2", "m2"]);
     expect(asked.result).toMatchObject({ kind: "completed", output: [{ text: "m2 on Write a" }, { text: "m2 on Write b" }], nodes: [{ node: "each.write", answeredBy: "model" }] });
 
-    const mixed = await record(over([readStep, llmStep("m1")]), input);
-    expect((await replay(mixed, over([readStep, llmStep("m1")]))).result).toMatchObject({ kind: "completed", sameOutput: true, nodes: [{ node: "each", answeredBy: "recording" }] });
-    expect((await replay(mixed, over([readStep, llmStep("m2")]))).result).toMatchObject({ kind: "unrecorded", node: "each" });
+    const mixed = await record(fanOver([readStep, llmStep("m1")]), input);
+    expect((await replay(mixed, fanOver([readStep, llmStep("m1")]))).result).toMatchObject({ kind: "completed", sameOutput: true, nodes: [{ node: "each", answeredBy: "recording" }] });
+    expect((await replay(mixed, fanOver([readStep, llmStep("m2")]))).result).toMatchObject({ kind: "unrecorded", node: "each" });
     expect(world.calls).toEqual(["find", "find"]);
 
     const codeStep = createTransformNode({ id: "trim", inputSchema: Text, outputSchema: Text, transform: (value) => ok(value) });
-    expect((await replay(await record(over([codeStep]), input), over([codeStep]))).result).toMatchObject({ sameOutput: true, nodes: [{ node: "each.trim", answeredBy: "code" }] });
+    expect((await replay(await record(fanOver([codeStep]), input), fanOver([codeStep]))).result).toMatchObject({ sameOutput: true, nodes: [{ node: "each.trim", answeredBy: "code" }] });
 
     const toolStep = refunder(world, "m1");
-    const agents = await record(over([toolStep]), input, { llm: new FakeLlmClient(new Map(), { withToolsScript: () => ({ type: "final", content: { text: "done" } }) } as never) });
-    expect((await replay(agents, over([toolStep]))).result).toMatchObject({ sameOutput: true, nodes: [{ node: "each", answeredBy: "recording" }] });
+    const agents = await record(fanOver([toolStep]), input, { llm: new FakeLlmClient(new Map(), { withToolsScript: () => ({ type: "final", content: { text: "done" } }) } as never) });
+    expect((await replay(agents, fanOver([toolStep]))).result).toMatchObject({ sameOutput: true, nodes: [{ node: "each", answeredBy: "recording" }] });
   });
 
   it("approves gates by default, asks the given reviewer otherwise, and serves a recorded source", async () => {
@@ -240,6 +250,65 @@ describe("replayRun", () => {
     expect(result.kind).toBe("failed");
     expect(seen).toEqual([nodeId("load")]);
     expect(world.calls).toEqual(["load"]);
+  });
+
+  it.each(["reads", "writes"] as const)("never runs a hand-written model node that %s, alone or in a map", async (kind) => {
+    const world = outside();
+    const sideEffects = kind === "reads" ? { kind, resource: resourceName("mail:out") } : { kind, resource: resourceName("mail:out"), safeToRepeat: "a test" };
+    const mailing = (name: string) => ({
+      ...createLlmNode({ id: "mail", inputSchema: Text, outputSchema: Text, model: name, promptName: "write", buildInput: (input) => input }),
+      sideEffects, requires: [], run: async (input: unknown) => world.call("mail", input),
+    });
+    const leaf = (name: string) => defineLinearDag({ id: "leaf", nodes: [mailing(name)] as never });
+    const mapped = (name: string) => fanOver([mailing(name)]);
+    for (const [dag, input, node] of [[leaf, INPUT, "mail"], [mapped, { items: [INPUT] }, "each"]] as const) {
+      const recorded = await record(dag("m1"), input);
+      const sent = world.calls.length;
+      expect((await replay(recorded, dag("m1"))).result).toMatchObject({ kind: "completed", nodes: [{ node, answeredBy: "recording" }] });
+      expect((await replay(recorded, dag("m2"))).result).toMatchObject({ kind: "unrecorded", node });
+      expect(world.calls).toHaveLength(sent);
+      expect((await replay(recorded, dag("m2"), { rerun: [node] })).result).toMatchObject({ kind: "completed" });
+      expect(world.calls).toHaveLength(sent + 1);
+    }
+  });
+
+  it("does not answer for a map once a step inside it changed", async () => {
+    const world = outside();
+    const reading = (id: string, resource: string) => createFetchNode({
+      id, inputSchema: Text, outputSchema: Text, sideEffects: { kind: "reads", resource: resourceName(resource) }, fetch: async (input) => world.call(id, input),
+    });
+    const calling = (service: string) => createFetchNode({
+      id: "call", inputSchema: Text, outputSchema: Text, sideEffects: { kind: "external-call", resource: resourceName(service), safeToRepeat: "a test" }, fetch: async (input) => world.call("call", input),
+    });
+    const writing = createLlmNode({ id: "write", inputSchema: Text, outputSchema: Text, model: "m1", promptName: "write", buildInput: (input) => input });
+    const input = { items: [INPUT] };
+    const recorded = await record(fanOver([reading("find", "pg:a"), calling("crm:a"), writing]), input);
+    const seen = world.calls.length;
+    for (const changed of [
+      [reading("find", "pg:b"), calling("crm:a"), writing],
+      [reading("find", "pg:a"), calling("crm:b"), writing],
+      [reading("find", "pg:a"), calling("crm:a")],
+      [reading("find", "pg:a"), calling("crm:a"), writing, reading("log", "pg:a")],
+    ]) {
+      expect((await replay(recorded, fanOver(changed))).result)
+        .toMatchObject({ kind: "unrecorded", node: "each", reason: "a step inside the map changed, and its items are not recorded" });
+    }
+    // A wider limit changes no answer.
+    expect((await replay(recorded, fanOver([reading("find", "pg:a"), calling("crm:a"), writing], 9))).result).toMatchObject({ kind: "completed", sameOutput: true });
+    expect(world.calls).toHaveLength(seen);
+  });
+
+  it("lets no cache answer for the model", async () => {
+    const world = outside();
+    const recorded = await record(letters(world));
+    const touched: string[] = [];
+    const cache = { get: async (key: string) => { touched.push(key); return ok(null); }, set: async (key: string) => { touched.push(key); return ok(undefined); } };
+    const { asked, llm } = model();
+    const capabilities = { llm, prompts: promptsOf(PROMPTS), cache };
+    const result = await replayRun(recorded, { dag: letters(world, { model: "m2" }), capabilities });
+    expect(result.kind).toBe("completed");
+    expect(asked).toEqual(["m2"]);
+    expect(touched).toEqual([]);
   });
 
   it("does not answer for another external service", async () => {
@@ -292,13 +361,15 @@ describe("replayRun", () => {
     expect((await replay(recorded, dag)).result).toMatchObject({ kind: "completed", sameOutput: true });
   });
 
-  it.each([[0.9, true], [0.1, false]])("reports the DAG's own judges: a score of %d", async (score, passed) => {
+  it.each([
+    ["passed", 0.9, "passed"], ["failed", 0.1, "failed"], ["not-evaluated", undefined, "skipped-llm-failure"],
+  ] as const)("reports the DAG's own judges: %s", async (judges, score, outcome) => {
     const world = outside();
     const dag = defineLinearDag({ id: "letters", nodes: letters(world).nodes as never, evalJudges: [createEvalJudgeNode({ id: "tone", criteria: ["polite"], threshold: 0.5 } as never)] } as never);
     const recorded = await record(letters(world));
-    const judgeLlm = new FakeLlmClient(() => ({ score, criteria_scores: [{ name: "polite", score }], failed_criteria: passed ? [] : ["polite"], reason: "r" }));
-    const { result } = await replay(recorded, dag, { capabilities: { llm: model().llm, prompts: promptsOf({ write: "Write {{text}}" }), judgeLlm } });
-    expect(result).toMatchObject({ kind: "completed", judgesPassed: passed });
+    const judgeLlm = new FakeLlmClient(() => ({ score, criteria_scores: [{ name: "polite", score }], failed_criteria: judges === "failed" ? ["polite"] : [], reason: "r" }));
+    const { result } = await replay(recorded, dag, { capabilities: { llm: model().llm, prompts: promptsOf(PROMPTS), judgeLlm } });
+    expect(result).toMatchObject({ kind: "completed", judges, judgeResults: [{ outcome }] });
   });
 });
 
@@ -337,7 +408,7 @@ describe("the example in the guide", () => {
     const text = await checkpointOf(dag("m1"), INPUT, { llm: new FakeLlmClient(() => ({ customer: "Ada" })), prompts });
     const bodies: (() => Promise<void>)[] = [];
     const names = {
-      expect, it: (_name: string, body: () => Promise<void>) => { bodies.push(body); }, parseRecordedRun, replayRun,
+      expect, it: (_name: string, body: () => Promise<void>) => { bodies.push(body); }, parseRunRecording, replayRun,
       dag: now, llm: new FakeLlmClient(() => ({ customer: answer })), prompts, readdirSync: () => ["r1.json"], readFileSync: () => text,
     };
     new Function(...Object.keys(names), new Bun.Transpiler({ loader: "ts" }).transformSync(example.replace(/^import .*$/gm, "")))(...Object.values(names));
@@ -351,15 +422,20 @@ describe("the example in the guide", () => {
   });
 });
 
-describe("parseRecordedRun", () => {
+describe("parseRunRecording", () => {
   it("reads the file runtime's and the host's checkpoint alike, and refuses a run that did not complete", async () => {
     const world = outside();
-    const text = await checkpointOf(letters(world), INPUT, { llm: model().llm, prompts: promptsOf({ write: "Write {{text}}" }) });
-    const { data } = JSON.parse(text) as { data: { state: unknown } };
+    const text = await checkpointOf(letters(world), INPUT, { llm: model().llm, prompts: promptsOf(PROMPTS) });
+    const { data } = JSON.parse(text) as { data: { state: unknown; context: object } };
     expect(read(JSON.stringify({ checkpoint: JSON.stringify(data), approvals: [] }))).toEqual(read(text));
-    expect(read(text)).toMatchObject({ input: INPUT, output: { text: "m1 on Write customer who is overdue" } });
-    expect(parseRecordedRun(JSON.stringify({ schemaVersion: 1, data: { ...data, state: { kind: "pending" } } })))
+    expect(read(text)).toMatchObject({ output: { text: "m1 on Write customer who is overdue" } });
+    // A node that changed while the run was parked is read back as one, and asked again.
+    const changes = [{ nodeId: "write", field: "llm.model", from: "m0", to: "m1" }];
+    const parked = read(JSON.stringify({ schemaVersion: 1, data: { ...data, context: { ...data.context, __behaviourChanges: changes } } }));
+    expect([...parked.changedMidRun]).toEqual(["write"]);
+    expect((await replay(parked, letters(world))).asked).toEqual(["m1"]);
+    expect(parseRunRecording(JSON.stringify({ schemaVersion: 1, data: { ...data, state: { kind: "pending" } } })))
       .toEqual({ ok: false, error: "is of a run that did not complete: it is pending" });
-    expect(parseRecordedRun("secret")).toEqual({ ok: false, error: "is not JSON" });
+    expect(parseRunRecording("secret")).toEqual({ ok: false, error: "is not JSON" });
   });
 });

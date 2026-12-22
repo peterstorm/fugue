@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { createTransformNode, defineLinearDag, GENESIS_TRANSITIONS, ok, toJson } from "@fuguejs/framework";
 import type { DagId, Result, RunId } from "@fuguejs/framework";
-import { parseRecordedRun } from "@fuguejs/framework/testing";
+import { parseRunRecording } from "@fuguejs/framework/testing";
 import { compileDagToMachine, persistDagContext } from "@fuguejs/framework/advanced";
 import { markTeam } from "../../../domain/auth.js";
 import { unbrokeredAccessOf } from "../../../domain/run-authority.js";
@@ -73,9 +73,9 @@ describe("a run in the host's Redis", () => {
     unwrap(await store.saveCheckpoint(lease, fence, { checkpoint: checkpoint(), approvals: [] }));
 
     // A replay reads the same bytes (ADR-0121), and refuses a run that is not done.
-    expect(parseRecordedRun(kv.get("fugue:tenant-a:hitl:ckpt:started")!)).toEqual({ ok: false, error: "is of a run that did not complete: it is pending" });
+    expect(parseRunRecording(kv.get("fugue:tenant-a:hitl:ckpt:started")!)).toEqual({ ok: false, error: "is of a run that did not complete: it is pending" });
     unwrap(await store.saveCheckpoint(lease, fence, { checkpoint: completed(), approvals: [] }));
-    expect(parseRecordedRun(kv.get("fugue:tenant-a:hitl:ckpt:started")!)).toMatchObject({ ok: true, value: { input: { text: "hello" }, output: { text: "done" } } });
+    expect(parseRunRecording(kv.get("fugue:tenant-a:hitl:ckpt:started")!)).toMatchObject({ ok: true, value: { output: { text: "done" } } });
     unwrap(await store.saveCheckpoint(lease, fence, { checkpoint: checkpoint(), approvals: [] }));
 
     // The guide's keys: the active runs, each run's DAG, each run's checkpoint.

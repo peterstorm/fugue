@@ -15,7 +15,7 @@ pre-1.0, so a minor bump may carry breaking changes.
   `@fuguejs/framework/testing` runs a changed DAG on a completed run's
   checkpoint. It asks a model again only where its settings, prompt or input
   changed, answers reads, writes and other external calls from the recording,
-  and returns the old and the new output. `parseRecordedRun` reads the
+  and returns the old and the new output. `parseRunRecording` reads the
   checkpoint of the file runtime or the host.
 - **Compare a DAG with the deployed version (ADR-0120).** `fugue diff <before>
   <after>` says whether a run parked under the old version is refused, which
