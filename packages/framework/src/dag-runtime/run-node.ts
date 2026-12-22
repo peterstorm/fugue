@@ -34,6 +34,7 @@ import { readOwnDataProperty } from "../types/own-data.js";
 import { bestEffort } from "./best-effort.js";
 import { validateInput, validateOutput } from "../shared/validate.js";
 import { buildNodeInput } from "../shared/build-input.js";
+import { idempotencyKeyFor } from "./idempotency-key.js";
 import { withTracedNodeSpan, EMPTY_OUTCOME, type NodeSpanOutcome } from "./node-span.js";
 import { resolveContentFilter } from "../tracing/content-filter.js";
 import type { IncomingSources } from "../shared/incoming.js";
@@ -461,6 +462,15 @@ export const runNodeShared = async (
     return { result: inputResult, outcome: EMPTY_OUTCOME };
   }
 
+  const keyed = idempotencyKeyFor(
+    { idempotencyNamespace: ctx.idempotencyNamespace, dagId }, nodeId, node.sideEffects, inputResult.value,
+  );
+  if (!keyed.ok) {
+    emitNodeError(messageOf(keyed.error), keyed.error);
+    return { result: keyed, outcome: EMPTY_OUTCOME };
+  }
+  const idempotencyKey = keyed.value;
+
   return withTracedNodeSpan(nodeId, node.kind, inputResult.value, resolveContentFilter(ctx), node.sideEffects, async () => {
     const nodeStart = nowFn();
     emit(ctx, { type: "node-start", runId: ctx.runId, dagId, nodeId, sideEffects: node.sideEffects, timestamp: stamp() });
@@ -476,13 +486,17 @@ export const runNodeShared = async (
     if (!resolved.ok) return err(resolved.error);
     // Sub-span timestamps share the runtime clock with node-start/node-end, not
     // the node-visible ClockCapability (a separate domain-time seam).
-    const runCtx: NodeContext = { ...resolved.value, eventTimestamp: stamp };
+    const runCtx: NodeContext = {
+      ...resolved.value,
+      eventTimestamp: stamp,
+      ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+    };
 
     let runResult: Result<unknown, FrameworkError>;
     try {
       // Capability erasure boundary: `run` is typed against the narrow
-      // `TypedNodeContext<R>`; the casts are sound because base capabilities
-      // were proved at run start and minted ones at dispatch.
+      // `EffectNodeContext<R, S>`; the casts are sound because base capabilities
+      // were proved at run start, minted ones at dispatch, and the key above.
       if (node.kind === "map") {
         runResult = execution.scope.kind !== "root"
           ? err({ kind: "validation", nodeId, message: "nested mapped execution is unsupported" })
@@ -547,5 +561,5 @@ export const runNodeShared = async (
     });
 
     return ok(outputResult.value);
-  });
+  }, idempotencyKey);
 };

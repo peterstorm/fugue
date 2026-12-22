@@ -19,13 +19,13 @@ import { describe, test, expect } from "bun:test";
 import { z } from "zod";
 import type { NodeDef } from "../types/node.js";
 import type { NodeId } from "../types/ids.js";
-import type { SideEffectProfile } from "../types/side-effects.js";
+import type { SideEffectProfile, UnkeyedSideEffects } from "../types/side-effects.js";
 import type { Witness, WitnessValue, WitnessKind } from "../types/freshness.js";
 import { ok } from "../types/result.js";
 
 describe("freshness extraction types (Phase 3)", () => {
   test("reads sideEffects with extractWitness compiles — extractor receives output type", () => {
-    const se: SideEffectProfile = {
+    const se: UnkeyedSideEffects = {
       kind: "reads",
       resource: RN("postgres:orders"),
       extractWitness: (output: unknown) => {
@@ -55,8 +55,9 @@ describe("freshness extraction types (Phase 3)", () => {
   });
 
   test("writes sideEffects with both extractors compiles", () => {
-    const se: SideEffectProfile = {
+    const se: UnkeyedSideEffects = {
       kind: "writes",
+      safeToRepeat: "test fixture",
       resource: RN("postgres:orders"),
       // extractConditionedOn keeps a full Witness — its resource is a free
       // variable (a write may condition on a different resource read upstream).
@@ -126,6 +127,7 @@ describe("freshness extraction types (Phase 3)", () => {
   test("a full Witness is rejected from the writes extractNewWitness slot (compile-time guarantee)", () => {
     const se: Extract<SideEffectProfile, { kind: "writes" }> = {
       kind: "writes",
+      safeToRepeat: "test fixture",
       resource: RN("postgres:orders"),
       extractConditionedOn: () => witness("version", RN("postgres:orders"), "0"),
       // @ts-expect-error — extractNewWitness is the symmetric resource-free slot:
@@ -142,6 +144,7 @@ describe("freshness extraction types (Phase 3)", () => {
     // cannot perform freshness bookkeeping and is excluded by the ADT.
     const missingNewWitness: SideEffectProfile = {
       kind: "writes",
+      safeToRepeat: "test fixture",
       resource: RN("postgres:orders"),
       extractConditionedOn: () => witness("version", RN("postgres:orders"), "1"),
     };
@@ -149,6 +152,7 @@ describe("freshness extraction types (Phase 3)", () => {
     // cannot perform conflict detection and is excluded by the ADT.
     const missingConditionedOn: SideEffectProfile = {
       kind: "writes",
+      safeToRepeat: "test fixture",
       resource: RN("postgres:orders"),
       extractNewWitness: () => witnessValue("version", "2"),
     };

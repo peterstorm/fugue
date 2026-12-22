@@ -1,10 +1,11 @@
-import type { Capability, NodeDef } from "./node.js";
+import type { BaseNodeContext, Capability, NodeDef } from "./node.js";
 import type { EvalJudgeNodeDef } from "./eval-judge.js";
 import type { z } from "zod";
 import type { FrameworkError } from "./errors.js";
 import type { Result } from "./result.js";
 import { asWidthFrom, type WidthFrom, type MaxWidth } from "./map-width.js";
 import type { FanScheduling } from "./fan-scheduling.js";
+import type { SideEffectProfile } from "./side-effects.js";
 import type { DagId, NodeId, DagInputId } from "./ids.js";
 import type { Confidence, ConfidenceBucket } from "./confidence.js";
 import { resourceName, type ResourceName } from "./witness.js";
@@ -74,6 +75,7 @@ export type MapNodeDef<I = unknown, ChildOut = unknown, O = unknown> =
     sideEffects: Readonly<{
       kind: "writes";
       resource: MapFanResource;
+      safeToRepeat: string;
       idempotencyKey?: never;
       extractConditionedOn?: never;
       extractNewWitness?: never;
@@ -96,11 +98,22 @@ export type MapNodeDef<I = unknown, ChildOut = unknown, O = unknown> =
     }>;
   }>;
 
+/**
+ * A node whose capabilities and side effects its type does not say. One written
+ * inline sees what the type can promise: nullable capabilities and a key that
+ * may be `undefined`. `run` is a method, so its parameters compare both ways and
+ * a node that needs more than that still fits.
+ */
+type AnyEffectNodeDef<I, O, E extends FrameworkError, R extends readonly Capability[], S extends SideEffectProfile<I, O>> =
+  Omit<NodeDef<I, O, E, R, S>, "run"> & {
+    run(input: I, ctx: BaseNodeContext & { readonly idempotencyKey?: string | undefined }): Promise<Result<O, E>>;
+  };
+
 /** Ordinary nodes stay callable; only a map needs runtime-owned child dispatch. */
 export type DagNodeDef<
   I = unknown, O = unknown, E extends FrameworkError = FrameworkError,
   R extends readonly Capability[] = readonly [],
-> = NodeDef<I, O, E, R> | MapNodeDef<I, any, O>; // heterogeneous child-output erasure
+> = AnyEffectNodeDef<I, O, E, R, SideEffectProfile<I, O>> | MapNodeDef<I, any, O>; // heterogeneous child-output erasure
 
 // Mutually dependent DAG definition/inference types live together to avoid a
 // type-only module cycle. These helpers are deliberately absent from the barrel.

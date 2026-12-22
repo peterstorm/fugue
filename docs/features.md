@@ -448,6 +448,7 @@ const updateCustomer: NodeDef = {
   sideEffects: {
     kind: "writes",
     resource: resourceName("postgres:customers:123"),
+    safeToRepeat: "updates only the version it read",
     extractConditionedOn: (input) => witness("version", resourceName("postgres:customers:123"), String(input.customerVersion)),
     extractNewWitness: (output) => witnessValue("version", String(output.newXmin)),
   },

@@ -11,6 +11,22 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ### Added
 
+- **A node receives its idempotency key (#108, ADR-0118).** A node that declares
+  `sideEffects.idempotencyKey` reads the key as `ctx.idempotencyKey`, the same on
+  every retry and resume. It is a digest of the declared string with the tenant,
+  DAG id, node id and, inside a map, the map node and item index. The
+  `ai.node.idempotency_key` span attribute now holds this digest instead of the
+  declared string. New context field `idempotencyNamespace`; the host sets it to
+  the tenant. A key function that throws or returns no non-empty string now also
+  emits `node-error`.
+  **Breaking:** a `writes` or `external-call` node must declare `idempotencyKey`
+  or `safeToRepeat: "<why>"`; `defineDag` throws without. An LLM node's
+  `external-call` is exempt, and the nodes the LLM factories build no longer
+  accept a key. `NodeDef<I, O, E, R>` now means a node without a key: annotate one
+  with a key as `NodeDef<I, O, E, R, KeyedSideEffects<I, O>>`, an LLM node as
+  `LlmNodeDef` or `LlmWithToolsNodeDef`, and any node as `DagNodeDef`. A node
+  written inline in `defineDag` now sees its capabilities as nullable, whatever
+  it requires; build it with a factory, or annotate it, to have them non-null.
 - **Edge schema check (#107, ADR-0117).** Each edge's output schema is compared
   with the input schema it arrives at. `fugue lint` reports a value the consumer
   can be sent but refuses as the new `edge-schema-mismatch` error, with node ids

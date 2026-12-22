@@ -2,6 +2,7 @@ import type { z } from "zod";
 import type { NodeDef } from "../types/node.js";
 import type { FrameworkError } from "../types/errors.js";
 import type { NodeId } from "../types/ids.js";
+import type { ModelCallSideEffects } from "../types/side-effects.js";
 import type { LlmRequest, SingleShotCachePolicy } from "../types/llm.js";
 import { type Result, ok, err } from "../types/result.js";
 import { resourceName } from "../types/freshness.js";
@@ -75,7 +76,7 @@ export const interpolatePrompt = (template: string, vars: Record<string, unknown
 
 /** LLM node; `promptName` is exposed for describe/manifest tooling. */
 export type LlmNodeDef<I, O> =
-  NodeDef<I, O, FrameworkError, readonly ["llm", "prompts"]> & {
+  NodeDef<I, O, FrameworkError, readonly ["llm", "prompts"], ModelCallSideEffects> & {
     readonly id: NodeId;
     readonly promptName: string;
   };

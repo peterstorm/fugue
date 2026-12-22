@@ -608,6 +608,7 @@ export const createNodeContextForDag = async (
     checkpointWriter,
     signal,
     contentFilter: shared.contentFilter,
+    idempotencyNamespace: tenant,
     prompts: promptAccess(dag, shared),
     capabilities: withRunCheckpointer(capabilities, checkpointer),
   });

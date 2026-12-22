@@ -20,8 +20,41 @@ type WriteFreshnessExtractors<I, O> =
       readonly extractNewWitness: (output: O) => WitnessValue;
     };
 
-export type SideEffectProfile<I = unknown, O = unknown> =
-  | { readonly kind: "none"; readonly resource?: never }
+type Writes<I, O> = {
+  readonly kind: "writes";
+  readonly resource: ResourceName;
+} & WriteFreshnessExtractors<I, O>;
+
+interface ExternalCall {
+  readonly kind: "external-call";
+  readonly resource: ResourceName;
+}
+
+// A node can run again after its effect happened: a retry, or a resume after a
+// crash. So an effect declares one of these two; `defineDag` refuses an effect with neither or both.
+
+interface Keyed<I> {
+  /**
+   * Names the command, from the input alone, so that a repeat has the same key.
+   * The node reads it, scoped by the framework, as `ctx.idempotencyKey` and
+   * passes it to the system that deduplicates (ADR-0118).
+   */
+  readonly idempotencyKey: (input: I) => string;
+  readonly safeToRepeat?: never;
+}
+
+interface SafeToRepeat {
+  /** Why performing the effect twice is harmless, e.g. `"upsert by order id"`. */
+  readonly safeToRepeat: string;
+  readonly idempotencyKey?: never;
+}
+
+/** An effect whose node receives `ctx.idempotencyKey`. */
+export type KeyedSideEffects<I = unknown, O = unknown> = (Writes<I, O> | ExternalCall) & Keyed<I>;
+
+/** A profile whose node has no `ctx.idempotencyKey`. */
+export type UnkeyedSideEffects<I = unknown, O = unknown> =
+  | { readonly kind: "none"; readonly resource?: never; readonly idempotencyKey?: never }
   | {
       readonly kind: "reads";
       readonly resource: ResourceName;
@@ -31,14 +64,17 @@ export type SideEffectProfile<I = unknown, O = unknown> =
        * Example: `(output) => witnessValue("version", String(output.xmin))`
        */
       readonly extractWitness?: (output: O) => WitnessValue;
+      readonly idempotencyKey?: never;
     }
-  | ({
-      readonly kind: "writes";
-      readonly resource: ResourceName;
-      readonly idempotencyKey?: (input: I) => string;
-    } & WriteFreshnessExtractors<I, O>)
-  | {
-      readonly kind: "external-call";
-      readonly resource: ResourceName;
-      readonly idempotencyKey?: (input: I) => string;
-    };
+  | ((Writes<I, O> | ExternalCall) & SafeToRepeat);
+
+/** A model call: repeating it costs money but changes nothing, so an `llm` node declares neither. */
+export type ModelCallSideEffects = ExternalCall & {
+  readonly idempotencyKey?: never;
+  readonly safeToRepeat?: never;
+};
+
+export type SideEffectProfile<I = unknown, O = unknown> =
+  | KeyedSideEffects<I, O>
+  | UnkeyedSideEffects<I, O>
+  | ModelCallSideEffects;

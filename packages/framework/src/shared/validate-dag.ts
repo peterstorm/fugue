@@ -229,6 +229,8 @@ export const snapshotMappedChild = (mapNodeId: NodeId, child: DagDef): Result<Da
   }
 };
 
+const isReason = (value: unknown): boolean => typeof value === "string" && value.trim() !== "";
+
 /** A map node's fixed profile: only the checkpointer, fan-completion writes, no confidence extractor. */
 const checkMapProfile = (node: MapNodeDef): Violation => {
   const id = node.id;
@@ -241,6 +243,7 @@ const checkMapProfile = (node: MapNodeDef): Violation => {
   const confidence = node.confidence as Readonly<Record<PropertyKey, unknown>>;
   if ((sourceFlag !== undefined && sourceFlag !== false) || sideEffects?.kind !== "writes" ||
       sideEffects.resource !== MAP_FAN_RESOURCE || sideEffects.idempotencyKey !== undefined ||
+      !isReason(sideEffects.safeToRepeat) ||
       sideEffects.extractConditionedOn !== undefined || sideEffects.extractNewWitness !== undefined ||
       confidence.mode !== "none" || Reflect.ownKeys(confidence).some((key) => key !== "mode")) {
     return validationErr(id,
@@ -473,6 +476,36 @@ const checkElseTotality = (id: NodeId, out: readonly EdgeDef[]): Violation => {
   return defaults === 1 ? undefined : { kind: "missing-default-edge", nodeId: id };
 };
 
+/**
+ * A node can run again after its effect happened, so an effect declares a key or
+ * why a repeat is harmless. A model call changes nothing and needs neither. A
+ * map's profile is fixed (`checkMapProfile`).
+ */
+const checkRepeatDeclared = (node: NodeDefOf): Violation => {
+  if (node.kind === "map") return undefined;
+  const { kind, idempotencyKey, safeToRepeat } = node.sideEffects as Readonly<Record<string, unknown>>;
+  if (kind !== "writes" && kind !== "external-call") return undefined;
+  const refuse = (problem: string): FrameworkError => validationErr(node.id, `Node '${node.id}' ${problem}`);
+  if (idempotencyKey === undefined && safeToRepeat === undefined) {
+    if (kind === "external-call" && node.kind === "llm") return undefined;
+    return refuse(
+      `declares '${kind}' but not what happens when it runs twice, and a retry or resume can do that. ` +
+      `Add to sideEffects either idempotencyKey: (input) => string, and pass ctx.idempotencyKey to the system that ` +
+      `deduplicates, or safeToRepeat: "<why a repeat is harmless>"`,
+    );
+  }
+  if (idempotencyKey !== undefined && safeToRepeat !== undefined) {
+    return refuse("declares both idempotencyKey and safeToRepeat; keep one");
+  }
+  if (idempotencyKey !== undefined && typeof idempotencyKey !== "function") {
+    return refuse("sideEffects.idempotencyKey must be a function of the input");
+  }
+  if (safeToRepeat !== undefined && !isReason(safeToRepeat)) {
+    return refuse("sideEffects.safeToRepeat must say why a repeat is harmless");
+  }
+  return undefined;
+};
+
 /** A writes node declaring one freshness extractor must declare its twin. */
 const checkFreshnessExtractors = (node: NodeDefOf): Violation => {
   const se = node.sideEffects;
@@ -547,6 +580,33 @@ const checkEdgesCanWork = (dag: DagDef): Violation => {
     : frameworkError.validation(broken.nodeId, describeEdgeSchemaMismatch(broken), broken.fit.path.join(".") || undefined);
 };
 
+/** Every rule about how the nodes and edges fit together. */
+const checkGraph = (
+  dagId: string,
+  nodes: readonly NodeDefOf[],
+  edges: DagDef["edges"],
+  outputNodeId: NodeId | undefined,
+): Violation => {
+  const nodeIds = new Set(nodes.map(({ id }) => id));
+  const incomingCount = new Map<NodeId, number>();
+  for (const e of edges) incomingCount.set(e.to, (incomingCount.get(e.to) ?? 0) + 1);
+  const outgoingByNode = bucketEdgesBy(nodeIds, edges, (e) => e.from);
+
+  return (
+    checkEdgeEndpoints(edges, nodeIds) ??
+    checkEdgeUniqueness(edges) ??
+    firstViolation(edges, checkPredicate) ??
+    firstViolation(nodes, (node) => checkSourceAndRoot(node, incomingCount.get(node.id) ?? 0)) ??
+    firstViolation(nodeIds, (id) => checkElseTotality(id, outgoingByNode.get(id) ?? [])) ??
+    (outputNodeId !== undefined && !nodeIds.has(outputNodeId)
+      ? validationErr(outputNodeId, `outputNodeId '${outputNodeId}' is not a node in DAG '${dagId}'`)
+      : undefined) ??
+    firstViolation(nodes, checkRepeatDeclared) ??
+    firstViolation(nodes, checkFreshnessExtractors) ??
+    (outputNodeId !== undefined ? checkOutputReachable(outputNodeId, nodeIds, edges, outgoingByNode) : undefined)
+  );
+};
+
 /**
  * Structural validation of a `DagDefInput`. On success, brands the input as a
  * runtime-shaped `DagDef` (nodes-as-array). The brand is the only path by which
@@ -569,7 +629,6 @@ export const validateDagShape = (
   const entryViolation = firstViolation(entries, checkNodeEntry) ?? checkRetryBudgets(dag);
   if (entryViolation !== undefined) return err(entryViolation);
 
-  const nodeIds = new Set(entries.map(([id]) => nodeId(id)));
   const nodes = entries.map(([, node]) => node);
 
   const parsedOutputNodeId = dag.outputNodeId === undefined ? undefined : tryNodeId(dag.outputNodeId);
@@ -582,21 +641,7 @@ export const validateDagShape = (
   if (!parsedEdges.ok) return parsedEdges;
   const edges = parsedEdges.value;
 
-  const incomingCount = new Map<NodeId, number>();
-  for (const e of edges) incomingCount.set(e.to, (incomingCount.get(e.to) ?? 0) + 1);
-  const outgoingByNode = bucketEdgesBy(nodeIds, edges, (e) => e.from);
-
-  const violation =
-    checkEdgeEndpoints(edges, nodeIds) ??
-    checkEdgeUniqueness(edges) ??
-    firstViolation(edges, checkPredicate) ??
-    firstViolation(nodes, (node) => checkSourceAndRoot(node, incomingCount.get(node.id) ?? 0)) ??
-    firstViolation(nodeIds, (id) => checkElseTotality(id, outgoingByNode.get(id) ?? [])) ??
-    (outputNodeId !== undefined && !nodeIds.has(outputNodeId)
-      ? validationErr(outputNodeId, `outputNodeId '${outputNodeId}' is not a node in DAG '${dag.id}'`)
-      : undefined) ??
-    firstViolation(nodes, checkFreshnessExtractors) ??
-    (outputNodeId !== undefined ? checkOutputReachable(outputNodeId, nodeIds, edges, outgoingByNode) : undefined);
+  const violation = checkGraph(dag.id, nodes, edges, outputNodeId);
   if (violation !== undefined) return err(violation);
 
   // This parser is the sole brand issuer: snapshot every validated collection so

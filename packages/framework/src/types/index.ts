@@ -131,7 +131,13 @@ export type { BehaviourChange } from "./behaviour-change.js";
 export type { LlmBehaviour } from "./llm-behaviour.js";
 
 // ── Side-effects taxonomy ─────────────────────────────────────────────────
-export type { SideEffectKind, SideEffectProfile } from "./side-effects.js";
+export type {
+  SideEffectKind,
+  SideEffectProfile,
+  KeyedSideEffects,
+  UnkeyedSideEffects,
+  ModelCallSideEffects,
+} from "./side-effects.js";
 
 // ── Confidence types ──────────────────────────────────────────────────────
 export type {
@@ -175,6 +181,7 @@ export type {
   BaseNodeContext,
   NodeContext,
   TypedNodeContext,
+  EffectNodeContext,
   NodeContextInit,
   ContextCacheAdapter,
   CheckpointWriter,

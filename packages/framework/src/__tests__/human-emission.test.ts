@@ -22,7 +22,7 @@ const makeNodeDef = (overrides?: Partial<NodeDef<unknown, unknown>>): NodeDef<un
   outputSchema: z.unknown(),
   requires: [] as const,
   run: async () => ok(null),
-  sideEffects: { kind: "writes", resource: RN("postgres:orders") },
+  sideEffects: { kind: "writes", safeToRepeat: "test fixture", resource: RN("postgres:orders") },
   confidence: { mode: "none" },
   ...overrides,
 });

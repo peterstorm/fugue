@@ -210,7 +210,7 @@ describe("Phase 4 — HumanInterventionEvent", () => {
 
   test("context.nodeSideEffects reflects node declaration", async () => {
     const dag = makeDag({
-      sideEffects: { kind: "writes", resource: RN("postgres:orders") },
+      sideEffects: { kind: "writes", safeToRepeat: "test fixture", resource: RN("postgres:orders") },
     });
     const observer = new RecordingObserver();
     const ctx = makeCtx(observer);

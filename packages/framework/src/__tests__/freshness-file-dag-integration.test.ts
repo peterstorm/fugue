@@ -70,6 +70,7 @@ const readThenWriteDag = (readVersion: string, writeVersion: string) =>
       writer: makeNode("writer", {
         sideEffects: {
           kind: "writes",
+          safeToRepeat: "test fixture",
           resource: RN(RESOURCE),
           extractConditionedOn: () => witness("version", RN(RESOURCE), readVersion),
           extractNewWitness: () => witnessValue("version", writeVersion),

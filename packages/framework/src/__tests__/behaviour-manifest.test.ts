@@ -92,12 +92,12 @@ const NODE_CASES = {
   gate: ["refuse", gated, transform()],
   gatePrompt: ["record", gated, withHumanReview(transform(), { prompt: "Approve the refund?" })],
   sideEffect: ["refuse",
-    transform({ sideEffects: { kind: "writes", resource: resourceName("pg:orders") } }),
-    transform({ sideEffects: { kind: "writes", resource: resourceName("pg:refunds") } }),
+    transform({ sideEffects: { kind: "writes", safeToRepeat: "test fixture", resource: resourceName("pg:orders") } }),
+    transform({ sideEffects: { kind: "writes", safeToRepeat: "test fixture", resource: resourceName("pg:refunds") } }),
   ],
   externalResource: ["record",
-    transform({ sideEffects: { kind: "external-call", resource: resourceName("api:v1") } }),
-    transform({ sideEffects: { kind: "external-call", resource: resourceName("api:v2") } }),
+    transform({ sideEffects: { kind: "external-call", safeToRepeat: "test fixture", resource: resourceName("api:v1") } }),
+    transform({ sideEffects: { kind: "external-call", safeToRepeat: "test fixture", resource: resourceName("api:v2") } }),
   ],
   confidence: ["refuse", transform(), transform({ confidence: { mode: "value", extract: () => confidence("high", "heuristic", "x") } })],
 } as const satisfies Record<keyof typeof NODE_FIELD_EFFECTS, FieldCase>;
@@ -113,7 +113,9 @@ describe("each node field changes the manifest and gets its classified outcome",
   }
 
   it("another read resource, or a write where there was a read, refuses", () => {
-    const effect = (kind: string, resource: string) => transform({ sideEffects: { kind, resource: resourceName(resource) } });
+    const effect = (kind: string, resource: string) => transform({
+      sideEffects: { kind, resource: resourceName(resource), ...(kind === "writes" ? { safeToRepeat: "test fixture" } : {}) },
+    });
     const reads = effect("reads", "pg:orders");
     expect(fieldsOf(diffOf(reads, effect("reads", "pg:refunds")).refused)).toEqual(["sideEffect"]);
     expect(fieldsOf(diffOf(reads, effect("writes", "pg:orders")).refused)).toEqual(["sideEffect"]);

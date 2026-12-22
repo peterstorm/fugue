@@ -527,7 +527,7 @@ describe("validateDagShape — writes-node freshness extractors come in pairs", 
     ["extractNewWitness", "extractConditionedOn", { extractNewWitness: newWitness }],
     ["extractConditionedOn", "extractNewWitness", { extractConditionedOn: conditionedOn }],
   ] as const)("refuses a writes node declaring only %s, naming the missing %s", (declared, absent, extractors) => {
-    const r = withSideEffects({ kind: "writes", resource: RESOURCE, ...extractors });
+    const r = withSideEffects({ kind: "writes", safeToRepeat: "test fixture", resource: RESOURCE, ...extractors });
     expect(r.ok).toBe(false);
     if (r.ok || r.error.kind !== "validation") {
       throw new Error(`expected a validation error, got ${r.ok ? "ok" : r.error.kind}`);
@@ -539,6 +539,7 @@ describe("validateDagShape — writes-node freshness extractors come in pairs", 
   it("accepts a writes node declaring both extractors", () => {
     const r = withSideEffects({
       kind: "writes",
+      safeToRepeat: "test fixture",
       resource: RESOURCE,
       extractConditionedOn: conditionedOn,
       extractNewWitness: newWitness,
@@ -552,7 +553,7 @@ describe("validateDagShape — check precedence", () => {
   // A writes node with one freshness extractor; the types forbid it, so it is handed over untyped.
   const halfFresh = (id: string) => ({
     ...mkNode(id),
-    sideEffects: { kind: "writes", resource: RESOURCE, extractNewWitness: () => witnessValue("version", "2") } as object as SideEffectProfile,
+    sideEffects: { kind: "writes", safeToRepeat: "test fixture", resource: RESOURCE, extractNewWitness: () => witnessValue("version", "2") } as object as SideEffectProfile,
   });
   const pred = (label: string) => ({ label, version: 1, check: () => true }) as unknown as Predicate<unknown>;
   const badBackoff = { ...mkNode("A"), retry: { backoffMs: [-1] as [number] } };

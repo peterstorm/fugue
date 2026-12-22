@@ -929,6 +929,22 @@ describe("createNodeContextForDag — routed-tenant key namespacing (ADR-0067 / 
     expect([...store.keys()].some((key) => key.startsWith("fugue:eng:"))).toBe(false);
   });
 
+  it("keeps the idempotency keys of tenants that share a DAG apart, and a run's own the same on resume", async () => {
+    const namespaceFor = async (tenant: string) =>
+      (await createNodeContextForDag(
+        baseSharedInfra(),
+        makeDag(),
+        testRunId,
+        new AbortController().signal,
+        UNBROKERED_AUTHORITY,
+        { routedTenant: mkTenant(tenant) },
+      )).ctx.idempotencyNamespace;
+
+    expect(await namespaceFor("acme-prod")).toBe("acme-prod");
+    expect(await namespaceFor("acme-prod")).toBe(await namespaceFor("acme-prod"));
+    expect(await namespaceFor("globex")).not.toBe(await namespaceFor("acme-prod"));
+  });
+
   it("falls back to the `dag.team` derivation when `routedTenant` is omitted (single-tenant path)", async () => {
     const store = new Map<string, string>();
     const dag = makeDag(); // team: "eng"

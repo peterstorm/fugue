@@ -6,7 +6,7 @@ import type { LlmClient } from "./llm.js";
 import type { Tracer } from "./tracer.js";
 import type { RunId, NodeId, DagId } from "./ids.js";
 import type { ContentFilter } from "./content-filter.js";
-import type { SideEffectProfile } from "./side-effects.js";
+import type { SideEffectProfile, UnkeyedSideEffects } from "./side-effects.js";
 import type { Confidence } from "./confidence.js";
 import type { HttpCapability } from "./http-capability.js";
 import type { ClockCapability } from "./clock.js";
@@ -241,6 +241,13 @@ export interface BaseNodeContext {
    * `piiScrubber` and `IDENTITY_FILTER`.
    */
   readonly contentFilter?: ContentFilter | null;
+  /**
+   * Keeps the idempotency keys of callers that share a DAG apart; the host sets
+   * the tenant. It must be the same when a run resumes. Inside a map, the
+   * item's context carries the item's place too, so a DAG that the item runs
+   * with that context has its own keys as well.
+   */
+  readonly idempotencyNamespace?: string;
 }
 
 // `BUILTIN_CAPABILITY_KEYS` equals the capability-named fields of
@@ -255,7 +262,7 @@ export type _BuiltinKeysComplete = _StaticAssert<
 >;
 
 /**
- * `BaseNodeContext` fields that are not capabilities. A capability augmented
+ * Context fields that are not capabilities. A capability augmented
  * under one of these names is never spread by `makeNodeContext` (it would
  * clobber infrastructure), so `validateCapabilities` treats it as missing,
  * fail-closed, for code that bypasses the `Capability` type.
@@ -270,7 +277,9 @@ export const RESERVED_NON_CAPABILITY_KEYS = [
   "eventTimestamp",
   "signal",
   "contentFilter",
-] as const satisfies readonly (keyof BaseNodeContext)[];
+  "idempotencyNamespace",
+  "idempotencyKey",
+] as const satisfies readonly (keyof BaseNodeContext | "idempotencyKey")[];
 
 type ReservedNonCapabilityKey = (typeof RESERVED_NON_CAPABILITY_KEYS)[number];
 
@@ -282,6 +291,23 @@ export type TypedNodeContext<R extends readonly Capability[]> =
   Omit<BaseNodeContext, R[number]> & {
     readonly [K in R[number]]: CapabilityRegistry[K];
   };
+
+/**
+ * The context a node with side effects `S` sees: `idempotencyKey` is there
+ * exactly when `S` declares one, and possibly `undefined` when `S` is too wide
+ * to tell.
+ */
+export type EffectNodeContext<R extends readonly Capability[], S extends SideEffectProfile<never, never>> =
+  TypedNodeContext<R> &
+    ([S] extends [{ readonly idempotencyKey?: never }]
+      ? unknown
+      : {
+          /**
+           * The declared key, scoped to the tenant, DAG, node and map item. The
+           * same on every retry and resume; pass it to the system that deduplicates.
+           */
+          readonly idempotencyKey: [S] extends [{ readonly idempotencyKey: unknown }] ? string : string | undefined;
+        });
 
 /**
  * A `NodeContext` witnessed by `validateCapabilities`, so the capability-erasure
@@ -314,6 +340,7 @@ export interface NodeDef<
   O = unknown,
   E extends FrameworkError = FrameworkError,
   R extends readonly Capability[] = readonly [],
+  S extends SideEffectProfile<I, O> = UnkeyedSideEffects<I, O>,
 > {
   readonly id: NodeId;
   readonly kind: Exclude<NodeKind, "map">;
@@ -327,13 +354,14 @@ export interface NodeDef<
   readonly isSource?: boolean;
   /** Capabilities this node requires; each appears non-null on `run`'s `ctx`. Use `[] as const` for none. */
   readonly requires: R;
-  readonly run: (input: I, ctx: TypedNodeContext<R>) => Promise<Result<O, E>>;
+  readonly run: (input: I, ctx: EffectNodeContext<R, S>) => Promise<Result<O, E>>;
   /**
    * Side-effect profile (`none`, `reads`, `writes`, `external-call`), used for
    * freshness witnesses and routing safety. Every kind but `none` names its
-   * logical `resource` (e.g. `"postgres:orders"`).
+   * logical `resource` (e.g. `"postgres:orders"`). An effect also declares an
+   * `idempotencyKey` or why it is `safeToRepeat`.
    */
-  readonly sideEffects: SideEffectProfile<I, O>;
+  readonly sideEffects: S;
   /** How this node produces a confidence signal for routing (see `ConfidenceMode`). */
   readonly confidence: ConfidenceMode<O>;
   /**
@@ -375,5 +403,6 @@ export type NodeContextInit = {
   readonly budget?: BudgetCapability | null;
   readonly signal?: AbortSignal;
   readonly contentFilter?: ContentFilter | null;
+  readonly idempotencyNamespace?: string;
   readonly capabilities?: Partial<{ readonly [K in Capability]: CapabilityRegistry[K] | null }>;
 };

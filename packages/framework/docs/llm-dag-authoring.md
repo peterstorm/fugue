@@ -96,9 +96,9 @@ createFetchNode<I, O>({
   id: string,
   inputSchema: z.ZodType<I>,
   outputSchema: z.ZodType<O>,
-  fetch: (input: I, ctx: NodeContext) => Promise<Result<O, FrameworkError>>,
+  fetch: (input: I, ctx) => Promise<Result<O, FrameworkError>>,  // ctx has the required capabilities, and idempotencyKey when one is declared
   requires?: readonly Capability[],  // default: [] — capabilities this node needs (see "Capabilities")
-  sideEffects?: SideEffectProfile,   // default: { kind: "reads", resource: id } — see "Side effects, idempotency & freshness"
+  sideEffects?: KeyedSideEffects<I, O> | UnkeyedSideEffects<I, O>,  // default: { kind: "reads", resource: id } — see "Side effects, idempotency & freshness"
 })
 ```
 
@@ -131,9 +131,9 @@ downstream nodes over `DAG_INPUT` edges.
 createSourceNode<O>({
   id: string,
   outputSchema: z.ZodType<O>,
-  fetch: (ctx: NodeContext) => Promise<Result<O, FrameworkError>>,  // no input arg
+  fetch: (ctx) => Promise<Result<O, FrameworkError>>,  // no input arg; ctx as for createFetchNode
   requires?: readonly Capability[],
-  sideEffects?: SideEffectProfile,   // default: { kind: "reads", resource: id }
+  sideEffects?: KeyedSideEffects<void, O> | UnkeyedSideEffects<void, O>,  // default: { kind: "reads", resource: id }
 })
 
 // Parallel root fetch — produces from a capability, takes no request:
@@ -602,42 +602,40 @@ createFetchNode({
 
 Every node carries a `sideEffects: SideEffectProfile` declaring how it touches
 the outside world. The factories set a sensible default, so you only specify it
-when a node **writes** or makes a **non-idempotent external call** and you need
-the framework's safety machinery.
+when a node **writes** or makes an **external call that has an effect**.
 
 | Factory | Default profile | How to override |
 |---|---|---|
 | `createTransformNode`, `createGuardrailNode` | `{ kind: "none" }` | — (pure, cannot carry extractors) |
 | `createFetchNode` | `{ kind: "reads", resource: id }` | pass a `sideEffects` field |
-| `createLlmNode`, `createLlmWithToolsNode` | `{ kind: "external-call", resource: "llm:<model>" }` | spread + override the returned def (see below) |
+| `createLlmNode`, `createLlmWithToolsNode` | `{ kind: "external-call", resource: "llm:<model>" }` | — (a repeated model call changes nothing) |
 
 The four kinds, and what each may carry:
 
 - **`none`** — pure compute. No resource, no extractors.
 - **`reads`** — fetches external state. May carry `extractWitness`.
-- **`writes`** — mutates a resource you own. May carry `idempotencyKey` **and** freshness witnesses.
-- **`external-call`** — calls someone else's API. May carry `idempotencyKey`.
+- **`writes`** — mutates a resource you own. **Must** carry `idempotencyKey` or `safeToRepeat`; may carry freshness witnesses.
+- **`external-call`** — calls someone else's API with an effect (a pure lookup is `reads`). **Must** carry `idempotencyKey` or `safeToRepeat`, except on LLM nodes.
 
 `SideEffectKind`, `SideEffectProfile`, `Witness`, `WitnessValue`,
 `ResourceName`, plus the `witness`, `witnessValue`, and `resourceName` smart
 constructors, all import from `@fuguejs/framework`.
 
-### Idempotency keys — dedupe writes & external calls
+### Effects that may run twice: `idempotencyKey` or `safeToRepeat`
 
-Trigger: a `writes`/`external-call` node whose **repeat is destructive** — a
-charge, an email, a row insert (a node *may* re-run on crash-resume or a
-queue-level retry). On every run the framework calls `idempotencyKey(input)`,
-emits the result as the `ai.node.idempotency_key` span attribute, and **fails
-the node closed if the closure throws** (no key ⇒ no safe write).
+A node can run again after its effect already happened: a retry after a timeout,
+or a resume after a crash. Every `writes` and `external-call` node therefore
+declares exactly one of:
 
-The framework does **not** itself store or dedupe on the key — it computes and
-propagates it, and the **downstream sink must honor it**: Stripe/SendGrid
-`Idempotency-Key` headers, `INSERT … ON CONFLICT DO NOTHING`, an upsert keyed on
-the value, etc. The key is your contract with that sink, made deterministic and
-observable.
+| Declare | When | The node must |
+|---|---|---|
+| `idempotencyKey: (input) => string` | a repeat does harm: a charge, an email, a row insert | pass `ctx.idempotencyKey` to the system that deduplicates |
+| `safeToRepeat: "<why>"` | a repeat changes nothing: an upsert, a `PUT` of the whole record | nothing |
+
+With neither or both, it does not compile and `defineDag` throws.
 
 ```ts
-import { resourceName } from "@fuguejs/framework";
+import { createFetchNode, resourceName } from "@fuguejs/framework";
 
 createFetchNode({
   id: "charge-customer",
@@ -646,24 +644,48 @@ createFetchNode({
   requires: ["http"] as const,
   sideEffects: {
     kind: "external-call",
-    resource: resourceName("stripe:charges"),
-    idempotencyKey: (input) => `charge:${input.invoiceId}`, // pass as Stripe's Idempotency-Key header
+    resource: resourceName("payments:charges"),
+    idempotencyKey: (input) => `charge:${input.invoiceId}`, // names the command
   },
-  fetch: async (input, ctx) => ctx.http.post(/* … */),
+  fetch: async (input, ctx) =>
+    ctx.http.post("https://payments.example.com/charges", { amount: input.amount }, {
+      schema: ReceiptSchema,
+      headers: { "Idempotency-Key": ctx.idempotencyKey }, // the scoped key
+    }),
 })
+
+// Harmless to repeat: say why.
+sideEffects: {
+  kind: "writes",
+  resource: resourceName("postgres:orders"),
+  safeToRepeat: "upsert by order id",
+}
 ```
 
-LLM nodes are already deduped by `ctx.cache` (keyed on input hash), so they
-rarely need a key. To add one anyway, spread the returned def — same pattern as
-emitting confidence, since the factory owns `sideEffects`:
-
-```ts
-const node = createLlmNode<In, Out>({ /* … */ });
-export const deduped: LlmNodeDef<In, Out> = {
-  ...node,
-  sideEffects: { ...node.sideEffects, idempotencyKey: (input) => `summary:${input.docId}` },
-};
-```
+- **The framework does not deduplicate.** It gives the node the same key every
+  time; the receiving system must honour it: an `Idempotency-Key` header,
+  `INSERT … ON CONFLICT DO NOTHING` on a key column. Declaring a key and not
+  sending it protects nothing.
+- **Pass `ctx.idempotencyKey`, not your own string.** It is a 64-character digest
+  of your string with the tenant, the DAG id, the node id and, inside a map, the
+  map node and item index. `ctx.idempotencyKey` exists only on a node that
+  declares a key.
+- **Name the command, not the attempt.** Return the same string for the same
+  input: no clock, no random value. A second *run* with the same input also gets
+  the same key, so asking twice charges once. If each run should act, put
+  something that names the request in the node's input and in the key.
+- **Inside a map the item's position counts.** Two items with the same input get
+  different keys, so both take effect. An item that moves to another position in
+  a later run, or after a reroute, gets a new key.
+- A key function that throws, or returns anything but a non-empty string, fails
+  the node before it runs. The key is also the `ai.node.idempotency_key` span
+  attribute.
+- A hand-written `NodeDef` that declares a key says so in its type:
+  `NodeDef<In, Out, FrameworkError, readonly [], KeyedSideEffects<In, Out>>`.
+  In a node written inline in `defineDag` the key may be `undefined` and the
+  capabilities `null`; prefer a factory.
+- Changing the DAG id, the node id or the key function changes the key. Let runs
+  in flight finish first.
 
 ### Freshness witnesses — optimistic concurrency for read-then-write
 
@@ -690,6 +712,7 @@ sideEffects: {
 sideEffects: {
   kind: "writes",
   resource: resourceName("postgres:customers:123"),
+  safeToRepeat: "updates only the version it read",
   // conditionedOn returns a FULL witness — a write may condition on a different
   // resource it read upstream, so you name that resource explicitly.
   extractConditionedOn: (input) => witness("version", resourceName("postgres:customers:123"), String(input.customerVersion)),
@@ -705,8 +728,8 @@ Rules:
 - A `writes` node declares **both** `extractConditionedOn` and `extractNewWitness`, or **neither** — one without the other fails `fugue lint` at load time.
 - Witness `kind` is one of `version | etag | timestamp | lsn | idempotency-key | custom`.
 
-Note: idempotency keys and freshness witnesses are **independent** — a node can
-declare both, either, or neither. They solve different problems (dedupe one
+Note: freshness witnesses are **independent** of `idempotencyKey` / `safeToRepeat`:
+a write always declares one of those two, and may add witnesses. They solve different problems (dedupe one
 logical operation vs. detect a concurrent overwrite), and neither allocates work
 across callers; that's an application-level concern (e.g. a claims table).
 
@@ -1506,7 +1529,7 @@ $ bunx fugue describe dags/cx/customer-summary/dag.ts
 On lint failure, `describe` returns the same `errors[]` array as `lint`.
 
 `sideEffects` is summarized here to its `kind` string only; the full profile
-(idempotency key, freshness witnesses) is set in `dag.ts` — see "Side effects,
+(idempotency key or `safeToRepeat`, freshness witnesses) is set in `dag.ts` — see "Side effects,
 idempotency & freshness".
 
 ### `fugue capabilities`
