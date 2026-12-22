@@ -8,14 +8,19 @@ export interface LlmBehaviour {
   readonly model: string;
   /** Hash of the prompt sources; `null` when a registry prompt could not be resolved. */
   readonly prompt: string | null;
-  readonly thinking: "off" | `budget:${number}`;
+  /** `off`, or `budget:<tokens>`. */
+  readonly thinking: string;
   /** `schemaContractHash` of the output schema: its Zod definition, descriptions included. */
   readonly outputContract: string;
   /** Hash of every tool's name, description and schemas; `none` outside a tool loop. */
   readonly tools: string;
   readonly toolChoice: string;
-  readonly maxIterations: number | "default";
+  /** The authored limit as text, since JSON has no `Infinity`; `default` when omitted. */
+  readonly maxIterations: string;
 }
+
+/** Everything about a call but its prompt, which may need a registry. */
+export type LlmSettings = Omit<LlmBehaviour, "prompt">;
 
 /** The behaviour of a call that is about to run: its prompt is known. */
 export type ResolvedLlmBehaviour = LlmBehaviour & { readonly prompt: string };

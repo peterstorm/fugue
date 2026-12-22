@@ -10,8 +10,8 @@ import { stableHash } from "../shared/hash.js";
 const IGNORED_KEYS: ReadonlySet<string> = new Set(["error", "abort", "when", "params", "path", "entries"]);
 
 /**
- * Only their presence counts. They may be computed per process, and a stored
- * output already holds the value that was filled in.
+ * Only their presence counts, and they are never read: reading one runs the
+ * author's factory. A stored output already holds the value that was filled in.
  */
 const FILLED_IN_KEYS: ReadonlySet<string> = new Set(["defaultValue", "catchValue"]);
 
@@ -39,9 +39,11 @@ interface Field {
 
 const field = (key: string, value: unknown): Field => ({ key, values: [value], unordered: false });
 
+const valueAt = (record: object, key: string): unknown => readable(() => Reflect.get(record, key));
+
 /** Plain data, such as an object's shape: every key is the author's and counts. */
 const recordFields = (record: object): readonly Field[] =>
-  Object.keys(record).sort().map((key) => field(key, readable(() => Reflect.get(record, key))));
+  Object.keys(record).sort().map((key) => field(key, valueAt(record, key)));
 
 /** Checks run in turn: `.trim().min(3)` and `.min(3).trim()` accept different strings. */
 const rewritesValue = (check: unknown): boolean =>
@@ -52,13 +54,11 @@ const definitionFields = (schema: z.ZodType, annotated: boolean): readonly Field
   const def: object = schema._zod.def;
   const annotations = annotated ? z.globalRegistry.get(schema) : undefined;
   return [
-    ...recordFields(def).filter(({ key }) => !IGNORED_KEYS.has(key)).map((part): Field => {
-      const [value] = part.values;
-      if (FILLED_IN_KEYS.has(part.key)) return field(part.key, "present");
-      if (part.key === "checks" && Array.isArray(value)) {
-        return { key: part.key, values: value, unordered: !value.some(rewritesValue) };
-      }
-      return part.key === "values" && Array.isArray(value) ? { key: part.key, values: value, unordered: true } : part;
+    ...Object.keys(def).filter((key) => !IGNORED_KEYS.has(key)).sort().map((key): Field => {
+      if (FILLED_IN_KEYS.has(key)) return field(key, "present");
+      const value = valueAt(def, key);
+      if (key === "checks" && Array.isArray(value)) return { key, values: value, unordered: !value.some(rewritesValue) };
+      return key === "values" && Array.isArray(value) ? { key, values: value, unordered: true } : field(key, value);
     }),
     ...("getter" in def && typeof def.getter === "function" ? [field("lazy", readable(def.getter as () => unknown))] : []),
     ...("entries" in def && typeof def.entries === "object" && def.entries !== null
@@ -183,9 +183,10 @@ const memoised = (hash: (schema: z.ZodType) => string): ((schema: z.ZodType) => 
 };
 
 /**
- * Hash of the values a schema accepts and produces. Descriptions and field
- * order do not count, so rewording one never blocks a resume. The code of a
- * refinement, transform or computed default is invisible.
+ * Hash of a schema's types and constraints. Descriptions and field order do
+ * not count, so rewording one never blocks a resume. Invisible: the code of a
+ * refinement or transform, the value of any default or catch, and the class of
+ * a `z.instanceof`, which Zod drops from the schema once it is described.
  */
 export const schemaShapeHash = memoised((schema) => structureHash(schema, false));
 

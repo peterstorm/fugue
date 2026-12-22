@@ -9,7 +9,7 @@ import { stableHash } from "../shared/hash.js";
 import { nodeId } from "../types/ids.js";
 import { computePromptHash } from "../prompts/hash.js";
 import { runLlmCallPipeline } from "./llm-pipeline.js";
-import { llmBehaviour } from "./llm-behaviour.js";
+import { llmSettings } from "./llm-behaviour.js";
 import type { FieldCoverage, LlmBehaviour } from "../types/llm-behaviour.js";
 
 /** `skipWhen` and `skipDefault` come together or not at all. */
@@ -88,7 +88,7 @@ export const createLlmNode = <I, O>(
   const { model, outputSchema, thinking } = config;
   // Hashes the prompt sources (system + un-interpolated template), not the message.
   const promptHashOf = (template: string): string => computePromptHash(`${systemPrompt}\u0000${template}`);
-  const behaviourFor = <P extends string | null>(prompt: P) => llmBehaviour({ model, outputSchema, thinking, prompt });
+  const settings = () => llmSettings({ model, outputSchema, thinking });
   return {
     id,
     kind: "llm",
@@ -98,9 +98,12 @@ export const createLlmNode = <I, O>(
     sideEffects: { kind: "external-call", resource: resourceName(`llm:${model}`) },
     confidence: { mode: "none" },
     promptName: config.promptName,
-    llmBehaviour: (prompts) => {
-      const template = prompts?.get(config.promptName);
-      return behaviourFor(template ? promptHashOf(template) : null);
+    llmBehaviour: {
+      settings,
+      promptHash: (prompts) => {
+        const template = prompts?.get(config.promptName);
+        return template ? promptHashOf(template) : null;
+      },
     },
     run: async (input, ctx): Promise<Result<O, FrameworkError>> => {
       if (config.skipWhen?.(input)) {
@@ -119,7 +122,7 @@ export const createLlmNode = <I, O>(
       return runLlmCallPipeline(
         {
           nodeId: id,
-          behaviour: behaviourFor(promptHashOf(promptTemplate)),
+          behaviour: { ...settings(), prompt: promptHashOf(promptTemplate) },
           outputSchema,
           prompts: { system: systemPrompt, user: userMessage },
           cacheKey,

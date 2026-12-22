@@ -17,7 +17,7 @@ pre-1.0, so a minor bump may carry breaking changes.
   or a map's `widthFrom` or `childOutputSchema` refuses the run with `checkpoint-version-mismatch`, whose new optional
   `changes` name each node and field. A changed model, prompt, thinking budget
   or tool continues; the change is kept in the checkpoint and emitted as the new
-  `behaviour-changed` observer event. A changed reviewer prompt is shown at
+  `behaviour-changed` observer event, and logged once per resume. A changed reviewer prompt is shown at
   gates the run has not reached yet; before, it kept the old one. Checkpoints already in flight are held to
   their topology, as before, with a logged warning, and stamped at their next
   write.
@@ -25,7 +25,8 @@ pre-1.0, so a minor bump may carry breaking changes.
   takes the run's prompts as a third argument (`null` when unknown), and
   `wrapDagJobLike` takes them as a fourth and returns a `Result`. The checkpoint
   is checked while wrapping, so the separate verify method is gone: use
-  `wrapped.value.job` once `wrapped.ok`.
+  `wrapped.value.job` once `wrapped.ok`. `wrapped.value.checked` says what the
+  checkpoint was held to and which changes the run continues across.
 - **`resumeContractHash(dag)`** from the checkpoint module, for callers that
   drive a `Checkpointer` themselves. Switching from `dagFingerprint` refuses runs
   stamped with the old value; let them finish first.

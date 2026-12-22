@@ -13,7 +13,7 @@ import type { ClockCapability } from "./clock.js";
 import type { NonEmptyString } from "./non-empty-string.js";
 import type { BudgetCapability } from "./budget-capability.js";
 import type { MappedChildScope } from "./mapped-child-scope.js";
-import type { LlmBehaviour } from "./llm-behaviour.js";
+import type { LlmSettings } from "./llm-behaviour.js";
 
 export type { Tracer };
 export type { HttpCapability } from "./http-capability.js";
@@ -297,6 +297,17 @@ export const brandAsValidatedNodeContext = (
   ctx: NodeContext,
 ): ValidatedNodeContext => ctx as ValidatedNodeContext;
 
+/** What a node declares about its LLM call: the settings, which are known, and the prompt, which may not be. */
+export interface LlmDeclaration {
+  /** A function, because a schema's `z.lazy` parts may not exist yet when the node is created. */
+  readonly settings: () => LlmSettings;
+  /**
+   * Hash of the prompt sources, or `null` when they cannot be resolved.
+   * `prompts` is `null` when there is no registry; a throwing registry may throw through.
+   */
+  readonly promptHash: (prompts: PromptAccess | null) => string | null;
+}
+
 /** A node definition. */
 export interface NodeDef<
   I = unknown,
@@ -338,10 +349,9 @@ export interface NodeDef<
   /**
    * What this node sends a model, for the resume check (ADR-0116). The LLM
    * factories set it; a hand-written node that calls a model without it has its
-   * model and prompt changes go unnoticed. `prompts` is `null` when no registry
-   * is available, and an unresolved prompt is reported as `null`.
+   * model and prompt changes go unnoticed.
    */
-  readonly llmBehaviour?: (prompts: PromptAccess | null) => LlmBehaviour;
+  readonly llmBehaviour?: LlmDeclaration;
 }
 
 /**

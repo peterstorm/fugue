@@ -11,6 +11,7 @@ import {
   manifestContractHash,
   parseBehaviourManifest,
   resumeContractHash,
+  unresolvedPrompts,
 } from "../checkpoint/behaviour-manifest.js";
 import { dagFingerprint } from "../checkpoint/fingerprint.js";
 import { defineDagFromArray } from "../executor/define-dag.js";
@@ -191,6 +192,13 @@ describe("each LLM setting is recorded, never refused", () => {
     }
   });
 
+  it("names each node whose prompt is unresolved, a map's child under its map", () => {
+    const child = one(fan({ child: llm({ id: "child" }) }));
+    expect(unresolvedPrompts(behaviourManifest(one(llm()), brokenRegistry))).toEqual(["n"]);
+    expect(unresolvedPrompts(behaviourManifest(child, brokenRegistry))).toEqual(["fan.child"]);
+    expect(unresolvedPrompts(behaviourManifest(child, prompts))).toEqual([]);
+  });
+
   it("tool order does not count", () => {
     const a = tool(); const b = tool({ name: toolName("fetch") });
     expect(diffOf(tools({ tools: [a, b] }), tools({ tools: [b, a] }))).toEqual({ refused: [], recorded: [] });
@@ -331,6 +339,19 @@ describe("schema identity", () => {
     });
   }
 
+  it("runs no default factory", () => {
+    let calls = 0;
+    const next = () => { calls += 1; return String(calls); };
+    const schema = z.object({ a: z.string().default(next), b: z.string().prefault(next), c: z.string().catch(next) });
+    for (const hash of Object.values(hashes)) hash(schema);
+    expect(calls).toBe(0);
+  });
+
+  it("does not compare a literal default, or the class of an instanceof", () => {
+    expect(schemaShapeHash(z.string().default("a"))).toBe(schemaShapeHash(z.string().default("b")));
+    expect(schemaShapeHash(z.instanceof(Date))).toBe(schemaShapeHash(z.instanceof(Map)));
+  });
+
   it("sees a change anywhere in schemas that all refer to each other", () => {
     const clique = (size: number, changed: number): z.ZodType => {
       const entities: z.ZodType[] = Array.from({ length: size }, (_, i) => z.object({
@@ -380,7 +401,7 @@ describe("schema identity", () => {
     expect(schemaShapeHash(nested(z.string()))).not.toBe(schemaShapeHash(nested(z.number())));
     expect(schemaShapeHash(nested(z.string()))).not.toBe(schemaShapeHash(nested(z.string(), 301)));
     const list: z.ZodType = z.object({ next: z.lazy(() => list) });
-    expect(schemaShapeHash(nested(list))).not.toBe(schemaShapeHash(nested(list, 301)));
+    expect(schemaShapeHash(nested(list, 100))).not.toBe(schemaShapeHash(nested(list, 101)));
   });
 
   it("tells constraint values, literal types and strictness apart", () => {
@@ -403,6 +424,7 @@ describe("schema identity", () => {
 describe("manifest laws", () => {
   const pool: readonly AnyNode[] = [
     ...Object.values(NODE_CASES).flatMap(([, before, after]) => [before, after]), ...Object.values(LLM_CASES).flat(),
+    tools({ maxIterations: Infinity }), llm({ thinking: { type: "enabled", budgetTokens: Infinity } }),
   ];
   const mapPool = [...Object.values(MAP_CASES).flatMap(([, before, after]) => [before, after]), fan({ child: llm({ id: "child" }) }), fan({ child: chained })];
   const pair = fc.oneof(
@@ -440,9 +462,19 @@ describe("manifest laws", () => {
     const manifest = manifestOf(transform());
     const badId = { ...manifest, nodes: manifest.nodes.map((node) => ({ ...node, id: "not an id!" })) };
     expect(parseBehaviourManifest(badId).ok).toBe(false);
-    for (const edge of ["garbage", "a->", "a->not an id!|always"]) {
+    for (const edge of ["a->n", { key: "a->n" }, { to: "not an id!", key: "a->n" }]) {
       expect(parseBehaviourManifest({ ...manifest, edges: [edge] }).ok).toBe(false);
     }
+  });
+
+  it("only a map node has a map, and it always has one", () => {
+    const swapMaps = (from: AnyNode, to: AnyNode) => {
+      const manifest = manifestOf(to);
+      return { ...manifest, nodes: manifest.nodes.map((node) => ({ ...node, map: manifestOf(from).nodes[0]?.map })) };
+    };
+    expect(parseBehaviourManifest(swapMaps(fan(), fan())).ok).toBe(true);
+    expect(parseBehaviourManifest(swapMaps(transform(), fan())).ok).toBe(false);
+    expect(parseBehaviourManifest(swapMaps(fan(), transform())).ok).toBe(false);
   });
 
   it("resumeContractHash moves with a schema and not with a model", () => {

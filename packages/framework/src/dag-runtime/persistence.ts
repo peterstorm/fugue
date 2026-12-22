@@ -31,6 +31,7 @@ import {
   keepKnownPrompts,
   manifestContractHash,
   parseBehaviourManifest,
+  unresolvedPrompts,
   type BehaviourManifest,
 } from "../checkpoint/behaviour-manifest.js";
 import { type BehaviourChange, BehaviourChangeSchema } from "../types/behaviour-change.js";
@@ -52,13 +53,24 @@ export type PersistedDagContext = DagMachineContextPersisted & {
   readonly __behaviourChanges?: readonly BehaviourChange[];
 };
 
+/** What a stored checkpoint was held to before its run may continue. */
+export type ResumeCheck =
+  /** Unstamped: a fresh job. */
+  | { readonly against: "nothing" }
+  /** No comparable manifest. */
+  | { readonly against: "topology" }
+  | {
+      readonly against: "manifest";
+      /** The changes the run continues across. */
+      readonly changes: readonly BehaviourChange[];
+      /** The nodes whose prompt could not be resolved, and so was not compared. */
+      readonly unresolvedPrompts: readonly string[];
+    };
+
 /** A job whose checkpoint may run under the live DAG; it exists only once that was checked. */
 export interface WrappedDagJobLike {
   readonly job: JobLike<DagPhase, unknown, DagMachineContext>;
-  /** The changes the run continues across, to report. */
-  readonly behaviourChanges: readonly BehaviourChange[];
-  /** What the stored checkpoint was held to: `topology` when it has no comparable manifest, `nothing` when unstamped. */
-  readonly checkedAgainst: "manifest" | "topology" | "nothing";
+  readonly checked: ResumeCheck;
 }
 
 type UnknownRecord = Readonly<Record<string, unknown>>;
@@ -488,8 +500,6 @@ const mismatch = (
   ...(first === undefined ? {} : { changes: [first, ...rest] }),
 });
 
-type BehaviourCheck = Pick<WrappedDagJobLike, "behaviourChanges" | "checkedAgainst">;
-
 /**
  * Decide whether a stored checkpoint may resume under the live DAG. No
  * fingerprint means a fresh job; no manifest means one from before ADR-0116 or
@@ -499,16 +509,16 @@ const checkBehaviour = (
   { __dagFingerprint: actual, __behaviourManifest: manifest }: Pick<PersistedDagContext, StampFields>,
   live: DagStamp,
   runId: RunId,
-): Result<BehaviourCheck, FrameworkError> => {
-  if (actual === undefined) return ok({ behaviourChanges: [], checkedAgainst: "nothing" });
+): Result<ResumeCheck, FrameworkError> => {
+  if (actual === undefined) return ok({ against: "nothing" });
   const { refused, recorded } = manifest === undefined
     ? { refused: [], recorded: [] }
     : diffBehaviour(manifest, live.__behaviourManifest);
   if (actual !== live.__dagFingerprint) return mismatch(runId, live.__dagFingerprint, actual, refused);
-  if (manifest === undefined) return ok({ behaviourChanges: [], checkedAgainst: "topology" });
+  if (manifest === undefined) return ok({ against: "topology" });
   return refused.length > 0
     ? mismatch(runId, manifestContractHash(live.__behaviourManifest), manifestContractHash(manifest), refused)
-    : ok({ behaviourChanges: recorded, checkedAgainst: "manifest" });
+    : ok({ against: "manifest", changes: recorded, unresolvedPrompts: unresolvedPrompts(live.__behaviourManifest) });
 };
 
 /**
@@ -534,7 +544,7 @@ export const wrapDagJobLike = (
   const stamp: DagStamp = known === undefined
     ? live
     : { ...live, __behaviourManifest: keepKnownPrompts(known, live.__behaviourManifest) };
-  const changes = [...(stored.value.__behaviourChanges ?? []), ...checked.value.behaviourChanges];
+  const changes = [...(stored.value.__behaviourChanges ?? []), ...(checked.value.against === "manifest" ? checked.value.changes : [])];
 
   const incomingByNode = computeIncomingByNode(dag);
   const outgoingByNode = computeOutgoingByNode(dag);
@@ -585,5 +595,5 @@ export const wrapDagJobLike = (
       inner.appendEvent(event, dedupKey),
   };
 
-  return ok({ job, ...checked.value });
+  return ok({ job, checked: checked.value });
 };

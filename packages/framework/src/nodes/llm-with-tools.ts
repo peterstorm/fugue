@@ -14,7 +14,7 @@ import { stableHash } from "../shared/hash.js";
 import { nodeId } from "../types/ids.js";
 import { computePromptHash } from "../prompts/hash.js";
 import { runLlmCallPipeline } from "./llm-pipeline.js";
-import { llmBehaviour } from "./llm-behaviour.js";
+import { llmSettings } from "./llm-behaviour.js";
 import type { FieldCoverage, LlmBehaviour } from "../types/llm-behaviour.js";
 import type { PromptAccess } from "../types/node.js";
 
@@ -101,12 +101,10 @@ export const createLlmWithToolsNode = <I, O>(
     (config.promptName ? prompts?.get(`${config.promptName}-system`) : undefined) ||
     config.system ||
     DEFAULT_SYSTEM_PROMPT;
-  // Only the system prompt is a prompt source here; the user message is input.
-  const behaviourFor = <P extends string | null>(prompt: P) => llmBehaviour({
+  const settings = () => llmSettings({
     model: config.model,
     outputSchema: config.outputSchema,
     thinking: config.thinking,
-    prompt,
     toolLoop: { tools: config.tools, toolChoice: config.toolChoice, maxIterations: config.maxIterations },
   });
   return {
@@ -118,9 +116,13 @@ export const createLlmWithToolsNode = <I, O>(
     sideEffects: { kind: "external-call", resource: resourceName(`llm:${config.model}`) },
     confidence: { mode: "none" },
     ...(config.promptName !== undefined && { promptName: config.promptName }),
-    // Without a registry a `promptName` node cannot know whether its entry exists.
-    llmBehaviour: (prompts) => behaviourFor(
-      config.promptName && prompts === null ? null : computePromptHash(systemPromptFrom(prompts))),
+    llmBehaviour: {
+      settings,
+      // Only the system prompt is a prompt source here; the user message is input.
+      // Without a registry a `promptName` node cannot know whether its entry exists.
+      promptHash: (prompts) =>
+        config.promptName && prompts === null ? null : computePromptHash(systemPromptFrom(prompts)),
+    },
     run: async (input, ctx): Promise<Result<O, FrameworkError>> => {
       if (config.skipWhen?.(input)) {
         return ok(config.skipDefault as O);
@@ -142,7 +144,7 @@ export const createLlmWithToolsNode = <I, O>(
       return runLlmCallPipeline(
         {
           nodeId: id,
-          behaviour: behaviourFor(computePromptHash(systemPrompt)),
+          behaviour: { ...settings(), prompt: computePromptHash(systemPrompt) },
           outputSchema: config.outputSchema,
           prompts: { system: systemPrompt, user: userMessage },
           cacheKey,

@@ -115,28 +115,31 @@ const initialContextOf = (
   dag: DagDef,
   waves: readonly (readonly NodeId[])[],
   initialInput: unknown,
-): DagMachineContext => ({
-  dag,
-  waves,
-  // The DAG input under the reserved `$input` key (C0): a `$input` edge resolves
-  // it by ordinary outputs lookup. `initialInput` is retained for persistence/replay.
-  outputs: new Map<NodeId, unknown>([[DAG_INPUT, initialInput]]),
-  retries: new Map(),
-  initialInput,
-  activeNodeIds: seedInitialActiveSet(dag),
-  incomingByNode: computeIncomingByNode(dag),
-  outgoingByNode: computeOutgoingByNode(dag),
-  unconditionalAdj: computeUnconditionalAdj(dag),
-  nodeById: new Map(dag.nodes.map((n) => [n.id, n])),
-  retryConfigs: retryConfigsOf(dag),
-  outputNodeId: dag.outputNodeId,
-  defaultRetryLimit: dag.defaultRetryLimit,
-  retryLimits: dag.retryLimits,
-  humanReviewNodeIds: new Set(reviewPromptsOf(dag).keys()),
-  humanReviewPrompts: reviewPromptsOf(dag),
-  edges: dag.edges,
-  confidenceByNode: new Map(),
-  priorWitnesses: new Map(),
-  freshnessCompletedNodeIds: new Set(),
-  freshnessExecutionEpoch: freshnessExecutionEpoch(0),
-});
+): DagMachineContext => {
+  const reviewPrompts = reviewPromptsOf(dag);
+  return {
+    dag,
+    waves,
+    // The DAG input under the reserved `$input` key (C0): a `$input` edge resolves
+    // it by ordinary outputs lookup. `initialInput` is retained for persistence/replay.
+    outputs: new Map<NodeId, unknown>([[DAG_INPUT, initialInput]]),
+    retries: new Map(),
+    initialInput,
+    activeNodeIds: seedInitialActiveSet(dag),
+    incomingByNode: computeIncomingByNode(dag),
+    outgoingByNode: computeOutgoingByNode(dag),
+    unconditionalAdj: computeUnconditionalAdj(dag),
+    nodeById: new Map(dag.nodes.map((n) => [n.id, n])),
+    retryConfigs: retryConfigsOf(dag),
+    outputNodeId: dag.outputNodeId,
+    defaultRetryLimit: dag.defaultRetryLimit,
+    retryLimits: dag.retryLimits,
+    humanReviewNodeIds: new Set(reviewPrompts.keys()),
+    humanReviewPrompts: reviewPrompts,
+    edges: dag.edges,
+    confidenceByNode: new Map(),
+    priorWitnesses: new Map(),
+    freshnessCompletedNodeIds: new Set(),
+    freshnessExecutionEpoch: freshnessExecutionEpoch(0),
+  };
+};

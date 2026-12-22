@@ -25,16 +25,16 @@ import { D, R } from "./_id-helpers.js";
 
 const text = z.object({ text: z.string() });
 
-type Version = { model?: string; polishPrompt?: string; draftSchema?: z.ZodType; gated?: boolean; gatePolish?: boolean; audited?: boolean };
+type Version = { model?: string; draftPrompt?: string; polishPrompt?: string; draftSchema?: z.ZodType; gated?: boolean; gatePolish?: boolean; audited?: boolean };
 
 /** draft (gated) -> polish (LLM): the run parks at the gate, before the model is called. */
-const dagOf = ({ model = "m1", draftSchema = text, gated = true, gatePolish = false, audited = false, polishPrompt = "Keep it?" }: Version = {}): DagDef => {
+const dagOf = ({ model = "m1", draftSchema = text, gated = true, gatePolish = false, audited = false, draftPrompt = "Send it?", polishPrompt = "Keep it?" }: Version = {}): DagDef => {
   const draft = createTransformNode({ id: "draft", inputSchema: text, outputSchema: draftSchema, transform: (v) => ok(v) });
   const polish = createLlmNode({ id: "polish", inputSchema: text, outputSchema: text, promptName: "polish", model, buildInput: () => ({}) });
   return defineDagFromArray({
     id: "letters",
     nodes: [
-      gated ? withHumanReview(draft as unknown as DagDef["nodes"][number], { prompt: "Send it?" }) : draft,
+      gated ? withHumanReview(draft as unknown as DagDef["nodes"][number], { prompt: draftPrompt }) : draft,
       gatePolish ? withHumanReview(polish as unknown as DagDef["nodes"][number], { prompt: polishPrompt }) : polish,
       ...(audited ? [createTransformNode({ id: "audit", inputSchema: text, outputSchema: text, transform: (v) => ok(v) })] : []),
     ] as never,
@@ -82,9 +82,27 @@ const resume = (dag: DagDef, h: ReturnType<typeof harness>, job: Job) =>
 
 const changedFields = (events: readonly ObserverEvent[]): readonly string[] =>
   events.flatMap((e) => (e.type === "behaviour-changed" ? [`${e.nodeId}.${e.field}`] : []));
+/** What the framework logs as a warning while `act` runs. */
+const warningsDuring = async (act: () => Promise<void>): Promise<readonly string[]> => {
+  const warnings: string[] = [];
+  setFrameworkLogger({ debug: () => {}, info: () => {}, error: () => {}, warn: (message) => { warnings.push(message); } });
+  try {
+    await act();
+  } finally {
+    __resetFrameworkLogger();
+  }
+  return warnings;
+};
 const contextOf = (job: Job): PersistedDagContext => job.data.context as PersistedDagContext;
 
 describe("a parked run under a changed DAG", () => {
+  /** Resume past the first gate and stop at the second. */
+  const toSecondGate = (dag: DagDef, h: ReturnType<typeof harness>, job: Job) =>
+    runDagStatefulOutcome(dag, input, h.ctx, {
+      jobLike: job,
+      onHumanReview: async ({ nodeId }) => (nodeId === "draft" ? { kind: "approve", actor: "ann" } : { kind: "pending" }),
+    });
+
   it("resumes silently when nothing changed", async () => {
     const h = harness();
     const job = await park(dagOf(), h);
@@ -97,8 +115,11 @@ describe("a parked run under a changed DAG", () => {
     const h = harness();
     const job = await park(dagOf(), h);
     h.registry.polish = "v2";
-    const resumed = await resume(dagOf({ model: "m2" }), h, job);
-    expect(resumed.ok && resumed.value.kind).toBe("completed");
+    const warnings = await warningsDuring(async () => {
+      const resumed = await resume(dagOf({ model: "m2" }), h, job);
+      expect(resumed.ok && resumed.value.kind).toBe("completed");
+    });
+    expect(warnings).toEqual([expect.stringMatching(/run-1.*polish\.llm\.model, polish\.llm\.prompt/)]);
     expect(h.models).toEqual(["m2"]);
     expect(changedFields(h.events)).toEqual(["polish.llm.model", "polish.llm.prompt"]);
     const persisted = parsePersistedDagContext(contextOf(job));
@@ -111,21 +132,11 @@ describe("a parked run under a changed DAG", () => {
     const h = harness();
     const twoGates = (model: string) => dagOf({ model, gatePolish: true });
     const job = await park(twoGates("m1"), h);
-    const second = await runDagStatefulOutcome(twoGates("m2"), input, h.ctx, {
-      jobLike: job,
-      onHumanReview: async ({ nodeId }) => (nodeId === "draft" ? { kind: "approve" } : { kind: "pending" }),
-    });
+    const second = await toSecondGate(twoGates("m2"), h, job);
     expect(second.ok && second.value.kind).toBe("suspended");
     expect((await resume(twoGates("m3"), h, job)).ok).toBe(true);
     expect(contextOf(job).__behaviourChanges?.map(({ from, to }) => [from, to])).toEqual([["m1", "m2"], ["m2", "m3"]]);
   });
-
-  /** Resume past the first gate and stop at the second. */
-  const toSecondGate = (dag: DagDef, h: ReturnType<typeof harness>, job: Job) =>
-    runDagStatefulOutcome(dag, input, h.ctx, {
-      jobLike: job,
-      onHumanReview: async ({ nodeId }) => (nodeId === "draft" ? { kind: "approve", actor: "ann" } : { kind: "pending" }),
-    });
 
   it("asks the reviewer the deployed question at a gate the run has not reached", async () => {
     const h = harness();
@@ -135,6 +146,26 @@ describe("a parked run under a changed DAG", () => {
     expect(changedFields(h.events)).toEqual(["polish.gatePrompt"]);
   });
 
+  it("keeps the question a waiting gate already asked", async () => {
+    const h = harness();
+    const job = await park(dagOf(), h);
+    const waiting = await runDagStatefulOutcome(dagOf({ draftPrompt: "Send this one?" }), input, h.ctx, {
+      jobLike: job, onHumanReview: async () => ({ kind: "pending" }),
+    });
+    expect(waiting.ok && waiting.value.kind === "suspended" && (waiting.value.prompt as string)).toBe("Send it?");
+    expect(changedFields(h.events)).toEqual(["draft.gatePrompt"]);
+  });
+
+  it("keeps the stored question of a removed gate that a run held to its topology still reaches", async () => {
+    const h = harness();
+    const job = await park(dagOf({ gatePolish: true }), h);
+    const { __behaviourManifest: _dropped, ...legacy } = contextOf(job);
+    await job.updateData({ ...job.data, context: legacy as DagMachineContextPersisted });
+    const second = await toSecondGate(dagOf(), h, job);
+    if (!second.ok || second.value.kind !== "suspended") throw new Error("expected a suspended run");
+    expect([second.value.nodeId as string, second.value.prompt as string]).toEqual(["polish", "Keep it?"]);
+  });
+
   it("does not forget a prompt it could not read during one resume", async () => {
     const h = harness();
     const dag = dagOf({ gatePolish: true });
@@ -142,7 +173,8 @@ describe("a parked run under a changed DAG", () => {
     let reads = 0;
     // The manifest's read fails; the node's own read works.
     const flaky = { ...h, ctx: testNodeContext({ ...h.ctx, prompts: { get: (name: string) => { reads += 1; if (reads === 1) throw new Error("registry down"); return name === "polish" ? h.registry.polish : null; } } } as never) };
-    expect((await toSecondGate(dag, flaky, job)).ok).toBe(true);
+    const warnings = await warningsDuring(async () => { expect((await toSecondGate(dag, flaky, job)).ok).toBe(true); });
+    expect(warnings).toEqual([expect.stringMatching(/run-1.*prompt.*polish/)]);
     expect(changedFields(h.events)).toEqual([]);
     h.registry.polish = "v2";
     expect((await resume(dag, h, job)).ok).toBe(true);
@@ -211,13 +243,7 @@ describe("a parked run under a changed DAG", () => {
     const h = harness();
     const job = await park(dagOf(), h);
     await restamp(job, { version: 2, nodes: "another shape" });
-    const warnings: string[] = [];
-    setFrameworkLogger({ debug: () => {}, info: () => {}, error: () => {}, warn: (message) => { warnings.push(message); } });
-    try {
-      expect((await resume(dagOf({ model: "m2" }), h, job)).ok).toBe(true);
-    } finally {
-      __resetFrameworkLogger();
-    }
+    const warnings = await warningsDuring(async () => { expect((await resume(dagOf({ model: "m2" }), h, job)).ok).toBe(true); });
     expect(changedFields(h.events)).toEqual([]);
     expect(warnings.filter((message) => message.includes("run-1") && message.includes("topology"))).toHaveLength(1);
     expect(contextOf(job).__behaviourManifest?.version).toBe(1);

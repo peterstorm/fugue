@@ -13,7 +13,7 @@ export { dagTransition } from "./dag-runtime/transition.js";
 // fingerprint-bound checkpoint. `wrapDagJobLike` re-injects live DAG-derived
 // fields on read, so the persisted context carries plain data only.
 export { parsePersistedDagContext, persistDagContext, stripNonPersistable, wrapDagJobLike } from "./dag-runtime/persistence.js";
-export type { PersistedDagContext, WrappedDagJobLike } from "./dag-runtime/persistence.js";
+export type { PersistedDagContext, ResumeCheck, WrappedDagJobLike } from "./dag-runtime/persistence.js";
 
 /** Topological sort into parallel-executable waves; `Result` on cycle. */
 export { topoSort } from "./shared/topo.js";

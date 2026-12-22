@@ -7,9 +7,9 @@ import { computePromptHash } from "../prompts/hash.js";
 import { stableHash } from "../shared/hash.js";
 import type { BehaviourChange } from "../types/behaviour-change.js";
 import type { DagDef, EdgeDef, MapNodeDef, Predicate } from "../types/dag.js";
-import { type NodeId, nodeId } from "../types/ids.js";
+import type { NodeId } from "../types/ids.js";
 import type { FieldCoverage, LlmBehaviour } from "../types/llm-behaviour.js";
-import type { NodeDef, NodeHumanReviewConfig, PromptAccess } from "../types/node.js";
+import type { LlmDeclaration, NodeDef, NodeHumanReviewConfig, PromptAccess } from "../types/node.js";
 import { PersistedNodeIdSchema } from "../types/persisted-id.js";
 import { type Result, ok, err } from "../types/result.js";
 import { edgeKey } from "./fingerprint.js";
@@ -18,17 +18,19 @@ import { edgeKey } from "./fingerprint.js";
  * Bump when the same DAG would produce a different manifest (a new hash input,
  * or a Zod upgrade that changes a schema definition). A checkpoint stamped with
  * another version is checked by topology only, as one without a manifest is.
+ * `resumeContractHash` has no such fallback: a change that moves it refuses the
+ * runs stamped with the old value, whether or not this is bumped.
  */
 export const BEHAVIOUR_MANIFEST_VERSION = 1;
 
 const llmSchema = z.object({
   model: z.string(),
   prompt: z.string().nullable(),
-  thinking: z.union([z.literal("off"), z.templateLiteral(["budget:", z.number()])]),
+  thinking: z.string(),
   outputContract: z.string(),
   tools: z.string(),
   toolChoice: z.string(),
-  maxIterations: z.union([z.number(), z.literal("default")]),
+  maxIterations: z.string(),
 }) satisfies z.ZodType<LlmBehaviour>;
 
 const leafSchema = z.object({
@@ -45,18 +47,21 @@ const leafSchema = z.object({
   externalResource: z.string(),
   confidence: z.string(),
   /** `null` when the node declares no LLM behaviour, so nothing is known about it. */
-  llm: llmSchema.nullable(),
+  llm: llmSchema.readonly().nullable(),
 });
 
-/** The node an edge key points at, unparsed: `from->to|…`. A node id holds neither separator. */
-const edgeTargetOf = (edge: string): string | undefined => edge.split("->")[1]?.split("|")[0];
-
-const edgeSchema = z.string().refine((edge) => PersistedNodeIdSchema.safeParse(edgeTargetOf(edge)).success, "must point at a node");
+const edgeSchema = z.object({
+  /** The node a change to this edge is reported at. */
+  to: PersistedNodeIdSchema,
+  /** `edgeKey`, plus the predicate's confidence floor: the edge's whole identity. */
+  key: z.string(),
+}).readonly();
 
 const topologyOf = <N extends z.ZodType>(node: N) => ({
   /** Sorted by id. A list, because Zod drops the legal node id `__proto__` from a record. */
-  nodes: z.array(node),
-  edges: z.array(edgeSchema),
+  nodes: z.array(node.readonly()).readonly(),
+  /** Sorted by key. */
+  edges: z.array(edgeSchema).readonly(),
   outputNode: PersistedNodeIdSchema.nullable(),
 });
 
@@ -67,13 +72,13 @@ const nodeSchema = leafSchema.extend({
     childOutput: z.string(),
     widthFrom: z.string(),
     maxWidth: z.number(),
-  }).nullable(),
-});
+  }).readonly().nullable(),
+}).refine(({ kind, map }) => (kind === "map") === (map !== null), "a map node, and only a map node, has a map");
 
 const manifestSchema = z.object({
   version: z.literal(BEHAVIOUR_MANIFEST_VERSION),
   ...topologyOf(nodeSchema),
-});
+}).readonly();
 
 /** A node as a validated DAG holds it, with its generics erased. */
 type AnyNode = DagDef["nodes"][number];
@@ -81,7 +86,8 @@ type AnyNode = DagDef["nodes"][number];
 type LeafManifest = Readonly<z.infer<typeof leafSchema>>;
 type NodeManifest = Readonly<z.infer<typeof nodeSchema>>;
 type MapManifest = NonNullable<NodeManifest["map"]>;
-export type BehaviourManifest = Readonly<z.infer<typeof manifestSchema>>;
+type EdgeManifest = z.infer<typeof edgeSchema>;
+export type BehaviourManifest = z.infer<typeof manifestSchema>;
 
 /**
  * What a changed field means for a run stored before the change: `refuse` when
@@ -176,18 +182,19 @@ export const DAG_FIELD_COVERAGE = {
   provenance: { excluded: "authoring metadata" },
 } as const satisfies Record<Extract<keyof DagDef, string>, FieldCoverage<keyof BehaviourManifest>>;
 
-/**
- * A node's declared behaviour. When the registry throws, only the prompt is
- * unknown; the node reports the failure itself when it reads its prompt.
- */
-const llmBehaviourOf = (node: AnyNode, prompts: PromptAccess | null): LlmBehaviour | null => {
-  if (node.kind === "map" || node.llmBehaviour === undefined) return null;
+/** A registry that throws leaves the prompt unknown; the node reports the failure when it reads its prompt. */
+const promptHashOf = (declared: LlmDeclaration, prompts: PromptAccess | null): string | null => {
   try {
-    return node.llmBehaviour(prompts);
+    return declared.promptHash(prompts);
   } catch {
-    return node.llmBehaviour(null);
+    return null;
   }
 };
+
+const llmBehaviourOf = (node: AnyNode, prompts: PromptAccess | null): LlmBehaviour | null =>
+  node.kind === "map" || node.llmBehaviour === undefined
+    ? null
+    : { ...node.llmBehaviour.settings(), prompt: promptHashOf(node.llmBehaviour, prompts) };
 
 /** Reads `llm` first: what a node declares about its call says more than the resource name. */
 const externalResourceOf = ({ sideEffects }: AnyNode, llm: LlmBehaviour | null): string => {
@@ -217,10 +224,13 @@ const leafOf = (node: AnyNode, prompts: PromptAccess | null): LeafManifest => {
 const topologyFrom = <N>(dag: DagDef, nodeOf: (node: AnyNode) => N) => ({
   nodes: [...dag.nodes].sort((a, b) => (a.id < b.id ? -1 : 1)).map(nodeOf),
   edges: dag.edges
-    .map((edge) => edge.kind === "conditional" && edge.when.minConfidence !== undefined
-      ? `${edgeKey(edge)}:min:${edge.when.minConfidence}`
-      : edgeKey(edge))
-    .sort(),
+    .map((edge): EdgeManifest => ({
+      to: edge.to,
+      key: edge.kind === "conditional" && edge.when.minConfidence !== undefined
+        ? `${edgeKey(edge)}:min:${edge.when.minConfidence}`
+        : edgeKey(edge),
+    }))
+    .sort((a, b) => (a.key < b.key ? -1 : 1)),
   outputNode: dag.outputNodeId ?? null,
 });
 
@@ -241,8 +251,15 @@ export const behaviourManifest = (dag: DagDef, prompts: PromptAccess | null): Be
   })),
 });
 
-const keepKnownPrompt = <N extends LeafManifest>(stored: readonly LeafManifest[], live: N): N => {
-  const known = stored.find(({ id }) => id === live.id)?.llm?.prompt ?? null;
+/** The LLM nodes, a map's children included, whose prompt could not be resolved. */
+export const unresolvedPrompts = (manifest: BehaviourManifest): readonly string[] =>
+  manifest.nodes.flatMap(({ id, llm, map }) => [
+    ...(llm?.prompt === null ? [id] : []),
+    ...(map?.nodes ?? []).filter((child) => child.llm?.prompt === null).map((child) => `${id}.${child.id}`),
+  ]);
+
+const keepKnownPrompt = <N extends LeafManifest>(stored: LeafManifest | undefined, live: N): N => {
+  const known = stored?.llm?.prompt ?? null;
   return live.llm === null || live.llm.prompt !== null || known === null ? live : { ...live, llm: { ...live.llm, prompt: known } };
 };
 
@@ -254,11 +271,14 @@ const keepKnownPrompt = <N extends LeafManifest>(stored: readonly LeafManifest[]
 export const keepKnownPrompts = (stored: BehaviourManifest, live: BehaviourManifest): BehaviourManifest => ({
   ...live,
   nodes: live.nodes.map((node) => {
-    const storedMap = stored.nodes.find(({ id }) => id === node.id)?.map ?? null;
-    const kept = keepKnownPrompt(stored.nodes, node);
-    return kept.map === null || storedMap === null
-      ? kept
-      : { ...kept, map: { ...kept.map, nodes: kept.map.nodes.map((child) => keepKnownPrompt(storedMap.nodes, child)) } };
+    const before = stored.nodes.find(({ id }) => id === node.id);
+    const kept = keepKnownPrompt(before, node);
+    if (kept.map === null) return kept;
+    const children = before?.map?.nodes ?? [];
+    return {
+      ...kept,
+      map: { ...kept.map, nodes: kept.map.nodes.map((child) => keepKnownPrompt(children.find(({ id }) => id === child.id), child)) },
+    };
   }),
 });
 
@@ -311,26 +331,28 @@ const LLM_FIELD_EFFECTS = {
 const diffLeaf = (stored: LeafManifest, live: LeafManifest, prefix = ""): readonly ClassifiedChange[] => [
   ...diffFields(stored, live, NODE_FIELD_EFFECTS, prefix),
   ...(stored.llm !== null && live.llm !== null
-    ? diffFields({ ...stored.llm }, { ...live.llm }, LLM_FIELD_EFFECTS, `${prefix}llm.`)
+    ? diffFields(stored.llm, live.llm, LLM_FIELD_EFFECTS, `${prefix}llm.`)
     : []),
 ];
 
-type Topology<N> = Readonly<{ nodes: readonly N[]; edges: readonly string[]; outputNode: NodeId | null }>;
-
-/** Names present on one side only, as absent/present changes. */
-const diffNames = <N extends string>(
-  stored: readonly N[],
-  live: readonly N[],
-): readonly { readonly name: N; readonly from: string; readonly to: string }[] => {
-  const before = new Set(stored);
-  const after = new Set(live);
-  return [
-    ...stored.filter((name) => !after.has(name)).map((name) => ({ name, from: PRESENT, to: ABSENT })),
-    ...live.filter((name) => !before.has(name)).map((name) => ({ name, from: ABSENT, to: PRESENT })),
-  ];
-};
+type Topology<N> = Readonly<{ nodes: readonly N[]; edges: readonly EdgeManifest[]; outputNode: NodeId | null }>;
 
 type LocatedChange = ClassifiedChange & Pick<BehaviourChange, "nodeId">;
+
+/** The parts named on one side only, as absent/present changes. */
+const diffPresence = <T>(
+  stored: readonly T[],
+  live: readonly T[],
+  nameOf: (part: T) => string,
+  locate: (part: T) => Pick<LocatedChange, "nodeId" | "field">,
+): readonly LocatedChange[] => {
+  const before = new Set(stored.map(nameOf));
+  const after = new Set(live.map(nameOf));
+  return [
+    ...stored.filter((part) => !after.has(nameOf(part))).map((part) => ({ ...locate(part), from: PRESENT, to: ABSENT, effect: "refuse" as const })),
+    ...live.filter((part) => !before.has(nameOf(part))).map((part) => ({ ...locate(part), from: ABSENT, to: PRESENT, effect: "refuse" as const })),
+  ];
+};
 
 const diffOutputNode = (stored: NodeId | null, live: NodeId | null): readonly LocatedChange[] => {
   const at = live ?? stored;
@@ -344,10 +366,8 @@ const diffTopology = <N extends { readonly id: NodeId }>(
   live: Topology<N>,
   diffNode: (stored: N, live: N) => readonly ClassifiedChange[],
 ): readonly LocatedChange[] => [
-  ...diffNames(stored.nodes.map(({ id }) => id), live.nodes.map(({ id }) => id))
-    .map(({ name, from, to }) => ({ nodeId: name, field: "node", from, to, effect: "refuse" as const })),
-  ...diffNames(stored.edges, live.edges)
-    .map(({ name, from, to }) => ({ nodeId: nodeId(edgeTargetOf(name) ?? ""), field: `edge ${name}`, from, to, effect: "refuse" as const })),
+  ...diffPresence(stored.nodes, live.nodes, ({ id }) => id, ({ id }) => ({ nodeId: id, field: "node" })),
+  ...diffPresence(stored.edges, live.edges, ({ key }) => key, ({ to, key }) => ({ nodeId: to, field: `edge ${key}` })),
   ...diffOutputNode(stored.outputNode, live.outputNode),
   ...stored.nodes.flatMap((before) => {
     const after = live.nodes.find(({ id }) => id === before.id);
@@ -356,7 +376,7 @@ const diffTopology = <N extends { readonly id: NodeId }>(
 ];
 
 const diffMap = (stored: MapManifest, live: MapManifest): readonly ClassifiedChange[] => [
-  ...diffFields({ ...stored }, { ...live }, MAP_FIELD_EFFECTS, "map."),
+  ...diffFields(stored, live, MAP_FIELD_EFFECTS, "map."),
   ...diffTopology(stored, live, diffLeaf)
     .map(({ nodeId, field, ...change }) => ({ ...change, field: `map.${nodeId}.${field}` })),
 ];
@@ -383,7 +403,7 @@ const refusable = <F extends Fields>(
 
 const refusableTopology = <N extends { readonly id: string }>(topology: Topology<N>, ofNode: (node: N) => Fields): Fields => ({
   nodes: topology.nodes.map((node) => ({ id: node.id, ...ofNode(node) })),
-  edges: topology.edges,
+  edges: topology.edges.map(({ key }) => key),
   outputNode: topology.outputNode,
 });
 
@@ -392,7 +412,7 @@ export const manifestContractHash = (manifest: BehaviourManifest): string =>
   stableHash(refusableTopology(manifest, (node) => ({
     ...refusable(node, NODE_FIELD_EFFECTS),
     map: node.map === null ? null : {
-      ...refusable({ ...node.map }, MAP_FIELD_EFFECTS),
+      ...refusable(node.map, MAP_FIELD_EFFECTS),
       ...refusableTopology(node.map, (child) => refusable(child, NODE_FIELD_EFFECTS)),
     },
   })));

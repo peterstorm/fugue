@@ -1176,11 +1176,12 @@ with the deployed DAG (ADR-0116):
 | Model, prompt, thinking budget, tools, tool choice, iteration limit | continues, and records the change |
 | The reviewer's prompt, an external call's resource, a map's `maxWidth` | continues, and records the change |
 | `retry`, `childConcurrency`, provider `cache`, judges | continues |
-| The code of `run`, `buildInput`, `buildUser`, `reduce`, a refinement or a transform; the value of a schema's `.default()` or `.catch()` | continues, **undetected** |
+| The code of `run`, `buildInput`, `buildUser`, `reduce`, a refinement or a transform; the value of a schema's `.default()` or `.catch()`; the class of a `z.instanceof` | continues, **undetected** |
 
 A refusal is `checkpoint-version-mismatch`, whose `changes` name each node and
 field. A recorded change is kept in the checkpoint and emitted as a
-`behaviour-changed` observer event. Rewording a schema's `.describe()` never
+`behaviour-changed` observer event; the framework log names the fields once per
+resume. Rewording a schema's `.describe()` never
 refuses a run. A changed reviewer prompt is shown at gates the run has not
 reached; a gate already waiting keeps the question it asked. To ship a refused change, let the parked runs finish or start
 them again.
@@ -1193,7 +1194,9 @@ Three layers, two automatic and one opt-in:
    appended, even with a custom `computeCacheKey`: model, prompt, thinking
    budget and output schema (descriptions included), and for
    `createLlmWithToolsNode` the tools, tool choice and iteration limit.
-   Changing any of them misses the old cache. The prompt is the system prompt,
+   Changing any of them misses the old cache. An edit the table above calls
+   undetected, such as the body of a refinement or the value of a `.default()`,
+   does not. The prompt is the system prompt,
    plus the un-interpolated user template for `createLlmNode`. The code of
    `buildInput` and `buildUser` is not covered. An edit to `buildInput` keeps
    returning cached answers until they expire, under the default key too, which
