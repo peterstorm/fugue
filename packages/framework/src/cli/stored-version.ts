@@ -1,15 +1,13 @@
 // The files `fugue diff` reads back: a snapshot of a DAG version, and a stored
-// run's checkpoint. Pure: text in, parsed value out. A problem never quotes the
-// text, since a checkpoint holds the run's data and a JSON error can repeat it.
+// run's checkpoint. Pure: text in, parsed value out.
 
 import { z } from "zod";
 import { BEHAVIOUR_MANIFEST_VERSION, parseBehaviourManifest } from "../checkpoint/behaviour-manifest.js";
 import { storedStampOf } from "../checkpoint/dag-stamp.js";
 import { isDagFingerprint } from "../checkpoint/fingerprint.js";
-import { parseDagCheckpoint } from "../dag-runtime/checkpoint-envelope.js";
-import { JOURNAL_SCHEMA_VERSION } from "../file/layout.js";
+import { readStoredCheckpoint } from "../file/stored-checkpoint.js";
 import { tryFromJson } from "../state-machine/serialize.js";
-import { type Result, ok, err } from "../types/result.js";
+import { type Result, ok, err, map } from "../types/result.js";
 import type { DagVersion, StoredCheckpoint } from "./version-diff.js";
 
 const SNAPSHOT_KIND = "fugue-snapshot";
@@ -44,31 +42,6 @@ export const parseSnapshot = (text: string): Result<DagVersion, string> => {
   return ok({ dagId, stamp: { __dagFingerprint: fingerprint, __behaviourManifest: manifest.value } });
 };
 
-/** The file runtime's checkpoint.json. */
-const fileCheckpointSchema = z.object({ schemaVersion: z.literal(JOURNAL_SCHEMA_VERSION), data: z.unknown() });
-/** The host's Redis value: a checkpoint in its own encoding, beside the run's approvals. */
-const hostCheckpointSchema = z.object({ checkpoint: z.string() });
-
-const checkpointIn = (raw: unknown): Result<unknown, string> => {
-  const file = fileCheckpointSchema.safeParse(raw);
-  if (file.success) return ok(file.data.data);
-  const host = hostCheckpointSchema.safeParse(raw);
-  if (!host.success) return err("is neither a file runtime checkpoint nor a host checkpoint");
-  const inner = tryFromJson(host.data.checkpoint);
-  return inner.ok ? inner : err("holds a checkpoint that is not JSON");
-};
-
-/**
- * Read a run's checkpoint with the parser a host resume uses. Only its phase and
- * stamp are kept, so the run's data does not stay in memory.
- */
-export const parseStoredCheckpoint = (text: string): Result<StoredCheckpoint, string> => {
-  const raw = tryFromJson(text);
-  if (!raw.ok) return err("is not JSON");
-  const found = checkpointIn(raw.value);
-  if (!found.ok) return found;
-  const checkpoint = parseDagCheckpoint(found.value);
-  if (!checkpoint.ok) return err(`is not a readable DAG checkpoint: invalid ${checkpoint.error}`);
-  const { state, context } = checkpoint.value;
-  return ok({ phase: state.kind, stamp: storedStampOf(context) });
-};
+/** Only the phase and the stamp are kept, so the run's data does not stay in memory. */
+export const parseStoredCheckpoint = (text: string): Result<StoredCheckpoint, string> =>
+  map(readStoredCheckpoint(text), ({ state, context }) => ({ phase: state.kind, stamp: storedStampOf(context) }));
