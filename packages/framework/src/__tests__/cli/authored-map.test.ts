@@ -59,16 +59,11 @@ const assertCollectOutputTypes = (
     void left;
   }
   const possiblyMissing: readonly number[] | undefined = widenedOutput.anyField;
-  const widenedPrototypeName: readonly number[] | undefined = widenedOutput.toString;
-  const absentLiteralPrototypeName: undefined = literalOutput.toString;
+  const literal: readonly number[] = literalOutput.results;
   const gatheredPrototypeName: readonly number[] = prototypeNamedOutput.toString;
   const patternedPossiblyMissing: readonly number[] | undefined = patternedOutput.results_other;
-  void [possiblyMissing, widenedPrototypeName, absentLiteralPrototypeName];
+  void [possiblyMissing, literal];
   void [gatheredPrototypeName, patternedPossiblyMissing];
-  // @ts-expect-error Null-prototype collect outputs never inherit callable Object members.
-  widenedOutput.toString();
-  // @ts-expect-error A non-prototype gather field leaves toString absent, not callable.
-  literalOutput.toString();
   // @ts-expect-error A union-selected field is not present in every output arm.
   const notAlwaysLeft: readonly number[] = unionOutput.left;
   // @ts-expect-error An infinite template-literal domain cannot promise every matching key.
@@ -354,10 +349,9 @@ describe("AuthoredDag map node (FR-F1-010)", () => {
       results: [{ recordId: "b", score: 2 }, { recordId: "a", score: 1 }],
     });
     const collected = execution.value as Readonly<Record<string, unknown>>;
-    expect(Object.getPrototypeOf(collected)).toBeNull();
+    expect(Object.getPrototypeOf(collected)).toBe(Object.prototype);
     expect(Object.isFrozen(collected)).toBe(true);
     expect(Object.isFrozen(collected.results)).toBe(true);
-    expect(collected.toString).toBeUndefined();
     // Typechecks the whole framework, beside the other suites in CI.
   }, 120_000);
 
@@ -1749,7 +1743,7 @@ describe("authored map codegen and plate rendering", () => {
     expect(Reflect.ownKeys(map.mapping.gather)).toEqual(["kind", "field"]);
   });
 
-  it("collects into frozen null-prototype dictionaries matching widened lookups", async () => {
+  it("collects into frozen plain objects, whatever the gathered field is called", async () => {
     const generated = await importGeneratedDag(mustParse(MAP_FIXTURE), "collect-reducer");
     const template = generated.nodes.find((node) => node.kind === "map");
     if (template?.kind !== "map") throw new Error("missing template map");
@@ -1770,18 +1764,16 @@ describe("authored map codegen and plate rendering", () => {
     if (!empty.ok || !ordered.ok) throw new Error("collect reducer failed");
     expect(empty.value.results).toEqual([]);
     expect(ordered.value.results).toEqual([3, 1, 2]);
-    expect(Object.getPrototypeOf(ordered.value)).toBeNull();
-    expect(ordered.value.toString).toBeUndefined();
+    expect(Object.getPrototypeOf(ordered.value)).toBe(Object.prototype);
     expect(Object.isFrozen(ordered.value.results)).toBe(true);
 
     const parsed = collect.outputSchema.safeParse({ results: [3, 1, 2] });
     expect(parsed.success).toBe(true);
     if (!parsed.success) throw new Error(parsed.error.message);
     expect(parsed.data.results).toEqual([3, 1, 2]);
-    expect(Object.getPrototypeOf(parsed.data)).toBeNull();
+    expect(Object.getPrototypeOf(parsed.data)).toBe(Object.prototype);
     expect(Object.isFrozen(parsed.data)).toBe(true);
     expect(Object.isFrozen(parsed.data.results)).toBe(true);
-    expect(parsed.data.toString).toBeUndefined();
 
     const inheritedNameCollect = createCollectMapNode({
       id: "collect-inherited-name",
@@ -1799,7 +1791,7 @@ describe("authored map codegen and plate rendering", () => {
     expect(Object.hasOwn(inheritedName.value, "toString")).toBe(true);
     const parsedInheritedName = inheritedNameCollect.outputSchema.parse({ toString: [4, 5] });
     expect(parsedInheritedName.toString).toEqual([4, 5]);
-    expect(Object.getPrototypeOf(parsedInheritedName)).toBeNull();
+    expect(Object.getPrototypeOf(parsedInheritedName)).toBe(Object.prototype);
     expect(Object.isFrozen(parsedInheritedName)).toBe(true);
   });
 
@@ -1889,7 +1881,7 @@ describe("authored map codegen and plate rendering", () => {
     if (!valid.ok) throw new Error(valid.error.kind);
     const replayed = valid.value as Readonly<{ readonly results: readonly number[] }>;
     expect(replayed).toEqual({ results: [3, 1, 2] });
-    expect(Object.getPrototypeOf(replayed)).toBeNull();
+    expect(Object.getPrototypeOf(replayed)).toBe(Object.prototype);
     expect(Object.isFrozen(replayed)).toBe(true);
     expect(Object.isFrozen(replayed.results)).toBe(true);
 

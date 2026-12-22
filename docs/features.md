@@ -1158,7 +1158,7 @@ whole-DAG shape:
 
 The predecessor declares `items` as
 `{"kind":"array","element":{"fields":[...]}}`. The item schema becomes the
-child input schema, and collect derives a frozen null-prototype outer object whose
+child input schema, and collect derives a frozen plain outer object whose
 selected field contains the ordered child-output array, such as
 `{ results: ChildOut[] }`. Generated maps use the structural child schema in two
 explicit roles: `childOutputSchema` adapts each child DAG result, while

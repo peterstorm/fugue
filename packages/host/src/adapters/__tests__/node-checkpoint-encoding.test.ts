@@ -4,7 +4,9 @@
 // equivalence over arbitrary values, and these cases pin it at the host seam.
 
 import { describe, expect, it } from "bun:test";
-import { fromJson, toJson } from "@fuguejs/framework";
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
+import { createCollectMapNode, createTransformNode, defineLinearDag, fromJson, ok, toJson } from "@fuguejs/framework";
 import { encodeNodeCheckpoint } from "../node-checkpoint-encoding.js";
 
 describe("encodeNodeCheckpoint", () => {
@@ -30,5 +32,23 @@ describe("encodeNodeCheckpoint", () => {
     const encoded = encodeNodeCheckpoint(output);
     expect(encoded.ok).toBe(false);
     if (!encoded.ok) expect(encoded.error).toContain(expected);
+  });
+
+  it("accepts what a collect map returns, from its reducer and from its output schema, and restores it exactly", () => {
+    const child = defineLinearDag({
+      id: "child",
+      nodes: [createTransformNode({ id: "same", inputSchema: z.number(), outputSchema: z.number(), transform: (n) => ok(n) })],
+    });
+    const map = createCollectMapNode({
+      id: "fan", inputSchema: z.object({ items: z.array(z.number()) }), widthFrom: "items", maxWidth: 3,
+      child, childOutputSchema: z.number(), collectedItemSchema: z.number(), gather: { kind: "collect", field: "results" },
+    });
+    const reduced = map.mapping.reduce([3, 1, 2]);
+    if (!reduced.ok) throw new Error("the collect reducer failed");
+    for (const output of [reduced.value, map.outputSchema.parse({ results: [3, 1, 2] })]) {
+      const encoded = encodeNodeCheckpoint(output);
+      if (!encoded.ok) throw new Error(encoded.error);
+      expect(isDeepStrictEqual(fromJson(encoded.value), output)).toBe(true);
+    }
   });
 });

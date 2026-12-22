@@ -85,3 +85,8 @@ applies, in tests and benchmarks.
 - Checkpointing stays proportional to output size. A route that must stay
   within a fixed per-request budget has to bound its output; this ADR only
   removes the overhead on top of it.
+- **Update, 2026-12-22.** A collect map returned a null-prototype object, so the
+  host refused the output of every collect map. The rule stands and the map
+  changed: it returns a plain frozen object, the same value a resumed run gets.
+  A test holds both ways a collect map makes its output (reducer and output
+  schema) to this encoding.

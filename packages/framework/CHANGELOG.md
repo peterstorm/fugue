@@ -229,6 +229,12 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ### Fixed
 
+- **A collect map runs on the host.** `createCollectMapNode` returned an object
+  without a prototype. The host refuses to store an output it cannot restore
+  exactly, so every run of a DAG with a collect map failed there with
+  `checkpoint-write-failed`. The map now returns a plain frozen object.
+  **Breaking (source):** `CollectedMapOutput` no longer types `toString` and the
+  other names of `Object.prototype` as `undefined`.
 - **The LLM response cache no longer answers for another model.** The cache key
   now always includes the model, for `createLlmNode` and
   `createLlmWithToolsNode`, with the default key and with a custom
