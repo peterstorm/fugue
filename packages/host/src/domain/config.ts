@@ -577,7 +577,7 @@ const HostConfigFieldsSchema = z.object({
       raw === undefined
         ? undefined
         : valueOrIssue(
-            mapErr(parsePostgresUrl(raw), () => "must be postgres://user:password@host[:port]/database, with special characters in the password percent-encoded"),
+            mapErr(parsePostgresUrl(raw), () => "must be postgres://user:password@host[:port]/database, with special characters in the password percent-encoded and no host, port, user or password parameter"),
             ctx,
           ),
     ),

@@ -42,10 +42,10 @@ RUN bun install --frozen-lockfile --production
 # @fuguejs/fs when DOCUMENTS_ADAPTER=fs (which the lead DAGs require); @fuguejs/fs
 # pulls in @fuguejs/document-source, and everything depends on @fuguejs/framework.
 # @fuguejs/ms-graph is the DOCUMENTS_ADAPTER=ms-graph adapter (dynamically imported
-# when configured); @fuguejs/oracle, @fuguejs/pg and @fuguejs/http-auth are host runtime
-# deps (workspace:*) wired in main.ts/worker-main.ts (the `oracle`, `db` and
-# `authedHttp` capabilities) — their source MUST be present or the worker import fails when
-# those capabilities are configured.
+# when configured). @fuguejs/oracle, @fuguejs/pg and @fuguejs/http-auth (the `oracle`,
+# `db` and `authedHttp` capabilities) are static imports of the host, through
+# adapters/runtime-capabilities.ts: without their source the host and its workers
+# do not start, whether or not the capability is configured.
 COPY packages/framework/ packages/framework/
 COPY packages/host/ packages/host/
 COPY packages/adapter-fs/ packages/adapter-fs/

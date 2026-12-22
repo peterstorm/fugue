@@ -46,6 +46,11 @@ describe("parsePostgresUrl", () => {
     "postgres://u:p@db/leads/extra",
     "postgres:///leads",
     "postgres://u:p@db/leads#x",
+    "postgres://u:p@db/leads?host=other",
+    "postgres://u:p@db/leads?h%6fst=other",
+    "postgres://u:p@db/leads?sslmode=require&port=1",
+    "postgres://u:p@db/leads?user=other",
+    "postgres://u:p@db/leads?password=other",
   ])("refuses %p", (raw) => {
     expect(parsePostgresUrl(raw)).toEqual({ ok: false, error: { kind: "postgres-url-invalid" } });
   });

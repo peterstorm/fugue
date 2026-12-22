@@ -190,7 +190,7 @@ describe("@fuguejs/pg — mapPgError classification", () => {
     ["EPIPE", "write EPIPE"],
     ["ETIMEDOUT", "connect ETIMEDOUT 10.0.0.1:5432"],
     ["EAI_AGAIN", "getaddrinfo EAI_AGAIN db"],
-  ])("SQLSTATE %s → transient (retriable)", (code, message) => {
+  ])("error code %s → transient (retriable)", (code, message) => {
     const mapped = mapPgError(pgError(code, message), "SELECT 1");
     expect(mapped.kind).toBe("transient");
     if (mapped.kind === "transient") {
@@ -205,7 +205,7 @@ describe("@fuguejs/pg — mapPgError classification", () => {
     ["42P01", "relation does not exist"],
     ["57P04", "database dropped"],
     ["ENOTFOUND", "getaddrinfo ENOTFOUND db"],
-  ])("SQLSTATE %s → non-retriable node-crash", (code, message) => {
+  ])("error code %s → non-retriable node-crash", (code, message) => {
     const mapped = mapPgError(pgError(code, message), "SELECT * FROM t");
     expect(mapped.kind).toBe("node-crash");
     if (mapped.kind === "node-crash") {
@@ -427,6 +427,20 @@ describe("@fuguejs/pg — createPgAdapter (real driver)", () => {
     const server = await startPgWireServer("shut-down");
     const handle = createPgAdapter({ connectionString: `postgres://u:p@127.0.0.1:${server.port}/d` });
     await expect(handle.connect?.()).rejects.toThrow("terminating connection");
+    await handle.close?.();
+    await server.stop();
+  });
+
+  // The driver gives these two no code, only a message, so they hold the message it really uses.
+  it.each([
+    ["hang-up", "Connection terminated"],
+    ["silent", "timeout"],
+  ] as const)("a %s server is transient", async (behaviour, message) => {
+    const server = await startPgWireServer(behaviour);
+    const handle = createPgAdapter({ connectionString: `postgres://u:p@127.0.0.1:${server.port}/d`, connectionTimeoutMs: 200 });
+    const result = await handle.client.execute("SELECT 1");
+    if (result.ok) throw new Error("the query was answered");
+    expect(result.error).toMatchObject({ kind: "transient", message: expect.stringContaining(message) });
     await handle.close?.();
     await server.stop();
   });

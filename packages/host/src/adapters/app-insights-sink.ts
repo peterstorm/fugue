@@ -83,7 +83,7 @@ export const configureShimClient = (config: ShimClientConfig, options: AppInsigh
   if (options.credential !== undefined) config.aadTokenCredential = options.credential;
 };
 
-/** Loads the SDK on the first Foundry target, not with the module: it costs a host about 35 MB. */
+/** Loads the SDK on the first Foundry target, not with the module: with `@azure/identity` it costs a host about 35 MB (ADR-0115). */
 const newShimClient = (connectionString: string, options: AppInsightsClientOptions): AppInsightsClient => {
   const { TelemetryClient } = requireModule("applicationinsights") as typeof import("applicationinsights");
   const client = new TelemetryClient(connectionString, { useGlobalProviders: options.useGlobalProviders });

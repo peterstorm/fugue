@@ -66,13 +66,15 @@ export interface MapNodeConfig<
 /** Empty-object assignability distinguishes infinite string domains from finite literal keys. */
 type IsInfiniteStringDomain<Field extends string> = {} extends Record<Field, never> ? true : false;
 
-type CollectedFieldValue<ChildOut> = readonly ChildOut[];
-
+/**
+ * Only the gathered field is an own property. As with any object, a lookup by a
+ * name known only at run time needs `Object.hasOwn`: `toString` is inherited.
+ */
 export type CollectedMapOutput<Field extends string, ChildOut> =
   Field extends unknown
     ? IsInfiniteStringDomain<Field> extends true
-      ? Readonly<Record<Field, CollectedFieldValue<ChildOut> | undefined>>
-      : Readonly<Record<Field, CollectedFieldValue<ChildOut>>>
+      ? Readonly<Record<Field, readonly ChildOut[] | undefined>>
+      : Readonly<Record<Field, readonly ChildOut[]>>
     : never;
 
 export interface CollectMapNodeConfig<

@@ -61,8 +61,10 @@ podman push your-registry.example.com/fugue/host:0.2.0
 - Bun 1.2 runtime (Alpine-based, ~50MB)
 - `git` + `openssh-client` (for DAG repo sync over https/ssh)
 - `packages/framework/`, `packages/host/`, `packages/adapter-fs/`, `packages/adapter-ms-graph/`,
-  `packages/adapter-oracle/`, `packages/adapter-pg/`, `packages/http-auth/` and `packages/document-source/` source (the adapter packages back
-  `DOCUMENTS_ADAPTER=fs` / `ms-graph`, which the entries import dynamically)
+  `packages/adapter-oracle/`, `packages/adapter-pg/`, `packages/http-auth/` and `packages/document-source/` source.
+  `adapter-fs`, `adapter-ms-graph` and `document-source` back `DOCUMENTS_ADAPTER=fs` / `ms-graph` and are
+  imported when configured. `adapter-oracle`, `adapter-pg` and `http-auth` back the `oracle`, `db` and
+  `authedHttp` capabilities; the host always imports them
 - Dependencies via `bun install --frozen-lockfile --production`
 - Non-root user `fugue`, port 3000, health check at `GET /health`
 
@@ -300,7 +302,7 @@ both in the image; `ms-graph` by `packages/adapter-ms-graph`).
 
 | Env var | Required | Purpose |
 |---------|----------|---------|
-| `POSTGRES_URL` | for `db` DAGs | `postgres://user:password@host[:port]/database` (sensitive). Percent-encode special characters in the password. Add `?sslmode=require`, or stricter, when the database is on another machine |
+| `POSTGRES_URL` | for `db` DAGs | `postgres://user:password@host[:port]/database` (sensitive). Percent-encode special characters in the password. `host`, `port`, `user` and `password` parameters are refused: they would override the URL. Add `?sslmode=require`, or stricter, when the database is on another machine |
 | `POSTGRES_POOL_MAX` | optional | Connections per process, default 10 |
 
 The host connects at boot and refuses to start when it cannot. It logs only the

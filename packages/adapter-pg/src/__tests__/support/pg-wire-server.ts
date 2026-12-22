@@ -22,15 +22,25 @@ export interface PgWireServer {
   readonly stop: () => Promise<void>;
 }
 
-export const startPgWireServer = async (onQuery: "answer" | "shut-down"): Promise<PgWireServer> => {
+/** Two replies to a query, a connection dropped without a word, and a handshake that is never answered. */
+export type PgWireBehaviour = "answer" | "shut-down" | "hang-up" | "silent";
+
+const REPLY: Readonly<Record<Exclude<PgWireBehaviour, "silent">, (socket: Socket) => void>> = {
+  answer: (socket) => { socket.write(EMPTY_RESULT); },
+  "shut-down": (socket) => { socket.end(SHUTDOWN); },
+  "hang-up": (socket) => { socket.end(); },
+};
+
+export const startPgWireServer = async (behaviour: PgWireBehaviour): Promise<PgWireServer> => {
   const open = new Set<Socket>();
   const server = createServer((socket) => {
     open.add(socket);
     socket.on("error", () => {});
     socket.on("close", () => open.delete(socket));
+    if (behaviour === "silent") return;
     socket.once("data", () => {
       socket.write(AUTHENTICATED);
-      socket.on("data", () => (onQuery === "answer" ? socket.write(EMPTY_RESULT) : socket.end(SHUTDOWN)));
+      socket.on("data", () => REPLY[behaviour](socket));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

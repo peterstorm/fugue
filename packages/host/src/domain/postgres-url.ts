@@ -26,19 +26,15 @@ export type PostgresUrlRefusal = { readonly kind: "postgres-url-invalid" };
 
 const REFUSED: Result<never, PostgresUrlRefusal> = err({ kind: "postgres-url-invalid" });
 
-const urlOf = (raw: string): URL | undefined => {
-  try {
-    return new URL(raw);
-  } catch {
-    return undefined;
-  }
-};
+/** Query parameters the driver prefers over the URL's own authority, so `target` would name another server or role. */
+const AUTHORITY_OVERRIDES = ["host", "port", "user", "password"] as const;
 
 export const parsePostgresUrl = (raw: string): Result<PostgresUrl, PostgresUrlRefusal> => {
-  const url = urlOf(raw);
-  if (url === undefined || !["postgres:", "postgresql:"].includes(url.protocol)) return REFUSED;
-  const afterAuthority = url.pathname + url.search + url.hash;
-  if (url.host === "" || afterAuthority.includes("@") || url.hash !== "") return REFUSED;
+  if (!URL.canParse(raw)) return REFUSED;
+  const url = new URL(raw);
+  if (!["postgres:", "postgresql:"].includes(url.protocol)) return REFUSED;
+  if (url.host === "" || (url.pathname + url.search).includes("@") || url.hash !== "") return REFUSED;
+  if (AUTHORITY_OVERRIDES.some((name) => url.searchParams.has(name))) return REFUSED;
   if (!/^\/[^/]+$/.test(url.pathname)) return REFUSED;
   return ok({ connectionString: raw, target: url.host + url.pathname } as PostgresUrl);
 };
