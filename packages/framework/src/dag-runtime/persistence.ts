@@ -25,7 +25,8 @@ import type { NodeId, RunId } from "../types/ids.js";
 import { DAG_INPUT, tryNodeId } from "../types/ids.js";
 import { type Result, ok, err } from "../types/result.js";
 import { keepKnownPrompts, parseBehaviourManifest, type BehaviourManifest } from "../checkpoint/behaviour-manifest.js";
-import { checkResume, dagStampOf, type DagStamp, type ResumeCheck, type ResumeRefusal } from "../checkpoint/dag-stamp.js";
+import { isDagFingerprint } from "../checkpoint/fingerprint.js";
+import { checkResume, dagStampOf, storedStampOf, type DagStamp, type ResumeCheck, type ResumeRefusal } from "../checkpoint/dag-stamp.js";
 import { type BehaviourChange, BehaviourChangeSchema } from "../types/behaviour-change.js";
 import type { PromptAccess } from "../types/node.js";
 import { computeIncomingByNode, computeOutgoingByNode, computeUnconditionalAdj, reviewPromptsOf } from "../shared/topology.js";
@@ -367,7 +368,7 @@ const parseFreshnessFields = (
 
 const parseDagFingerprint = (value: UnknownRecord): Result<string | undefined, string> => {
   const fingerprint = value.__dagFingerprint;
-  if (fingerprint !== undefined && (typeof fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(fingerprint))) {
+  if (fingerprint !== undefined && !isDagFingerprint(fingerprint)) {
     return err("context.__dagFingerprint must be a lowercase sha256 hex string when present");
   }
   return ok(fingerprint);
@@ -501,7 +502,7 @@ export const wrapDagJobLike = (
   const stored = parseStampFields({ ...inner.data.context });
   if (!stored.ok) return err({ kind: "checkpoint-corrupt", runId, message: stored.error });
   const live = dagStampOf(dag, prompts);
-  const checked = checkResume(stored.value, live);
+  const checked = checkResume(storedStampOf(stored.value), live);
   if (!checked.ok) return err(versionMismatch(runId, checked.error));
   const stamp = stampOver(stored.value.__behaviourManifest, live);
   const changes = [...(stored.value.__behaviourChanges ?? []), ...(checked.value.against === "manifest" ? checked.value.changes : [])];

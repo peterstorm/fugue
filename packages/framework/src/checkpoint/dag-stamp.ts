@@ -21,6 +21,21 @@ export interface DagStamp {
   readonly __behaviourManifest: BehaviourManifest;
 }
 
+/**
+ * The stamp read back from a checkpoint: none for a run that was never stamped,
+ * and no manifest for one from before ADR-0116 or of another manifest version.
+ */
+export type StoredStamp =
+  | DagStamp
+  | { readonly __dagFingerprint: string; readonly __behaviourManifest?: undefined }
+  | { readonly __dagFingerprint?: undefined; readonly __behaviourManifest?: undefined };
+
+/** Only the stamp of a checkpoint's parsed context, which also holds everything the run produced. */
+export const storedStampOf = ({ __dagFingerprint, __behaviourManifest }: Partial<DagStamp>): StoredStamp => {
+  if (__dagFingerprint === undefined) return {};
+  return __behaviourManifest === undefined ? { __dagFingerprint } : { __dagFingerprint, __behaviourManifest };
+};
+
 /** `prompts` resolves registry prompts; `null` leaves them unknown. */
 export const dagStampOf = (dag: DagDef, prompts: PromptAccess | null): DagStamp => ({
   __dagFingerprint: dagFingerprint(dag),
@@ -48,13 +63,9 @@ export interface ResumeRefusal {
   readonly changes: readonly BehaviourChange[];
 }
 
-/**
- * Decide whether a stored checkpoint may resume under the live DAG. No
- * fingerprint means a fresh job; no manifest means one from before ADR-0116 or
- * of another manifest version, held to its topology only.
- */
+/** Decide whether a stored checkpoint may resume under the live DAG. */
 export const checkResume = (
-  { __dagFingerprint: actual, __behaviourManifest: manifest }: Partial<DagStamp>,
+  { __dagFingerprint: actual, __behaviourManifest: manifest }: StoredStamp,
   live: DagStamp,
 ): Result<ResumeCheck, ResumeRefusal> => {
   if (actual === undefined) return ok({ against: "nothing" });

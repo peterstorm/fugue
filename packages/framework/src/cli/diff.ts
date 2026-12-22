@@ -5,7 +5,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { dagStampOf } from "../checkpoint/dag-stamp.js";
 import { CHECKPOINT_FILE } from "../file/layout.js";
-import { type Result, ok, err } from "../types/result.js";
+import { type Result, err, tryCatchAsync } from "../types/result.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 import { accept, all, mapChecked, noProblems, reject, scanArgs, type Checked, type Rejected } from "./arg-parsing.js";
 import { importDagFile } from "./lint.js";
@@ -35,13 +35,7 @@ export const parseDiffArgs = (args: readonly string[]): Checked<DiffArgs> => {
 };
 
 /** Run a read, with any failure as a message. */
-const attempt = async <T>(read: () => Promise<T>): Promise<Result<T, string>> => {
-  try {
-    return ok(await read());
-  } catch (error) {
-    return err(safeErrorMessage(error));
-  }
-};
+const attempt = <T>(read: () => Promise<T>): Promise<Result<T, string>> => tryCatchAsync(read, safeErrorMessage);
 
 /** Import a DAG module and stamp it with the prompts beside it, as the host does. */
 const readModuleVersion = async (path: string): Promise<Result<DagVersion, string>> => {

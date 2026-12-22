@@ -1,8 +1,8 @@
 // The report behind `fugue diff`: what a new version of a DAG means for the runs
 // and the Response Cache entries of the old one. Pure: `diff.ts` reads the files.
 
-import { diffBehaviour, unresolvedPrompts, type BehaviourDiff, type BehaviourManifest } from "../checkpoint/behaviour-manifest.js";
-import { checkResume, type DagStamp, type ResumeCheck } from "../checkpoint/dag-stamp.js";
+import { diffBehaviour, llmByNode, unresolvedPrompts, type BehaviourDiff, type BehaviourManifest } from "../checkpoint/behaviour-manifest.js";
+import { checkResume, type DagStamp, type ResumeCheck, type StoredStamp } from "../checkpoint/dag-stamp.js";
 import type { DagPhase } from "../dag-runtime/types.js";
 import type { BehaviourChange } from "../types/behaviour-change.js";
 import type { LlmBehaviour } from "../types/llm-behaviour.js";
@@ -16,8 +16,7 @@ export interface DagVersion {
 /** What a run's checkpoint says about it. */
 export interface StoredCheckpoint {
   readonly phase: DagPhase["kind"];
-  /** Empty for a run that was never stamped; without a manifest when written before ADR-0116. */
-  readonly stamp: Partial<DagStamp>;
+  readonly stamp: StoredStamp;
 }
 
 export interface StoredRuns {
@@ -31,12 +30,12 @@ type RunVerdict = {
   readonly run: string;
   /** Where it stopped. No checkpoint is written for a failure, so a failed run shows the phase before it. */
   readonly phase: DagPhase["kind"];
-  /** Whether the run has the topology of either version; if not, it is from an older one, or of another DAG. */
+  /** Whether the run has the topology of either version; if not, it is from an older one, of another DAG, or unstamped. */
   readonly recognised: boolean;
-  readonly changes: readonly BehaviourChange[];
 } & (
-  | { readonly verdict: "refused" }
-  | { readonly verdict: "continues"; readonly against: ResumeCheck["against"] }
+  | { readonly verdict: "refused"; readonly changes: readonly BehaviourChange[] }
+  | { readonly verdict: "continues"; readonly against: "manifest"; readonly changes: readonly BehaviourChange[] }
+  | { readonly verdict: "continues"; readonly against: Exclude<ResumeCheck["against"], "manifest">; readonly changes: readonly [] }
 );
 
 interface RunsReport extends Pick<StoredRuns, "unreadable" | "ignored"> {
@@ -61,7 +60,7 @@ interface VersionSummary {
 export interface VersionDiff {
   readonly before: VersionSummary;
   readonly after: VersionSummary;
-  /** No stored run is refused; without stored runs, a run parked under `before` would not be. */
+  /** No stored run is refused or unreadable, and the directory did not hold only other things; without stored runs, a run parked under `before` continues. */
   readonly safe: boolean;
   /** What happens to a run parked under `before`. */
   readonly parkedRun: "refused" | "continues";
@@ -70,13 +69,6 @@ export interface VersionDiff {
   /** `null` when no stored runs were given. */
   readonly runs: RunsReport | null;
 }
-
-/** What each node declares about its LLM call, a map's children as `map.child`. */
-const llmByNode = (manifest: BehaviourManifest): ReadonlyMap<string, LlmBehaviour | null> =>
-  new Map(manifest.nodes.flatMap(({ id, llm, map }): readonly (readonly [string, LlmBehaviour | null])[] => [
-    [id, llm],
-    ...(map?.nodes ?? []).map((child) => [`${id}.${child.id}`, child.llm] as const),
-  ]));
 
 const changedSettings = (before: LlmBehaviour, after: LlmBehaviour): readonly string[] =>
   (Object.keys(before) as (keyof LlmBehaviour)[])
@@ -88,8 +80,8 @@ const changedSettings = (before: LlmBehaviour, after: LlmBehaviour): readonly st
  * changed setting misses every entry the node has stored.
  */
 const cacheReport = (before: BehaviourManifest, after: BehaviourManifest): CacheReport => {
-  const live = llmByNode(after);
-  const nodes = [...llmByNode(before)].flatMap(([node, was]) => {
+  const live = new Map(llmByNode(after));
+  const nodes = llmByNode(before).flatMap(([node, was]) => {
     const is = live.get(node);
     if (is === undefined || (was === null && is === null)) return [];
     const fields = was === null || is === null ? [] : changedSettings(was, is);
@@ -111,8 +103,10 @@ const runsReport = ({ runs, unreadable, ignored }: StoredRuns, before: DagStamp,
       const seen = { run, phase, recognised: known.includes(stamp.__dagFingerprint) };
       const resumed = checkResume(stamp, after);
       if (!resumed.ok) return { ...seen, verdict: "refused", changes: resumed.error.changes };
-      const { against } = resumed.value;
-      return { ...seen, verdict: "continues", against, changes: against === "manifest" ? resumed.value.changes : [] };
+      const check = resumed.value;
+      return check.against === "manifest"
+        ? { ...seen, verdict: "continues", against: check.against, changes: check.changes }
+        : { ...seen, verdict: "continues", against: check.against, changes: [] };
     }),
     finished: runs.length - unfinished.length,
     unreadable,
@@ -120,8 +114,11 @@ const runsReport = ({ runs, unreadable, ignored }: StoredRuns, before: DagStamp,
   };
 };
 
-const allContinue = ({ checked, unreadable }: RunsReport): boolean =>
-  unreadable.length === 0 && checked.every(({ verdict }) => verdict === "continues");
+/** An empty directory means no parked run; one that holds only other things is most likely the wrong one. */
+const allContinue = ({ checked, finished, unreadable, ignored }: RunsReport): boolean =>
+  unreadable.length === 0
+  && checked.every(({ verdict }) => verdict === "continues")
+  && (checked.length + finished > 0 || ignored.length === 0);
 
 const summaryOf = ({ dagId, stamp }: DagVersion): VersionSummary =>
   ({ dagId, unresolvedPrompts: unresolvedPrompts(stamp.__behaviourManifest) });

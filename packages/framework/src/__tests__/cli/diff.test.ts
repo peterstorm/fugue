@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { dagStampOf } from "../../checkpoint/dag-stamp.js";
 import { parseDiffArgs, runDiff, runSnapshot } from "../../cli/diff.js";
+import { parseSnapshot } from "../../cli/stored-version.js";
 import { diffVersions, type DagVersion } from "../../cli/version-diff.js";
 import { compileDagToMachine } from "../../dag-runtime/machine.js";
 import { persistDagContext } from "../../dag-runtime/persistence.js";
@@ -27,6 +28,13 @@ import { runBin } from "./_run-bin.js";
 import { letters, type LettersVersion } from "./fixtures/letters.js";
 
 type Version = LettersVersion & { readonly prompt?: string };
+
+/** The version `fugue snapshot` saves for a DAG file. */
+const readVersionOf = async (path: string): Promise<DagVersion> => {
+  const parsed = parseSnapshot(JSON.stringify(await runSnapshot(path)));
+  if (!parsed.ok) throw new Error(parsed.error);
+  return parsed.value;
+};
 
 type LlmFixture = { readonly id: string; readonly model: string };
 
@@ -191,6 +199,19 @@ describe("runDiff", () => {
     expect(diff.cache).toEqual({ missed: [{ node: "each.polish", fields: ["model"] }], unknown: [] });
   });
 
+  it("cannot tell for a node of which one version declares no LLM settings", async () => {
+    const version = await readVersionOf(dagFile());
+    const { __behaviourManifest: manifest } = version.stamp;
+    const bare: DagVersion = {
+      ...version,
+      stamp: { ...version.stamp, __behaviourManifest: { ...manifest, nodes: manifest.nodes.map((node) => ({ ...node, llm: null })) } },
+    };
+    const unknown = { missed: [], unknown: ["polish"] };
+    expect(diffVersions(bare, version, null).cache).toEqual(unknown);
+    expect(diffVersions(version, bare, null).cache).toEqual(unknown);
+    expect(diffVersions(bare, bare, null).cache).toEqual({ missed: [], unknown: [] });
+  });
+
   it("judges each stored run by its own version, and safety by the runs alone", async () => {
     const runs = tempDir();
     await park(runs, "new", { audited: true });
@@ -256,13 +277,42 @@ describe("runDiff", () => {
     expect(diff.runs!.checked.map(({ run: name }) => name)).toEqual(["r1"]);
     expect(diff.runs!.ignored).toEqual(["empty", "notes.txt"]);
     expect(diff.runs!.unreadable).toEqual([
-      { run: "corrupt", problem: "context is missing required field 'waves'" },
+      { run: "corrupt", problem: "is not a readable DAG checkpoint: invalid context" },
       { run: "lost", problem: expect.stringContaining("ENOENT") },
-      { run: "machine", problem: "is not the checkpoint of a DAG run" },
+      { run: "machine", problem: "is not a readable DAG checkpoint: invalid state" },
       { run: "other", problem: "is neither a file runtime checkpoint nor a host checkpoint" },
       { run: "torn-inside", problem: "holds a checkpoint that is not JSON" },
       { run: "torn", problem: "is not JSON" },
     ]);
+  });
+
+  it("calls a checkpoint corrupt wherever a resume would, naming the part and not its text", async () => {
+    const runs = tempDir();
+    const { state, context, transitions } = (await park(tempDir(), "r1")).data;
+    const corrupt = {
+      gate: { state: { kind: "suspended" }, context, transitions },
+      ordinal: { state, context, transitions: -1 },
+      node: { state, context: { ...context, activeNodeIds: new Set(["secret customer!"]) }, transitions },
+      list: [],
+    };
+    for (const [name, data] of Object.entries(corrupt)) {
+      writeFileSync(join(runs, `${name}.json`), toJson({ schemaVersion: 1, data }));
+    }
+    const diff = await report({ before: dagFile(), after: dagFile(), runs });
+    expect(diff.runs!.unreadable).toEqual([
+      { run: "gate", problem: "is not a readable DAG checkpoint: invalid state" },
+      { run: "list", problem: "is not a readable DAG checkpoint: invalid envelope" },
+      { run: "node", problem: "is not a readable DAG checkpoint: invalid context" },
+      { run: "ordinal", problem: "is not a readable DAG checkpoint: invalid transitions" },
+    ]);
+  });
+
+  it("is safe for an empty directory, and not for one where nothing is a run", async () => {
+    const runs = tempDir();
+    const versions = { before: dagFile(), after: dagFile({ minLength: 1 }) };
+    expect(await report({ ...versions, runs })).toMatchObject({ parkedRun: "refused", safe: true });
+    mkdirSync(join(runs, "deeper"));
+    expect(await report({ ...versions, runs })).toMatchObject({ safe: false, runs: { checked: [], ignored: ["deeper"] } });
   });
 
   it("reports every file it cannot use at once", async () => {
@@ -335,17 +385,19 @@ describe("the bin", () => {
     writeFileSync(file, saved.stdout);
 
     const [unsafe, safe] = [dagFile({ audited: true }), dagFile({ model: "m2" })];
-    const [report1, gate, pass, misuse, broken] = await Promise.all([
+    const [report1, gate, pass, misuse, broken, unsaved] = await Promise.all([
       runBin(["diff", file, unsafe]),
       runBin(["diff", file, unsafe, "--check"]),
       runBin(["diff", file, safe, "--check"]),
       runBin(["diff", file]),
       runBin(["diff", file, "/nowhere/dag.ts"]),
+      runBin(["snapshot", "/nowhere/dag.ts"]),
     ]);
-    expect([report1, gate, pass, misuse, broken].map(({ exitCode }) => exitCode)).toEqual([0, 1, 0, 1, 1]);
+    expect([report1, gate, pass, misuse, broken, unsaved].map(({ exitCode }) => exitCode)).toEqual([0, 1, 0, 1, 1, 1]);
     expect(fromJson(gate.stdout)).toMatchObject({ ok: true, safe: false, parkedRun: "refused" });
     expect(fromJson(gate.stdout)).toEqual(fromJson(report1.stdout));
     expect(fromJson(misuse.stdout)).toMatchObject({ ok: false });
     expect(fromJson(broken.stdout)).toMatchObject({ ok: false });
+    expect(fromJson(unsaved.stdout)).toMatchObject({ ok: false });
   });
 });

@@ -62,7 +62,8 @@ Commands:
                            and to its cached LLM answers. Each is a dag.ts or a
                            saved snapshot (.json).
       --runs <dir>         Also check each stored run in <dir>
-      --check              Exit 1 when a parked run would be refused
+      --check              Exit 1 when a parked run would be refused or
+                           cannot be read
   new <team>/<name>        Scaffold a compliant DAG directory under dags/.
       --shape <shape>      Required: linear | fan-out | diamond | router | sources
       --llm                Add an LLM node + prompts/ + synced registry.json

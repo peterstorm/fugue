@@ -17,6 +17,9 @@ pre-1.0, so a minor bump may carry breaking changes.
   `--runs <dir>` checks saved checkpoints one by one, from the file runtime or
   the host's Redis, and `--check` exits 1 when a parked run would be refused.
   `fugue snapshot` saves a version to compare with later.
+- **`parseDagCheckpoint` (`@fuguejs/framework/advanced`).** Parses a whole
+  stored DAG checkpoint, for a store that keeps its own bytes. The host's run
+  store and `fugue diff` both use it.
 - **Crash matrix for tests (ADR-0119).** `crashMatrix` on
   `@fuguejs/framework/testing` runs a DAG, then kills it before and after each of
   its durable writes, resumes it, and reports every crash after which the run

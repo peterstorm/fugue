@@ -1634,8 +1634,8 @@ bunx fugue diff letters.deployed.json dags/cx/letters/dag.ts         # before th
 | `changes` | What refuses a resume, and what the run continues across and records. See [the table](#changing-a-dag-while-runs-are-parked). |
 | `cache.missed` | LLM nodes that will not find their stored answers, so each call is paid again. On the host a changed DAG id misses them all, and is not listed here. |
 | `cache.unknown` | LLM nodes for which this cannot be told, usually because a prompt is unresolved. |
-| `unresolvedPrompts` | Nodes whose prompt is not in the prompts/ directory beside the `dag.ts`, so a prompt change there is not seen. |
-| `safe` | No parked run is refused. A cache miss does not count. |
+| `unresolvedPrompts` | Nodes whose prompt is not in the prompts/ directory beside the `dag.ts`, so a prompt change there is not seen. A tool-loop node is never listed: without its file it is compared by its `system` text, also where the host has a shared prompt for it. |
+| `safe` | No parked run is refused; with `--runs`, none is unreadable either. A cache miss does not count. |
 
 Add `--check` in CI to exit `1` when `safe` is false. Without it, the exit code
 is `1` only when the versions could not be compared.
@@ -1646,22 +1646,29 @@ The directory holds the run directories of the file runtime, or checkpoints
 saved from the host's Redis as `<run>.json`:
 
 ```bash
+set -euo pipefail                       # a lookup that fails must not leave a run out
 mkdir runs
-for run in $(redis-cli SMEMBERS "fugue:$TENANT:hitl:active"); do
-  if [ "$(redis-cli GET "fugue:$TENANT:hitl:run:$run" | jq -r .dagId)" = letters ]; then
-    redis-cli GET "fugue:$TENANT:hitl:ckpt:$run" > "runs/$run.json"
+active=$(redis-cli -e SMEMBERS "fugue:${TENANT:?}:hitl:active")
+for run in $active; do
+  dag=$(redis-cli -e GET "fugue:$TENANT:hitl:run:$run" | jq -er .dagId)
+  if [ "$dag" = letters ]; then
+    redis-cli -e GET "fugue:$TENANT:hitl:ckpt:$run" > "runs/$run.json"
   fi
 done
+echo "$(ls runs | wc -l) runs of letters, of $(wc -w <<< "$active") active"
 bunx fugue diff letters.deployed.json dags/cx/letters/dag.ts --runs runs --check
 ```
 
 `runs.checked` has each unfinished run with its `verdict`, its `changes` and the
 `phase` it stopped in. No checkpoint is written for a failure, so a failed run
 shows the phase before it. `recognised: false` means the run has the topology of
-neither version: it is from an older one, or of another DAG, so give only this
-DAG's runs. `against: "topology"` means the checkpoint has no comparable
-manifest, and a changed schema or gate would go unseen. `unreadable` and
-`ignored` list what was not checked; an unreadable run is not safe.
+neither version: it is from an older one, of another DAG, or unstamped. Give only
+this DAG's runs. `against: "topology"` means the checkpoint has no comparable
+manifest, and a changed schema or gate would go unseen. `against: "nothing"`
+means it carries no stamp at all, so nothing was compared. `unreadable` and
+`ignored` list what was not checked. An unreadable run is not safe, nor is a
+directory with only ignored entries, which is most likely the wrong one. An empty
+directory is safe: it says there are no parked runs.
 
 The saved checkpoints hold everything the runs do, inputs and outputs included.
 Delete them when you are done.

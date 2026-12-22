@@ -13,6 +13,9 @@ export { dagTransition } from "./dag-runtime/transition.js";
 // fingerprint-bound checkpoint. `wrapDagJobLike` re-injects live DAG-derived
 // fields on read, so the persisted context carries plain data only.
 export { parsePersistedDagContext, persistDagContext, stripNonPersistable, wrapDagJobLike } from "./dag-runtime/persistence.js";
+// The parser of a whole stored checkpoint, for a store that keeps its own bytes.
+export { parseDagCheckpoint } from "./dag-runtime/checkpoint-envelope.js";
+export type { CorruptCheckpointPart } from "./dag-runtime/checkpoint-envelope.js";
 export type { PersistedDagContext, ResumeCheck, WrappedDagJobLike } from "./dag-runtime/persistence.js";
 
 /** Topological sort into parallel-executable waves; `Result` on cycle. */

@@ -4,8 +4,10 @@
 
 import { z } from "zod";
 import { BEHAVIOUR_MANIFEST_VERSION, parseBehaviourManifest } from "../checkpoint/behaviour-manifest.js";
-import { parsePersistedDagContext } from "../dag-runtime/persistence.js";
-import { isDagPhaseKind } from "../dag-runtime/types.js";
+import { storedStampOf } from "../checkpoint/dag-stamp.js";
+import { isDagFingerprint } from "../checkpoint/fingerprint.js";
+import { parseDagCheckpoint } from "../dag-runtime/checkpoint-envelope.js";
+import { JOURNAL_SCHEMA_VERSION } from "../file/layout.js";
 import { tryFromJson } from "../state-machine/serialize.js";
 import { type Result, ok, err } from "../types/result.js";
 import type { DagVersion, StoredCheckpoint } from "./version-diff.js";
@@ -24,7 +26,7 @@ export const snapshotOf = ({ dagId, stamp }: DagVersion) => ({
 const snapshotSchema = z.object({
   kind: z.literal(SNAPSHOT_KIND),
   dagId: z.string(),
-  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  fingerprint: z.custom<string>(isDagFingerprint),
   manifest: z.unknown(),
 });
 
@@ -43,10 +45,9 @@ export const parseSnapshot = (text: string): Result<DagVersion, string> => {
 };
 
 /** The file runtime's checkpoint.json. */
-const fileCheckpointSchema = z.object({ schemaVersion: z.literal(1), data: z.unknown() });
+const fileCheckpointSchema = z.object({ schemaVersion: z.literal(JOURNAL_SCHEMA_VERSION), data: z.unknown() });
 /** The host's Redis value: a checkpoint in its own encoding, beside the run's approvals. */
 const hostCheckpointSchema = z.object({ checkpoint: z.string() });
-const kernelCheckpointSchema = z.object({ state: z.object({ kind: z.string() }), context: z.unknown() });
 
 const checkpointIn = (raw: unknown): Result<unknown, string> => {
   const file = fileCheckpointSchema.safeParse(raw);
@@ -57,14 +58,17 @@ const checkpointIn = (raw: unknown): Result<unknown, string> => {
   return inner.ok ? inner : err("holds a checkpoint that is not JSON");
 };
 
-/** Read a run's checkpoint as a resume would, so one a resume calls corrupt is a problem here too. */
+/**
+ * Read a run's checkpoint with the parser a host resume uses. Only its phase and
+ * stamp are kept, so the run's data does not stay in memory.
+ */
 export const parseStoredCheckpoint = (text: string): Result<StoredCheckpoint, string> => {
   const raw = tryFromJson(text);
   if (!raw.ok) return err("is not JSON");
   const found = checkpointIn(raw.value);
   if (!found.ok) return found;
-  const checkpoint = kernelCheckpointSchema.safeParse(found.value);
-  if (!checkpoint.success || !isDagPhaseKind(checkpoint.data.state.kind)) return err("is not the checkpoint of a DAG run");
-  const context = parsePersistedDagContext(checkpoint.data.context);
-  return context.ok ? ok({ phase: checkpoint.data.state.kind, stamp: context.value }) : err(context.error);
+  const checkpoint = parseDagCheckpoint(found.value);
+  if (!checkpoint.ok) return err(`is not a readable DAG checkpoint: invalid ${checkpoint.error}`);
+  const { state, context } = checkpoint.value;
+  return ok({ phase: state.kind, stamp: storedStampOf(context) });
 };
