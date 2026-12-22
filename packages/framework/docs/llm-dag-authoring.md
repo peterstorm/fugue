@@ -404,11 +404,9 @@ The important closed contracts are:
   explicitly for both raw-child adaptation and already-parsed collect validation.
   The constructor derives the field schema, schema-output hardening transform,
   reducer, and truthful describe metadata as one invariant. Reducer values,
-  successful schema parses, and final `runDag` outputs are frozen null-prototype
-  dictionaries with frozen result arrays.
-  Their type marks ordinary prototype members as the gathered array when that
-  name may be the selected field, otherwise `undefined`; no inherited callable
-  is exposed. No authored reducer source or expression is accepted or evaluated.
+  successful schema parses, and final `runDag` outputs are frozen plain objects
+  with frozen result arrays, equal to what a checkpoint restores.
+  No authored reducer source or expression is accepted or evaluated.
 - Child LLM prompts normally use `<dag>-<map>@<child>`, keeping them disjoint
   from ordinary prompt names. If an ordinary or child logical prompt name would
   make `<name>.txt` exceed the portable 255-byte component bound, codegen keeps

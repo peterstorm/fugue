@@ -66,28 +66,13 @@ export interface MapNodeConfig<
 /** Empty-object assignability distinguishes infinite string domains from finite literal keys. */
 type IsInfiniteStringDomain<Field extends string> = {} extends Record<Field, never> ? true : false;
 
-/** Ordinary Object.prototype names are never inherited; only the selected gather key is own. */
-type ObjectPrototypeKey =
-  | keyof Object
-  | "__defineGetter__"
-  | "__defineSetter__"
-  | "__lookupGetter__"
-  | "__lookupSetter__"
-  | "__proto__";
-
-type NullPrototypeMembers<Field extends string, Value> = Readonly<{
-  readonly [Key in ObjectPrototypeKey]?: Key extends Field ? Value : undefined;
-}>;
-
 type CollectedFieldValue<ChildOut> = readonly ChildOut[];
 
 export type CollectedMapOutput<Field extends string, ChildOut> =
   Field extends unknown
-    ? (
-        IsInfiniteStringDomain<Field> extends true
-          ? Readonly<Record<Field, CollectedFieldValue<ChildOut> | undefined>>
-          : Readonly<Record<Field, CollectedFieldValue<ChildOut>>>
-      ) & NullPrototypeMembers<Field, CollectedFieldValue<ChildOut>>
+    ? IsInfiniteStringDomain<Field> extends true
+      ? Readonly<Record<Field, CollectedFieldValue<ChildOut> | undefined>>
+      : Readonly<Record<Field, CollectedFieldValue<ChildOut>>>
     : never;
 
 export interface CollectMapNodeConfig<
@@ -101,18 +86,16 @@ export interface CollectMapNodeConfig<
   readonly gather: Readonly<{ readonly kind: "collect"; readonly field: Field }>;
 }
 
-/** A dictionary whose runtime lookup semantics match its string index signature. */
+/**
+ * A plain object, because that is what a stored output is restored as: the host
+ * refuses to store one it cannot restore exactly (ADR-0091). A computed key
+ * defines an own property whatever the field is called.
+ */
 const collectedOutput = <Field extends string, ChildOut>(
   field: Field,
   results: readonly ChildOut[],
-): CollectedMapOutput<Field, ChildOut> => {
-  const output = Object.create(null) as Record<string, readonly ChildOut[] | undefined>;
-  Object.defineProperty(output, field, {
-    value: Object.freeze([...results]),
-    enumerable: true,
-  });
-  return Object.freeze(output) as CollectedMapOutput<Field, ChildOut>;
-};
+): CollectedMapOutput<Field, ChildOut> =>
+  Object.freeze({ [field]: Object.freeze([...results]) }) as CollectedMapOutput<Field, ChildOut>;
 
 const createCapturedMapNode = <I, ChildOut, O, WidthField extends string>(
   config: MapNodeConfig<I, ChildOut, O, WidthField>,
@@ -182,7 +165,7 @@ export const createCollectMapNode = <
     [field]: z.array(collectedItemSchema),
   }).overwrite((value) =>
     // Zod widens a computed key to a mutable record; return the narrower
-    // immutable null-prototype representation of the same parsed shape.
+    // immutable representation of the same parsed shape.
     collectedOutput(gatherField, value[field]!) as unknown as typeof value,
   ) as unknown as z.ZodType<CollectedMapOutput<Field, ChildOut>>;
   const reduce = (
