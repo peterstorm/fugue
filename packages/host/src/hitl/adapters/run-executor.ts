@@ -39,7 +39,7 @@ import type { HostError } from "../../domain/host-error.js";
 import { formatHostError } from "../../domain/host-error.js";
 import type { SharedInfra, LogPort } from "../../ports.js";
 import type { RegisteredDag } from "../../domain/registry.js";
-import { createNodeContextForDag } from "../../adapters/node-context-factory.js";
+import { createNodeContextForDag, promptAccess } from "../../adapters/node-context-factory.js";
 import type { AgentClientMap } from "../../domain/auth.js";
 import { agentClientIdForDag } from "../../domain/auth.js";
 import type { RunAuthorityLifecycle } from "../../domain/delegated-custody-contract.js";
@@ -137,6 +137,7 @@ const checkpointWriteFailure = (failure: HostError): FrameworkError => ({
 });
 
 const seedRunCheckpoint = (
+  sharedInfra: SharedInfra,
   registered: RegisteredDag | undefined,
   dagId: RunExecutionRequest["dagId"],
   input: unknown,
@@ -147,7 +148,7 @@ const seedRunCheckpoint = (
     // A compile failure (cycle) is a registration/authoring defect.
     return err({ kind: "dag-validation-failed", dagId, reason: compiled.error.kind, message: `compile failed: ${compiled.error.kind}` });
   }
-  const persisted = persistDagContext(compiled.value.initialContext, registered.dag);
+  const persisted = persistDagContext(compiled.value.initialContext, registered.dag, promptAccess(registered, sharedInfra));
   // A fresh run starts at the kernel's genesis transition ordinal.
   return ok(toJson({ state: compiled.value.initialState, context: persisted, transitions: GENESIS_TRANSITIONS }));
 };
@@ -505,6 +506,6 @@ const runSlice = async (
 
 export const createRunExecutor = (deps: RunExecutorDeps): RunExecutorPort => ({
   seedCheckpoint: async (dagId, input) =>
-    seedRunCheckpoint(deps.getRegisteredDag(dagId), dagId, input),
+    seedRunCheckpoint(deps.sharedInfra, deps.getRegisteredDag(dagId), dagId, input),
   run: (req) => runSlice(deps, req),
 });

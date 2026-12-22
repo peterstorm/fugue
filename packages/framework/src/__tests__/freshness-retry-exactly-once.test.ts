@@ -224,7 +224,7 @@ describe("retriable freshness failure — wave retry", () => {
     if (!compiled.ok) throw new Error("compile failed");
     const durableJob = createInMemoryJob<DagPhase, DagMachineContextPersisted>({
       state: compiled.value.initialState,
-      context: persistDagContext(compiled.value.initialContext, dag),
+      context: persistDagContext(compiled.value.initialContext, dag, null),
     });
 
     const firstObserver = new RecordingObserver();

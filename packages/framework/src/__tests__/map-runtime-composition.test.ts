@@ -84,7 +84,7 @@ describe("mapped execution belongs to its root Run", () => {
     const { dag, calls } = rerouting(9);
     const compiled = compileDagToMachine(dag, {});
     if (!compiled.ok) throw new Error("fixture compile failed");
-    const firstJob = createInMemoryJob<DagPhase, DagMachineContextPersisted>({ state: compiled.value.initialState, context: persistDagContext(compiled.value.initialContext, dag) });
+    const firstJob = createInMemoryJob<DagPhase, DagMachineContextPersisted>({ state: compiled.value.initialState, context: persistDagContext(compiled.value.initialContext, dag, null) });
     const cp = new InMemoryCheckpointer();
     await expect(runResumableDagJob(dag, {}, context(cp), {
       jobLike: firstJob,
@@ -300,7 +300,7 @@ describe("mapped persistence and option ownership", () => {
     }, edges: [{ from: DAG_INPUT, to: "scope" }, { from: "scope", to: "fan" }, { from: "fan", to: "review" }], outputNodeId: "review" });
     const compiled = compileDagToMachine(dag, {});
     if (!compiled.ok) throw new Error("fixture compile failed");
-    const job = createInMemoryJob<DagPhase, DagMachineContextPersisted>({ state: compiled.value.initialState, context: persistDagContext(compiled.value.initialContext, dag) });
+    const job = createInMemoryJob<DagPhase, DagMachineContextPersisted>({ state: compiled.value.initialState, context: persistDagContext(compiled.value.initialContext, dag, null) });
     const checkpointBeforeFan = Promise.withResolvers<typeof job.data>();
     const ctx = () => makeNodeContext({ runId: "epoch-prefix", dagId: "outer", capabilities: { checkpointer: storage } });
     await expect(runResumableDagJob(dag, {}, ctx(), {

@@ -9,6 +9,7 @@
  * against elsewhere.
  */
 
+import { testLlmBehaviour } from "./_llm-behaviour.js";
 import { describe, it, expect } from "bun:test";
 import { z } from "zod";
 import { runLlmCallPipeline } from "../nodes/llm-pipeline.js";
@@ -25,11 +26,10 @@ type Output = z.infer<typeof schema>;
 
 const baseConfig: LlmPipelineConfig<Output> = {
   nodeId: N("test-llm"),
-  model: "gpt-4o",
+  behaviour: testLlmBehaviour(),
   outputSchema: schema,
   prompts: { system: "sys", user: "usr" },
   cacheKey: "test-key",
-  promptFingerprint: "f0f0",
 };
 
 /** Collects everything the pipeline logged at `warn`. */

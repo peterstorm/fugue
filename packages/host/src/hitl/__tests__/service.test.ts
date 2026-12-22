@@ -214,7 +214,7 @@ const realExecutor = (dag: DagDef): RunExecutorPort => ({
   async seedCheckpoint(_dagId, input) {
     const compiled = compileDagToMachine(dag, input);
     if (!compiled.ok) return err({ kind: "internal-invariant-violated", message: "compile failed", context: {} });
-    const persisted = persistDagContext(compiled.value.initialContext, dag);
+    const persisted = persistDagContext(compiled.value.initialContext, dag, null);
     return ok(toJson({ state: compiled.value.initialState, context: persisted }));
   },
   async run(req: RunExecutionRequest): Promise<Result<RunExecOutcome, HostError>> {

@@ -125,7 +125,10 @@ export type {
   FreshnessViolationEvent,
   HumanActionDetailed,
   HumanInterventionEvent,
+  BehaviourChangedEvent,
 } from "./events.js";
+export type { BehaviourChange } from "./behaviour-change.js";
+export type { LlmBehaviour } from "./llm-behaviour.js";
 
 // ── Side-effects taxonomy ─────────────────────────────────────────────────
 export type { SideEffectKind, SideEffectProfile } from "./side-effects.js";

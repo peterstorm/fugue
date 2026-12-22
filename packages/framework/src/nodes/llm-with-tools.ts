@@ -14,6 +14,9 @@ import { stableHash } from "../shared/hash.js";
 import { nodeId } from "../types/ids.js";
 import { computePromptHash } from "../prompts/hash.js";
 import { runLlmCallPipeline } from "./llm-pipeline.js";
+import { llmSettings } from "./llm-behaviour.js";
+import type { FieldCoverage, LlmBehaviour } from "../types/llm-behaviour.js";
+import type { PromptAccess } from "../types/node.js";
 
 /** `skipWhen` and `skipDefault` come together or not at all. */
 type LlmWithToolsSkipConfig<I, O> =
@@ -36,9 +39,9 @@ interface LlmWithToolsNodeConfigBase<I, O> {
   readonly promptName?: string;
   readonly buildUser: (input: I) => string;
   /**
-   * Override the cache key (default hashes the user message, tool names and
-   * input). The model and a system-prompt fingerprint are always added; the
-   * user message and tool names are not, so a custom key must cover those.
+   * Override the cache key (default hashes the user message and input). The
+   * model, system prompt, thinking, output schema and tool settings are always
+   * added; the user message is not, so a custom key must cover `buildUser`.
    */
   readonly computeCacheKey?: (input: I) => string;
   /** Disable the FR-021 validation retry. Default `false` (one retry). */
@@ -55,6 +58,32 @@ interface LlmWithToolsNodeConfigBase<I, O> {
 export type LlmWithToolsNodeConfig<I, O> =
   LlmWithToolsNodeConfigBase<I, O> & LlmWithToolsSkipConfig<I, O>;
 
+/** Every authored field is tracked in the behaviour or excluded with a reason; a new one fails to compile here. */
+export const LLM_WITH_TOOLS_NODE_FIELD_COVERAGE = {
+  model: { tracked: "model" },
+  promptName: { tracked: "prompt" },
+  system: { tracked: "prompt" },
+  thinking: { tracked: "thinking" },
+  outputSchema: { tracked: "outputContract" },
+  tools: { tracked: "tools" },
+  toolChoice: { tracked: "toolChoice" },
+  maxIterations: { tracked: "maxIterations" },
+  id: { excluded: "the node's identity" },
+  inputSchema: { excluded: "tracked on the node" },
+  buildUser: { excluded: "code has no stable identity" },
+  computeCacheKey: { excluded: "chooses the key; the answer is the same" },
+  disableValidationRetry: { excluded: "retries only; an accepted answer is the same" },
+  cache: { excluded: "provider billing only" },
+  skipWhen: { excluded: "code has no stable identity" },
+  skipDefault: { excluded: "bypasses the model and the cache" },
+} as const satisfies Record<
+  keyof LlmWithToolsNodeConfigBase<unknown, unknown> | keyof LlmWithToolsSkipConfig<unknown, unknown>,
+  FieldCoverage<keyof LlmBehaviour>
+>;
+
+const DEFAULT_SYSTEM_PROMPT =
+  "You are an AI assistant. Use the registered tools as needed and return structured output.";
+
 /** Tool-using LLM node; `promptName` is exposed for describe/manifest tooling. */
 export type LlmWithToolsNodeDef<I, O> =
   NodeDef<I, O, FrameworkError, readonly ["llm"]> & {
@@ -67,6 +96,17 @@ export const createLlmWithToolsNode = <I, O>(
   config: LlmWithToolsNodeConfig<I, O>,
 ): LlmWithToolsNodeDef<I, O> => {
   const id = nodeId(config.id);
+  // `prompts` is opt-in (not in `requires`); the registry entry wins when present.
+  const systemPromptFrom = (prompts: PromptAccess | null): string =>
+    (config.promptName ? prompts?.get(`${config.promptName}-system`) : undefined) ||
+    config.system ||
+    DEFAULT_SYSTEM_PROMPT;
+  const settings = () => llmSettings({
+    model: config.model,
+    outputSchema: config.outputSchema,
+    thinking: config.thinking,
+    toolLoop: { tools: config.tools, toolChoice: config.toolChoice, maxIterations: config.maxIterations },
+  });
   return {
     id,
     kind: "llm",
@@ -76,6 +116,13 @@ export const createLlmWithToolsNode = <I, O>(
     sideEffects: { kind: "external-call", resource: resourceName(`llm:${config.model}`) },
     confidence: { mode: "none" },
     ...(config.promptName !== undefined && { promptName: config.promptName }),
+    llmBehaviour: {
+      settings,
+      // Only the system prompt is a prompt source here; the user message is input.
+      // Without a registry a `promptName` node cannot know whether its entry exists.
+      promptHash: (prompts) =>
+        config.promptName && prompts === null ? null : computePromptHash(systemPromptFrom(prompts)),
+    },
     run: async (input, ctx): Promise<Result<O, FrameworkError>> => {
       if (config.skipWhen?.(input)) {
         return ok(config.skipDefault as O);
@@ -83,41 +130,26 @@ export const createLlmWithToolsNode = <I, O>(
 
       const llmClient: LlmClient = ctx.llm;
 
-      // `prompts` is opt-in (not in `requires`); the registry entry wins when present.
-      let systemPrompt = config.system ?? "";
-      if (config.promptName && ctx.prompts) {
-        const registrySystem = ctx.prompts.get(`${config.promptName}-system`);
-        if (registrySystem) systemPrompt = registrySystem;
-      }
-      if (!systemPrompt) {
-        systemPrompt =
-          "You are an AI assistant. Use the registered tools as needed and return structured output.";
-      }
+      const systemPrompt = systemPromptFrom(ctx.prompts);
 
       const userMessage = config.buildUser(input);
 
-      const toolNamesHash = stableHash(config.tools.map((t) => t.name).slice().sort());
       const cacheKey =
         config.computeCacheKey?.(input) ??
         `${config.id}:${stableHash({
           user: userMessage,
-          toolNamesHash,
           input,
         })}`;
-      // Only the system prompt is a prompt source here; the user message is input.
-      const promptFingerprint = computePromptHash(systemPrompt);
 
       return runLlmCallPipeline(
         {
           nodeId: id,
-          model: config.model,
+          behaviour: { ...settings(), prompt: computePromptHash(systemPrompt) },
           outputSchema: config.outputSchema,
           prompts: { system: systemPrompt, user: userMessage },
           cacheKey,
           disableValidationRetry: config.disableValidationRetry,
           promptName: config.promptName,
-          promptFingerprint,
-          thinking: config.thinking,
           cache: config.cache,
         },
         () => {

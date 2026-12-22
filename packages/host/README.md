@@ -386,8 +386,8 @@ hash, next to the fan's saved children.
   redeploying with an equal or lower budget, does not lift the refusal.
 - **After a raise.** Push a DAG revision with a larger `llmBudget`. The fan then
   resumes with projection before every dispatch (no new probe batch), and it
-  reuses every child already saved. Budget and concurrency changes do not change
-  the DAG fingerprint, so saved children stay valid. If the raise is still not
+  reuses every child already saved. Budget and concurrency changes are not part
+  of what a resume compares (ADR-0116), so saved children stay valid. If the raise is still not
   enough, the fan refuses again with a refreshed seed.
 - **Reroute.** A HITL reroute that re-runs the fan starts a new execution epoch.
   The old seed is ignored, and the fan probes afresh.

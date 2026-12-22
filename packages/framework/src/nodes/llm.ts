@@ -9,6 +9,8 @@ import { stableHash } from "../shared/hash.js";
 import { nodeId } from "../types/ids.js";
 import { computePromptHash } from "../prompts/hash.js";
 import { runLlmCallPipeline } from "./llm-pipeline.js";
+import { llmSettings } from "./llm-behaviour.js";
+import type { FieldCoverage, LlmBehaviour } from "../types/llm-behaviour.js";
 
 /** `skipWhen` and `skipDefault` come together or not at all. */
 type LlmSkipConfig<I, O> =
@@ -22,7 +24,11 @@ interface LlmNodeConfigBase<I, O> {
   readonly promptName: string;
   readonly model: string;
   readonly buildInput: (input: I) => Record<string, unknown>;
-  /** Override the cache key (default hashes the input); the model and prompt fingerprint are always added. */
+  /**
+   * Override the cache key (default hashes the input); the model, prompt,
+   * thinking and output schema are always added. An edit to `buildInput` misses
+   * the cache under neither key.
+   */
   readonly computeCacheKey?: (input: I) => string;
   readonly thinking?: { type: "enabled"; budgetTokens: number };
   /** System prompt; a generic assistant frame when omitted. */
@@ -38,6 +44,27 @@ interface LlmNodeConfigBase<I, O> {
 
 export type LlmNodeConfig<I, O> =
   LlmNodeConfigBase<I, O> & LlmSkipConfig<I, O>;
+
+/** Every authored field is tracked in the behaviour or excluded with a reason; a new one fails to compile here. */
+export const LLM_NODE_FIELD_COVERAGE = {
+  model: { tracked: "model" },
+  promptName: { tracked: "prompt" },
+  system: { tracked: "prompt" },
+  thinking: { tracked: "thinking" },
+  outputSchema: { tracked: "outputContract" },
+  id: { excluded: "the node's identity" },
+  inputSchema: { excluded: "tracked on the node" },
+  buildInput: { excluded: "code has no stable identity" },
+  computeCacheKey: { excluded: "chooses the key; the answer is the same" },
+  cache: { excluded: "provider billing only" },
+  skipWhen: { excluded: "code has no stable identity" },
+  skipDefault: { excluded: "bypasses the model and the cache" },
+} as const satisfies Record<
+  keyof LlmNodeConfigBase<unknown, unknown> | keyof LlmSkipConfig<unknown, unknown>,
+  FieldCoverage<keyof LlmBehaviour>
+>;
+
+const DEFAULT_SYSTEM_PROMPT = "You are an AI assistant. Follow the instructions in the user message and return structured output.";
 
 /** Interpolates {{placeholder}} variables in a prompt template. */
 export const interpolatePrompt = (template: string, vars: Record<string, unknown>): string =>
@@ -57,15 +84,27 @@ export const createLlmNode = <I, O>(
   config: LlmNodeConfig<I, O>,
 ): LlmNodeDef<I, O> => {
   const id = nodeId(config.id);
+  const systemPrompt = config.system ?? DEFAULT_SYSTEM_PROMPT;
+  const { model, outputSchema, thinking } = config;
+  // Hashes the prompt sources (system + un-interpolated template), not the message.
+  const promptHashOf = (template: string): string => computePromptHash(`${systemPrompt}\u0000${template}`);
+  const settings = () => llmSettings({ model, outputSchema, thinking });
   return {
     id,
     kind: "llm",
     inputSchema: config.inputSchema,
-    outputSchema: config.outputSchema,
+    outputSchema,
     requires: ["llm", "prompts"] as const,
-    sideEffects: { kind: "external-call", resource: resourceName(`llm:${config.model}`) },
+    sideEffects: { kind: "external-call", resource: resourceName(`llm:${model}`) },
     confidence: { mode: "none" },
     promptName: config.promptName,
+    llmBehaviour: {
+      settings,
+      promptHash: (prompts) => {
+        const template = prompts?.get(config.promptName);
+        return template ? promptHashOf(template) : null;
+      },
+    },
     run: async (input, ctx): Promise<Result<O, FrameworkError>> => {
       if (config.skipWhen?.(input)) {
         return ok(config.skipDefault as O);
@@ -78,31 +117,26 @@ export const createLlmNode = <I, O>(
 
       const vars = config.buildInput(input);
       const userMessage = interpolatePrompt(promptTemplate, vars);
-      const systemPrompt = config.system ?? "You are an AI assistant. Follow the instructions in the user message and return structured output.";
       const cacheKey = config.computeCacheKey?.(input) ?? `${config.id}:${stableHash(input)}`;
-      // Fingerprint the prompt sources (system + un-interpolated template), not the message.
-      const promptFingerprint = computePromptHash(`${systemPrompt}\u0000${promptTemplate}`);
 
       return runLlmCallPipeline(
         {
           nodeId: id,
-          model: config.model,
-          outputSchema: config.outputSchema,
+          behaviour: { ...settings(), prompt: promptHashOf(promptTemplate) },
+          outputSchema,
           prompts: { system: systemPrompt, user: userMessage },
           cacheKey,
           promptName: config.promptName,
-          promptFingerprint,
-          thinking: config.thinking,
           cache: config.cache,
         },
         () => {
           const req: LlmRequest<O> = {
             system: systemPrompt,
             user: userMessage,
-            model: config.model,
-            schema: config.outputSchema,
+            model,
+            schema: outputSchema,
             nodeId: id,
-            ...(config.thinking ? { thinking: config.thinking } : {}),
+            ...(thinking ? { thinking } : {}),
             ...(config.cache ? { cache: config.cache } : {}),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           };

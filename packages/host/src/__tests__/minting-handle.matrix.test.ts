@@ -562,7 +562,7 @@ const queuedSlice = async (dag: ReturnType<typeof chainDag>, bound: BoundAuthori
   const id = bound.runId;
   const compiled = compileDagToMachine(dag, 0);
   if (!compiled.ok) throw new Error("compile");
-  const checkpoint = toJson({ state: compiled.value.initialState, context: persistDagContext(compiled.value.initialContext, dag) });
+  const checkpoint = toJson({ state: compiled.value.initialState, context: persistDagContext(compiled.value.initialContext, dag, null) });
   const leases = createInMemoryRunLeaseAuthority();
   const store = createInMemoryRunStore(leases);
   await store.create({

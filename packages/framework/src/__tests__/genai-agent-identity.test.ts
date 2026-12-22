@@ -5,6 +5,7 @@
  * says who served it in `gen_ai.provider.name` (and the older `gen_ai.system`).
  */
 
+import { testLlmBehaviour } from "./_llm-behaviour.js";
 import { describe, it, expect, beforeEach, afterAll } from "bun:test";
 import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { runSpanAttributes, startRunSpan } from "../dag-runtime/run-telemetry.js";
@@ -137,7 +138,7 @@ describe("the provider reaches every LLM span", () => {
     const run = (client: LlmClient) =>
       attributesSetDuring(() =>
         runLlmCallPipeline(
-          { nodeId: nodeId("classify"), model: "gpt-4o-mini", outputSchema: schema, prompts: { system: "s", user: "u" }, cacheKey: "k", promptFingerprint: "f0f0" },
+          { nodeId: nodeId("classify"), behaviour: testLlmBehaviour({ model: "gpt-4o-mini" }), outputSchema: schema, prompts: { system: "s", user: "u" }, cacheKey: "k" },
           () => client.sendStructured({ system: "s", user: "u", model: "gpt-4o-mini", schema, nodeId: nodeId("classify") }),
           makeNodeContext({ runId: "r", dagId: "d", llm: client }),
         ));

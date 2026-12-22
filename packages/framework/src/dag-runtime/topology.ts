@@ -9,6 +9,7 @@ import {
 import type { NodeId } from "../types/ids.js";
 import { isDagInput } from "../types/ids.js";
 import type { IncomingSources } from "../shared/incoming.js";
+import type { NonEmptyString } from "../types/non-empty-string.js";
 
 export type { IncomingSources };
 
@@ -74,6 +75,10 @@ export const expandActive = (
   }
   return next;
 };
+
+/** The question each gated node asks its reviewer. */
+export const reviewPromptsOf = (dag: DagDef): ReadonlyMap<NodeId, NonEmptyString> =>
+  new Map(dag.nodes.flatMap((n) => (n.humanReview === undefined ? [] : [[n.id, n.humanReview.prompt] as const])));
 
 /** Out-edges bucketed by `from`; sink nodes and the `$input` source are absent (consumers guard with `?? []`). */
 export const computeOutgoingByNode = (

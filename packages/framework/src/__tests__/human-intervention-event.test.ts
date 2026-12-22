@@ -343,7 +343,7 @@ describe("Phase 4 — HumanInterventionEvent", () => {
     if (!compiled.ok) throw new Error("compile failed");
     const durableJob = createInMemoryJob<DagPhase, DagMachineContextPersisted>({
       state: compiled.value.initialState,
-      context: persistDagContext(compiled.value.initialContext, dag),
+      context: persistDagContext(compiled.value.initialContext, dag, null),
     });
 
     const parked = await runDagStatefulOutcome(dag, null, makeNodeContext({

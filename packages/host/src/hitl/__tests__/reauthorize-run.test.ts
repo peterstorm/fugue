@@ -129,7 +129,7 @@ const SEEDED_CHECKPOINT = (() => {
   const read = createTransformNode({ id: "read", inputSchema: z.unknown(), outputSchema: z.unknown(), transform: () => ok(null) });
   const dag = defineDag({ id: "reauth-run-dag", nodes: { read }, edges: [{ from: DAG_INPUT, to: "read" }], outputNodeId: "read" });
   const compiled = unwrap(compileDagToMachine(dag, {}));
-  return toJson({ state: compiled.initialState, context: persistDagContext(compiled.initialContext, dag) });
+  return toJson({ state: compiled.initialState, context: persistDagContext(compiled.initialContext, dag, null) });
 })();
 
 /** The one controlled clock: the lifecycle, the run store and the Redis TTLs all read it. */

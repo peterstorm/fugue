@@ -87,7 +87,7 @@ const seededCheckpoint = (): string => {
   const only = createTransformNode({ id: NODE, inputSchema: z.unknown(), outputSchema: z.unknown(), transform: () => ok(undefined) });
   const dag = defineDag({ id: DAG_ID, nodes: { only }, edges: [{ from: DAG_INPUT, to: "only" }], outputNodeId: "only" });
   const compiled = unwrap(compileDagToMachine(dag, null), "compile");
-  return toJson({ state: compiled.initialState, context: persistDagContext(compiled.initialContext, dag) });
+  return toJson({ state: compiled.initialState, context: persistDagContext(compiled.initialContext, dag, null) });
 };
 
 type LogLine = { readonly level: string; readonly msg: string; readonly data: Record<string, unknown> | undefined };

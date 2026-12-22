@@ -462,7 +462,7 @@ const SEEDED: string = (() => {
     outputNodeId: "only",
   });
   const compiled = required(compileDagToMachine(dag, null), "compiled seed DAG");
-  return toJson({ state: compiled.initialState, context: persistDagContext(compiled.initialContext, dag) });
+  return toJson({ state: compiled.initialState, context: persistDagContext(compiled.initialContext, dag, null) });
 })();
 
 type HitlRig = ReturnType<typeof hitlServiceOver>;

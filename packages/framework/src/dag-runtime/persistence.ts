@@ -3,8 +3,9 @@
 // The runtime context carries closure/derived fields (`dag`, `incomingByNode`,
 // `outgoingByNode`, `nodeById`) that cannot survive JSON serialization.
 // `wrapDagJobLike` strips them on write and re-injects them from the live DAG on
-// read, and stamps the DAG fingerprint so a resume against a redeployed topology
-// fails with `checkpoint-version-mismatch` (pass-4 plan §4.6).
+// read, and stamps the DAG's fingerprint and behaviour manifest so a resume
+// against an incompatible redeploy fails with `checkpoint-version-mismatch`
+// (pass-4 plan §4.6, ADR-0116).
 
 import type { JobLike, KernelCheckpoint } from "../state-machine/types.js";
 import type {
@@ -24,7 +25,18 @@ import type { NodeId, RunId } from "../types/ids.js";
 import { DAG_INPUT, tryNodeId } from "../types/ids.js";
 import { type Result, ok, err } from "../types/result.js";
 import { dagFingerprint } from "../checkpoint/fingerprint.js";
-import { computeIncomingByNode, computeOutgoingByNode, computeUnconditionalAdj } from "./topology.js";
+import {
+  behaviourManifest,
+  diffBehaviour,
+  keepKnownPrompts,
+  manifestContractHash,
+  parseBehaviourManifest,
+  unresolvedPrompts,
+  type BehaviourManifest,
+} from "../checkpoint/behaviour-manifest.js";
+import { type BehaviourChange, BehaviourChangeSchema } from "../types/behaviour-change.js";
+import type { PromptAccess } from "../types/node.js";
+import { computeIncomingByNode, computeOutgoingByNode, computeUnconditionalAdj, reviewPromptsOf } from "./topology.js";
 import { asNonEmptyString } from "../types/non-empty-string.js";
 import type { NonEmptyString } from "../types/non-empty-string.js";
 
@@ -35,15 +47,30 @@ import type { NonEmptyString } from "../types/non-empty-string.js";
  */
 export type PersistedDagContext = DagMachineContextPersisted & {
   readonly __dagFingerprint?: string;
+  /** What the checkpoint assumes about its DAG (ADR-0116); absent before that, and checked by topology only. */
+  readonly __behaviourManifest?: BehaviourManifest;
+  /** Every accepted behaviour change this run resumed across, oldest first. */
+  readonly __behaviourChanges?: readonly BehaviourChange[];
 };
 
-/**
- * Wrapped `JobLike` plus a fingerprint verifier, invoked once at run start
- * (before the runner reads `job.data`) so topology drift is a structured error.
- */
+/** What a stored checkpoint was held to before its run may continue. */
+export type ResumeCheck =
+  /** Unstamped: a fresh job. */
+  | { readonly against: "nothing" }
+  /** No comparable manifest. */
+  | { readonly against: "topology" }
+  | {
+      readonly against: "manifest";
+      /** The changes the run continues across. */
+      readonly changes: readonly BehaviourChange[];
+      /** The nodes whose prompt could not be resolved, and so was not compared. */
+      readonly unresolvedPrompts: readonly string[];
+    };
+
+/** A job whose checkpoint may run under the live DAG; it exists only once that was checked. */
 export interface WrappedDagJobLike {
   readonly job: JobLike<DagPhase, unknown, DagMachineContext>;
-  verifyDagFingerprint(): Result<void, FrameworkError>;
+  readonly checked: ResumeCheck;
 }
 
 type UnknownRecord = Readonly<Record<string, unknown>>;
@@ -366,6 +393,27 @@ const parseDagFingerprint = (value: UnknownRecord): Result<string | undefined, s
   return ok(fingerprint);
 };
 
+type StampFields = "__dagFingerprint" | "__behaviourManifest" | "__behaviourChanges";
+
+/** What a checkpoint says about the DAG that wrote it. A manifest of another version is dropped. */
+const parseStampFields = (value: UnknownRecord): PersistedFields<StampFields> => {
+  const fingerprint = parseDagFingerprint(value);
+  if (!fingerprint.ok) return fingerprint;
+  const stored = value.__behaviourManifest;
+  if (fingerprint.value === undefined && stored !== undefined) {
+    return err("context.__behaviourManifest requires context.__dagFingerprint");
+  }
+  const manifest = stored === undefined ? ok(undefined) : parseBehaviourManifest(stored);
+  if (!manifest.ok) return err(`context.__behaviourManifest ${manifest.error}`);
+  const changes = BehaviourChangeSchema.array().optional().safeParse(value.__behaviourChanges);
+  if (!changes.success) return err("context.__behaviourChanges must be an array of behaviour changes when present");
+  return ok({
+    ...(fingerprint.value === undefined ? {} : { __dagFingerprint: fingerprint.value }),
+    ...(manifest.value === undefined ? {} : { __behaviourManifest: manifest.value }),
+    ...(changes.data === undefined ? {} : { __behaviourChanges: changes.data }),
+  });
+};
+
 /** Parse durable DAG context bytes into the complete closure-free context. */
 export const parsePersistedDagContext = (value: unknown): Result<PersistedDagContext, string> => {
   if (!isRecord(value)) return err("context must be a record");
@@ -380,8 +428,8 @@ export const parsePersistedDagContext = (value: unknown): Result<PersistedDagCon
   if (!progress.ok) return progress;
   const freshness = parseFreshnessFields(value);
   if (!freshness.ok) return freshness;
-  const fingerprint = parseDagFingerprint(value);
-  if (!fingerprint.ok) return fingerprint;
+  const stamp = parseStampFields(value);
+  if (!stamp.ok) return stamp;
 
   return ok({
     ...topology.value,
@@ -389,7 +437,7 @@ export const parsePersistedDagContext = (value: unknown): Result<PersistedDagCon
     ...progress.value,
     initialInput: value.initialInput,
     ...freshness.value,
-    ...(fingerprint.value === undefined ? {} : { __dagFingerprint: fingerprint.value }),
+    ...stamp.value,
   });
 };
 
@@ -416,33 +464,93 @@ export const stripNonPersistable = (
   freshnessExecutionEpoch: ctx.freshnessExecutionEpoch,
 });
 
+/** The identity of the DAG a checkpoint is written under. */
+type DagStamp = Required<Pick<PersistedDagContext, "__dagFingerprint" | "__behaviourManifest">>;
+
+const stampOf = (dag: DagDef, prompts: PromptAccess | null): DagStamp => ({
+  __dagFingerprint: dagFingerprint(dag),
+  __behaviourManifest: behaviourManifest(dag, prompts),
+});
+
+const stampContext = (ctx: DagMachineContext, stamp: DagStamp): PersistedDagContext =>
+  ({ ...stripNonPersistable(ctx), ...stamp });
+
 /**
- * Project a live DAG context into its durable representation, fingerprinted in
- * the same pure step so a seed and later checkpoints cannot disagree on topology.
+ * Project a live DAG context into its durable representation, stamped in the
+ * same pure step so a seed and later checkpoints cannot disagree on the DAG.
+ * Pass the prompts the run will read; `null` leaves registry prompts unknown
+ * until the run's first checkpoint.
  */
 export const persistDagContext = (
   ctx: DagMachineContext,
   dag: DagDef,
-): PersistedDagContext => ({
-  ...stripNonPersistable(ctx),
-  __dagFingerprint: dagFingerprint(dag),
+  prompts: PromptAccess | null,
+): PersistedDagContext => stampContext(ctx, stampOf(dag, prompts));
+
+const mismatch = (
+  runId: RunId,
+  expected: string,
+  actual: string,
+  [first, ...rest]: readonly BehaviourChange[],
+): Result<never, FrameworkError> => err({
+  kind: "checkpoint-version-mismatch",
+  runId,
+  expected,
+  actual,
+  ...(first === undefined ? {} : { changes: [first, ...rest] }),
 });
+
+/**
+ * Decide whether a stored checkpoint may resume under the live DAG. No
+ * fingerprint means a fresh job; no manifest means one from before ADR-0116 or
+ * of another manifest version, held to its topology only.
+ */
+const checkBehaviour = (
+  { __dagFingerprint: actual, __behaviourManifest: manifest }: Pick<PersistedDagContext, StampFields>,
+  live: DagStamp,
+  runId: RunId,
+): Result<ResumeCheck, FrameworkError> => {
+  if (actual === undefined) return ok({ against: "nothing" });
+  const { refused, recorded } = manifest === undefined
+    ? { refused: [], recorded: [] }
+    : diffBehaviour(manifest, live.__behaviourManifest);
+  if (actual !== live.__dagFingerprint) return mismatch(runId, live.__dagFingerprint, actual, refused);
+  if (manifest === undefined) return ok({ against: "topology" });
+  return refused.length > 0
+    ? mismatch(runId, manifestContractHash(live.__behaviourManifest), manifestContractHash(manifest), refused)
+    : ok({ against: "manifest", changes: recorded, unresolvedPrompts: unresolvedPrompts(live.__behaviourManifest) });
+};
 
 /**
  * Wrap a caller-supplied `JobLike` (typed against the persisted shape) so the
  * runner sees a full `DagMachineContext`: reads re-inject the live DAG-derived
- * fields, writes strip them and stamp `__dagFingerprint`.
+ * fields, writes strip them and stamp the live DAG's identity. The stored stamp
+ * is parsed here, since a caller's `JobLike` need not parse what it reads, and a
+ * DAG the checkpoint cannot resume under is an error before anything runs.
+ * `prompts` is what the run's nodes will read.
  */
 export const wrapDagJobLike = (
   inner: JobLike<DagPhase, unknown, DagMachineContextPersisted>,
   dag: DagDef,
   runId: RunId,
-): WrappedDagJobLike => {
+  prompts: PromptAccess | null,
+): Result<WrappedDagJobLike, FrameworkError> => {
+  const stored = parseStampFields({ ...inner.data.context });
+  if (!stored.ok) return err({ kind: "checkpoint-corrupt", runId, message: stored.error });
+  const live = stampOf(dag, prompts);
+  const checked = checkBehaviour(stored.value, live, runId);
+  if (!checked.ok) return checked;
+  const known = stored.value.__behaviourManifest;
+  const stamp: DagStamp = known === undefined
+    ? live
+    : { ...live, __behaviourManifest: keepKnownPrompts(known, live.__behaviourManifest) };
+  const changes = [...(stored.value.__behaviourChanges ?? []), ...(checked.value.against === "manifest" ? checked.value.changes : [])];
+
   const incomingByNode = computeIncomingByNode(dag);
   const outgoingByNode = computeOutgoingByNode(dag);
   const unconditionalAdj = computeUnconditionalAdj(dag);
   const nodeById = new Map(dag.nodes.map((n) => [n.id, n]));
-  const expectedFingerprint = dagFingerprint(dag);
+  const reviewPrompts = reviewPromptsOf(dag);
 
   // Invalidated on `updateData`.
   let cachedData: KernelCheckpoint<DagPhase, DagMachineContext> | null = null;
@@ -463,6 +571,9 @@ export const wrapDagJobLike = (
           outgoingByNode,
           unconditionalAdj,
           nodeById,
+          // The stored entry stays for a gate the live DAG no longer has, which
+          // a checkpoint held to its topology only may still reach.
+          humanReviewPrompts: new Map([...raw.context.humanReviewPrompts, ...reviewPrompts]),
         },
       };
       cachedData = restored;
@@ -472,7 +583,10 @@ export const wrapDagJobLike = (
       cachedData = null;
       await inner.updateData({
         state: d.state,
-        context: persistDagContext(d.context, dag),
+        context: {
+          ...stampContext(d.context, stamp),
+          ...(changes.length > 0 ? { __behaviourChanges: changes } : {}),
+        },
         transitions: d.transitions,
       });
     },
@@ -481,22 +595,5 @@ export const wrapDagJobLike = (
       inner.appendEvent(event, dedupKey),
   };
 
-  return {
-    job,
-    verifyDagFingerprint(): Result<void, FrameworkError> {
-      const rawContext = inner.data.context as PersistedDagContext;
-      const actual = rawContext.__dagFingerprint;
-      // Absent = a fresh job; the next checkpoint stamps it. Only a stamped and
-      // divergent value is a mismatch.
-      if (actual !== undefined && actual !== expectedFingerprint) {
-        return err({
-          kind: "checkpoint-version-mismatch",
-          runId,
-          expected: expectedFingerprint,
-          actual,
-        });
-      }
-      return ok(undefined);
-    },
-  };
+  return ok({ job, checked: checked.value });
 };

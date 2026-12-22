@@ -358,7 +358,8 @@ describe("AuthoredDag map node (FR-F1-010)", () => {
     expect(Object.isFrozen(collected)).toBe(true);
     expect(Object.isFrozen(collected.results)).toBe(true);
     expect(collected.toString).toBeUndefined();
-  }, 30_000);
+    // Typechecks the whole framework, beside the other suites in CI.
+  }, 120_000);
 
   it("parses an inline child and derives the collected output", () => {
     const dag = mustParse(MAP_FIXTURE);

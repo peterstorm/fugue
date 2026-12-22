@@ -30,6 +30,7 @@ import {
   DEFAULT_FAN_CONCURRENCY_CAP,
   fanConcurrencyCap,
   createFetchNode,
+  createLlmNode,
   createMapNode,
   frameworkError,
   mapIndex,
@@ -293,7 +294,7 @@ const seedJobLike = async (
   if (!compiled.ok) throw new Error("compile failed");
   const checkpoint = toJson({
     state: compiled.value.initialState,
-    context: persistDagContext(compiled.value.initialContext, dag),
+    context: persistDagContext(compiled.value.initialContext, dag, null),
   });
   const leases = createInMemoryRunLeaseAuthority();
   const store = createInMemoryRunStore(leases);
@@ -371,6 +372,28 @@ describe("createRunExecutor — channel split (err vs failed)", () => {
         expect(result.value.error.message).toContain("no longer registered");
       }
     }
+  });
+
+  it("seeds a checkpoint that knows the DAG's own registry prompts", async () => {
+    const dag = defineDag({
+      id: "exec-dag",
+      nodes: {
+        only: createLlmNode({
+          id: "only", inputSchema: z.unknown(), outputSchema: z.unknown(), promptName: "greet", model: "m1", buildInput: () => ({}),
+        }),
+      },
+      edges: [{ from: DAG_INPUT, to: "only" }],
+      outputNodeId: "only",
+    });
+    const seedWith = async (template: string): Promise<string> => {
+      const live = { ...registered(dag), prompts: new Map([["greet", template]]) };
+      const seeded = await makeExecutor({ sharedInfra: sharedInfra(), getRegisteredDag: () => live }).seedCheckpoint(dag.id as DagId, null);
+      if (!seeded.ok) throw new Error("seed failed");
+      return seeded.value;
+    };
+    const first = await seedWith("Hello");
+    expect(await seedWith("Hello")).toBe(first);
+    expect(await seedWith("Goodbye")).not.toBe(first);
   });
 
   it("rejects topology drift between initial seed and the first worker slice", async () => {
@@ -1110,9 +1133,12 @@ describe("createRunExecutor — broker LLM metering survives HITL resume", () =>
 });
 
 describe("createRunExecutor — slice timeout (AbortController wiring)", () => {
+  /** Long enough for a cold process to compile the DAG and enter the node the deadline must interrupt. */
+  const SLICE_BUDGET_MS = 100;
+
   it("aborts a slice that outruns config.timeout and maps the abort to `failed`", async () => {
     // The node hangs until the injected signal fires — proving the slice is bounded
-    // by `registered.config.timeout`, NOT by the (unbounded) human wait. A tiny
+    // by `registered.config.timeout`, NOT by the (unbounded) human wait. A short
     // timeout makes the abort the reason the slice settles.
     const dag = singleNodeDag((async (_i: unknown, ctx: NodeContext) => {
       await new Promise<void>((_resolve, reject) => {
@@ -1125,7 +1151,7 @@ describe("createRunExecutor — slice timeout (AbortController wiring)", () => {
       });
       return ok(undefined as unknown);
     }) as never);
-    const reg = registered(dag, 5); // 5ms slice budget
+    const reg = registered(dag, SLICE_BUDGET_MS);
     const exec = makeExecutor({ sharedInfra: sharedInfra(), getRegisteredDag: () => reg, agentClientMap: { "exec-dag": "fugue-agent-exec" } });
     const jobLike = await seedJobLike(dag, null);
 
@@ -1137,10 +1163,10 @@ describe("createRunExecutor — slice timeout (AbortController wiring)", () => {
 
   it("hard-bounds an abort-insensitive node and fences late durable progress", async () => {
     const dag = singleNodeDag((async () => {
-      await Bun.sleep(40); // deliberately ignores ctx.signal
+      await Bun.sleep(2 * SLICE_BUDGET_MS); // deliberately ignores ctx.signal
       return ok("late-success");
     }) as never);
-    const reg = registered(dag, 5);
+    const reg = registered(dag, SLICE_BUDGET_MS);
     const exec = makeExecutor({
       sharedInfra: sharedInfra(),
       getRegisteredDag: () => reg,
@@ -1150,7 +1176,7 @@ describe("createRunExecutor — slice timeout (AbortController wiring)", () => {
 
     const result = await Promise.race([
       exec.run(runReq(dag, job, null)),
-      Bun.sleep(250).then(() => { throw new Error("worker slice remained wedged"); }),
+      Bun.sleep(10 * SLICE_BUDGET_MS).then(() => { throw new Error("worker slice remained wedged"); }),
     ]);
 
     expect(result.ok && result.value.kind).toBe("failed");
@@ -1158,13 +1184,13 @@ describe("createRunExecutor — slice timeout (AbortController wiring)", () => {
       expect(result.value.error.kind).toBe("aborted");
     }
     const checkpointAtTimeout = job.persistedCheckpoint();
-    await Bun.sleep(60);
+    await Bun.sleep(2 * SLICE_BUDGET_MS); // past the late node's own completion
     expect(job.persistedCheckpoint()).toBe(checkpointAtTimeout);
   });
 
   it("rejects a checkpoint write that started before but reaches commit after the deadline", async () => {
     const dag = singleNodeDag((async () => ok("done")) as never);
-    const reg = registered(dag, 5);
+    const reg = registered(dag, SLICE_BUDGET_MS);
     let markWriteStarted!: () => void;
     let releaseWrite!: () => void;
     const writeStarted = new Promise<void>((resolve) => { markWriteStarted = resolve; });
@@ -1229,7 +1255,7 @@ describe("createRunExecutor — slice timeout (AbortController wiring)", () => {
     });
     expect(parked.ok && parked.value.kind).toBe("suspended");
 
-    live = registered(dag, 5);
+    live = registered(dag, SLICE_BUDGET_MS);
     blockCheckpoint = true;
     let consumed = 0;
     const resumed = exec.run({

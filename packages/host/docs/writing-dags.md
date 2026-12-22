@@ -191,7 +191,7 @@ and local, never the root durable JobLike. Children do not begin/end an observer
 root lifecycle or inherit root background ownership; child judges finish before
 completion acknowledgement. Nested maps, child human review and child freshness
 extractors are refused against the immutable execution snapshot. Gather, then
-review at root level. No recursive child fingerprint, indexed broker audit schema
+review at root level. No indexed broker audit schema
 or root child-quality-summary aggregation is promised.
 
 ## Prompt Templates

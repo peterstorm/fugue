@@ -7,9 +7,11 @@
 // beyond the in-memory type: anything stricter would re-tag a settled refusal as a
 // generic `node-crash`, dropping the FR-014 record FR-025 forbids dropping.
 
+import { type BehaviourChange, BehaviourChangeSchema } from "./behaviour-change.js";
 import { match, P } from "ts-pattern";
 import { z } from "zod";
-import { tryNodeId, tryRunId } from "./ids.js";
+import { tryRunId } from "./ids.js";
+import { PersistedNodeIdSchema, persistedBrandedId } from "./persisted-id.js";
 import { buildCheckpointWriteFailed } from "./checkpoint-address.js";
 import type { CheckpointWriteFailedError } from "./checkpoint-address.js";
 import type { RunId, NodeId } from "./ids.js";
@@ -251,6 +253,8 @@ export type FrameworkError =
       readonly runId: RunId;
       readonly expected: string;
       readonly actual: string | undefined;
+      /** The nodes and fields whose change refuses the resume, when the checkpoint carries a behaviour manifest. */
+      readonly changes?: readonly [BehaviourChange, ...BehaviourChange[]];
     }
   | CheckpointWriteFailedError
   | { readonly kind: "prompt-not-found"; readonly promptName: string; readonly reason: string }
@@ -451,15 +455,6 @@ export type FrameworkErrorKind = FrameworkError["kind"];
 
 // The framework owns the wire parser for its error ADT; persistence adapters
 // compose it into their own records instead of duplicating every variant.
-const persistedBrandedId = <T>(parse: (raw: string) => { readonly ok: true; readonly value: T } | { readonly ok: false }): z.ZodType<T> =>
-  z.string().transform((value, context) => {
-    const parsed = parse(value);
-    if (parsed.ok) return parsed.value;
-    context.addIssue({ code: "custom", message: "value is not a valid branded id" });
-    return z.NEVER;
-  });
-
-const PersistedNodeIdSchema = persistedBrandedId(tryNodeId);
 const PersistedRunIdSchema = persistedBrandedId(tryRunId);
 // A usage record written before prompt caching carries only the two token
 // counts; the cache figures default to zero on the wire schema only, so the
@@ -660,7 +655,7 @@ const PersistedFrameworkErrorSchemaDefinition = z.discriminatedUnion("kind", [
   z.looseObject({ kind: z.literal("checkpoint-missing"), runId: PersistedRunIdSchema }),
   z.looseObject({ kind: z.literal("checkpoint-expired"), runId: PersistedRunIdSchema, expiredAt: z.string() }),
   z.looseObject({ kind: z.literal("checkpoint-corrupt"), runId: PersistedRunIdSchema, nodeId: PersistedNodeIdSchema.optional(), message: z.string() }),
-  z.looseObject({ kind: z.literal("checkpoint-version-mismatch"), runId: PersistedRunIdSchema, expected: z.string(), actual: z.union([z.string(), z.undefined()]) }),
+  z.looseObject({ kind: z.literal("checkpoint-version-mismatch"), runId: PersistedRunIdSchema, expected: z.string(), actual: z.union([z.string(), z.undefined()]), changes: z.tuple([BehaviourChangeSchema], BehaviourChangeSchema).optional() }),
   z.looseObject({ kind: z.literal("checkpoint-write-failed"), runId: PersistedRunIdSchema, nodeId: PersistedNodeIdSchema, invalidRunId: z.string().optional(), invalidNodeId: z.string().optional(), message: z.string() }),
   z.looseObject({ kind: z.literal("prompt-not-found"), promptName: z.string(), reason: z.string() }),
   z.looseObject({ kind: z.literal("cache-error"), operation: z.string(), message: z.string(), failureClass: z.enum(["transient", "permanent"]).optional() }),
@@ -981,6 +976,15 @@ export const messageOf = (e: unknown): string => {
   }
 };
 
+const NAMED_CHANGES = 5;
+
+/** The first few changes by name, so a rewritten DAG does not flood the log line. */
+const describeChanges = (changes: readonly BehaviourChange[]): string => {
+  const named = changes.slice(0, NAMED_CHANGES).map(({ nodeId, field, from, to }) => `node '${nodeId}' ${field}: ${from} -> ${to}`);
+  const rest = changes.length - named.length;
+  return ` (changed: ${[...named, ...(rest > 0 ? [`and ${rest} more`] : [])].join("; ")})`;
+};
+
 /** Human-readable single-line summary of a FrameworkError. */
 export const formatFrameworkError = (e: FrameworkError): string =>
   match(e)
@@ -1005,7 +1009,7 @@ export const formatFrameworkError = (e: FrameworkError): string =>
     .with({ kind: "checkpoint-missing" }, (e) => `checkpoint missing for run '${e.runId}'`)
     .with({ kind: "checkpoint-expired" }, (e) => `checkpoint for run '${e.runId}' expired at ${e.expiredAt}`)
     .with({ kind: "checkpoint-corrupt" }, (e) => `checkpoint corrupt for run '${e.runId}'${e.nodeId ? ` (node '${e.nodeId}')` : ""}: ${e.message}`)
-    .with({ kind: "checkpoint-version-mismatch" }, (e) => `checkpoint version mismatch for run '${e.runId}': expected '${e.expected}', got '${e.actual ?? "undefined"}'`)
+    .with({ kind: "checkpoint-version-mismatch" }, (e) => `checkpoint version mismatch for run '${e.runId}': expected '${e.expected}', got '${e.actual ?? "undefined"}'${e.changes === undefined ? "" : describeChanges(e.changes)}`)
     .with({ kind: "checkpoint-write-failed" }, (e) => {
       // The raw invalid ids are rendered bounded: a hostile multi-KB id must not flood the log line.
       const run = e.invalidRunId === undefined ? e.runId : safeDiagnosticRender(e.invalidRunId);

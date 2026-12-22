@@ -10,7 +10,7 @@ import type { DagPhase, DagEvent, DagMachineContext } from "./types.js";
 import { dagTransition } from "./transition.js";
 import { topoSort } from "../shared/topo.js";
 import { DEFAULT_JITTER_RATIO } from "../shared/jitter.js";
-import { computeIncomingByNode, computeOutgoingByNode, computeUnconditionalAdj, seedInitialActiveSet } from "./topology.js";
+import { computeIncomingByNode, computeOutgoingByNode, computeUnconditionalAdj, reviewPromptsOf, seedInitialActiveSet } from "./topology.js";
 import { match, P } from "ts-pattern";
 import { freshnessExecutionEpoch } from "../types/witness.js";
 
@@ -115,32 +115,31 @@ const initialContextOf = (
   dag: DagDef,
   waves: readonly (readonly NodeId[])[],
   initialInput: unknown,
-): DagMachineContext => ({
-  dag,
-  waves,
-  // The DAG input under the reserved `$input` key (C0): a `$input` edge resolves
-  // it by ordinary outputs lookup. `initialInput` is retained for persistence/replay.
-  outputs: new Map<NodeId, unknown>([[DAG_INPUT, initialInput]]),
-  retries: new Map(),
-  initialInput,
-  activeNodeIds: seedInitialActiveSet(dag),
-  incomingByNode: computeIncomingByNode(dag),
-  outgoingByNode: computeOutgoingByNode(dag),
-  unconditionalAdj: computeUnconditionalAdj(dag),
-  nodeById: new Map(dag.nodes.map((n) => [n.id, n])),
-  retryConfigs: retryConfigsOf(dag),
-  outputNodeId: dag.outputNodeId,
-  defaultRetryLimit: dag.defaultRetryLimit,
-  retryLimits: dag.retryLimits,
-  humanReviewNodeIds: new Set(dag.nodes.filter(n => n.humanReview !== undefined).map(n => n.id)),
-  humanReviewPrompts: new Map(
-    dag.nodes.flatMap((n) =>
-      n.humanReview !== undefined ? [[n.id, n.humanReview.prompt] as const] : [],
-    ),
-  ),
-  edges: dag.edges,
-  confidenceByNode: new Map(),
-  priorWitnesses: new Map(),
-  freshnessCompletedNodeIds: new Set(),
-  freshnessExecutionEpoch: freshnessExecutionEpoch(0),
-});
+): DagMachineContext => {
+  const reviewPrompts = reviewPromptsOf(dag);
+  return {
+    dag,
+    waves,
+    // The DAG input under the reserved `$input` key (C0): a `$input` edge resolves
+    // it by ordinary outputs lookup. `initialInput` is retained for persistence/replay.
+    outputs: new Map<NodeId, unknown>([[DAG_INPUT, initialInput]]),
+    retries: new Map(),
+    initialInput,
+    activeNodeIds: seedInitialActiveSet(dag),
+    incomingByNode: computeIncomingByNode(dag),
+    outgoingByNode: computeOutgoingByNode(dag),
+    unconditionalAdj: computeUnconditionalAdj(dag),
+    nodeById: new Map(dag.nodes.map((n) => [n.id, n])),
+    retryConfigs: retryConfigsOf(dag),
+    outputNodeId: dag.outputNodeId,
+    defaultRetryLimit: dag.defaultRetryLimit,
+    retryLimits: dag.retryLimits,
+    humanReviewNodeIds: new Set(reviewPrompts.keys()),
+    humanReviewPrompts: reviewPrompts,
+    edges: dag.edges,
+    confidenceByNode: new Map(),
+    priorWitnesses: new Map(),
+    freshnessCompletedNodeIds: new Set(),
+    freshnessExecutionEpoch: freshnessExecutionEpoch(0),
+  };
+};

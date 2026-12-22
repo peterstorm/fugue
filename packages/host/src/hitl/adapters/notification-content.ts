@@ -29,7 +29,9 @@ export const adaptiveCard = (body: readonly unknown[], actions?: readonly unknow
 const outputPreview = (output: unknown): string => {
   let s: string;
   try {
-    s = JSON.stringify(output, null, 2) ?? String(output);
+    // Indented from the text: Bun blocks for seconds before refusing a cyclic value with an indent.
+    const json: string | undefined = JSON.stringify(output);
+    s = json === undefined ? String(output) : JSON.stringify(JSON.parse(json), null, 2);
   } catch {
     s = safeErrorMessage(output);
   }

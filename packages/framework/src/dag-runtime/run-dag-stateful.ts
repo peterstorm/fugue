@@ -31,7 +31,8 @@ import { buildDagExecutor } from "./executor.js";
 import { finalizeRunWithJudges, runFinalizeInBackground } from "./eval-judges.js";
 import { createDagRunMeta, foldOutcomes, type DagRunMeta, type NodeSpanOutcome } from "./node-span.js";
 import { validateCapabilities } from "../shared/capabilities.js";
-import { wrapDagJobLike } from "./persistence.js";
+import { wrapDagJobLike, type ResumeCheck, type WrappedDagJobLike } from "./persistence.js";
+import { emit } from "./emit.js";
 import { beginRunTelemetry, closeRootSpan, startRunSpan } from "./run-telemetry.js";
 import { type FreshnessIndex, InMemoryFreshnessIndex } from "./freshness-check.js";
 import type { ExecutionScope, ExecuteMappedChild, FanRuntime } from "./execution-scope.js";
@@ -416,19 +417,40 @@ const resolveJob = (
   effectiveDag: DagDef,
   nodeCtx: NodeContext,
   opts?: Pick<DagRunOpts, "jobLike">,
-): Result<JobLike<DagPhase, unknown, DagMachineContext>, FrameworkError> => {
-  if (opts?.jobLike) {
-    const wrapped = wrapDagJobLike(opts.jobLike, effectiveDag, nodeCtx.runId);
-    const fingerprintCheck = wrapped.verifyDagFingerprint();
-    if (!fingerprintCheck.ok) return err(fingerprintCheck.error);
-    return ok(wrapped.job);
-  }
-  return ok(
-    createInMemoryJob<DagPhase, DagMachineContext>({
+): Result<WrappedDagJobLike, FrameworkError> => {
+  if (opts?.jobLike) return wrapDagJobLike(opts.jobLike, effectiveDag, nodeCtx.runId, nodeCtx.prompts);
+  return ok({
+    job: createInMemoryJob<DagPhase, DagMachineContext>({
       state: compiled.initialState,
       context: compiled.initialContext,
     }),
-  );
+    checked: { against: "nothing" },
+  });
+};
+
+/** Tell operators and the observer what a resumed run continues across, and what was not compared. */
+const reportResumeCheck = (checked: ResumeCheck, dag: DagDef, nodeCtx: NodeContext, now: () => number): void => {
+  const warn = (message: string): void =>
+    bestEffortLog("warn", `[runDagStateful] run '${nodeCtx.runId}' of DAG '${dag.id}' ${message}`);
+  match(checked)
+    .with({ against: "nothing" }, () => {})
+    .with({ against: "topology" }, () =>
+      warn("resumes from a checkpoint without a comparable behaviour manifest: only its topology was checked"))
+    .with({ against: "manifest" }, ({ changes, unresolvedPrompts }) => {
+      if (changes.length > 0) {
+        warn(`continues under a changed DAG: ${changes.map(({ nodeId, field }) => `${nodeId}.${field}`).join(", ")}`);
+      }
+      if (unresolvedPrompts.length > 0) {
+        warn(`could not resolve the prompt of ${unresolvedPrompts.join(", ")}, so a prompt change there is not recorded yet`);
+      }
+      for (const change of changes) {
+        bestEffort("runDagStateful", "behaviour-changed emission", () =>
+          emit(nodeCtx, {
+            type: "behaviour-changed", runId: nodeCtx.runId, dagId: dag.id, ...change, timestamp: new Date(now()),
+          }));
+      }
+    })
+    .exhaustive();
 };
 
 interface TerminalDeps<P extends FrameworkError> {
@@ -734,7 +756,8 @@ const executePreparedDag = async <I, O, P extends FrameworkError, T>(
   if (!compiled.ok) return failClosed(rootSpan, emitRunEnd, compiled.error);
   const jobResult = resolveJob(compiled.value, dag, nodeCtx, opts);
   if (!jobResult.ok) return failClosed(rootSpan, emitRunEnd, jobResult.error);
-  const job = jobResult.value;
+  const { job, checked } = jobResult.value;
+  reportResumeCheck(checked, dag, nodeCtx, resources.now);
 
   let meta: DagRunMeta = createDagRunMeta();
   const recordOutcomes = (outcomes: readonly NodeSpanOutcome[]): void => {

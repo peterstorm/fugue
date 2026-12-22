@@ -11,34 +11,30 @@ import { type Result, ok, err } from "../types/result.js";
 import { enrichLlmSpan } from "../tracing/index.js";
 import { formatFrameworkError } from "../types/errors.js";
 import { stableHash } from "../shared/hash.js";
+import type { ResolvedLlmBehaviour } from "../types/llm-behaviour.js";
 
 export interface LlmPipelineConfig<O> {
   readonly nodeId: NodeId;
-  readonly model: string;
+  /** What the call sends that can change its answer: part of the Response Cache key, and read by the span. */
+  readonly behaviour: ResolvedLlmBehaviour;
   readonly outputSchema: z.ZodType<O>;
   readonly prompts: { readonly system: string; readonly user: string };
-  /** The caller's key; the pipeline adds the model and prompt fingerprint (`responseCacheKey`). */
+  /** The caller's key; the pipeline adds the behaviour (`responseCacheKey`). */
   readonly cacheKey: string;
   readonly disableValidationRetry?: boolean;
   readonly promptName?: string;
-  /**
-   * Fingerprint of the prompt sources (not the interpolated message). Part of
-   * the Response Cache key, and stamped on the span as `ai.prompt_hash`.
-   */
-  readonly promptFingerprint: string;
-  readonly thinking?: { type: "enabled"; budgetTokens: number };
   /** The declared prompt-cache policy, stamped on the span and checked for inertness. */
   readonly cache?: ConversationCachePolicy;
 }
 
 /**
- * The Response Cache key. The model and prompt fingerprint are added here, not
- * by the factories, so changing either misses the old outputs even under a
- * custom `computeCacheKey`. They form one fixed-length suffix, so no choice of
- * caller key and model name can spell another pair's key.
+ * The Response Cache key. The behaviour is added here, not by the factories, so
+ * changing any part of it misses the old outputs even under a custom
+ * `computeCacheKey`. It forms one fixed-length suffix, so no choice of caller
+ * key and model name can spell another pair's key.
  */
-const responseCacheKey = <O>({ cacheKey, model, promptFingerprint }: LlmPipelineConfig<O>): string =>
-  `${cacheKey}:${stableHash({ model, promptFingerprint })}`;
+const responseCacheKey = <O>({ cacheKey, behaviour }: LlmPipelineConfig<O>): string =>
+  `${cacheKey}:${stableHash(behaviour)}`;
 
 /** The call-strategy seam (`sendStructured` or `sendWithTools`); the caller closes over client, prompts and ctx. */
 export type LlmCallFn<O> = () => Promise<Result<LlmResponse<O>, FrameworkError>>;
@@ -113,9 +109,9 @@ export const runLlmCallPipeline = async <O>(
   // `prompt-cache.ts` owns the policy-to-placement mapping; don't re-derive it.
   const cacheWriteTtl = planPromptCache(config.cache).ttl;
   enrichLlmSpan({
-    model: config.model,
+    model: config.behaviour.model,
     promptName: config.promptName,
-    promptHash: config.promptFingerprint,
+    promptHash: config.behaviour.prompt,
     system: config.prompts.system,
     user: config.prompts.user,
     usage: llmResponse,
