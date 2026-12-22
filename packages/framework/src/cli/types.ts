@@ -8,6 +8,15 @@ import type { Shape } from "./new-templates.js";
 import { SHAPE_HELPER_NAME, type Kebab, type KebabIdent } from "./identifiers.js";
 
 /**
+ * What the edge schema check could decide. `unknown` edges depend on something
+ * only a parse can tell, such as a refinement, a bound or a transform.
+ */
+export interface EdgeSchemaCounts {
+  readonly compatible: number;
+  readonly unknown: number;
+}
+
+/**
  * Lint outcome. `advisories` is always an array, and `errors` is always an
  * array on the failure arm, so consumers never branch on cardinality or presence.
  */
@@ -16,6 +25,7 @@ export type LintResult =
       readonly ok: true;
       readonly path: string;
       readonly advisories: readonly LintAdvisory[];
+      readonly edgeSchemas: EdgeSchemaCounts;
     }
   | {
       readonly ok: false;
@@ -94,6 +104,22 @@ export type LintError =
       readonly missingKeys: readonly string[];
       /** Schema keys with no matching incoming source. */
       readonly extraKeys: readonly string[];
+    }
+  | {
+      /**
+       * A producer can return a value its consumer's `inputSchema` refuses.
+       * `defineDag` already throws when every value is refused, except on
+       * `DAG_INPUT` edges, whose schema only the registration knows.
+       */
+      readonly kind: "edge-schema-mismatch";
+      /** The consumer, or the map node when the boundary is inside its child. */
+      readonly nodeId: NodeId;
+      readonly message: string;
+      /** The producing node ids. */
+      readonly sources: readonly NodeId[];
+      /** Where in the value; empty for the value itself. */
+      readonly path: readonly string[];
+      readonly rejects: "every" | "some";
     }
   | {
       /**

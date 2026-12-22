@@ -34,7 +34,8 @@ export interface DiamondDagConfig {
  * ```
  *
  * The join node receives a fan-in input keyed by each branch's id; design
- * `join.inputSchema` to accept `{ [branchId]: branchOutput }`.
+ * `join.inputSchema` to accept `{ [branchId]: branchOutput }`. With a single
+ * branch it receives that branch's bare output instead.
  */
 export const defineDiamond = (config: DiamondDagConfig): DagDef =>
   defineFanOut(

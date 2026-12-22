@@ -1,11 +1,13 @@
 // fugue lint — import a DAG file and return a structured result; the bin entry
 // does the I/O. Two halves: the import surfaces what `defineDag` validated at
 // load time as a `DagDefinitionError`, then `analyzeDag` runs the schema-aware
-// checks `defineDag` does not (fan-in key mismatches are errors, shape hints
-// are advisories). A lint-green file proves buildability and fan-in soundness.
+// checks `defineDag` does not (fan-in key and edge schema mismatches are errors,
+// shape hints are advisories). A lint-green file proves buildability and fan-in
+// soundness, and that no edge is known to carry a value its consumer refuses.
 
 import { pathToFileURL } from "node:url";
 import { DagDefinitionError } from "../executor/define-dag.js";
+import type { z } from "zod";
 import type { DagDef } from "../types/dag.js";
 import { analyzeDag } from "./lint-checks.js";
 import { resolveRoot } from "./paths.js";
@@ -107,6 +109,12 @@ export const importDagFile = async (path: string): Promise<ImportedDagFile> => {
   };
 };
 
+/** The registration's request schema, when it is one; `@fuguejs/host` owns refusing anything else. */
+const requestSchemaOf = ({ inputSchema }: Readonly<Record<string, unknown>>): z.ZodType | undefined =>
+  typeof inputSchema === "object" && inputSchema !== null && "_zod" in inputSchema
+    ? (inputSchema as z.ZodType)
+    : undefined;
+
 /** Run lint against a DAG file path, reporting every error at once. */
 export const runLint = async (path: string): Promise<LintResult> => {
   const imported = await importDagFile(path);
@@ -118,7 +126,7 @@ export const runLint = async (path: string): Promise<LintResult> => {
   // could hide behind it): it becomes an `analyzer-failed` error.
   let analysis: ReturnType<typeof analyzeDag>;
   try {
-    analysis = analyzeDag(imported.dag);
+    analysis = analyzeDag(imported.dag, requestSchemaOf(imported.defaultExport));
   } catch (e) {
     return {
       ok: false,
@@ -133,9 +141,9 @@ export const runLint = async (path: string): Promise<LintResult> => {
     };
   }
 
-  const { errors, advisories } = analysis;
+  const { errors, advisories, edgeSchemas } = analysis;
   if (errors.length > 0) {
     return { ok: false, path: imported.path, errors, advisories };
   }
-  return { ok: true, path: imported.path, advisories };
+  return { ok: true, path: imported.path, advisories, edgeSchemas };
 };

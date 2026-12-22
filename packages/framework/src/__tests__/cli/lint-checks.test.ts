@@ -330,7 +330,7 @@ describe("B2 — redundant-passthrough", () => {
     });
     const dag = defineDag({
       id: "mid-AtoA",
-      nodes: { "fetch-a": fetchA, mid, consume: consumer },
+      nodes: { "fetch-a": fetchA, mid, consume: { ...consumer, inputSchema: A } },
       edges: [
         { from: "fetch-a", to: "mid" },
         { from: "mid", to: "consume" },
