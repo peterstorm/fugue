@@ -671,7 +671,8 @@ sideEffects: {
   map node and item index. `ctx.idempotencyKey` exists only on a node that
   declares a key.
 - **Test it.** [`crashMatrix`](#testing-that-a-dag-survives-a-crash) finds a key
-  that is not sent, a key that changes and a wrong `safeToRepeat`.
+  that changes or is never read and, through your `check` on the fakes, one that
+  is not sent and a wrong `safeToRepeat`.
 - **Name the command, not the attempt.** Return the same string for the same
   input: no clock, no random value. A second *run* with the same input also gets
   the same key, so asking twice charges once. If each run should act, put
@@ -1382,11 +1383,11 @@ import { dag } from "../dag.js";
 
 it("charges once, whenever the worker dies", async () => {
   const { failures } = await crashMatrix(() => {
-    const charges = new Set<string | undefined>(); // the provider keeps one per key
+    const charges = new Set<unknown>(); // one per key, and one for every request without
     const http = {
       ...createFakeHttpCapability({}).client,
       post: async (_url, _body, opts) => {
-        charges.add(opts.headers?.["Idempotency-Key"]);
+        charges.add(opts.headers?.["Idempotency-Key"] ?? Symbol("no key"));
         return ok(opts.schema.parse({ receiptId: "r-1" }));
       },
     } satisfies HttpCapability;
@@ -1404,6 +1405,8 @@ it("charges once, whenever the worker dies", async () => {
 | `kind` | Meaning | Usual cause |
 |---|---|---|
 | `run-failed` | the run fails without any crash | a missing fake or `onHumanReview` |
+| `crash-missed` | a run ended before its crash | a fake or a DAG that differs from one call of the callback to the next |
+| `call-unsettled` | a node call was still running a second after the crash, so it overlapped the resumed run | a slow fake |
 | `resume-failed` | the resumed run fails | a map item's output has a `Date`, which the store returns as a string |
 | `output-changed` | it returns something else | a fake or a node that answers differently each time |
 | `key-changed` | a node ran again under another key, so its effect happened twice | a clock or random value in the key; in a map, a key made from a model's answer |
@@ -1417,6 +1420,10 @@ before the third write, which would have logged an event.
   shared between runs carries effects over.
 - **Let the fakes answer the same every time**, and deduplicate as the real system
   does. A fake that ignores the key hides a missing one.
+- **Assert on the fakes in `check`.** Without it a key that is read and not sent,
+  or a wrong `safeToRepeat`, goes unnoticed. Copying the context
+  (`{ ...ctx }`) counts as reading the key.
+- Pass `logger` to see what the runtime and the nodes log.
 - With a human gate, pass `onHumanReview: () => ({ kind: "approve" })`. The
   reviewer is asked again if the process died before the answer was saved.
 - Retry delays are skipped. The number of runs is twice the number of durable

@@ -5,7 +5,8 @@ import type { DagPhase, DagMachineContextPersisted, HumanAction } from "../dag-r
 import { compileDagToMachine } from "../dag-runtime/machine.js";
 import { InMemoryFreshnessIndex, type FreshnessIndex } from "../dag-runtime/freshness-check.js";
 import { persistDagContext } from "../dag-runtime/persistence.js";
-import { InMemoryCheckpointer, type Checkpointer } from "../checkpoint/checkpointer.js";
+import type { Checkpointer } from "../checkpoint/checkpointer.js";
+import { RedisCheckpointer, type RedisCheckpointerDriver } from "../checkpoint/redis-checkpointer.js";
 import "../checkpoint/capability.js";
 import { runDag } from "../executor/run-dag.js";
 import { createInMemoryJob } from "../queue/in-memory-job.js";
@@ -16,14 +17,18 @@ import type { JobLike } from "../state-machine/types.js";
 import type { DagDef } from "../types/dag.js";
 import type { FrameworkError } from "../types/errors.js";
 import type { NodeId } from "../types/ids.js";
-import type { NodeContext, NodeContextInit } from "../types/node.js";
+import type { Logger, NodeContext, NodeContextInit } from "../types/node.js";
 import type { NonEmptyString } from "../types/non-empty-string.js";
 import { type Result, ok } from "../types/result.js";
 
-/** Where a process died: just before or just after its `write`-th durable write, counted from 1. */
-export interface CrashPoint {
+/** Where to kill a process: just before or just after its `write`-th durable write, counted from 1. */
+export interface CrashSite {
   readonly when: "before" | "after";
   readonly write: number;
+}
+
+/** Where a process died. */
+export interface CrashPoint extends CrashSite {
   /** What that write stores, e.g. `state running` or `item 2 of map 'fan'`. */
   readonly step: string;
 }
@@ -32,7 +37,9 @@ export interface CrashScenario {
   readonly dag: DagDef;
   readonly input: unknown;
   /** Fakes for what the nodes require. The kit provides `checkpointer` itself. */
-  readonly capabilities?: NodeContextInit["capabilities"];
+  readonly capabilities?: Omit<NonNullable<NodeContextInit["capabilities"]>, "checkpointer">;
+  /** Receives what the runtime and the nodes log. Silent by default. */
+  readonly logger?: Logger;
   /** The reviewer. Asked again when the process dies before the answer is saved. */
   readonly onHumanReview?: (req: {
     readonly nodeId: NodeId;
@@ -51,8 +58,8 @@ export interface KeyedCall {
   /** The node, and the map item it ran for; equal for a run and its repeat. */
   readonly node: string;
   readonly key: string;
-  /** Whether the node read `ctx.idempotencyKey`. */
-  readonly read: boolean;
+  /** Whether the node has read `ctx.idempotencyKey` yet; copying the context counts. */
+  read: boolean;
 }
 
 /** What a dead process leaves behind. */
@@ -76,26 +83,42 @@ const never = <T>(): Promise<T> => new Promise<T>(() => {});
 const revived = <T>(value: T): T => fromJson(toJson(value)) as T;
 
 type DagNode = DagDef["nodes"][number];
-type CallableNode = Exclude<DagNode, { readonly kind: "map" }>;
 
-/** The same DAG with every callable node, those of mapped children included, replaced. */
-const mapNodes = (dag: DagDef, replace: (node: CallableNode, dagId: string) => DagNode): Result<DagDef, FrameworkError> => {
+/** The same DAG with every node, those of mapped children included, replaced. */
+const replaceNodes = (dag: DagDef, replace: (node: DagNode, dagId: string) => DagNode): Result<DagDef, FrameworkError> => {
   const nodes: DagNode[] = [];
   for (const node of dag.nodes) {
     if (node.kind !== "map") {
       nodes.push(replace(node, dag.id));
       continue;
     }
-    const child = mapNodes(node.mapping.child, replace);
+    const child = replaceNodes(node.mapping.child, replace);
     if (!child.ok) return child;
-    nodes.push({ ...node, mapping: { ...node.mapping, child: child.value } });
+    nodes.push(replace({ ...node, mapping: { ...node.mapping, child: child.value } }, dag.id));
   }
   return validateDagShape({ ...dag, nodes: recordFromNodeArray(nodes) }, dag.provenance);
 };
 
+/** Enough of Redis for the real checkpointer; nothing expires within a run. */
+const inMemoryRedis = (): RedisCheckpointerDriver => {
+  const strings = new Map<string, string>();
+  const hashes = new Map<string, Map<string, string>>();
+  const saveNode: RedisCheckpointerDriver["eval"] = async (_script, _numKeys, nodesKey, _metaKey, nodeKey, payload) => {
+    hashes.set(nodesKey, (hashes.get(nodesKey) ?? new Map()).set(nodeKey, payload));
+  };
+  return {
+    get: async (key) => strings.get(key) ?? null,
+    set: async (key, value) => strings.set(key, value),
+    hgetall: async (key) => Object.fromEntries(hashes.get(key) ?? []),
+    script: async () => "save-node",
+    evalsha: saveNode,
+    eval: saveNode,
+  };
+};
+
 export const createDurableStore = ({ dag: authored, input, capabilities }: CrashScenario): Result<DurableStore, FrameworkError> => {
   // Retries keep their number and lose their delays.
-  const prepared = mapNodes(authored, (node) => ({ ...node, retry: { ...node.retry, backoffMs: [0] } }));
+  const prepared = replaceNodes(authored, (node) => ({ ...node, retry: { ...node.retry, backoffMs: [0] } }));
   if (!prepared.ok) return prepared;
   const dag = prepared.value;
   const compiled = compileDagToMachine(dag, input);
@@ -105,7 +128,7 @@ export const createDurableStore = ({ dag: authored, input, capabilities }: Crash
   return ok({
     dag,
     job: createInMemoryJob<DagPhase, DagMachineContextPersisted>({ state: compiled.value.initialState, context }),
-    checkpointer: new InMemoryCheckpointer(),
+    checkpointer: new RedisCheckpointer(inMemoryRedis()),
     freshnessIndex: new InMemoryFreshnessIndex(),
     calls: [],
   });
@@ -113,9 +136,11 @@ export const createDurableStore = ({ dag: authored, input, capabilities }: Crash
 
 /**
  * Counts the durable writes of one process and kills it at the chosen one. A
- * dead process does nothing more: whatever it awaits never settles.
+ * dead process makes no further write or node call, and one it awaits never
+ * settles. Reads are not stopped, so a new port method that writes or acts must
+ * go through here.
  */
-const createLifeline = (dieAt: Omit<CrashPoint, "step"> | undefined) => {
+const createLifeline = (dieAt: CrashSite | undefined) => {
   let writes = 0;
   let dead = false;
   const inFlight = new Set<Promise<unknown>>();
@@ -151,12 +176,13 @@ const createLifeline = (dieAt: Omit<CrashPoint, "step"> | undefined) => {
         inFlight.add(settled);
         return started;
       }),
-    /** Bounded, since a call may itself be waiting on a write that never settles. */
-    settle: async (): Promise<void> => {
+    /** Whether every call that had started ended in time. */
+    settle: async (): Promise<boolean> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const timeout = new Promise<void>((resolve) => { timer = setTimeout(resolve, SETTLE_MS); });
-      await Promise.race([Promise.all(inFlight), timeout]);
+      const timeout = new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), SETTLE_MS); });
+      const settled = await Promise.race([Promise.all(inFlight).then(() => true), timeout]);
       clearTimeout(timer);
+      return settled;
     },
   };
 };
@@ -174,10 +200,8 @@ const storesOf = (store: DurableStore, life: Lifeline) => {
   const checkpointer: Checkpointer = {
     load: (runId, opts) => store.checkpointer.load(runId, opts),
     setMeta: (runId, meta) => life.write("map start", () => store.checkpointer.setMeta(runId, meta)),
-    // As the Redis store does: plain JSON, so a Date comes back as a string.
     saveNode: (runId, state, opts) =>
-      life.write(`item ${opts?.index ?? "-"} of map '${state.nodeId}'`, () =>
-        store.checkpointer.saveNode(runId, { ...state, output: JSON.parse(JSON.stringify(state.output ?? null)) as unknown }, opts)),
+      life.write(`item ${opts?.index ?? "-"} of map '${state.nodeId}'`, () => store.checkpointer.saveNode(runId, state, opts)),
   };
   const freshnessIndex: FreshnessIndex = {
     recordWrite: (event) => life.write(`freshness of '${event.nodeId}'`, () => store.freshnessIndex.recordWrite(event)),
@@ -188,7 +212,8 @@ const storesOf = (store: DurableStore, life: Lifeline) => {
 };
 
 /** Pass a node's calls through `life`, and note what it does with its key. */
-const watchCalls = (life: Lifeline, calls: KeyedCall[]) => (node: CallableNode, dagId: string): DagNode => {
+const watchCalls = (life: Lifeline, calls: KeyedCall[]) => (node: DagNode, dagId: string): DagNode => {
+  if (node.kind === "map") return node;
   const run = node.run as (input: unknown, ctx: NodeContext) => Promise<Result<unknown, FrameworkError>>;
   const watchedRun = (input: unknown, ctx: NodeContext & { readonly idempotencyKey?: string }) =>
     life.call(async () => {
@@ -212,16 +237,16 @@ const nodeLabel = (dagId: string, id: string, item: string | undefined): string 
 const start = (
   scenario: CrashScenario,
   store: DurableStore,
-  dieAt?: Omit<CrashPoint, "step">,
+  dieAt?: CrashSite,
 ): { readonly life: Lifeline; readonly run: Promise<Result<unknown, FrameworkError>> } => {
   const life = createLifeline(dieAt);
   const { jobLike, checkpointer, freshnessIndex } = storesOf(store, life);
-  const dag = mapNodes(store.dag, watchCalls(life, store.calls));
+  const dag = replaceNodes(store.dag, watchCalls(life, store.calls));
   if (!dag.ok) return { life, run: Promise.resolve(dag) };
   const ctx = makeNodeContext({
     runId: RUN_ID,
     dagId: store.dag.id,
-    logger: { warn: () => {}, error: () => {} },
+    logger: scenario.logger ?? { warn: () => {}, error: () => {} },
     capabilities: { ...scenario.capabilities, checkpointer },
   });
   const review = scenario.onHumanReview;
@@ -242,14 +267,21 @@ export const runProcess = async (
   return { result: await run, writes: life.writes() };
 };
 
-/** Run until `dieAt` and return where that was, or nothing when the run ended before it. */
+export type KilledProcess =
+  /** `settled` is false when a node call was still running a second later. */
+  | { readonly kind: "died"; readonly at: CrashPoint; readonly settled: boolean }
+  /** The run ended before it got to `dieAt`. */
+  | { readonly kind: "ended"; readonly result: Result<unknown, FrameworkError> };
+
+/** Run until `dieAt`, and let the node calls that had started end. */
 export const killProcess = async (
   scenario: CrashScenario,
   store: DurableStore,
-  dieAt: Omit<CrashPoint, "step">,
-): Promise<CrashPoint | undefined> => {
+  dieAt: CrashSite,
+): Promise<KilledProcess> => {
   const { life, run } = start(scenario, store, dieAt);
-  const at = await Promise.race([life.death, run.then(() => undefined)]);
-  await life.settle();
-  return at;
+  return Promise.race([
+    life.death.then(async (at): Promise<KilledProcess> => ({ kind: "died", at, settled: await life.settle() })),
+    run.then((result): KilledProcess => ({ kind: "ended", result })),
+  ]);
 };

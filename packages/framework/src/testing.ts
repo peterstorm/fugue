@@ -2,7 +2,7 @@
 
 export { FakeLlmClient } from "./llm/fake-client.js";
 export { createFakeHttpCapability, type FakeHttpRoute } from "./http/http-capability.js";
-export { crashMatrix, type CrashFailure, type CrashPoint, type CrashReport, type CrashScenario } from "./testing/crash-matrix.js";
+export { crashMatrix, type CrashFailure, type CrashPoint, type CrashReport, type CrashScenario, type CrashSite } from "./testing/crash-matrix.js";
 
 import type { BudgetCapability, CeilingHeadroom, Remaining } from "./types/budget-capability.js";
 import { snapshotSpend } from "./types/budget-capability.js";

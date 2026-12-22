@@ -8,7 +8,8 @@ import { defineDag } from "../executor/index.js";
 import { createFetchNode } from "../nodes/fetch.js";
 import { createMapNode } from "../nodes/map.js";
 import { withHumanReview } from "../nodes/human-review.js";
-import { crashMatrix, type CrashFailure, type CrashReport, type CrashScenario } from "../testing.js";
+import { crashMatrix, createFakeHttpCapability, type CrashFailure, type CrashReport, type CrashScenario } from "../testing.js";
+import type { HttpCapability } from "../types/http-capability.js";
 import { createDurableStore, killProcess } from "../testing/crash-process.js";
 import type { DagDef } from "../types/dag.js";
 import type { FrameworkError } from "../types/errors.js";
@@ -18,7 +19,7 @@ import { resourceName, witness, witnessValue } from "../types/witness.js";
 import { N, R } from "./_id-helpers.js";
 
 // A fault in the kit mostly shows as a run that never ends; a run takes milliseconds.
-setDefaultTimeout(1_500);
+setDefaultTimeout(1_000);
 
 const Invoice = z.object({ invoiceId: z.string() });
 const INVOICE = { invoiceId: "inv-1" };
@@ -26,11 +27,11 @@ const PSP = resourceName("psp:charges");
 
 /** A payment system that performs a charge once per key. */
 const paymentSystem = () => {
-  const charges = new Map<string, string>();
+  const charges = new Set<string>();
   return {
     charges,
     charge: (key: string, invoiceId: string) => {
-      if (!charges.has(key)) charges.set(key, invoiceId);
+      charges.add(key);
       return ok({ invoiceId });
     },
   };
@@ -48,7 +49,7 @@ const charging = (psp: PaymentSystem, options: { id?: string; key?: () => string
     fetch: async ({ invoiceId }, ctx) => psp.charge(options.send?.(ctx.idempotencyKey) ?? ctx.idempotencyKey, invoiceId),
   });
 
-type Step = ReturnType<typeof step> | ReturnType<typeof charging>;
+type Step = DagDef["nodes"][number];
 
 const line = (nodes: readonly Step[], extra: { defaultRetryLimit?: number } = {}, id = "billing"): DagDef => defineDag({
   id,
@@ -107,11 +108,11 @@ const deathsOf = async (setup: () => CrashScenario) => {
     const scenario = setup();
     const store = createDurableStore(scenario);
     if (!store.ok) throw new Error(store.error.kind);
-    const at = await killProcess(scenario, store.value, { when: "before", write });
-    if (at === undefined) return deaths;
+    const end = await killProcess(scenario, store.value, { when: "before", write });
+    if (end.kind === "ended") return deaths;
     await Bun.sleep(1); // what a process that is not quite dead would use
     const loaded = await store.value.checkpointer.load(R("crash-matrix"));
-    deaths.push({ step: at.step, mapStored: loaded.ok && loaded.value !== null });
+    deaths.push({ step: end.at.step, mapStored: loaded.ok && loaded.value !== null });
   }
 };
 
@@ -234,6 +235,93 @@ describe("a DAG that survives every crash", () => {
     expect(overlaps).toBe(0);
   });
 
+  it("one that charges for a correction as well: two keys, also without a crash", async () => {
+    const report = await crashMatrix(() => {
+      const psp = paymentSystem();
+      let corrected = false;
+      const propose = createFetchNode({
+        id: "propose", inputSchema: Invoice, outputSchema: Invoice,
+        fetch: async () => ok({ invoiceId: corrected ? "inv-2" : "inv-1" }),
+      });
+      return {
+        dag: line([propose, withHumanReview(charging(psp), { prompt: "Right?" })]),
+        input: INVOICE,
+        onHumanReview: ({ output }) => {
+          if (Invoice.parse(output).invoiceId === "inv-2") return { kind: "approve" };
+          corrected = true;
+          return { kind: "reroute", targetNodeId: N("propose") };
+        },
+        check: () => expect(psp.charges.size).toBe(2),
+      };
+    });
+    expect(report.failures).toEqual([]);
+  });
+
+  it("one whose node calls a fake capability, and logs", async () => {
+    const logged: string[] = [];
+    const report = await crashMatrix(() => {
+      const psp = paymentSystem();
+      const post = createFetchNode({
+        id: "post", inputSchema: Invoice, outputSchema: Invoice, requires: ["http"] as const,
+        sideEffects: { kind: "external-call", resource: PSP, idempotencyKey: ({ invoiceId }) => invoiceId },
+        fetch: async (input, ctx) => {
+          ctx.logger.warn("posting");
+          return ctx.http.post("https://psp.test", input, { schema: Invoice, headers: { "Idempotency-Key": ctx.idempotencyKey } });
+        },
+      });
+      const http: HttpCapability = {
+        ...createFakeHttpCapability({}).client,
+        post: async (_url, _body, { schema, headers }) => {
+          psp.charge(headers?.["Idempotency-Key"] ?? "none", "inv-1");
+          return ok(schema.parse(INVOICE));
+        },
+      };
+      return {
+        dag: line([post]), input: INVOICE, capabilities: { http },
+        logger: { warn: (message) => { logged.push(String(message)); }, error: () => {} },
+        check: () => expect([...psp.charges]).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/)]),
+      };
+    });
+    expect(report.failures).toEqual([]);
+    expect(logged).toContain("posting");
+  });
+
+  it("a map whose items return nothing", async () => {
+    const send = createFetchNode({ id: "send", inputSchema: Invoice, outputSchema: z.void(), fetch: async () => ok(undefined) });
+    const fan = createMapNode({
+      id: "fan", inputSchema: z.object({ items: z.array(Invoice) }), outputSchema: z.number(), widthFrom: "items", maxWidth: 5,
+      child: line([send], {}, "one"), childOutputSchema: z.void(), reduce: (sent) => ok(sent.length),
+    });
+    const dag = defineDag({ id: "d", nodes: { fan }, edges: [{ from: DAG_INPUT, to: "fan" }], outputNodeId: "fan" });
+    expect((await crashMatrix(() => ({ dag, input: { items: [INVOICE, INVOICE] } }))).failures).toEqual([]);
+  });
+
+  it("one that hands a Date from node to node, which the job store keeps", async () => {
+    const Due = z.object({ due: z.date() });
+    const load = createFetchNode({ id: "load", inputSchema: Invoice, outputSchema: Due, fetch: async () => ok({ due: new Date(0) }) });
+    const year = createFetchNode({ id: "year", inputSchema: Due, outputSchema: z.number(), fetch: async ({ due }) => ok(due.getUTCFullYear()) });
+    const dag = line([load, year]);
+    expect((await crashMatrix(() => ({ dag, input: INVOICE }))).failures).toEqual([]);
+  });
+
+  it("a map that fails once, without waiting for its backoff", async () => {
+    const report = await crashMatrix(() => {
+      let failed = false;
+      const flaky = createFetchNode({
+        id: "flaky", inputSchema: Invoice, outputSchema: Invoice,
+        fetch: async (input) => {
+          if (failed) return ok(input);
+          failed = true;
+          return err({ kind: "node-crash", nodeId: N("flaky"), retriability: "retriable", message: "timeout" });
+        },
+      });
+      const { dag, input } = fanOver(line([flaky], {}, "one"), 1);
+      return { dag: defineDag({ id: "d", nodes: { fan: dag.nodes[0]! }, edges: [{ from: DAG_INPUT, to: "fan" }], outputNodeId: "fan", defaultRetryLimit: 2 }), input };
+    });
+    expect(report.failures).toEqual([]);
+    expect(report.crashes).toBeGreaterThan(0);
+  });
+
   it("one that retries, without waiting for its backoff", async () => {
     const report = await crashMatrix(() => {
       const psp = paymentSystem();
@@ -257,34 +345,20 @@ describe("a DAG that survives every crash", () => {
     expect(report.failures).toEqual([]);
   });
 
-  it("one that needed more writes undisturbed than it does now", async () => {
-    let runs = 0;
-    const report = await crashMatrix(() => {
-      let refusals = runs++ === 0 ? 1 : 0;
-      const failure: FrameworkError = { kind: "node-crash", nodeId: N("busy"), retriability: "retriable", message: "busy" };
-      const busy = createFetchNode({
-        id: "busy", inputSchema: Invoice, outputSchema: Invoice,
-        fetch: async (input) => (refusals-- > 0 ? err(failure) : ok(input)),
-      });
-      return { dag: line([busy], { defaultRetryLimit: 2 }), input: INVOICE };
-    });
-    expect(report.failures).toEqual([]);
-  });
-
   it("any line of steps and charges, in or out of a map", async () => {
     await fc.assert(fc.asyncProperty(
       fc.array(fc.boolean(), { minLength: 1, maxLength: 4 }), fc.option(fc.integer({ min: 1, max: 3 }), { nil: undefined }),
       async (charges, items) => {
         const report = await crashMatrix(() => {
           const psp = paymentSystem();
-          const nodes = charges.map((charges, i) => (charges ? charging(psp, { id: `n${i}` }) : step(`n${i}`)));
+          const nodes = charges.map((isCharge, i) => (isCharge ? charging(psp, { id: `n${i}` }) : step(`n${i}`)));
           const scenario = items === undefined ? { dag: line(nodes), input: INVOICE } : fanOver(line(nodes, {}, "one"), items, 2);
           return { ...scenario, check: () => expect(psp.charges.size).toBe(charges.filter(Boolean).length * (items ?? 1)) };
         });
         expect(report.failures).toEqual([]);
       },
     ), { numRuns: 25 });
-  }, 10_000);
+  }, 5_000);
 });
 
 describe("a DAG that does not", () => {
@@ -386,8 +460,77 @@ describe("a DAG that does not", () => {
     expect(report.failures).toEqual([{ kind: "run-failed", message: expect.stringContaining("onHumanReview") }]);
   });
 
-  it("whose check already fails without a crash", async () => {
-    const report = await crashMatrix(() => ({ dag: line([step("load")]), input: INVOICE, check: () => { throw new Error("nothing sent"); } }));
+  it("needed more writes undisturbed than it does now", async () => {
+    let runs = 0;
+    const report = await crashMatrix(() => {
+      let refusals = runs++ === 0 ? 1 : 0;
+      const failure: FrameworkError = { kind: "node-crash", nodeId: N("busy"), retriability: "retriable", message: "busy" };
+      const busy = createFetchNode({
+        id: "busy", inputSchema: Invoice, outputSchema: Invoice,
+        fetch: async (input) => (refusals-- > 0 ? err(failure) : ok(input)),
+      });
+      return { dag: line([busy], { defaultRetryLimit: 2 }), input: INVOICE };
+    });
+    expect(kindsOf(report)).toEqual(["crash-missed"]);
+    expect(first(report, "crash-missed")?.message).toBe("the run completed first");
+    expect(report.crashes).toBeGreaterThan(0);
+  });
+
+  it("hands on an object whose methods the job store loses", async () => {
+    class Money { constructor(readonly cents: number) {} euros() { return this.cents / 100; } }
+    const load = createFetchNode({ id: "load", inputSchema: Invoice, outputSchema: z.custom<Money>(() => true), fetch: async () => ok(new Money(100)) });
+    const show = createFetchNode({ id: "show", inputSchema: z.custom<Money>(() => true), outputSchema: z.number(), fetch: async (money) => ok(money.euros()) });
+    expect(kindsOf(await crashMatrix(() => ({ dag: line([load, show]), input: INVOICE })))).toEqual(["resume-failed"]);
+  });
+
+  it("cannot run, from the start or in one run only", async () => {
+    const nodes = { a: step("a"), b: step("b"), out: step("out") };
+    const cycle = defineDag({
+      id: "cycle", nodes, outputNodeId: "out",
+      edges: [{ from: DAG_INPUT, to: "out" }, { from: "a", to: "b" }, { from: "b", to: "a" }],
+    });
+    const message = expect.stringMatching(/cycl/i);
+    expect(await crashMatrix(() => ({ dag: cycle, input: INVOICE }))).toEqual({ crashes: 0, failures: [{ kind: "run-failed", message }] });
+    let runs = 0;
+    const report = await crashMatrix(() => ({ dag: runs++ === 1 ? cycle : line([step("a")]), input: INVOICE }));
+    expect(report.failures).toEqual([{ kind: "crash-missed", at: { when: "before", write: 1 }, message }]);
+  });
+
+  it("is still making a call a second after the crash", async () => {
+    let runs = 0;
+    const report = await crashMatrix(() => {
+      // The run that dies before the first item is saved, with the second still out.
+      const slow = runs++ === 7;
+      let calls = 0;
+      const send = createFetchNode({
+        id: "send", inputSchema: Invoice, outputSchema: Invoice,
+        fetch: async (input) => { if (slow && ++calls === 2) await Bun.sleep(1_200); return ok(input); },
+      });
+      return fanOver(line([send], {}, "one"), 2, 2);
+    });
+    expect(report.failures).toEqual([{ kind: "call-unsettled", at: { when: "before", write: 4, step: "item 0 of map 'fan'" } }]);
+  }, 4_000);
+
+  it("fails in some runs only: the crash that never came is reported", async () => {
+    let runs = 0;
+    const report = await crashMatrix(() => {
+      const broken = runs++ === 5;
+      const load = createFetchNode({
+        id: "load", inputSchema: Invoice, outputSchema: Invoice,
+        fetch: async (input) => (broken
+          ? err({ kind: "node-crash", nodeId: N("load"), retriability: "non-retriable", message: "no route" })
+          : ok(input)),
+      });
+      return { dag: line([load]), input: INVOICE };
+    });
+    expect(report).toEqual({ crashes: 7, failures: [{ kind: "crash-missed", at: { when: "before", write: 3 }, message: expect.stringContaining("no route") }] });
+  });
+
+  it.each([
+    ["at once", () => { throw new Error("nothing sent"); }],
+    ["later", async () => { await Bun.sleep(0); throw new Error("nothing sent"); }],
+  ])("whose check already fails without a crash, %s", async (_when, check) => {
+    const report = await crashMatrix(() => ({ dag: line([step("load")]), input: INVOICE, check }));
     expect(report.failures[0]).toEqual({ kind: "check-failed", message: "nothing sent" });
   });
 });

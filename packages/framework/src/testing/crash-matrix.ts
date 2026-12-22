@@ -10,16 +10,21 @@ import {
   killProcess,
   runProcess,
   type CrashPoint,
+  type CrashSite,
   type CrashScenario,
   type DurableStore,
   type KeyedCall,
 } from "./crash-process.js";
 
-export type { CrashPoint, CrashScenario } from "./crash-process.js";
+export type { CrashPoint, CrashScenario, CrashSite } from "./crash-process.js";
 
 export type CrashFailure =
   /** The undisturbed run failed, so there was nothing to compare with. */
   | { readonly kind: "run-failed"; readonly message: string }
+  /** The run ended before its crash, so `setup` does not give the same run every time. */
+  | { readonly kind: "crash-missed"; readonly at: CrashSite; readonly message: string }
+  /** A node call ran on for a second after the crash, so it overlapped the resumed run. */
+  | { readonly kind: "call-unsettled"; readonly at: CrashPoint }
   /** The resumed run failed. */
   | { readonly kind: "resume-failed"; readonly at: CrashPoint; readonly message: string }
   /** The resumed run completed with another output. */
@@ -32,7 +37,7 @@ export type CrashFailure =
   | { readonly kind: "check-failed"; readonly at?: CrashPoint; readonly message: string };
 
 export interface CrashReport {
-  /** How many crashes were tried: two per durable write. */
+  /** How many crashes happened: two per durable write, less the missed ones. */
   readonly crashes: number;
   /** Empty when the DAG survives every one of them. */
   readonly failures: readonly CrashFailure[];
@@ -92,22 +97,32 @@ const complete = async (scenario: CrashScenario, store: DurableStore): Promise<R
     : err(formatFrameworkError(result.error));
 };
 
-/** Die at `dieAt`, resume, and judge. */
-const crashOnce = async (
-  setup: () => CrashScenario | Promise<CrashScenario>,
-  baseline: Observed,
-  dieAt: Omit<CrashPoint, "step">,
-): Promise<readonly CrashFailure[]> => {
+type Setup = () => CrashScenario | Promise<CrashScenario>;
+
+const freshRun = async (setup: Setup): Promise<Result<{ readonly scenario: CrashScenario; readonly store: DurableStore }, string>> => {
   const scenario = await setup();
   const store = createDurableStore(scenario);
-  if (!store.ok) return [{ kind: "run-failed", message: formatFrameworkError(store.error) }];
-  // A run that makes fewer writes than the undisturbed one ends before its crash;
-  // what it stored must still lead to the same output.
-  const at = (await killProcess(scenario, store.value, dieAt)) ?? { ...dieAt, step: "never reached" };
-  const resumed = await complete(scenario, store.value);
-  if (!resumed.ok) return [{ kind: "resume-failed", at, message: resumed.error }];
-  return [...compare(baseline, resumed.value, at), ...(await checkFakes(scenario, at))];
+  return store.ok ? ok({ scenario, store: store.value }) : err(formatFrameworkError(store.error));
 };
+
+/** Die at `site`, resume, and judge. */
+const crashOnce = async (setup: Setup, baseline: Observed, site: CrashSite): Promise<readonly CrashFailure[]> => {
+  const missed = (message: string): readonly CrashFailure[] => [{ kind: "crash-missed", at: site, message }];
+  const fresh = await freshRun(setup);
+  if (!fresh.ok) return missed(fresh.error);
+  const { scenario, store } = fresh.value;
+  const end = await killProcess(scenario, store, site);
+  if (end.kind === "ended") {
+    return missed(end.result.ok ? "the run completed first" : formatFrameworkError(end.result.error));
+  }
+  const { at, settled } = end;
+  const unsettled: readonly CrashFailure[] = settled ? [] : [{ kind: "call-unsettled", at }];
+  const resumed = await complete(scenario, store);
+  if (!resumed.ok) return [...unsettled, { kind: "resume-failed", at, message: resumed.error }];
+  return [...unsettled, ...compare(baseline, resumed.value, at), ...(await checkFakes(scenario, at))];
+};
+
+const runFailed = (message: string): CrashReport => ({ crashes: 0, failures: [{ kind: "run-failed", message }] });
 
 /**
  * Kill the run before and after each of its durable writes, resume it from what
@@ -127,11 +142,12 @@ const crashOnce = async (
  * expect(failures).toEqual([]);
  * ```
  */
-export const crashMatrix = async (setup: () => CrashScenario | Promise<CrashScenario>): Promise<CrashReport> => {
-  const scenario = await setup();
-  const store = createDurableStore(scenario);
-  const baseline = store.ok ? await complete(scenario, store.value) : err(formatFrameworkError(store.error));
-  if (!baseline.ok) return { crashes: 0, failures: [{ kind: "run-failed", message: baseline.error }] };
+export const crashMatrix = async (setup: Setup): Promise<CrashReport> => {
+  const fresh = await freshRun(setup);
+  if (!fresh.ok) return runFailed(fresh.error);
+  const { scenario, store } = fresh.value;
+  const baseline = await complete(scenario, store);
+  if (!baseline.ok) return runFailed(baseline.error);
 
   const { calls, writes } = baseline.value;
   const failures: CrashFailure[] = [...unusedKeys(calls), ...(await checkFakes(scenario))];
@@ -140,5 +156,6 @@ export const crashMatrix = async (setup: () => CrashScenario | Promise<CrashScen
       failures.push(...(await crashOnce(setup, baseline.value, { when, write })));
     }
   }
-  return { crashes: writes * 2, failures };
+  const missed = failures.filter(({ kind }) => kind === "crash-missed").length;
+  return { crashes: writes * 2 - missed, failures };
 };
