@@ -9,6 +9,23 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-22
+
+### Upgrading from 0.7.x
+
+- Give each `writes` or `external-call` node an `idempotencyKey` or a
+  `safeToRepeat` reason; `defineDag` throws without one.
+- Remove `ENTRA_CLIENT_ID` from the host's settings; the host refuses to boot
+  with it.
+- Pass the DAG input to `resumeRun`.
+- Clients must not parse the message of a 500 or 503: it is generic now, and the
+  detail is in the host's log.
+- **Let every human-review run on the host finish, or be decided, before you
+  upgrade it.** 0.8.0 cannot read a run record written by 0.7.x: it reports the
+  record as corrupt, does not migrate it, and still counts it as active until it
+  expires (ADR-0102). Checkpoints of the file runtime do resume.
+- Cached LLM answers miss once.
+
 ### Added
 
 - **Replay recorded runs (ADR-0121).** `replayRun` on
@@ -72,14 +89,6 @@ pre-1.0, so a minor bump may carry breaking changes.
 - **`resumeContractHash(dag)`** from the checkpoint module, for callers that
   drive a `Checkpointer` themselves. Switching from `dagFingerprint` refuses runs
   stamped with the old value; let them finish first.
-
-- **Budget capability.** `budget` is the seventh built-in capability. Its
-  read-only `spent()` and `remaining()` views expose settled spend and
-  admission-safe projected headroom. `fixedBudgetCapability` is available from
-  `@fuguejs/framework/testing`.
-- **File spend store.** `@fuguejs/framework/file` exports
-  `createFileSpendStore`, a digest-addressed, locked, atomic whole-snapshot
-  persistence surface for host spend-ledger adapters.
 - **`request-rejected` error kind.** A DAG author returns
   `frameworkError.requestRejected(nodeId, field, message)` to say the caller's
   request is wrong: it passed the DAG's `inputSchema`, but the DAG's logic
@@ -136,6 +145,30 @@ pre-1.0, so a minor bump may carry breaking changes.
   off the list, and the persisted schema parses against it. Enumerate the
   custody reasons from the first rather than filtering `refused` out of
   `REAUTHORIZATION_REASONS` (#73, ADR-0114).
+- **Host: each agent has its own Entra identity (#71, ADR-0093 to ADR-0109).**
+  A capability declares whether it acts as the agent (`app`) or as the signed-in
+  user (`delegated`), and `CAPABILITY_AUTHORITY` overrides that per host. A run's
+  authority is decided once, at its start. A durable delegated run whose user
+  authority ends parks, and continues after `POST /runs/:runId/reauthorize`.
+  `fugue-onboard-agent` creates an agent's Entra side from the host's
+  configuration. New settings: `ENTRA_IDENTITY_MODEL`, `ENTRA_AGENT_IDENTITIES`,
+  `ENTRA_AGENT_BLUEPRINTS`, `DELEGATED_CLIENT_APPS`, `DELEGATED_SCOPE`,
+  `DELEGATED_CUSTODY_KEYS` and `DELEGATED_CUSTODY_MAX_SEC`.
+- **Host: what a browser client needs to start and re-authorize a delegated run
+  (ADR-0110, ADR-0111).** A run awaiting re-authorization names the tenant, scope
+  and audience to ask for, and a refusal by Conditional Access carries Entra's
+  claims challenge, parsed and bounded. The reference client,
+  `@fuguejs/delegation-client`, is not published to npm yet.
+- **Host: traces, domain events and metrics to MLflow, Azure AI Foundry, or both
+  (ADR-0115).** Name the backends in `OBSERVABILITY_TRACE_BACKENDS`; unset, the
+  host sends nothing, as before. `TRACE_CONTENT` is `redacted` by default. Also
+  new: `TRACE_SAMPLE_RATIO`, `APPLICATIONINSIGHTS_CONNECTION_STRING` and
+  `AZURE_AUTH_MODE`.
+- **Host: team tokens can be stored under a keyed digest (#92, ADR-0113).** Set
+  `FUGUE_TOKEN_STORE_KEYS`; existing tokens keep working and move on their next
+  use. `FUGUE_TOKEN_STORE_LEGACY_READ=false` ends the move.
+- **Host:** a boot warning when `REDIS_URL` sends no password to a Redis that is
+  not on this machine (#69).
 
 ### Changed
 
@@ -161,40 +194,13 @@ pre-1.0, so a minor bump may carry breaking changes.
   `resumeRun(runId, dag, input, ctx, checkpoint)`, in `runDag`'s order. A
   checkpoint holds node outputs only, so the input is the caller's to keep and
   pass (#57). A four-argument call no longer compiles.
-- **Breaking (source):** `BaseNodeContext` / explicit `NodeContext` literals now
-  require `budget: null` when no budget capability is wired. Prefer
-  `makeNodeContext`, whose `NodeContextInit.budget` remains optional.
-- **Breaking (source):** a `CapabilityHandle<K>` whose registered client extends
-  `LlmClient` must declare `clientKind: "llm"` and a `pricingModel` policy.
-  Fixed policies require a smart-constructed, non-empty `LlmModelId`.
-  Non-LLM handles cannot declare these fields, and mixed LLM/non-LLM registry
-  unions are rejected. An augmented LLM subtype must additionally provide a
-  declarative string-keyed `runScopedOperations` alias map. The host interprets
-  that map into a frozen run-scoped facade, so adapter code cannot retain a boot
-  client and bypass the shared Run Spend Authority.
-- **Breaking (source/wire):** `Spend` now carries `usage: "known" | "unknown"`.
-  Unknown usage is durable and absorbing; token/USD admission fails closed,
-  while call-only ceilings remain evaluable.
-- **Breaking (source):** `Spend`, `MicroUsd`, and `UnpricedModels` are opaque
-  smart-constructed values. Spend arithmetic saturates at
-  `Number.MAX_SAFE_INTEGER` so overflow fails closed instead of poisoning or
-  creating budget headroom.
-- **Breaking (source):** every broker capability value is a tagged `llm` or
-  `non-llm` binding. Scoped LLM bindings always carry `runScopedOperations`;
-  augmented clients cannot omit their aliases, narrow a standard operation's
-  contract, or promise a narrower alias result. `MintingAuthority` requires its
-  host-owned LLM meter, making broker-without-meter wiring unrepresentable.
-  Untagged and over-delivered runtime values are rejected before merge.
-- **Breaking (source):** directly annotated `NodeDef` values now default their
-  capability generic to `readonly []`; only capabilities named by an explicit
-  requirement tuple are non-null in `run`.
-- **Breaking (configuration):** Azure hosts must set `AZURE_OPENAI_MODEL` to the
-  underlying pricing SKU separately from the arbitrary
-  `AZURE_OPENAI_DEPLOYMENT` routing alias.
-- **Breaking (source):** `withRetryLimits` now returns a typed `Result` and is
-  exported from the executor surface. Every retry override re-enters
-  `validateDagShape`; the unchecked `DagDef` brand constructor is no longer
-  exported, and validated DAGs snapshot caller-owned node data before branding.
+- **Breaking (configuration), host:** `ENTRA_CLIENT_ID` is removed, and a host
+  that sets it refuses to boot and names the replacement keys. A user's token is
+  never exchanged at the realm any more (ADR-0093).
+- **Breaking (source):** `@fuguejs/framework/file` no longer exports the type of a
+  file checkpoint's data (FileCheckpointData).
+- **Host:** a key-server outage answers 503 `auth-service-unavailable` instead of
+  `redis-unavailable`.
 
 ### Security
 
@@ -235,6 +241,91 @@ pre-1.0, so a minor bump may carry breaking changes.
 - `resumeRun` resumed every run with an `undefined` DAG input, so any node that
   ran again and read `$input` (the root of a run that failed at its root, or a
   sibling of a checkpointed node) failed its input validation (#57).
+- **Host:** a mapped child that needs re-authorization parks the run at the map
+  node instead of failing it, and a resume runs only the unfinished items (#77).
+- The OpenAI client's timeout now covers reading the response body; a stalled
+  body could hang forever.
+- A trace sample ratio below 1 now keeps or drops a run's spans and events
+  together.
+
+[0.8.0]: https://github.com/peterstorm/fugue/releases/tag/v0.8.0
+
+## [0.7.1] — 2026-11-17
+
+### Fixed
+
+- Releasing a file lock moves it away in one rename. Two processes could hold the
+  same lock at once (ADR-0092).
+
+[0.7.1]: https://github.com/peterstorm/fugue/releases/tag/v0.7.1
+
+## [0.7.0] — 2026-11-16
+
+### Added
+
+- **Concurrent maps (ADR-0090).** `createMapNode` takes `childConcurrency`
+  (default 1) and an `estimator`. The whole map is admitted against the run
+  budget, and a map that would exceed it ends with `fan-budget-refused`. The host
+  caps the width with `FAN_CHILD_CONCURRENCY_MAX` (default 8).
+
+### Changed
+
+- The host proves a node checkpoint exact in one pass, which cuts the memory a
+  large output needs (ADR-0091).
+
+[0.7.0]: https://github.com/peterstorm/fugue/releases/tag/v0.7.0
+
+## [0.6.0] — 2026-11-10
+
+### Added
+
+- **Budget capability.** `budget` is the seventh built-in capability. Its
+  read-only `spent()` and `remaining()` views expose settled spend and
+  admission-safe projected headroom. `fixedBudgetCapability` is available from
+  `@fuguejs/framework/testing`.
+- **File spend store.** `@fuguejs/framework/file` exports
+  `createFileSpendStore`, a digest-addressed, locked, atomic whole-snapshot
+  persistence surface for host spend-ledger adapters.
+
+### Changed
+
+- **Breaking (source):** `BaseNodeContext` / explicit `NodeContext` literals now
+  require `budget: null` when no budget capability is wired. Prefer
+  `makeNodeContext`, whose `NodeContextInit.budget` remains optional.
+- **Breaking (source):** a `CapabilityHandle<K>` whose registered client extends
+  `LlmClient` must declare `clientKind: "llm"` and a `pricingModel` policy.
+  Fixed policies require a smart-constructed, non-empty `LlmModelId`.
+  Non-LLM handles cannot declare these fields, and mixed LLM/non-LLM registry
+  unions are rejected. An augmented LLM subtype must additionally provide a
+  declarative string-keyed `runScopedOperations` alias map. The host interprets
+  that map into a frozen run-scoped facade, so adapter code cannot retain a boot
+  client and bypass the shared Run Spend Authority.
+- **Breaking (source/wire):** `Spend` now carries `usage: "known" | "unknown"`.
+  Unknown usage is durable and absorbing; token/USD admission fails closed,
+  while call-only ceilings remain evaluable.
+- **Breaking (source):** `Spend`, `MicroUsd`, and `UnpricedModels` are opaque
+  smart-constructed values. Spend arithmetic saturates at
+  `Number.MAX_SAFE_INTEGER` so overflow fails closed instead of poisoning or
+  creating budget headroom.
+- **Breaking (source):** every broker capability value is a tagged `llm` or
+  `non-llm` binding. Scoped LLM bindings always carry `runScopedOperations`;
+  augmented clients cannot omit their aliases, narrow a standard operation's
+  contract, or promise a narrower alias result. `MintingAuthority` requires its
+  host-owned LLM meter, making broker-without-meter wiring unrepresentable.
+  Untagged and over-delivered runtime values are rejected before merge.
+- **Breaking (source):** directly annotated `NodeDef` values now default their
+  capability generic to `readonly []`; only capabilities named by an explicit
+  requirement tuple are non-null in `run`.
+- **Breaking (configuration):** Azure hosts must set `AZURE_OPENAI_MODEL` to the
+  underlying pricing SKU separately from the arbitrary
+  `AZURE_OPENAI_DEPLOYMENT` routing alias.
+- **Breaking (source):** `withRetryLimits` now returns a typed `Result` and is
+  exported from the executor surface. Every retry override re-enters
+  `validateDagShape`; the unchecked `DagDef` brand constructor is no longer
+  exported, and validated DAGs snapshot caller-owned node data before branding.
+
+### Fixed
+
 - Malformed provider cache parts can no longer exceed inclusive `tokensIn` and
   bypass token budgets; violations settle as durable unknown usage.
 - Metered LLM requests now parse required runtime fields and hostile tool arrays
@@ -292,6 +383,8 @@ pre-1.0, so a minor bump may carry breaking changes.
   authorization handling.
 - Hostile request-body, confidence-extractor, checkpoint-inspection, logger, and
   wrapped-cause values preserve their original typed failure boundaries.
+
+[0.6.0]: https://github.com/peterstorm/fugue/releases/tag/v0.6.0
 
 ## [0.5.1] — 2026-08-24
 
