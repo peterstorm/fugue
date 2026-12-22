@@ -27,7 +27,7 @@ import { DAG_INPUT, runId } from "../types/ids.js";
 import { mapIndex } from "../types/map-index.js";
 import type { NodeDef } from "../types/node.js";
 import { err, ok, type Result } from "../types/result.js";
-import type { KeyedSideEffects, SideEffectProfile } from "../types/side-effects.js";
+import type { KeyedSideEffects, SideEffectProfile, UnkeyedSideEffects } from "../types/side-effects.js";
 import { resourceName } from "../types/witness.js";
 import { D, N } from "./_id-helpers.js";
 
@@ -143,8 +143,8 @@ describe("the key a node receives", () => {
 });
 
 describe("inside a map", () => {
-  /** A map over `items` whose child charges each; `failing` lists the calls that fail. */
-  const fanOut = (id: string, sent: string[], failsAt: (call: number) => boolean = () => false) => {
+  /** A DAG with one map per name in `fans`, over `items`, whose child charges each. The predicate says which call, from 1, fails. */
+  const fanOut = (id: string, sent: string[], failsAt: (call: number) => boolean = () => false, fans = ["fan"]) => {
     const pay = createFetchNode({
       id: "pay",
       inputSchema: Invoice,
@@ -156,8 +156,8 @@ describe("inside a map", () => {
       },
     });
     const child = defineDag({ id: "pay-one", nodes: { pay }, edges: [{ from: DAG_INPUT, to: "pay" }], outputNodeId: "pay" });
-    const fan = createMapNode({
-      id: "fan",
+    const fan = (name: string) => createMapNode({
+      id: name,
       inputSchema: z.object({ items: z.array(Invoice) }),
       outputSchema: z.number(),
       widthFrom: "items",
@@ -166,7 +166,9 @@ describe("inside a map", () => {
       childOutputSchema: Receipt,
       reduce: (receipts) => ok(receipts.length),
     });
-    return defineDag({ id, nodes: { fan }, edges: [{ from: DAG_INPUT, to: "fan" }], outputNodeId: "fan" });
+    return defineDag({
+      id, nodes: Object.fromEntries(fans.map((name) => [name, fan(name)])), edges: fans.map((to) => ({ from: DAG_INPUT, to })), outputNodeId: fans[0]!,
+    });
   };
   const items = [INVOICE, INVOICE, { invoiceId: "inv-2" }];
 
@@ -195,6 +197,38 @@ describe("inside a map", () => {
     }
     expect(new Set(sent).size).toBe(6);
   });
+
+  it("two tenants do not share keys", async () => {
+    const sent: string[] = [];
+    const dag = fanOut("payroll", sent);
+    for (const tenant of ["acme", "globex"]) {
+      expect(await runDag(dag, { items }, contextOf(dag, tenant))).toEqual(ok(3));
+    }
+    expect(new Set(sent).size).toBe(6);
+  });
+
+  it("two maps in one DAG over the same child do not share keys", async () => {
+    const sent: string[] = [];
+    const dag = fanOut("payroll", sent, () => false, ["salaries", "expenses"]);
+    expect((await runDag(dag, { items }, contextOf(dag))).ok).toBe(true);
+    expect(new Set(sent).size).toBe(6);
+  });
+
+  it("a DAG that an item runs with its own context has a key per item", async () => {
+    const { dag: billing, sent } = charging();
+    const delegate = createFetchNode({
+      id: "delegate", inputSchema: Invoice, outputSchema: Receipt,
+      fetch: (input, ctx) => runDag<typeof INVOICE, { receipt: string }>(billing, input, ctx),
+    });
+    const child = defineDag({ id: "one", nodes: { delegate }, edges: [{ from: DAG_INPUT, to: "delegate" }], outputNodeId: "delegate" });
+    const fan = createMapNode({
+      id: "fan", inputSchema: z.object({ items: z.array(Invoice) }), outputSchema: z.number(), widthFrom: "items", maxWidth: 5,
+      child, childOutputSchema: Receipt, reduce: (receipts) => ok(receipts.length),
+    });
+    const dag = defineDag({ id: "d", nodes: { fan }, edges: [{ from: DAG_INPUT, to: "fan" }], outputNodeId: "fan" });
+    expect(await runDag(dag, { items }, contextOf(dag))).toEqual(ok(3));
+    expect(new Set(sent).size).toBe(3);
+  });
 });
 
 describe("idempotencyKeyFor", () => {
@@ -209,14 +243,15 @@ describe("idempotencyKeyFor", () => {
   it("gives two commands the same key exactly when scope and author's key are the same", () => {
     const text = fc.constantFrom("a", "b", "null", "a\",\"b", "[\"a\"]");
     const id = fc.constantFrom("a", "b", "null", "child", "map");
-    const command = fc.record({
+    type Command = Readonly<{ namespace: string | undefined; dag: string; node: string; item: number | undefined; key: string }>;
+    const command: fc.Arbitrary<Command> = fc.record({
       namespace: fc.option(text, { nil: undefined }),
       dag: id,
       node: id,
       item: fc.option(fc.nat(2), { nil: undefined }),
       key: text,
     });
-    const keyOf = ({ namespace, dag, node, item, key }: typeof command extends fc.Arbitrary<infer C> ? C : never) => {
+    const keyOf = ({ namespace, dag, node, item, key }: Command) => {
       const scope: KeyScope = { idempotencyNamespace: namespace, dagId: D(dag) };
       return keyIn(
         item === undefined
@@ -344,6 +379,37 @@ describe("types", () => {
     createFetchNode({ ...base, sideEffects: { kind: "external-call", resource: PSP }, fetch: run });
     // @ts-expect-error — one or the other
     createFetchNode({ ...base, sideEffects: { kind: "writes", resource: PSP, safeToRepeat: "x", idempotencyKey: () => "k" }, fetch: run });
+    expect(true).toBe(true);
+  });
+
+  it("a node whose type does not say whether it declares a key may read undefined", () => {
+    const wide = { kind: "writes", resource: PSP, safeToRepeat: "upsert" } as KeyedSideEffects | UnkeyedSideEffects;
+    createFetchNode({
+      ...base,
+      sideEffects: wide,
+      fetch: async (_input, ctx) => {
+        // @ts-expect-error — may be undefined
+        const key: string = ctx.idempotencyKey;
+        return ok({ receipt: key });
+      },
+    });
+    createSourceNode({ id: "s", outputSchema: Receipt, sideEffects: wide, fetch: async (ctx) => ok({ receipt: ctx.idempotencyKey ?? "none" }) });
+    defineDag({
+      id: "d",
+      nodes: {
+        n: {
+          id: N("n"), kind: "transform", inputSchema: Invoice, outputSchema: Receipt, requires: [], confidence: { mode: "none" },
+          sideEffects: { kind: "writes", resource: PSP, safeToRepeat: "upsert" },
+          run: async (_input, ctx) => {
+            // @ts-expect-error — may be undefined
+            const key: string = ctx.idempotencyKey;
+            return ok({ receipt: key });
+          },
+        },
+      },
+      edges: [{ from: DAG_INPUT, to: "n" }],
+      outputNodeId: "n",
+    });
     expect(true).toBe(true);
   });
 

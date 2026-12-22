@@ -17,8 +17,8 @@ export interface KeyScope {
 /**
  * The namespace of one item's child run. A child runs under its own DAG id, so
  * the parent DAG, the map node and the item index go into the namespace. The
- * execution epoch stays out: a reviewer's reroute starts a new one, and the same
- * command must still act once.
+ * execution epoch stays out: a reviewer's reroute starts a new one, and an item
+ * that keeps its index must still act once. An item that moves gets a new key.
  */
 export const mappedChildNamespace = (
   parent: KeyScope,

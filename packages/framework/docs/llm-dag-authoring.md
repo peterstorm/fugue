@@ -96,9 +96,9 @@ createFetchNode<I, O>({
   id: string,
   inputSchema: z.ZodType<I>,
   outputSchema: z.ZodType<O>,
-  fetch: (input: I, ctx: NodeContext) => Promise<Result<O, FrameworkError>>,
+  fetch: (input: I, ctx) => Promise<Result<O, FrameworkError>>,  // ctx has the required capabilities, and idempotencyKey when one is declared
   requires?: readonly Capability[],  // default: [] — capabilities this node needs (see "Capabilities")
-  sideEffects?: SideEffectProfile,   // default: { kind: "reads", resource: id } — see "Side effects, idempotency & freshness"
+  sideEffects?: KeyedSideEffects<I, O> | UnkeyedSideEffects<I, O>,  // default: { kind: "reads", resource: id } — see "Side effects, idempotency & freshness"
 })
 ```
 
@@ -131,9 +131,9 @@ downstream nodes over `DAG_INPUT` edges.
 createSourceNode<O>({
   id: string,
   outputSchema: z.ZodType<O>,
-  fetch: (ctx: NodeContext) => Promise<Result<O, FrameworkError>>,  // no input arg
+  fetch: (ctx) => Promise<Result<O, FrameworkError>>,  // no input arg; ctx as for createFetchNode
   requires?: readonly Capability[],
-  sideEffects?: SideEffectProfile,   // default: { kind: "reads", resource: id }
+  sideEffects?: KeyedSideEffects<void, O> | UnkeyedSideEffects<void, O>,  // default: { kind: "reads", resource: id }
 })
 
 // Parallel root fetch — produces from a capability, takes no request:
@@ -602,8 +602,7 @@ createFetchNode({
 
 Every node carries a `sideEffects: SideEffectProfile` declaring how it touches
 the outside world. The factories set a sensible default, so you only specify it
-when a node **writes** or makes a **non-idempotent external call** and you need
-the framework's safety machinery.
+when a node **writes** or makes an **external call that has an effect**.
 
 | Factory | Default profile | How to override |
 |---|---|---|
@@ -677,12 +676,14 @@ sideEffects: {
   something that names the request in the node's input and in the key.
 - **Inside a map the item's position counts.** Two items with the same input get
   different keys, so both take effect. An item that moves to another position in
-  a later run gets a new key.
+  a later run, or after a reroute, gets a new key.
 - A key function that throws, or returns anything but a non-empty string, fails
   the node before it runs. The key is also the `ai.node.idempotency_key` span
   attribute.
 - A hand-written `NodeDef` that declares a key says so in its type:
   `NodeDef<In, Out, FrameworkError, readonly [], KeyedSideEffects<In, Out>>`.
+  In a node written inline in `defineDag` the key may be `undefined` and the
+  capabilities `null`; prefer a factory.
 - Changing the DAG id, the node id or the key function changes the key. Let runs
   in flight finish first.
 

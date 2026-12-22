@@ -434,7 +434,7 @@ const apiNode = {
 };
 ```
 
-A `writes` or `external-call` node declares either `idempotencyKey` or `safeToRepeat: "<why>"`; `defineDag` refuses one with neither, LLM nodes excepted (ADR-0118).
+A `writes` or `external-call` node declares either `idempotencyKey` or `safeToRepeat: "<why>"`; `defineDag` refuses one with neither; the only exception is an LLM node's `external-call` (ADR-0118).
 
 The `resource` string should be a stable identifier matching the pattern `{system}:{entity}` — e.g. `postgres:orders`, `s3:receipts`, `stripe:charges`. This enables cross-run freshness detection and MLflow filtering.
 

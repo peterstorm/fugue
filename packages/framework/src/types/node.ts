@@ -243,7 +243,9 @@ export interface BaseNodeContext {
   readonly contentFilter?: ContentFilter | null;
   /**
    * Keeps the idempotency keys of callers that share a DAG apart; the host sets
-   * the tenant. It must be the same when a run resumes.
+   * the tenant. It must be the same when a run resumes. Inside a map, the
+   * item's context carries the item's place too, so a DAG that the item runs
+   * with that context has its own keys as well.
    */
   readonly idempotencyNamespace?: string;
 }
@@ -292,8 +294,8 @@ export type TypedNodeContext<R extends readonly Capability[]> =
 
 /**
  * The context a node with side effects `S` sees: `idempotencyKey` is there
- * exactly when `S` declares one. A profile that may or may not counts as
- * declaring it, so a keyed node still fits the erased node type of a DAG.
+ * exactly when `S` declares one, and possibly `undefined` when `S` is too wide
+ * to tell.
  */
 export type EffectNodeContext<R extends readonly Capability[], S extends SideEffectProfile<never, never>> =
   TypedNodeContext<R> &
@@ -304,7 +306,7 @@ export type EffectNodeContext<R extends readonly Capability[], S extends SideEff
            * The declared key, scoped to the tenant, DAG, node and map item. The
            * same on every retry and resume; pass it to the system that deduplicates.
            */
-          readonly idempotencyKey: string;
+          readonly idempotencyKey: [S] extends [{ readonly idempotencyKey: unknown }] ? string : string | undefined;
         });
 
 /**

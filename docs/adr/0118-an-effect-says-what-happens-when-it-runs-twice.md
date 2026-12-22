@@ -17,17 +17,18 @@ A node can run again after its effect happened: a retry after a timeout, or a re
 
 Option 3.
 
-**The node receives the key** as `ctx.idempotencyKey`. The type of a node carries its side-effect profile, so the field exists exactly when a key is declared.
+**The node receives the key** as `ctx.idempotencyKey`. The type of a node carries its side-effect profile, so the field exists exactly when a key is declared. Where the type cannot tell, as in a node written inline in `defineDag`, the key may be `undefined`.
 
-**Every effect declares one of two things**: `idempotencyKey`, or `safeToRepeat` with the reason. The types refuse neither and both, and so does `defineDag` for values that bypass them.
+**Every effect declares one of two things**: `idempotencyKey`, or `safeToRepeat` with the reason. The types refuse both, and `defineDag` refuses neither and both. The factories' types also refuse neither; a hand-written node typed with the full `SideEffectProfile` can leave it out, because the exemption for model calls is not tied to the node's kind by type.
 
-**`external-call` is held to the same rule as `writes`.** A charge or an email is as harmful to repeat as a row insert, and a pure lookup is `reads`. LLM nodes are exempt: a repeated model call costs money, which the budget covers, and changes nothing. Their type has no place for a key, since no provider call would carry it. Tools that a model calls are not covered; #70 audits them.
+**`external-call` is held to the same rule as `writes`.** A charge or an email is as harmful to repeat as a row insert, and a pure lookup is `reads`. LLM nodes are exempt: a repeated model call costs money, which the budget covers, and changes nothing. The type of a node the LLM factories build has no place for a key, since no provider call would carry it. Tools that a model calls are not covered; #70 audits them.
 
 **The scope is tenant, DAG, node, and inside a map the map node and item index.**
 
 - The host sets the tenant through `idempotencyNamespace` on the context. Library callers that serve several tenants set it themselves.
 - A child of a map runs under the child DAG's id, so the parent's id is part of the scope. Two DAGs that map over the same child do not share keys.
-- The item index keeps two equal items apart: two identical payments in one list are both made. The price is that an item at another position in a later run has another key.
+- The item index keeps two equal items apart: two identical payments in one list are both made. The price is that an item at another position, in a later run or after a reroute, has another key.
+- The scope of an item is part of the context its nodes see, so a DAG that an item runs with that context has a key per item as well.
 - The run id is not in the scope, so a request sent twice acts once. The execution epoch is not either: a reviewer who reroutes to an earlier node starts a new one, and the same command must still act once.
 
 **The key is a SHA-256 digest** of the scope and the string: 64 characters, unambiguous, and free of the author's data. The span attribute holds the same digest, so a trace can be matched with the receiving system's log.

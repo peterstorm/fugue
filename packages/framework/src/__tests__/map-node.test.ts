@@ -748,6 +748,7 @@ describe("validateDagShape — the map node's fixed profile", () => {
   it.each([
     ["sideEffects.kind 'reads'", (v: MapNodeDef) => ({ ...v, sideEffects: { ...v.sideEffects, kind: "reads" } })],
     ["a resource other than the fan's", (v: MapNodeDef) => ({ ...v, sideEffects: { ...v.sideEffects, resource: "other:x" } })],
+    ["no reason why a repeat is safe", (v: MapNodeDef) => ({ ...v, sideEffects: { ...v.sideEffects, safeToRepeat: undefined } })],
     ["an idempotencyKey", (v: MapNodeDef) => ({ ...v, sideEffects: { ...v.sideEffects, idempotencyKey: () => "k" } })],
     ["both freshness extractors", (v: MapNodeDef) => ({
       ...v,

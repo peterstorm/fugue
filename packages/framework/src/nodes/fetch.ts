@@ -51,9 +51,12 @@ export function createFetchNode<I, O, R extends readonly Capability[] = readonly
 export function createFetchNode<I, O, R extends readonly Capability[] = readonly []>(
   config: FetchNodeConfig<I, O, R>,
 ): NodeDef<I, O, FrameworkError, R> & { readonly id: NodeId };
+export function createFetchNode<I, O, R extends readonly Capability[] = readonly []>(
+  config: Declared<FetchNodeConfig<I, O, R, FetchSideEffects<I, O>>>,
+): NodeDef<I, O, FrameworkError, R, FetchSideEffects<I, O>> & { readonly id: NodeId };
 export function createFetchNode<I, O, R extends readonly Capability[]>(
-  config: FetchNodeConfig<I, O, R, FetchSideEffects<I, O>>,
-): NodeDef<I, O, FrameworkError, R, FetchSideEffects<I, O>> & { readonly id: NodeId } {
+  config: FetchNodeConfig<I, O, R, FetchSideEffects<I, O>> | FetchNodeConfig<I, O, R, KeyedSideEffects<I, O>>,
+): (NodeDef<I, O, FrameworkError, R, FetchSideEffects<I, O>> | NodeDef<I, O, FrameworkError, R, KeyedSideEffects<I, O>>) & { readonly id: NodeId } {
   return {
     id: nodeId(config.id),
     kind: "fetch",
@@ -62,7 +65,8 @@ export function createFetchNode<I, O, R extends readonly Capability[]>(
     requires: (config.requires ?? ([] as const)) as R,
     sideEffects: config.sideEffects ?? { kind: "reads", resource: resourceName(config.id) },
     confidence: { mode: "none" },
-    run: config.fetch,
+    // The overloads pair a fetch that needs its key with a profile that declares one.
+    run: config.fetch as FetchNodeConfig<I, O, R, FetchSideEffects<I, O>>["fetch"],
   };
 }
 
@@ -102,9 +106,12 @@ export function createSourceNode<O, R extends readonly Capability[] = readonly [
 export function createSourceNode<O, R extends readonly Capability[] = readonly []>(
   config: SourceNodeConfig<O, R>,
 ): NodeDef<void, O, FrameworkError, R> & SourceIdentity;
+export function createSourceNode<O, R extends readonly Capability[] = readonly []>(
+  config: Declared<SourceNodeConfig<O, R, FetchSideEffects<void, O>>>,
+): NodeDef<void, O, FrameworkError, R, FetchSideEffects<void, O>> & SourceIdentity;
 export function createSourceNode<O, R extends readonly Capability[]>(
-  config: SourceNodeConfig<O, R, FetchSideEffects<void, O>>,
-): NodeDef<void, O, FrameworkError, R, FetchSideEffects<void, O>> & SourceIdentity {
+  config: SourceNodeConfig<O, R, FetchSideEffects<void, O>> | SourceNodeConfig<O, R, KeyedSideEffects<void, O>>,
+): (NodeDef<void, O, FrameworkError, R, FetchSideEffects<void, O>> | NodeDef<void, O, FrameworkError, R, KeyedSideEffects<void, O>>) & SourceIdentity {
   return {
     id: nodeId(config.id),
     kind: "fetch",
@@ -114,6 +121,6 @@ export function createSourceNode<O, R extends readonly Capability[]>(
     requires: (config.requires ?? ([] as const)) as R,
     sideEffects: config.sideEffects ?? { kind: "reads", resource: resourceName(config.id) },
     confidence: { mode: "none" },
-    run: (_input, ctx) => config.fetch(ctx),
+    run: (_input: void, ctx: EffectNodeContext<R, FetchSideEffects<void, O>>) => (config.fetch as SourceNodeConfig<O, R, FetchSideEffects<void, O>>["fetch"])(ctx),
   };
 }
