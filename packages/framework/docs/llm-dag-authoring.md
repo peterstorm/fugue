@@ -1166,11 +1166,14 @@ Loaded by the host at discovery time. Accessed via `promptName` in `createLlmNod
 
 Three layers, two automatic and one opt-in:
 
-1. **Cache safety (automatic).** Every LLM cache key gets the prompt
-   fingerprint appended (hash of the system prompt + un-interpolated user
-   template). Editing a prompt — or the `system` string — always misses the
-   old cache, even with a custom `computeCacheKey`. No stale outputs from a
-   predecessor prompt.
+1. **Cache safety (automatic).** Every LLM cache key gets the model and a
+   prompt fingerprint appended, even with a custom `computeCacheKey`. For
+   `createLlmNode` the fingerprint covers the system prompt and the
+   un-interpolated user template, so changing the model, the prompt or the
+   `system` string always misses the old cache. For `createLlmWithToolsNode` it
+   covers the system prompt only: the default key also hashes the user message
+   and the tool names, but a custom `computeCacheKey` must change when
+   `buildUser` or the tools do.
 2. **Trace attribution (automatic).** LLM spans carry `ai.prompt_hash`, so a
    trace identifies exactly which prompt version produced an output.
 3. **Explicit versions (opt-in).** Add prompts/registry.json next to the

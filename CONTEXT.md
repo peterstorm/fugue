@@ -136,7 +136,7 @@ gates, freshness-aware state management, and production observability.
 
 ### LLM Token Usage & Prompt Caching
 
-**Two different caches, and the distinction is load-bearing.** The `cache` capability is fugue's own **Response Cache** — it stores a node's parsed *output* keyed by cache key + prompt fingerprint, and a hit means no LLM call happens at all. The **Prompt Cache** below is the *provider's*, stores a request *prefix*, and a hit still makes the call — it just bills most of the prompt at a tenth of the rate. They are independent: a run can hit both, either, or neither.
+**Two different caches, and the distinction is load-bearing.** The `cache` capability is fugue's own **Response Cache** — it stores a node's parsed *output* keyed by cache key + model + prompt fingerprint, and a hit means no LLM call happens at all. The **Prompt Cache** below is the *provider's*, stores a request *prefix*, and a hit still makes the call — it just bills most of the prompt at a tenth of the rate. They are independent: a run can hit both, either, or neither.
 
 | Term | Definition |
 |------|-----------|

@@ -10,25 +10,35 @@ import type { NodeContext } from "../types/node.js";
 import { type Result, ok, err } from "../types/result.js";
 import { enrichLlmSpan } from "../tracing/index.js";
 import { formatFrameworkError } from "../types/errors.js";
+import { stableHash } from "../shared/hash.js";
 
 export interface LlmPipelineConfig<O> {
   readonly nodeId: NodeId;
   readonly model: string;
   readonly outputSchema: z.ZodType<O>;
   readonly prompts: { readonly system: string; readonly user: string };
+  /** The caller's key; the pipeline adds the model and prompt fingerprint (`responseCacheKey`). */
   readonly cacheKey: string;
   readonly disableValidationRetry?: boolean;
   readonly promptName?: string;
   /**
-   * Fingerprint of the prompt sources (not the interpolated message). Appended
-   * to `cacheKey` so a prompt edit invalidates cached outputs, even under a
-   * custom `computeCacheKey`, and stamped on the span as `ai.prompt_hash`.
+   * Fingerprint of the prompt sources (not the interpolated message). Part of
+   * the Response Cache key, and stamped on the span as `ai.prompt_hash`.
    */
-  readonly promptFingerprint?: string;
+  readonly promptFingerprint: string;
   readonly thinking?: { type: "enabled"; budgetTokens: number };
   /** The declared prompt-cache policy, stamped on the span and checked for inertness. */
   readonly cache?: ConversationCachePolicy;
 }
+
+/**
+ * The Response Cache key. The model and prompt fingerprint are added here, not
+ * by the factories, so changing either misses the old outputs even under a
+ * custom `computeCacheKey`. They form one fixed-length suffix, so no choice of
+ * caller key and model name can spell another pair's key.
+ */
+const responseCacheKey = <O>({ cacheKey, model, promptFingerprint }: LlmPipelineConfig<O>): string =>
+  `${cacheKey}:${stableHash({ model, promptFingerprint })}`;
 
 /** The call-strategy seam (`sendStructured` or `sendWithTools`); the caller closes over client, prompts and ctx. */
 export type LlmCallFn<O> = () => Promise<Result<LlmResponse<O>, FrameworkError>>;
@@ -42,9 +52,7 @@ export const runLlmCallPipeline = async <O>(
   callFn: LlmCallFn<O>,
   ctx: NodeContext,
 ): Promise<Result<O, FrameworkError>> => {
-  const cacheKey = config.promptFingerprint !== undefined
-    ? `${config.cacheKey}:pf:${config.promptFingerprint}`
-    : config.cacheKey;
+  const cacheKey = responseCacheKey(config);
 
   if (ctx.cache) {
     try {
