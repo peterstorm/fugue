@@ -171,6 +171,7 @@ ADR [0116](0116-one-behaviour-manifest-decides-what-a-changed-dag-may-resume.md)
 ADR [0117](0117-an-edge-is-checked-against-both-schemas-before-the-first-run.md) (2026-12-22, issue #107) compares each edge's output schema with the input schema it arrives at, from the Zod definitions. `defineDag` throws when every value is refused; `fugue lint` also reports when only some are, and counts the edges only a parse can decide.
 ADR [0118](0118-an-effect-says-what-happens-when-it-runs-twice.md) (2026-12-22, issue #108) requires every effect to declare an idempotency key or why a repeat is harmless, and gives the node the key, scoped to tenant, DAG, node and map item.
 ADR [0119](0119-a-dag-is-tested-by-killing-it-at-every-durable-write.md) (2026-12-22) adds `crashMatrix` to the testing subpath: it kills a run before and after each durable write, resumes it, and reports what the DAG does not survive.
+ADR [0120](0120-a-dag-version-is-compared-with-the-deployed-one-before-the-deploy.md) (2026-12-22) adds `fugue snapshot` and `fugue diff`: before a deploy, they say which parked runs the new version refuses, with the check a resume uses, and which LLM nodes lose their cached answers.
 
 The ADR records:
 

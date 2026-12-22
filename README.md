@@ -46,6 +46,7 @@ bunx fugue new my-team/my-dag --shape linear --llm   # scaffold a lint-clean DAG
 bunx fugue lint dags/my-team/my-dag                   # validate shape + wiring
 bunx fugue describe dags/my-team/my-dag               # report required capabilities
 bunx fugue capabilities                               # list built-in capabilities
+bunx fugue diff deployed.json dags/my-team/my-dag/dag.ts   # what a deploy does to parked runs
 ```
 
 See **[Writing LLM DAGs](packages/framework/docs/llm-dag-authoring.md)** for the full authoring guide.

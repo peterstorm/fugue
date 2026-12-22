@@ -83,6 +83,8 @@ const parseFlagValue = (
 export interface FlagSpec<V extends string, S extends string> {
   readonly valueFlags: readonly V[];
   readonly switches: readonly S[];
+  /** How many non-flag arguments the command takes; one when omitted. */
+  readonly maxPositionals?: number;
 }
 
 /**
@@ -90,8 +92,10 @@ export interface FlagSpec<V extends string, S extends string> {
  * still check what was given and report those problems too.
  */
 export interface ScannedArgs<V extends string, S extends string> {
-  /** The first non-flag argument, if any (a second one is a scan problem). */
+  /** The first non-flag argument, if any. */
   readonly positional: string | undefined;
+  /** The non-flag arguments, up to the most the command takes; any more is a scan problem. */
+  readonly positionals: readonly string[];
   /** The last occurrence's value; `undefined` if absent or its value was missing. */
   readonly value: (flag: V) => string | undefined;
   readonly isSet: (flag: S) => boolean;
@@ -109,7 +113,7 @@ export const scanArgs = <V extends string, S extends string>(
   // A value flag whose value is missing resets to `undefined` (last occurrence wins).
   const values = new Map<V, string | undefined>();
   const switches = new Set<S>();
-  let positional: string | undefined;
+  const positionals: string[] = [];
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
@@ -122,14 +126,15 @@ export const scanArgs = <V extends string, S extends string>(
       switches.add(arg);
     } else if (arg.startsWith("--")) {
       problems.push(`unknown flag: ${arg}`);
-    } else if (positional === undefined) {
-      positional = arg;
+    } else if (positionals.length < (spec.maxPositionals ?? 1)) {
+      positionals.push(arg);
     } else {
       problems.push(`unexpected argument: ${arg}`);
     }
   }
   return {
-    positional,
+    positional: positionals[0],
+    positionals,
     value: (flag) => values.get(flag),
     isSet: (flag) => switches.has(flag),
     problems,

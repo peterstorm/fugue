@@ -83,6 +83,13 @@ describe("scanArgs", () => {
     expect(scanned.problems).toEqual([]);
   });
 
+  it("collects as many positionals as the command takes, and reports the rest", () => {
+    const scanned = scanArgs(["a", "--force", "b", "c"], { ...SPEC, maxPositionals: 2 });
+    expect(scanned.positionals).toEqual(["a", "b"]);
+    expect(scanned.positional).toBe("a");
+    expect(scanned.problems).toEqual(["unexpected argument: c"]);
+  });
+
   it("reports unknown flags, a missing value and extra positionals in argument order", () => {
     const scanned = scanArgs(["one", "--turbo", "two", "--team", "--force"], SPEC);
     expect(scanned.problems).toEqual(["unknown flag: --turbo", "unexpected argument: two", "--team requires a value"]);

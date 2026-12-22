@@ -11,6 +11,12 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ### Added
 
+- **Compare a DAG with the deployed version (ADR-0120).** `fugue diff <before>
+  <after>` says whether a run parked under the old version is refused, which
+  changes it would record, and which LLM nodes lose their cached answers.
+  `--runs <dir>` checks saved checkpoints one by one, from the file runtime or
+  the host's Redis, and `--check` exits 1 when a parked run would be refused.
+  `fugue snapshot` saves a version to compare with later.
 - **Crash matrix for tests (ADR-0119).** `crashMatrix` on
   `@fuguejs/framework/testing` runs a DAG, then kills it before and after each of
   its durable writes, resumes it, and reports every crash after which the run

@@ -13,6 +13,10 @@
 //   fugue capabilities         List the framework's built-in capabilities.
 //   fugue prompts sync|check <dagDir>
 //                              Rewrite / verify prompts/registry.json.
+//   fugue snapshot <path>      Print what `fugue diff` needs to know of this version.
+//   fugue diff <before> <after> [--runs <dir>] [--check]
+//                              What deploying <after> does to the parked runs and
+//                              Response Cache entries of <before> (ADR-0120).
 //   fugue new <team>/<name> --shape <shape> [--llm] [--review]
 //                              Scaffold a compliant DAG directory under dags/.
 //   fugue new --from <authored.json>
@@ -37,6 +41,7 @@ import { runPromptsSync, runPromptsCheck } from "../src/cli/prompts.js";
 import { parseNewArgs, runNew, runNewFrom } from "../src/cli/new.js";
 import { parseComposeArgs, runCompose } from "../src/cli/compose.js";
 import { readlineComposeIo } from "../src/cli/compose-io.js";
+import { parseDiffArgs, runDiff, runSnapshot } from "../src/cli/diff.js";
 import { DEFAULT_MODEL } from "../src/cli/new-templates.js";
 
 const USAGE = `Usage: fugue <command> [path]
@@ -52,6 +57,12 @@ Commands:
                            (new prompt → 1.0.0, edited prompt → patch bump).
   prompts check <dagDir>   Verify prompts/registry.json matches the prompt
                            files. Exits 1 on drift — use in CI.
+  snapshot <path>          Print this version of a DAG as JSON, to diff against later.
+  diff <before> <after>    What deploying <after> does to runs parked under <before>
+                           and to its cached LLM answers. Each is a dag.ts or a
+                           saved snapshot (.json).
+      --runs <dir>         Also check each stored run in <dir>
+      --check              Exit 1 when a parked run would be refused
   new <team>/<name>        Scaffold a compliant DAG directory under dags/.
       --shape <shape>      Required: linear | fan-out | diamond | router | sources
       --llm                Add an LLM node + prompts/ + synced registry.json
@@ -70,7 +81,7 @@ Commands:
       --model <id>         Model id (default: ${DEFAULT_MODEL}); needs ANTHROPIC_API_KEY.
       --owner/--dir/--force  As above.
 
-For lint/describe/visualize the path must point to a dag.ts (or other module)
+For lint/describe/visualize/snapshot the path must point to a dag.ts (or other module)
 that default-exports a DagRegistration: { dag: defineDag(...), inputSchema, ... }`;
 
 const printUsage = (stream: NodeJS.WriteStream): void => {
@@ -121,6 +132,19 @@ const runNewCommand = async (pathArg: string | undefined, rest: readonly string[
     : await runNew(parsed.options);
   writeJson(result);
   return exitCodeOf(result);
+};
+
+// `diff` takes two versions plus flags. `--check` turns an unsafe diff into
+// exit 1; the report itself is still `ok`.
+const runDiffCommand = async (args: readonly string[]): Promise<number> => {
+  const parsed = parseDiffArgs(args);
+  if (!parsed.ok) {
+    writeJson(parsed);
+    return 1;
+  }
+  const result = await runDiff(parsed.value);
+  writeJson(result);
+  return result.ok && !(parsed.value.check && !result.safe) ? 0 : 1;
 };
 
 // Ctrl-C: close the interface so any pending `ask` settles as closed (the
@@ -240,7 +264,7 @@ const runVisualizeCommand = async (path: string, raw: boolean): Promise<number> 
 
 // Commands that take a single <path> to a DAG module, with optional `--raw`
 // after the path (visualize only).
-type PathCommand = "lint" | "describe" | "visualize";
+type PathCommand = "lint" | "describe" | "visualize" | "snapshot";
 
 const runPathCommand = async (command: PathCommand, path: string, rest: readonly string[]): Promise<number> => {
   const raw = rest.includes("--raw");
@@ -257,6 +281,11 @@ const runPathCommand = async (command: PathCommand, path: string, rest: readonly
     })
     .with("describe", async () => {
       const result = await runDescribe(path);
+      writeJson(result);
+      return exitCodeOf(result);
+    })
+    .with("snapshot", async () => {
+      const result = await runSnapshot(path);
       writeJson(result);
       return exitCodeOf(result);
     })
@@ -280,12 +309,14 @@ const main = async (): Promise<number> => {
   if (command === "prompts") return runPromptsCommand(pathArg, rest);
   if (command === "new") return runNewCommand(pathArg, rest);
   if (command === "compose") return runComposeCommand(pathArg, rest);
+  if (command === "diff") return runDiffCommand([pathArg, ...rest].filter((a) => a !== undefined));
   if (command === "capabilities") return runCapabilitiesCommand(pathArg);
 
   if (
     command !== "lint" &&
     command !== "describe" &&
-    command !== "visualize"
+    command !== "visualize" &&
+    command !== "snapshot"
   ) {
     dieUsage(`Unknown command: ${command}`);
   }

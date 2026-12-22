@@ -800,6 +800,9 @@
     "packages/host/src/supervisor/lifecycle/worker-lifecycle.ts",
     "packages/host/src/supervisor/lifecycle/supervisor-exit.ts",
     "packages/framework/src/cli/arg-parsing.ts",
+    "packages/framework/src/cli/version-diff.ts",
+    "packages/framework/src/cli/stored-version.ts",
+    "packages/framework/src/checkpoint/dag-stamp.ts",
     "packages/framework/src/file/append-plan.ts",
     "packages/host/src/supervisor/secrets/redis-acl.ts"
   ],
