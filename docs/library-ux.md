@@ -1529,7 +1529,9 @@ sources and resolves like any other upstream output here:
 
 When `optional` is non-empty the input is always an object keyed by
 `required ∪ optional`; pruned optional sources surface as `undefined`.
-The downstream `inputSchema` must mark those fields as `z.optional()`:
+The downstream `inputSchema` must mark as `z.optional()` the field of every source
+that may not have run, which `fugue lint` checks. A router whose edge was not taken
+has run, so its output still arrives:
 
 ```ts
 const merge: NodeDef = {

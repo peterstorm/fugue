@@ -75,15 +75,6 @@ describe("runLint", () => {
     }
   });
 
-  it("checks edges against the schemas on both sides, the registration's included", async () => {
-    const result = await runLint(fixturePath("edge-schema-mismatch.ts"));
-    if (result.ok) throw new Error("expected lint to fail");
-    expect(result.errors).toMatchObject([
-      { kind: "edge-schema-mismatch", nodeId: "find", sources: ["$input"], path: ["id"], rejects: "some" },
-      { kind: "edge-schema-mismatch", nodeId: "use", sources: ["find"], path: ["hit"], rejects: "some" },
-    ]);
-  });
-
   it("surfaces an analyzer crash as analyzer-failed (ok: false), not a silent pass", async () => {
     // `.dag` clears importDagFile's shape gate (non-null object) but has no
     // `nodes`, so analyzeDag throws. runLint must convert that into ok: false

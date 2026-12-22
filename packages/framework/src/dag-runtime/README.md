@@ -27,7 +27,7 @@ acyclic graphs. It compiles a `DagDef` into a `Machine`, pairs it with an
 | `routing.ts` | Predicate evaluation, `decideRoute()` | Pure |
 | `route-emission.ts` | Emit `route-decided` / `node-pruned` observer events | Shell |
 | `reroute.ts` | Human-reroute enrichment, active-set reseeding | Pure |
-| `topology.ts` | Static graph analysis: adjacency, incoming sources | Pure |
+| `../shared/topology.ts` | Static graph analysis: adjacency, incoming sources, possible routes; shared with the edge schema check | Pure |
 
 ## Freshness
 

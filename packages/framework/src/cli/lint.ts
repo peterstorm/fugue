@@ -109,12 +109,6 @@ export const importDagFile = async (path: string): Promise<ImportedDagFile> => {
   };
 };
 
-/** The registration's request schema, when it is one; `@fuguejs/host` owns refusing anything else. */
-const requestSchemaOf = ({ inputSchema }: Readonly<Record<string, unknown>>): z.ZodType | undefined =>
-  typeof inputSchema === "object" && inputSchema !== null && "_zod" in inputSchema
-    ? (inputSchema as z.ZodType)
-    : undefined;
-
 /** Run lint against a DAG file path, reporting every error at once. */
 export const runLint = async (path: string): Promise<LintResult> => {
   const imported = await importDagFile(path);
@@ -126,7 +120,8 @@ export const runLint = async (path: string): Promise<LintResult> => {
   // could hide behind it): it becomes an `analyzer-failed` error.
   let analysis: ReturnType<typeof analyzeDag>;
   try {
-    analysis = analyzeDag(imported.dag, requestSchemaOf(imported.defaultExport));
+    // Unparsed: the check reads anything but a Zod 4 schema as undecidable.
+    analysis = analyzeDag(imported.dag, imported.defaultExport.inputSchema as z.ZodType | undefined);
   } catch (e) {
     return {
       ok: false,

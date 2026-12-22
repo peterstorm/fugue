@@ -10,7 +10,7 @@ import type { DagPhase, DagEvent, DagMachineContext } from "./types.js";
 import { dagTransition } from "./transition.js";
 import { topoSort } from "../shared/topo.js";
 import { DEFAULT_JITTER_RATIO } from "../shared/jitter.js";
-import { computeIncomingByNode, computeOutgoingByNode, computeUnconditionalAdj, reviewPromptsOf, seedInitialActiveSet } from "./topology.js";
+import { computeIncomingByNode, computeOutgoingByNode, computeUnconditionalAdj, reviewPromptsOf, seedInitialActiveSet } from "../shared/topology.js";
 import { match, P } from "ts-pattern";
 import { freshnessExecutionEpoch } from "../types/witness.js";
 

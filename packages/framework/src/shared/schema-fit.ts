@@ -30,7 +30,7 @@ const UNKNOWN: SchemaFit = { kind: "unknown" };
 const mismatch = (rejects: Mismatch["rejects"], reason: string): Mismatch =>
   ({ kind: "incompatible", rejects, path: [], reason });
 
-/** A check with the same data has the same key; one holding code is only equal to itself. */
+/** Checks with the same plain data share a key; one holding code or a schema is only equal to itself. */
 type CheckKey = string | object;
 
 type ArmShape =
@@ -77,14 +77,30 @@ type CheckDef = Readonly<Record<string, unknown>>;
 
 const CHECK_CONTROL_KEYS: ReadonlySet<string> = new Set(["type", "error", "abort", "when", "coerce", "checks"]);
 
-const checkKey = (def: CheckDef, owner: object): CheckKey => {
-  const data = Object.entries(def).filter(([key]) => !CHECK_CONTROL_KEYS.has(key));
-  return data.some(([, value]) => typeof value === "function")
-    ? owner
-    : data.map(([key, value]) => `${key}=${typeof value}:${String(value)}`).sort().join("&");
+/** Text that differs whenever the data does, or `undefined` when none is sure to. */
+const exactText = (value: unknown): string | undefined => {
+  if (value instanceof Date) return `date:${value.getTime()}`;
+  if (value instanceof RegExp) return `regexp:${String(value)}`;
+  if (Array.isArray(value)) {
+    const items = value.map(exactText);
+    return items.includes(undefined) ? undefined : `[${items.map((item) => JSON.stringify(item)).join()}]`;
+  }
+  return (typeof value === "object" && value !== null) || typeof value === "function" || typeof value === "symbol"
+    ? undefined
+    : `${typeof value}:${String(value)}`;
 };
 
-/** Lengths leave infinitely many values; any other check may leave only the ones the consumer takes. */
+const checkKey = (def: CheckDef, owner: object): CheckKey => {
+  const data = Object.entries(def)
+    .filter(([key]) => !CHECK_CONTROL_KEYS.has(key))
+    .map(([key, value]) => [key, exactText(value)] as const);
+  return data.some(([, text]) => text === undefined) ? owner : JSON.stringify(data.sort(([a], [b]) => (a < b ? -1 : 1)));
+};
+
+/**
+ * A minimum length, or a maximum above zero, is taken to leave a value the
+ * consumer refuses; any other check may leave only the ones it takes.
+ */
 const leavesPlenty = (def: CheckDef): boolean =>
   def.check === "min_length" || (def.check === "max_length" && typeof def.maximum === "number" && def.maximum > 0);
 
@@ -187,8 +203,11 @@ const READERS: Readers = {
   tuple: (def) => [arm({ kind: "tuple", items: def.items, rest: def.rest ?? undefined })],
   map: () => [arm({ kind: "collection", type: "map" })],
   set: () => [arm({ kind: "collection", type: "set" })],
-  union: (def, side, read) =>
-    def.options.flatMap((option, index) => triedAfter(def.options.slice(0, index), read(option, side))),
+  union: (def, side, read, schema) => {
+    const arms = def.options.flatMap((option, index) => triedAfter(def.options.slice(0, index), read(option, side)));
+    // An exclusive union (z.xor) refuses a value that two options take.
+    return schema._zod.traits.has("$ZodXor") ? guardedBy(schema, arms) : arms;
+  },
   // An exact optional accepts a missing key but not `undefined`; both are ABSENT here, so it stays undecided.
   optional: (def, side, read, schema) => [
     ...read(def.innerType, side),
@@ -216,11 +235,13 @@ const READERS: Readers = {
 
 /** A consumer's unguarded literals are one arm, so `z.literal("a").or(z.literal("b"))` reads like an enum. */
 const mergeLiterals = (arms: readonly Arm[]): readonly Arm[] => {
-  const plain = arms.filter((a): a is ArmOf<"literals"> => a.kind === "literals" && a.checks.size === 0 && !a.narrowed);
+  const plain = arms.filter(isPlainLiterals);
   return plain.length < 2
     ? arms
-    : [...arms.filter((a) => !(plain as readonly Arm[]).includes(a)), literals(...plain.flatMap((a) => [...a.values]))];
+    : [...arms.filter((a) => !isPlainLiterals(a)), literals(...plain.flatMap((a) => [...a.values]))];
 };
+
+const isPlainLiterals = (a: Arm): a is ArmOf<"literals"> => a.kind === "literals" && a.checks.size === 0 && !a.narrowed;
 
 const armsOf = (root: Schema, side: Side): readonly Arm[] => {
   const reading = new Set<Schema>();
@@ -235,7 +256,7 @@ const armsOf = (root: Schema, side: Side): readonly Arm[] => {
         | undefined;
       return reader === undefined ? [OPAQUE] : withChecks(schema, at, reader(def, at, read, schema));
     } catch {
-      return [OPAQUE]; // A getter threw: author code, and the node's own parse reports it.
+      return [OPAQUE]; // Not a Zod 4 schema, or a getter threw; the node's own parse reports either.
     } finally {
       reading.delete(schema);
     }
@@ -271,7 +292,7 @@ const describeArms = (arms: readonly Arm[]): string =>
 const under = (segment: string, fit: SchemaFit): SchemaFit =>
   fit.kind === "incompatible" ? { ...fit, path: [segment, ...fit.path] } : fit;
 
-/** For a part that may be absent: a value without it can still be accepted. */
+/** At least one produced value may still be accepted: the part is absent, the collection empty, or another option fits. */
 export const sometimes = (fit: SchemaFit): SchemaFit =>
   fit.kind === "incompatible" ? { ...fit, rejects: "some" } : fit;
 
@@ -389,14 +410,16 @@ const fitTuple = (nested: FitSchemas, from: ArmOf<"tuple">, to: ArmOf<"array"> |
   return sameLength ? allOf(from.items.map((item, index) => fitItem(item, index, to.items[index]!))) : UNKNOWN;
 };
 
-/** What a producer returns under a key it does not declare. */
-const undeclared = (from: ArmOf<"object">): Arm => (from.extra === "strip" || from.extra === "refuse" ? ABSENT : OPAQUE);
+/** Whether a produced object holds only the keys its schema declares. */
+const isClosed = ({ extra }: ArmOf<"object">): boolean => extra === "strip" || extra === "refuse";
+
+const ignoresExtraKeys = ({ extra }: ArmOf<"object">): boolean => extra === "strip" || extra === "keep";
 
 const fitObjects = (nested: FitSchemas, from: ArmOf<"object">, to: ArmOf<"object">): SchemaFit => {
   const declared = [...to.fields].map(([key, field]): SchemaFit => {
     const produced = from.fields.get(key);
     if (produced !== undefined) return under(key, nested(produced, field));
-    const fit = under(key, fitArms(nested, [undeclared(from)], armsOf(field, "input")));
+    const fit = under(key, fitArms(nested, [isClosed(from) ? ABSENT : OPAQUE], armsOf(field, "input")));
     return fit.kind === "incompatible" ? { ...fit, reason: "required key is never produced" } : fit;
   });
   return allOf([...declared, fitExtraKeys(from, to)]);
@@ -404,9 +427,9 @@ const fitObjects = (nested: FitSchemas, from: ArmOf<"object">, to: ArmOf<"object
 
 /** Keys the consumer does not declare: dropped unless it is strict or checks them. */
 const fitExtraKeys = (from: ArmOf<"object">, to: ArmOf<"object">): SchemaFit => {
-  if (to.extra === "strip" || to.extra === "keep") return COMPATIBLE;
+  if (ignoresExtraKeys(to)) return COMPATIBLE;
   const extras = [...from.fields].filter(([key]) => !to.fields.has(key));
-  const open = undeclared(from) === ABSENT ? COMPATIBLE : UNKNOWN;
+  const open = isClosed(from) ? COMPATIBLE : UNKNOWN;
   if (to.extra === "check") return extras.length > 0 ? UNKNOWN : open;
   return allOf([
     ...extras.map(([key, field]): SchemaFit => {
@@ -432,7 +455,7 @@ const fitObjectToRecord = (nested: FitSchemas, from: ArmOf<"object">, to: ArmOf<
       // A key left out is fine, but one present as `undefined` is checked like any other.
       return fit.kind === "compatible" && fitArms(nested, [ABSENT], target).kind !== "compatible" ? UNKNOWN : sometimes(fit);
     }),
-    undeclared(from) === ABSENT ? COMPATIBLE : UNKNOWN,
+    isClosed(from) ? COMPATIBLE : UNKNOWN,
   ]);
 };
 
@@ -445,7 +468,7 @@ const fitRecordToObject = (nested: FitSchemas, from: ArmOf<"record">, to: ArmOf<
         ? { ...missing, rejects: "some", reason: "required key may be missing from a record" }
         : allOf([missing, sometimes(under(key, nested(from.value, field)))]);
     }),
-    to.extra === "strip" || to.extra === "keep" ? COMPATIBLE : UNKNOWN,
+    ignoresExtraKeys(to) ? COMPATIBLE : UNKNOWN,
   ]);
 };
 
@@ -453,35 +476,65 @@ const fitRecordToObject = (nested: FitSchemas, from: ArmOf<"record">, to: ArmOf<
 const MAX_COMPARISONS = 10_000;
 const MAX_DEPTH = 200;
 
-/** Whether every value `producer` returns is accepted by `consumer`. Total: undecidable cases are `unknown`. */
+/**
+ * A compared pair. `assumes` is the depth of the outermost pair, still being
+ * compared, whose fit this one takes for granted; `SETTLED` when there is none.
+ */
+interface Compared { readonly fit: SchemaFit; readonly assumes: number }
+const SETTLED = Infinity;
+
+/**
+ * Whether every value `producer` returns is accepted by `consumer`. Total:
+ * undecidable cases, and anything that is not a Zod 4 schema, are `unknown`.
+ * Met again inside itself, a pair is taken to fit; answers that rest on that go
+ * when it turns out not to.
+ */
 export const schemaFit = (producer: z.ZodType, consumer: z.ZodType): SchemaFit => {
-  const compared = new Map<Schema, Map<Schema, SchemaFit>>();
+  const compared = new Map<Schema, Map<Schema, Compared>>();
+  /** Pairs that rest on one still being compared, in the order they were answered. */
+  let provisional: readonly (readonly [Schema, Schema, SchemaFit])[] = [];
   let comparisons = 0;
   let depth = 0;
+  let assumed = SETTLED;
 
   const fitSchemas = (from: Schema, to: Schema): SchemaFit => {
     const known = compared.get(from)?.get(to);
-    if (known !== undefined) return known;
+    if (known !== undefined) {
+      assumed = Math.min(assumed, known.assumes);
+      return known.fit;
+    }
     if (++comparisons > MAX_COMPARISONS || depth >= MAX_DEPTH) return UNKNOWN;
-    const answers = compared.get(from) ?? new Map<Schema, SchemaFit>();
+    const answers = compared.get(from) ?? new Map<Schema, Compared>();
     compared.set(from, answers);
-    // Met again inside itself, a pair fits unless a mismatch is found elsewhere.
-    answers.set(to, COMPATIBLE);
+    answers.set(to, { fit: COMPATIBLE, assumes: depth });
+
+    const assumedBefore = assumed;
+    const restingBefore = provisional;
+    assumed = SETTLED;
+    provisional = [];
     depth++;
     const fit = fitArms(fitSchemas, armsOf(from, "output"), armsOf(to, "input"));
     depth--;
-    answers.set(to, fit);
+    // A pair may rest on itself; only one further out leaves its answer open.
+    const assumes = assumed < depth ? assumed : SETTLED;
+
+    if (fit.kind !== "compatible") {
+      for (const [a, b] of provisional) compared.get(a)?.delete(b);
+      provisional = [];
+    } else if (assumes === SETTLED) {
+      for (const [a, b, answer] of provisional) compared.get(a)?.set(b, { fit: answer, assumes });
+      provisional = [];
+    }
+    answers.set(to, { fit, assumes });
+    provisional = [...restingBefore, ...provisional, ...(assumes === SETTLED ? [] : [[from, to, fit] as const])];
+    assumed = Math.min(assumedBefore, assumes);
     return fit;
   };
-
-  return isSchema(producer) && isSchema(consumer) ? fitSchemas(producer, consumer) : UNKNOWN;
+  return fitSchemas(producer, consumer);
 };
 
-/** A hand-made or Zod 3 schema carries no definition this module can read. */
-const isSchema = (value: unknown): value is Schema => typeof value === "object" && value !== null && "_zod" in value;
-
 const soleArm = (schema: z.ZodType, side: Side): Arm | undefined => {
-  const arms = isSchema(schema) ? armsOf(schema, side) : [];
+  const arms = armsOf(schema, side);
   return arms.length === 1 ? arms[0] : undefined;
 };
 

@@ -14,7 +14,7 @@
 import type { DagDef } from "../types/dag.js";
 import type { EdgeSchemaCounts, LintAdvisory, LintError } from "./types.js";
 import type { z } from "zod";
-import { computeIncomingByNode } from "../dag-runtime/topology.js";
+import { computeIncomingByNode } from "../shared/topology.js";
 import { fanInKeyCheck, describeFanInKeyMismatch } from "../executor/fan-in-keys.js";
 import { isDagInput } from "../types/ids.js";
 import {
@@ -70,6 +70,7 @@ const edgeSchemaErrors = (checks: readonly EdgeSchemaCheck[]): LintError[] =>
     nodeId: check.nodeId,
     message: describeEdgeSchemaMismatch(check),
     sources: check.sources,
+    sourcesInside: check.sourcesInside,
     path: check.fit.path,
     rejects: check.fit.rejects,
   }));

@@ -7,7 +7,7 @@ import type { NodeId } from "../types/ids.js";
 import type { FrameworkError } from "../types/errors.js";
 import { isConditionalEdge } from "../types/dag.js";
 import { decideRoute } from "./routing.js";
-import { expandActive, seedInitialActiveSet } from "./topology.js";
+import { expandActive, seedInitialActiveSet } from "../shared/topology.js";
 import { waveIndexByNodeId } from "./wave-resolution.js";
 
 type RerouteResult =

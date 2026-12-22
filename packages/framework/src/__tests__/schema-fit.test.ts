@@ -16,6 +16,7 @@ const cases = (rows: readonly (readonly [string, z.ZodType, z.ZodType, string, s
 };
 
 const refined = z.string().refine((s) => s !== "x");
+const eitherOr = z.xor([z.string(), z.number()]);
 const A = z.object({ k: z.literal("a"), n: z.number() });
 const B = z.object({ k: z.literal("b"), s: z.string() });
 
@@ -41,6 +42,16 @@ describe("schemaFit — types and keys", () => {
     ["an array is not", z.array(z.string()), z.object({}), "rejects every"],
     ["anything into unknown", z.object({ a: z.string() }), z.unknown(), "compatible"],
     ["unknown into a type", z.unknown(), z.string(), "unknown"],
+    ["a loose producer into a strict consumer", z.looseObject({}), z.strictObject({}), "unknown"],
+    ["an extra key a catchall checks", z.object({ a: z.string(), b: z.number() }), z.object({ a: z.string() }).catchall(z.string()), "unknown"],
+    ["no extra key for the catchall", z.object({ a: z.string() }), z.object({ a: z.string() }).catchall(z.string()), "compatible"],
+    ["a record of chosen keys into an object", z.record(z.enum(["a", "b"]), z.number()), z.object({ a: z.number() }), "unknown"],
+    ["an object into a record of chosen keys", z.object({ c: z.number() }), z.record(z.enum(["a", "b"]), z.number()), "unknown"],
+    ["tuples of different lengths", z.tuple([z.string(), z.string()]), z.tuple([z.string()]), "unknown"],
+    ["a tuple's rest into an array", z.tuple([z.string()], z.number()), z.array(z.string()), "rejects some", "[]"],
+    ["a set into a set", z.set(z.string()), z.set(z.string()), "unknown"],
+    ["a set into a map", z.set(z.string()), z.map(z.string(), z.string()), "rejects every"],
+    ["a map is an object to Zod", z.map(z.string(), z.string()), z.object({}), "unknown"],
   ]);
 });
 
@@ -55,6 +66,10 @@ describe("schemaFit — unions and literals", () => {
     ["an earlier option may take the value and change it", z.union([z.coerce.string(), z.date()]), z.string(), "unknown"],
     ["an earlier option may strip the key", z.union([z.object({ a: z.string() }), z.object({ a: z.string(), b: z.string() })]),
       z.strictObject({ a: z.string() }), "unknown"],
+    ["an exclusive union two of whose options match", A, z.xor([A, z.looseObject({})]), "unknown"],
+    ["an exclusive union none of whose options match", z.boolean(), z.xor([z.string(), z.number()]), "rejects every"],
+    ["the same exclusive union", eitherOr, eitherOr, "compatible"],
+    ["a value an exclusive union's options share is never produced", z.xor([z.string(), z.literal("a")]), z.string().min(1), "unknown"],
     ["an inner default leaves no undefined", z.string().default("x").optional(), z.string(), "unknown"],
     ["two consumers that split the values", z.object({ k: z.enum(["a", "b"]) }),
       z.object({ k: z.literal("a") }).or(z.object({ k: z.literal("b") })), "unknown"],
@@ -90,6 +105,12 @@ describe("schemaFit — what only a parse can tell never blocks", () => {
     ["a refinement may rule the other member out", z.union([z.string(), z.number()]).refine((v) => typeof v === "string"), z.string(), "unknown"],
     ["a refinement cannot repair a wrong type", refined, z.number(), "rejects every"],
     ["nonoptional over a type that includes undefined", z.unknown(), z.nonoptional(z.unknown()), "unknown"],
+    ["checks that hold different schemas", z.object({ a: z.string() }).check(z.property("a", z.literal("x"))),
+      z.object({ a: z.string() }).check(z.property("a", z.literal("y"))), "unknown"],
+    ["date bounds a millisecond apart", z.date().min(new Date(0)), z.date().min(new Date(1)), "unknown"],
+    ["the same date bound, written twice", z.date().min(new Date(1)), z.date().min(new Date(1)), "compatible"],
+    ["the same pattern, written twice", z.string().regex(/^a/), z.string().regex(/^a/), "compatible"],
+    ["patterns that differ in a flag", z.string().regex(/^a/i), z.string().regex(/^a/), "unknown"],
     ["exactOptional", z.object({ a: z.string().optional() }), z.object({ a: z.exactOptional(z.string()) }), "unknown"],
   ]);
 });
@@ -106,6 +127,41 @@ describe("schemaFit — hostile and recursive schemas", () => {
     expect(verdict(schemaFit(tree(z.string()), z.object({ value: z.number() })))).toBe("rejects every");
   });
 
+  // `body` is the part a pair of knots compares before it meets the pair again.
+  const knot = (v: z.ZodType) => {
+    const self: z.ZodType = z.lazy(() => z.object({ body, v }));
+    const body = z.object({ back: z.array(self) });
+    return { self, body };
+  };
+
+  it("drops what rested on a pair that turned out not to fit", () => {
+    const from = knot(z.string());
+    const to = knot(z.number());
+    const producer = z.object({ p: from.self });
+    const second = z.object({ p: z.object({ body: to.body, v: z.string() }) });
+    expect(schemaFit(producer, second).kind).toBe("incompatible");
+    // The first option fails on `v`, after its `body` was found to fit as long as the knots do.
+    expect(schemaFit(producer, z.union([z.object({ p: to.self }), second])).kind).not.toBe("compatible");
+  });
+
+  it("drops it too when another option took the mismatch in", () => {
+    const twins = (v: z.ZodType) => {
+      const first: z.ZodType = z.lazy(() => z.object({ others: z.array(second), v }));
+      const second: z.ZodType = z.lazy(() => z.object({ others: z.array(first), v: z.string() }));
+      return { first, second };
+    };
+    const from = twins(z.string());
+    const to = twins(z.number());
+    const producer = z.object({ first: z.object({ w: from.first }), second: from.second });
+    const consumer = z.object({ first: z.object({ w: to.first }).or(z.object({})), second: to.second });
+    expect(verdict(schemaFit(producer, consumer))).toBe("rejects some");
+  });
+
+  it("keeps what rested on a pair that does fit", () => {
+    const [from, to] = [knot(z.string()).self, knot(z.string()).self];
+    expect(schemaFit(z.object({ a: from, b: from }), z.object({ a: to, b: to })).kind).toBe("compatible");
+  });
+
   it("gives up on a getter that builds new schemas without end", () => {
     const endless = (): z.ZodType => z.lazy(() => z.object({ next: endless() }));
     expect(schemaFit(endless(), endless()).kind).toBe("unknown");
@@ -120,7 +176,10 @@ describe("schemaFit — hostile and recursive schemas", () => {
   });
 
   it("has no answer for a schema that is not Zod 4", () => {
-    expect(schemaFit({ parse: (v: unknown) => v } as unknown as z.ZodType, z.string()).kind).toBe("unknown");
+    for (const other of [{ parse: (v: unknown) => v }, null, "schema"] as unknown as z.ZodType[]) {
+      expect(schemaFit(other, z.string()).kind).toBe("unknown");
+      expect(schemaFit(z.string(), other).kind).toBe("unknown");
+    }
   });
 });
 

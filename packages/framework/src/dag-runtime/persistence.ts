@@ -36,7 +36,7 @@ import {
 } from "../checkpoint/behaviour-manifest.js";
 import { type BehaviourChange, BehaviourChangeSchema } from "../types/behaviour-change.js";
 import type { PromptAccess } from "../types/node.js";
-import { computeIncomingByNode, computeOutgoingByNode, computeUnconditionalAdj, reviewPromptsOf } from "./topology.js";
+import { computeIncomingByNode, computeOutgoingByNode, computeUnconditionalAdj, reviewPromptsOf } from "../shared/topology.js";
 import { asNonEmptyString } from "../types/non-empty-string.js";
 import type { NonEmptyString } from "../types/non-empty-string.js";
 
@@ -521,6 +521,20 @@ const checkBehaviour = (
     : ok({ against: "manifest", changes: recorded, unresolvedPrompts: unresolvedPrompts(live.__behaviourManifest) });
 };
 
+/** The live stamp, keeping the stored prompt hash of a node whose prompt is not known now. */
+const stampOver = (known: DagStamp["__behaviourManifest"] | undefined, live: DagStamp): DagStamp =>
+  known === undefined ? live : { ...live, __behaviourManifest: keepKnownPrompts(known, live.__behaviourManifest) };
+
+/** The context fields a checkpoint leaves out, derived again from the live DAG. */
+const liveFieldsOf = (dag: DagDef) => ({
+  dag,
+  edges: dag.edges,
+  incomingByNode: computeIncomingByNode(dag),
+  outgoingByNode: computeOutgoingByNode(dag),
+  unconditionalAdj: computeUnconditionalAdj(dag),
+  nodeById: new Map(dag.nodes.map((n) => [n.id, n])),
+});
+
 /**
  * Wrap a caller-supplied `JobLike` (typed against the persisted shape) so the
  * runner sees a full `DagMachineContext`: reads re-inject the live DAG-derived
@@ -540,16 +554,10 @@ export const wrapDagJobLike = (
   const live = stampOf(dag, prompts);
   const checked = checkBehaviour(stored.value, live, runId);
   if (!checked.ok) return checked;
-  const known = stored.value.__behaviourManifest;
-  const stamp: DagStamp = known === undefined
-    ? live
-    : { ...live, __behaviourManifest: keepKnownPrompts(known, live.__behaviourManifest) };
+  const stamp = stampOver(stored.value.__behaviourManifest, live);
   const changes = [...(stored.value.__behaviourChanges ?? []), ...(checked.value.against === "manifest" ? checked.value.changes : [])];
 
-  const incomingByNode = computeIncomingByNode(dag);
-  const outgoingByNode = computeOutgoingByNode(dag);
-  const unconditionalAdj = computeUnconditionalAdj(dag);
-  const nodeById = new Map(dag.nodes.map((n) => [n.id, n]));
+  const liveFields = liveFieldsOf(dag);
   const reviewPrompts = reviewPromptsOf(dag);
 
   // Invalidated on `updateData`.
@@ -560,24 +568,18 @@ export const wrapDagJobLike = (
       if (cachedData !== null) return cachedData;
       const raw = inner.data;
       // Live DAG-derived values win over the persisted context.
-      const restored = {
+      cachedData = {
         state: raw.state,
         transitions: raw.transitions,
         context: {
           ...raw.context,
-          dag,
-          edges: dag.edges,
-          incomingByNode,
-          outgoingByNode,
-          unconditionalAdj,
-          nodeById,
+          ...liveFields,
           // The stored entry stays for a gate the live DAG no longer has, which
           // a checkpoint held to its topology only may still reach.
           humanReviewPrompts: new Map([...raw.context.humanReviewPrompts, ...reviewPrompts]),
         },
       };
-      cachedData = restored;
-      return restored;
+      return cachedData;
     },
     async updateData(d: KernelCheckpoint<DagPhase, DagMachineContext>): Promise<void> {
       cachedData = null;
@@ -591,8 +593,7 @@ export const wrapDagJobLike = (
       });
     },
     updateProgress: (pct: number) => inner.updateProgress(pct),
-    appendEvent: (event: DagEvent, dedupKey?: string) =>
-      inner.appendEvent(event, dedupKey),
+    appendEvent: (event: DagEvent, dedupKey?: string) => inner.appendEvent(event, dedupKey),
   };
 
   return ok({ job, checked: checked.value });

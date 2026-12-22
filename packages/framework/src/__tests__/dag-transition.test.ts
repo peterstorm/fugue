@@ -9,7 +9,7 @@ import { N, NO_SIDE_EFFECTS, NO_CONFIDENCE } from "./_id-helpers.js";
 import { FE, RN, witness } from "./_freshness-helpers.js";
 import { dagTransition } from "../dag-runtime/transition.js";
 import { compileDagToMachine, type CompiledDagMachine } from "../dag-runtime/machine.js";
-import { computeOutgoingByNode, computeUnconditionalAdj } from "../dag-runtime/topology.js";
+import { computeOutgoingByNode, computeUnconditionalAdj } from "../shared/topology.js";
 import {
   handleWaveDone,
   advanceToNextWave,

@@ -1447,11 +1447,20 @@ Possible `errors[].kind` values:
 | `dag-definition-error` | `defineDag()` rejected the DAG. The typed `FrameworkError` is on `errors[].detail`. |
 | `describe-failed` | `defineDag` accepted the DAG but the describe step failed to assemble — usually a framework invariant bug. The `FrameworkError` is on `errors[].detail`. |
 | `fan-in-key-mismatch` | A fan-in node (≥2 incoming edges) has a `z.object` input schema whose keys don't equal the set of incoming node ids. Carries `nodeId`, `missingKeys`, `extraKeys`. This compiles but fails at runtime — the single most likely wiring mistake. |
-| `edge-schema-mismatch` | A producer can return a value its consumer's `inputSchema` refuses: a wrong type, a missing key, a possible `null`/`undefined`, a value outside an enum. Carries `nodeId` (the consumer, or the map node), `sources`, `path` and `rejects` (`"some"` or `"every"`). When every value is refused, `defineDag` throws first, so you see `dag-definition-error`; the exceptions are `DAG_INPUT` edges and boundaries inside a map. |
+| `edge-schema-mismatch` | A producer can return a value its consumer's `inputSchema` refuses: a wrong type, a missing key, a possible `null`/`undefined`, a value outside an enum. Carries `nodeId` (the consumer, or the map node), `sources`, `sourcesInside` (the maps whose child DAG holds those sources, else empty), `path` and `rejects` (`"some"` or `"every"`). When every value is refused, `defineDag` throws first, so you see `dag-definition-error`; the exceptions are `DAG_INPUT` edges and boundaries inside a map. |
 | `analyzer-failed` | `defineDag` accepted the DAG but a structural lint check (`analyzeDag`) threw while inspecting it — a framework/analyzer bug, not an authoring error. Surfaced (never swallowed) so a real `fan-in-key-mismatch` can't silently pass behind a crashed analyzer. |
 
 **Edge schemas.** On success `edgeSchemas` counts the edges found `compatible`
-and those left `unknown`, because a refinement, bound or transform decides them.
+and those it could not decide (`unknown`). Usual causes: a refinement, bound,
+format, transform or coercion that only a parse can judge; `z.custom`,
+`z.instanceof` or an intersection; a `DAG_INPUT` edge when the registration has
+no Zod 4 `inputSchema`; a map child without a single output. A fan-in counts once
+per source, or once in all when its input schema is not one plain object; a map
+also counts its item, child output and gather.
+
+In a fan-in, the key of a node that may be skipped must accept `undefined`. That
+is a node behind a router, over any kind of edge, unless it always runs when the
+fan-in does. The router itself always arrives.
 
 **Advisories.** Lint may also attach a non-fatal `advisories` array (it never
 flips `ok` to `false`). Two kinds today:

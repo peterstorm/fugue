@@ -2,13 +2,16 @@ import { z } from "zod";
 import type { DagDef, MapNodeDef } from "../types/dag.js";
 import { DAG_INPUT, type NodeId } from "../types/ids.js";
 import { arrayElementOf, hasOwnChecks, objectFieldsOf, schemaFit, sometimes, type SchemaFit } from "./schema-fit.js";
+import { possibleActiveSets, seedInitialActiveSet } from "./topology.js";
 
 /** One place where a value crosses from one schema to another. */
 export interface EdgeSchemaCheck {
-  /** The consumer, or the map node for a boundary inside a map. */
+  /** The consumer, or the (outermost) map node for a boundary inside a map. */
   readonly nodeId: NodeId;
   /** The producing node ids; more than one only when a fan-in schema cannot be split by key. */
   readonly sources: readonly NodeId[];
+  /** The map nodes, outermost first, whose child DAG holds `sources`; empty when they sit beside `nodeId`. */
+  readonly sourcesInside: readonly NodeId[];
   /** The boundary in words, for messages. */
   readonly boundary: string;
   readonly fit: SchemaFit;
@@ -42,35 +45,66 @@ const outputSchemaOf = (node: Node): z.ZodType => {
   return fields === undefined ? node.outputSchema : z.object(Object.fromEntries(fields));
 };
 
+/** Whether a source has run whenever its consumer runs; `undecided` when the DAG has too many routes to list. */
+type Presence = "always" | "sometimes" | "undecided";
+
+/**
+ * What decides it is whether the source ran, not whether its edge was chosen:
+ * `buildNodeInput` reads the output of a router whose edge to the node was not taken.
+ */
+const presenceIn = (dag: DagDef): ((source: NodeId, consumer: NodeId) => Presence) => {
+  const always = seedInitialActiveSet(dag);
+  if (dag.nodes.every(({ id }) => always.has(id))) return () => "always";
+  const activeSets = possibleActiveSets(dag);
+  return (source, consumer) => {
+    if (source === DAG_INPUT || always.has(source)) return "always";
+    if (activeSets === undefined) return "undecided";
+    return activeSets.some((active) => active.has(consumer) && !active.has(source)) ? "sometimes" : "always";
+  };
+};
+
 interface Source {
   readonly id: NodeId;
   readonly schema: KnownSchema;
+  readonly presence: Presence;
 }
+
+/** A skipped node's `undefined` never went through its schema, so it is an option of its own, tried first. */
+const orAbsent = (schema: KnownSchema): KnownSchema => (schema === undefined ? undefined : z.undefined().or(schema));
+
+/** The fit of what `sources` deliver, given the fit for a choice of schema per source. */
+const fitDelivered = (sources: readonly Source[], fit: (schemaOf: (source: Source) => KnownSchema) => SchemaFit): SchemaFit => {
+  const withAbsent = fit(({ schema, presence }) => (presence === "always" ? schema : orAbsent(schema)));
+  if (withAbsent.kind !== "incompatible" || sources.every(({ presence }) => presence !== "undecided")) return withAbsent;
+  // Only a mismatch that does not rest on the undecided absence is proven.
+  const present = fit(({ schema, presence }) => (presence === "sometimes" ? orAbsent(schema) : schema));
+  return present.kind === "incompatible" ? sometimes(present) : { kind: "unknown" };
+};
 
 /**
  * Mirrors `buildNodeInput`: one source delivers its bare output, two or more an
- * object keyed by source id with `undefined` for a branch that did not run.
+ * object keyed by source id with `undefined` for a source that did not run.
  */
-const checkNodeInput = (node: Node, sources: readonly Source[], optional: ReadonlySet<NodeId>): readonly EdgeSchemaCheck[] => {
+const checkNodeInput = (node: Node, sources: readonly Source[]): readonly EdgeSchemaCheck[] => {
   const check = (from: readonly Source[], fit: SchemaFit): EdgeSchemaCheck => ({
     nodeId: node.id,
     sources: from.map(({ id }) => id),
+    sourcesInside: [],
     boundary: `edge ${from.map(({ id }) => `'${id}'`).join(", ")} -> '${node.id}'`,
     fit,
   });
   if (sources.length === 0) return [];
   if (sources.length === 1) return [check(sources, fitOf(sources[0]!.schema, node.inputSchema))];
 
-  const delivered = ({ id, schema }: Source): KnownSchema => (optional.has(id) ? schema?.optional() : schema);
   const fields = objectFieldsOf(node.inputSchema, "input");
   if (fields === undefined) {
-    const keyed = z.object(Object.fromEntries(sources.map((source) => [source.id, delivered(source) ?? z.unknown()])));
-    return [check(sources, schemaFit(keyed, node.inputSchema))];
+    return [check(sources, fitDelivered(sources, (schemaOf) =>
+      schemaFit(z.object(Object.fromEntries(sources.map((source) => [source.id, schemaOf(source) ?? z.unknown()]))), node.inputSchema)))];
   }
   const undecided = hasOwnChecks(node.inputSchema);
   // A source without a key is `fan-in-key-mismatch`, reported on its own.
   return sources.filter(({ id }) => fields.has(id)).map((source) => {
-    const fit = fitOf(delivered(source), fields.get(source.id));
+    const fit = fitDelivered([source], (schemaOf) => fitOf(schemaOf(source), fields.get(source.id)));
     return check([source], undecided && fit.kind === "compatible" ? { kind: "unknown" } : fit);
   });
 };
@@ -94,15 +128,16 @@ const checkMap = (node: MapNodeDef): readonly EdgeSchemaCheck[] => {
   const collected = authoredGather === undefined
     ? undefined
     : objectFieldsOf(node.outputSchema, "output")?.get(authoredGather.field);
-  const inMap = (sources: readonly NodeId[], boundary: string, fit: SchemaFit): EdgeSchemaCheck =>
-    ({ nodeId: node.id, sources, boundary: `map '${node.id}' ${boundary}`, fit: sometimes(fit) });
+  const inMap = (from: Pick<EdgeSchemaCheck, "sources" | "sourcesInside">, boundary: string, fit: SchemaFit): EdgeSchemaCheck =>
+    ({ ...from, nodeId: node.id, boundary: `map '${node.id}' ${boundary}`, fit: sometimes(fit) });
   return [
     ...checkEdgeSchemas(child, items === undefined ? undefined : arrayElementOf(items))
-      .map(({ sources, boundary, fit }) => inMap(sources, `child ${boundary}`, fit)),
-    inMap(output === undefined ? [] : [output.id], "child output -> childOutputSchema",
+      .map(({ sources, sourcesInside, boundary, fit }) =>
+        inMap({ sources, sourcesInside: [node.id, ...sourcesInside] }, `child ${boundary}`, fit)),
+    inMap({ sources: output === undefined ? [] : [output.id], sourcesInside: [node.id] }, "child output -> childOutputSchema",
       fitOf(output === undefined ? undefined : outputSchemaOf(output), childOutputSchema)),
     ...(authoredGather === undefined ? [] : [
-      inMap([node.id], "childOutputSchema -> collectedItemSchema",
+      inMap({ sources: [node.id], sourcesInside: [] }, "childOutputSchema -> collectedItemSchema",
         fitOf(childOutputSchema, collected === undefined ? undefined : arrayElementOf(collected))),
     ]),
   ];
@@ -114,18 +149,18 @@ const checkMap = (node: MapNodeDef): readonly EdgeSchemaCheck[] => {
  * what `DAG_INPUT` delivers; without it those edges are `unknown`.
  */
 export const checkEdgeSchemas = (
-  dag: Pick<DagDef, "nodes" | "edges" | "outputNodeId">,
+  dag: DagDef,
   requestSchema?: z.ZodType,
 ): readonly EdgeSchemaCheck[] => {
   const outputs = new Map<NodeId, KnownSchema>([
     [DAG_INPUT, requestSchema],
     ...dag.nodes.map((node) => [node.id, outputSchemaOf(node)] as const),
   ]);
+  const presence = presenceIn(dag);
   return dag.nodes.flatMap((node) => {
     const incoming = dag.edges.filter((edge) => edge.to === node.id);
-    const optional = new Set(incoming.filter((edge) => edge.kind !== "unconditional").map((edge) => edge.from));
     return [
-      ...checkNodeInput(node, incoming.map(({ from }) => ({ id: from, schema: outputs.get(from) })), optional),
+      ...checkNodeInput(node, incoming.map(({ from }) => ({ id: from, schema: outputs.get(from), presence: presence(from, node.id) }))),
       ...(node.kind === "map" ? checkMap(node) : []),
     ];
   });

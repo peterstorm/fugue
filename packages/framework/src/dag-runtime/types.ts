@@ -3,7 +3,7 @@
 import type { DagDef, EdgeDef } from "../types/dag.js";
 import type { FrameworkError } from "../types/errors.js";
 import type { Decision } from "./routing.js";
-import type { IncomingSources } from "./topology.js";
+import type { IncomingSources } from "../shared/incoming.js";
 import type { NodeId } from "../types/ids.js";
 import { nodeId } from "../types/ids.js";
 import type { Witness, FreshnessExecutionEpoch } from "../types/witness.js";
