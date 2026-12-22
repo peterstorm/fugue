@@ -16,6 +16,7 @@ import { createInMemorySpendLedger } from "./spend-ledger-memory.js";
 import { buildDocumentsCapability, describeDocumentsAdapter } from "./documents-capability.js";
 import { buildCdratorCapability } from "./cdrator-capability.js";
 import { buildOracleCapability, connectStringHost } from "./oracle-capability.js";
+import { buildPostgresCapability } from "./postgres-capability.js";
 import {
   createHostLlmClient,
   hostLlmPricingModel,
@@ -66,6 +67,12 @@ export const buildRuntimeCapabilities = async (
     buildOracleCapability(config, logger),
     () =>
       `oracle capability: @fuguejs/oracle targeting ${connectStringHost(config.ORACLE_CONNECT_STRING!)}`,
+  );
+
+  // ADR-0122.
+  wire(
+    buildPostgresCapability(config),
+    () => `db capability: @fuguejs/pg targeting ${config.POSTGRES_URL?.target}`,
   );
 
   return capabilities;

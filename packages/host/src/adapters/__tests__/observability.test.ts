@@ -20,6 +20,8 @@ import {
   type TracingConfig,
   type TracingHandle,
 } from "@fuguejs/framework";
+import { join } from "node:path";
+import { z } from "zod";
 import type { TokenCredential } from "@azure/identity";
 import {
   SHUTDOWN_STEP_FAILED_PREFIX,
@@ -114,6 +116,41 @@ const runOf = (runId: string, status: "ok" | "error", attempts = 1): readonly Ob
     ...Array.from({ length: attempts }, () => ({ type: "node-start", runId, dagId: "d", nodeId: "n", kind: "llm", timestamp: new Date() })),
     { type: "run-end", runId, dagId: "d", status, duration: 5, timestamp: new Date() },
   ] as unknown as readonly ObserverEvent[];
+
+/** Packages in `packages` that a fresh process holds after importing `entry` (a path from this file). */
+const loadedAfterImport = async (entry: string, packages: readonly string[]): Promise<readonly string[]> => {
+  const script = `await import(${JSON.stringify(join(__dirname, entry))});
+    const loaded = Object.keys(require.cache);
+    process.stdout.write(JSON.stringify({ total: loaded.length, hits: ${JSON.stringify(packages)}.filter((p) => loaded.some((f) => f.includes("/node_modules/" + p + "/"))) }));`;
+  const child = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  if (code !== 0) throw new Error(`import of ${entry} exited ${code}: ${stderr}`);
+  const report = z.object({ total: z.number().min(100), hits: z.array(z.string()) }).parse(JSON.parse(stdout));
+  return report.hits;
+};
+
+describe("the Azure SDKs load only for a Foundry target (ADR-0047)", () => {
+  const AZURE_SDKS = ["@azure/identity", "applicationinsights", "@azure/monitor-opentelemetry"];
+
+  it("importing the host loads none of them", async () => {
+    // `hono` is the control: a package the host does load, seen by the same probe.
+    expect(await loadedAfterImport("../../index.ts", ["hono", ...AZURE_SDKS])).toEqual(["hono"]);
+  });
+
+  it("an entra-id Foundry target builds on the real SDKs", async () => {
+    const { logger, lines } = recordingLogger();
+    const { initTracing } = fakeSeams(recordingSink().sink).seams;
+    const entra: TraceTarget = {
+      kind: "foundry",
+      // The real exporter refuses a key that is not a UUID.
+      connectionString: nes("InstrumentationKey=00000000-0000-0000-0000-000000000000;IngestionEndpoint=https://example.test/") as AppInsightsConnectionString,
+      auth: "entra-id",
+    };
+    const runtime = await startObservability(exporting([entra]), RESOURCE, logger, { initTracing });
+    expect(lines.filter((l) => l.level === "error")).toEqual([]);
+    expect(runtime.backends).toEqual(["foundry"]);
+  });
+});
 
 describe("startObservability — off", () => {
   it("runs untraced and builds nothing", async () => {

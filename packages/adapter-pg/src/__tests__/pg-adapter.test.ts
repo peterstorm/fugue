@@ -12,11 +12,13 @@ import { z } from "zod";
 import { isOk, isErr } from "@fuguejs/framework";
 import {
   createFakePgCapability,
+  createPgAdapter,
   createPgClient,
   mapPgError,
   healthCheckWithTimeout,
 } from "../index.js";
 import type { PgCapability, PgQueryable } from "../index.js";
+import { startPgWireServer } from "./support/pg-wire-server.js";
 
 const UserSchema = z.object({
   id: z.string(),
@@ -181,7 +183,14 @@ describe("@fuguejs/pg — mapPgError classification", () => {
     ["08001", "unable to connect"],
     ["53300", "too many connections"],
     ["57P01", "admin shutdown"],
-  ])("SQLSTATE %s → transient (retriable)", (code, message) => {
+    ["57P02", "crash shutdown"],
+    ["57P03", "the database system is starting up"],
+    ["ECONNREFUSED", "connect ECONNREFUSED 127.0.0.1:5432"],
+    ["ECONNRESET", "read ECONNRESET"],
+    ["EPIPE", "write EPIPE"],
+    ["ETIMEDOUT", "connect ETIMEDOUT 10.0.0.1:5432"],
+    ["EAI_AGAIN", "getaddrinfo EAI_AGAIN db"],
+  ])("error code %s → transient (retriable)", (code, message) => {
     const mapped = mapPgError(pgError(code, message), "SELECT 1");
     expect(mapped.kind).toBe("transient");
     if (mapped.kind === "transient") {
@@ -194,13 +203,23 @@ describe("@fuguejs/pg — mapPgError classification", () => {
     ["42601", "syntax error"],
     ["23505", "unique constraint violation"],
     ["42P01", "relation does not exist"],
-  ])("SQLSTATE %s → non-retriable node-crash", (code, message) => {
+    ["57P04", "database dropped"],
+    ["ENOTFOUND", "getaddrinfo ENOTFOUND db"],
+  ])("error code %s → non-retriable node-crash", (code, message) => {
     const mapped = mapPgError(pgError(code, message), "SELECT * FROM t");
     expect(mapped.kind).toBe("node-crash");
     if (mapped.kind === "node-crash") {
       expect(mapped.retriability).toBe("non-retriable");
       expect(mapped.message).toContain(message);
     }
+  });
+
+  it.each([
+    "Connection terminated unexpectedly",
+    "Connection terminated due to connection timeout",
+    "timeout exceeded when trying to connect",
+  ])("the driver's codeless connection failure '%s' → transient", (message) => {
+    expect(mapPgError(new Error(message), "SELECT 1").kind).toBe("transient");
   });
 
   it("error without a code → non-retriable node-crash with truncated sql", () => {
@@ -390,5 +409,48 @@ describe("@fuguejs/pg — healthCheckWithTimeout", () => {
     } finally {
       console.warn = originalWarn;
     }
+  });
+});
+
+describe("@fuguejs/pg — createPgAdapter (real driver)", () => {
+  it("logs a lost idle connection without credentials, and the process lives on", () => {
+    // In a child process: an unhandled pool error ends the process it happens in.
+    const child = Bun.spawnSync([process.execPath, `${import.meta.dir}/support/lose-idle-connection.ts`]);
+    const output = `${child.stdout}${child.stderr}`;
+    expect(output).toContain("queried again: true");
+    expect(output).toContain("[pg] idle connection lost: terminating connection");
+    expect(output).not.toContain("zqpwdzq");
+    expect(child.exitCode).toBe(0);
+  });
+
+  it("connect rejects when the server shuts down during the probe", async () => {
+    const server = await startPgWireServer("shut-down");
+    const handle = createPgAdapter({ connectionString: `postgres://u:p@127.0.0.1:${server.port}/d` });
+    await expect(handle.connect?.()).rejects.toThrow("terminating connection");
+    await handle.close?.();
+    await server.stop();
+  });
+
+  // The driver gives these two no code, only a message, so they hold the message it really uses.
+  it.each([
+    ["hang-up", "Connection terminated"],
+    ["silent", "timeout"],
+  ] as const)("a %s server is transient", async (behaviour, message) => {
+    const server = await startPgWireServer(behaviour);
+    const handle = createPgAdapter({ connectionString: `postgres://u:p@127.0.0.1:${server.port}/d`, connectionTimeoutMs: 200 });
+    const result = await handle.client.execute("SELECT 1");
+    if (result.ok) throw new Error("the query was answered");
+    expect(result.error).toMatchObject({ kind: "transient", message: expect.stringContaining(message) });
+    await handle.close?.();
+    await server.stop();
+  });
+
+  it("a query to a stopped server is transient", async () => {
+    const server = await startPgWireServer("answer");
+    await server.stop();
+    const handle = createPgAdapter({ connectionString: `postgres://u:p@127.0.0.1:${server.port}/d` });
+    const result = await handle.client.execute("SELECT 1");
+    expect(result.ok ? "ok" : result.error.kind).toBe("transient");
+    await handle.close?.();
   });
 });

@@ -149,6 +149,14 @@ Verified 2026-12-21: all 116 ADRs present (0001–0116), contiguous, no gaps, no
 
 ADRs 0087–0089 cover the streaming xlsx reader, its runtime dependencies and the lockstep release flow. ADR 0090 records concurrent fan scheduling and whole-fan budget projection (F1 PR-D1), amending 0086's sequential fan; it was drafted as 0087 on its branch and renumbered when `main` assigned 0087–0089 first.
 
+ADR 0090 records:
+
+- bounded child concurrency (`childConcurrency`, capped host-wide by `FAN_CHILD_CONCURRENCY_MAX`);
+- a pure LC-1 scheduler;
+- probe-then-project whole-fan budget admission, with the FR-018 overshoot bounds;
+- the drain, and the typed `fan-budget-refused` and `fan-child-failed` errors;
+- the per-epoch refusal seed under a new `fan-seed` composite namespace, with no grammar change.
+
 ADRs 0093–0105 cover the agent identity redesign (2026-12-02):
 
 - per-agent Entra identity ([0093](0093-per-agent-entra-identity.md), superseding [0055](0055-one-entra-app-per-trust-boundary.md)'s single `fugue-agents` app);
@@ -174,12 +182,6 @@ ADR [0119](0119-a-dag-is-tested-by-killing-it-at-every-durable-write.md) (2026-1
 ADR [0120](0120-a-dag-version-is-compared-with-the-deployed-one-before-the-deploy.md) (2026-12-22) adds `fugue snapshot` and `fugue diff`: before a deploy, they say which parked runs the new version refuses, with the check a resume uses, and which LLM nodes lose their cached answers.
 ADR [0121](0121-a-recorded-run-is-replayed-asking-only-the-models-that-changed.md) (2026-12-22) adds `replayRun` to the testing subpath: it runs a changed DAG on a completed run's checkpoint, asks a model only where its settings, prompt or input changed, and answers everything else outside from the recording.
 
-The ADR records:
-
-- bounded child concurrency (`childConcurrency`, capped host-wide by `FAN_CHILD_CONCURRENCY_MAX`);
-- a pure LC-1 scheduler;
-- probe-then-project whole-fan budget admission, with the FR-018 overshoot bounds;
-- the drain, and the typed `fan-budget-refused` and `fan-child-failed` errors;
-- the per-epoch refusal seed under a new `fan-seed` composite namespace, with no grammar change.
+ADR [0122](0122-the-host-wires-postgres-from-one-url.md) (2026-12-22) registers `@fuguejs/pg` as the host's `db` capability from `POSTGRES_URL`. It is the host's first capability that can write to a database, and every DAG on a host shares its role.
 
 A stale `## ADR 0020` heading exists in `docs/plans/2026-05-10-typed-tool-names.md` — that plan is still draft and proposed claiming slot 0020 before slot 0020 was assigned to `0020-ontrace-vs-run-end-ordering.md`. The plan must renumber its proposal when it leaves draft; the ADR itself is unaffected.

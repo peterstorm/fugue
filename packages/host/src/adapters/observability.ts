@@ -10,7 +10,8 @@
  * Configuration mistakes are refused at boot (`observabilityIssues`), not here.
  */
 
-import { DefaultAzureCredential, type TokenCredential } from "@azure/identity";
+import { createRequire } from "node:module";
+import type { TokenCredential } from "@azure/identity";
 import {
   BufferedObserver,
   FoundryRunSummaryObserver,
@@ -41,6 +42,8 @@ import type { LogPort } from "../ports.js";
 import type { ObservabilityPlan, TraceBackend, TraceContent, TraceTarget } from "../domain/observability-plan.js";
 import { createAppInsightsSink, type AppInsightsConnection } from "./app-insights-sink.js";
 
+const requireModule = createRequire(__filename);
+
 type MlflowTarget = Extract<TraceTarget, { kind: "mlflow" }>;
 
 /** A log contract: `examples/observability-smoke/run.sh` greps for both. */
@@ -67,10 +70,16 @@ export type ObservabilitySeams = Readonly<{
   foundrySink: (connection: AppInsightsConnection, resource: TracingResource) => FoundryTelemetrySink;
 }>;
 
+/** Loaded when an `entra-id` target is built, so other hosts never pay for the SDK (ADR-0047). */
+const newDefaultCredential = (): TokenCredential => {
+  const { DefaultAzureCredential } = requireModule("@azure/identity") as typeof import("@azure/identity");
+  return new DefaultAzureCredential();
+};
+
 const defaultSeams: ObservabilitySeams = {
   initTracing,
   mlflowExporter: (target) => createMlflowExporter({ url: target.trackingUri, experimentId: target.experimentId }),
-  credential: () => new DefaultAzureCredential(),
+  credential: newDefaultCredential,
   foundryExporter: (connection) =>
     createAzureMonitorExporter({
       auth:

@@ -60,9 +60,11 @@ podman push your-registry.example.com/fugue/host:0.2.0
 **What's in the image:**
 - Bun 1.2 runtime (Alpine-based, ~50MB)
 - `git` + `openssh-client` (for DAG repo sync over https/ssh)
-- `packages/framework/`, `packages/host/`, `packages/adapter-fs/`, `packages/adapter-ms-graph/`, and
-  `packages/document-source/` source (the adapter packages back
-  `DOCUMENTS_ADAPTER=fs` / `ms-graph`, which the entries import dynamically)
+- `packages/framework/`, `packages/host/`, `packages/adapter-fs/`, `packages/adapter-ms-graph/`,
+  `packages/adapter-oracle/`, `packages/adapter-pg/`, `packages/http-auth/` and `packages/document-source/` source.
+  `adapter-fs`, `adapter-ms-graph` and `document-source` back `DOCUMENTS_ADAPTER=fs` / `ms-graph` and are
+  imported when configured. `adapter-oracle`, `adapter-pg` and `http-auth` back the `oracle`, `db` and
+  `authedHttp` capabilities; the host always imports them
 - Dependencies via `bun install --frozen-lockfile --production`
 - Non-root user `fugue`, port 3000, health check at `GET /health`
 
@@ -293,6 +295,24 @@ both in the image; `ms-graph` by `packages/adapter-ms-graph`).
 | `MSGRAPH_SCOPE` | optional | Graph resource scope override (default `<Graph origin>/.default`) |
 | `MSGRAPH_REQUEST_TIMEOUT_MS` | optional | Per-request timeout for Graph + token calls (defaults 30 s / 15 s) |
 | `MSGRAPH_RESOLVE_PATHS` | optional | `true` = resolve `sharePointPath` refs to driveItem ids by folder-walk (for tenants whose Graph backend rejects item-path URLs — peterstorm/fugue#36). Default `false` |
+
+<a id="postgres-capability"></a>
+**Postgres capability.** Required for DAGs declaring `requires: ["db"]`
+(`packages/adapter-pg`, in the image).
+
+| Env var | Required | Purpose |
+|---------|----------|---------|
+| `POSTGRES_URL` | for `db` DAGs | `postgres://user:password@host[:port]/database` (sensitive). Percent-encode special characters in the password. `host`, `port`, `user` and `password` parameters are refused: they would override the URL. Add `?sslmode=require`, or stricter, when the database is on another machine |
+| `POSTGRES_POOL_MAX` | optional | Connections per process, default 10 |
+
+The host connects at boot and refuses to start when it cannot. It logs only the
+host and database name.
+
+Unlike `documents` and `oracle`, `db` can write, and every DAG on the host uses
+the same role. Grant that role only what those DAGs need. On a multi-tenant host,
+put `POSTGRES_URL` in each tenant's own secrets file, not in the platform secret:
+every worker inherits the platform's settings, so one URL there would give every
+tenant the same database.
 
 ---
 

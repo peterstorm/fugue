@@ -41,7 +41,7 @@ Option 3.
 - Below a sample ratio of 1, a kept run is kept on both channels.
 
 **Negative:**
-- The host now carries the `applicationinsights` and `@azure/identity` dependencies (ADR-0047's placement rule: where the import is).
+- The host now carries the `applicationinsights` and `@azure/identity` dependencies (ADR-0047's placement rule: where the import is). They are loaded when a Foundry target is built, never with the host module: loaded eagerly they cost every worker, traced or not, about 35 MB of resident memory and 0.35 s of startup.
 - Only MLflow and Foundry are selectable. A generic OTLP collector (Jaeger, Tempo, a vendor gateway) is not yet a backend; adding one is a third `TraceTarget` arm and one exporter factory.
 - ADR-0043's host-level spans (`host.request`, `host.concurrency.acquire`, …) are still not built: traces start at the framework's `run:<dagId>` span.
 - The plan is decided by the config's cross-field check and again when the parse attaches it (pure and equal by construction), and `HostConfig` still carries the raw observability settings beside the plan. Deciding once and narrowing the type to the plan touches every config consumer; left for its own change.

@@ -78,7 +78,7 @@
     },
     "packages/adapter-fs": {
       "name": "@fuguejs/fs",
-      "version": "0.7.1",
+      "version": "0.8.0",
       "dependencies": {
         "@fuguejs/document-source": "workspace:*",
         "@fuguejs/framework": "workspace:*",
@@ -90,7 +90,7 @@
     },
     "packages/adapter-ms-graph": {
       "name": "@fuguejs/ms-graph",
-      "version": "0.7.1",
+      "version": "0.8.0",
       "dependencies": {
         "@fuguejs/document-source": "workspace:*",
         "@fuguejs/framework": "workspace:*",
@@ -106,7 +106,7 @@
     },
     "packages/adapter-oracle": {
       "name": "@fuguejs/oracle",
-      "version": "0.7.1",
+      "version": "0.8.0",
       "dependencies": {
         "@fuguejs/framework": "workspace:*",
       },
@@ -123,7 +123,7 @@
     },
     "packages/adapter-pg": {
       "name": "@fuguejs/pg",
-      "version": "0.7.1",
+      "version": "0.8.0",
       "dependencies": {
         "@fuguejs/framework": "workspace:*",
       },
@@ -159,7 +159,7 @@
     },
     "packages/document-source": {
       "name": "@fuguejs/document-source",
-      "version": "0.7.1",
+      "version": "0.8.0",
       "dependencies": {
         "@fuguejs/framework": "workspace:*",
         "ts-pattern": "^5.9.0",
@@ -187,7 +187,7 @@
     },
     "packages/framework": {
       "name": "@fuguejs/framework",
-      "version": "0.7.1",
+      "version": "0.8.0",
       "bin": {
         "fugue": "./bin/fugue.ts",
       },
@@ -223,7 +223,7 @@
     },
     "packages/host": {
       "name": "@fuguejs/host",
-      "version": "0.7.1",
+      "version": "0.8.0",
       "bin": {
         "host": "src/main.ts",
         "fugue-thin-init": "src/main-thin-init.ts",
@@ -237,11 +237,13 @@
         "@fuguejs/http-auth": "workspace:*",
         "@fuguejs/ms-graph": "workspace:*",
         "@fuguejs/oracle": "workspace:*",
+        "@fuguejs/pg": "workspace:*",
         "applicationinsights": "^3.10.0",
         "hono": "^4.7.11",
         "ioredis": "^5.10.1",
         "jose": "6.1.0",
         "oracledb": "^7.0.0",
+        "pg": "^8.13.0",
         "ts-pattern": "^5.9.0",
         "zod": "^4.3.6",
       },
@@ -253,7 +255,7 @@
     },
     "packages/http-auth": {
       "name": "@fuguejs/http-auth",
-      "version": "0.7.1",
+      "version": "0.8.0",
       "devDependencies": {
         "@fuguejs/framework": "workspace:*",
         "@types/bun": "1.4.1",
@@ -266,7 +268,7 @@
     },
     "packages/xlsx": {
       "name": "@fuguejs/xlsx",
-      "version": "0.7.1",
+      "version": "0.8.0",
       "dependencies": {
         "@fuguejs/framework": "workspace:*",
         "fflate": "^0.8.2",

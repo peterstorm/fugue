@@ -1,6 +1,6 @@
 /**
  * Application Insights-backed {@link FoundryTelemetrySink}; the only host module
- * that imports `applicationinsights` (ADR-0047, ADR-0048).
+ * that loads `applicationinsights` (ADR-0047, ADR-0048).
  *
  * Both auth modes use an isolated `TelemetryClient` (`useGlobalProviders:
  * false`), so the sink never races the framework's tracing pipeline
@@ -11,7 +11,7 @@
  * Track-call fault isolation lives in the framework observers; `flush()` may
  * reject and the observability shell guards it.
  */
-import { TelemetryClient } from "applicationinsights";
+import { createRequire } from "node:module";
 import type { TokenCredential } from "@azure/identity";
 import {
   otelResourceOf,
@@ -20,6 +20,8 @@ import {
   type NonEmptyString,
   type TracingResource,
 } from "@fuguejs/framework";
+
+const requireModule = createRequire(__filename);
 
 type OtelResource = ReturnType<typeof otelResourceOf>;
 
@@ -81,7 +83,9 @@ export const configureShimClient = (config: ShimClientConfig, options: AppInsigh
   if (options.credential !== undefined) config.aadTokenCredential = options.credential;
 };
 
+/** Loads the SDK on the first Foundry target, not with the module: with `@azure/identity` it costs a host about 35 MB (ADR-0115). */
 const newShimClient = (connectionString: string, options: AppInsightsClientOptions): AppInsightsClient => {
+  const { TelemetryClient } = requireModule("applicationinsights") as typeof import("applicationinsights");
   const client = new TelemetryClient(connectionString, { useGlobalProviders: options.useGlobalProviders });
   // The one cast to the shim's shape: its `config` is public but untyped for these fields.
   configureShimClient((client as unknown as { config: ShimClientConfig }).config, options);

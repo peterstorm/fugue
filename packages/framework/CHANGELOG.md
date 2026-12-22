@@ -9,6 +9,23 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-22
+
+### Upgrading from 0.7.x
+
+- Give each `writes` or `external-call` node an `idempotencyKey` or a
+  `safeToRepeat` reason; `defineDag` throws without one.
+- Remove `ENTRA_CLIENT_ID` from the host's settings; the host refuses to boot
+  with it.
+- Pass the DAG input to `resumeRun`.
+- Clients must not parse the message of a 500 or 503: it is generic now, and the
+  detail is in the host's log.
+- **Let every human-review run on the host finish, or be decided, before you
+  upgrade it.** 0.8.0 cannot read a run record written by 0.7.x: it reports the
+  record as corrupt, does not migrate it, and still counts it as active until it
+  expires (ADR-0102). Checkpoints of the file runtime do resume.
+- Cached LLM answers miss once.
+
 ### Added
 
 - **Replay recorded runs (ADR-0121).** `replayRun` on
@@ -72,14 +89,6 @@ pre-1.0, so a minor bump may carry breaking changes.
 - **`resumeContractHash(dag)`** from the checkpoint module, for callers that
   drive a `Checkpointer` themselves. Switching from `dagFingerprint` refuses runs
   stamped with the old value; let them finish first.
-
-- **Budget capability.** `budget` is the seventh built-in capability. Its
-  read-only `spent()` and `remaining()` views expose settled spend and
-  admission-safe projected headroom. `fixedBudgetCapability` is available from
-  `@fuguejs/framework/testing`.
-- **File spend store.** `@fuguejs/framework/file` exports
-  `createFileSpendStore`, a digest-addressed, locked, atomic whole-snapshot
-  persistence surface for host spend-ledger adapters.
 - **`request-rejected` error kind.** A DAG author returns
   `frameworkError.requestRejected(nodeId, field, message)` to say the caller's
   request is wrong: it passed the DAG's `inputSchema`, but the DAG's logic
@@ -136,6 +145,33 @@ pre-1.0, so a minor bump may carry breaking changes.
   off the list, and the persisted schema parses against it. Enumerate the
   custody reasons from the first rather than filtering `refused` out of
   `REAUTHORIZATION_REASONS` (#73, ADR-0114).
+- **Host: each agent has its own Entra identity (#71, ADR-0093 to ADR-0109).**
+  A capability declares whether it acts as the agent (`app`) or as the signed-in
+  user (`delegated`), and `CAPABILITY_AUTHORITY` overrides that per host. A run's
+  authority is decided once, at its start. A durable delegated run whose user
+  authority ends parks, and continues after `POST /runs/:runId/reauthorize`.
+  `fugue-onboard-agent` creates an agent's Entra side from the host's
+  configuration. New settings: `ENTRA_IDENTITY_MODEL`, `ENTRA_AGENT_IDENTITIES`,
+  `ENTRA_AGENT_BLUEPRINTS`, `DELEGATED_CLIENT_APPS`, `DELEGATED_SCOPE`,
+  `DELEGATED_CUSTODY_KEYS` and `DELEGATED_CUSTODY_MAX_SEC`.
+- **Host: what a browser client needs to start and re-authorize a delegated run
+  (ADR-0110, ADR-0111).** A run awaiting re-authorization names the tenant, scope
+  and audience to ask for, and a refusal by Conditional Access carries Entra's
+  claims challenge, parsed and bounded. The reference client,
+  `@fuguejs/delegation-client`, is not published to npm yet.
+- **Host: traces, domain events and metrics to MLflow, Azure AI Foundry, or both
+  (ADR-0115).** Name the backends in `OBSERVABILITY_TRACE_BACKENDS`; unset, the
+  host sends nothing, as before. `TRACE_CONTENT` is `redacted` by default. Also
+  new: `TRACE_SAMPLE_RATIO`, `APPLICATIONINSIGHTS_CONNECTION_STRING` and
+  `AZURE_AUTH_MODE`.
+- **Host: team tokens can be stored under a keyed digest (#92, ADR-0113).** Set
+  `FUGUE_TOKEN_STORE_KEYS`; existing tokens keep working and move on their next
+  use. `FUGUE_TOKEN_STORE_LEGACY_READ=false` ends the move.
+- **Host: a Postgres capability (ADR-0122).** `POSTGRES_URL` wires `@fuguejs/pg`
+  as `db`, so a DAG can declare `requires: ["db"]` and read and write. The role
+  in that URL is shared by every DAG on the host.
+- **Host:** a boot warning when `REDIS_URL` sends no password to a Redis that is
+  not on this machine (#69).
 
 ### Changed
 
@@ -161,6 +197,114 @@ pre-1.0, so a minor bump may carry breaking changes.
   `resumeRun(runId, dag, input, ctx, checkpoint)`, in `runDag`'s order. A
   checkpoint holds node outputs only, so the input is the caller's to keep and
   pass (#57). A four-argument call no longer compiles.
+- **Breaking (configuration), host:** `ENTRA_CLIENT_ID` is removed, and a host
+  that sets it refuses to boot and names the replacement keys. A user's token is
+  never exchanged at the realm any more (ADR-0093).
+- **Breaking (source):** `@fuguejs/framework/file` no longer exports the type of a
+  file checkpoint's data (FileCheckpointData).
+- **Host:** a key-server outage answers 503 `auth-service-unavailable` instead of
+  `redis-unavailable`.
+
+### Security
+
+- **Host:** every HTTP response, from the host and from the multi-tenant supervisor (proxied worker answers, errors and 404s included), carries `Cache-Control: no-store`, so no shared cache or proxy keeps run results, status polls, manifests, listings or error bodies (#59).
+- **Host:** a Graph or Dataverse refusal's `downstream-denied.reason`, which the caller reads at 403, is now `Graph denied (HTTP <status>, <code>)` with a bounded upstream code, never the upstream `error.message`; the message, cut to 500 characters, goes to an operator log line instead (#59).
+- **Framework:** `downstream-denied.reason` is documented as caller-facing: a producer writes no upstream or internal text into it, and upstream detail goes to the operator log (#59, ADR-0059 amendment, ADR-0112).
+- **Breaking (wire), host:** a run that fails at 500 (an execution failure,
+  `validation` included) or 503 (`infra-unreachable`) answers the generic
+  message `An unexpected error occurred` with the error kind, `dagId` and
+  `runId` and no `details`, instead of `formatFrameworkError`'s line, which
+  names internal nodes and can carry internal and downstream text. The detail
+  is logged at `error` with the run id: `host: DAG run failed` for a sync run,
+  `hitl: run failed` once when an execution slice settles a durable run
+  failed. Settled answers
+  keep their line; a fan answers through its primary child, and a retry wrapper
+  answers `the run gave up after N attempts (<rootKind>)`, without its node or
+  `lastError` (#59, ADR-0112).
+- **Host:** a failed run's `GET /runs/:runId` view reads the same disclosure:
+  its `error` block is `{kind, message, details?}`, with the generic message for
+  a 500 or 503 class (#59).
+- **Host:** the multi-tenant supervisor renders its own error bodies through
+  `discloseHostError`, as the worker does: a 500 or 503 (a worker it cannot
+  reach, the token store down) answers the generic message and logs
+  `[supervisor] request refused with a server fault` with the kind and detail;
+  a throw while answering is logged and answered as a generic 500 (#59).
+
+### Fixed
+
+- **`@fuguejs/pg`: a lost idle connection no longer ends the process.** A database
+  restart was enough to trigger it, in every earlier version, and Bun printed the
+  database password with the error. The loss is now logged without credentials, and
+  the next query opens a new connection. If an earlier version ran under Bun
+  against a real database, check its logs for the password.
+- **`@fuguejs/pg`:** a refused, reset or timed-out connection is `transient`, so it
+  is retried. It failed the run at once before.
+- **The LLM response cache no longer answers for another model.** The cache key
+  now always includes the model, for `createLlmNode` and
+  `createLlmWithToolsNode`, with the default key and with a custom
+  `computeCacheKey`. Before, a changed `model` could keep returning the
+  previous model's cached output until the entry expired (`createLlmNode`, and
+  `createLlmWithToolsNode` with a custom `computeCacheKey`). It also includes the prompt,
+  thinking budget, output schema and, for `createLlmWithToolsNode`, the tools,
+  tool choice and iteration limit (#106). Existing entries miss once after the
+  upgrade.
+- `resumeRun` resumed every run with an `undefined` DAG input, so any node that
+  ran again and read `$input` (the root of a run that failed at its root, or a
+  sibling of a checkpointed node) failed its input validation (#57).
+- **A collect map runs on the host.** `createCollectMapNode` returned an object
+  without a prototype. The host refuses to store an output it cannot restore
+  exactly, so every run of a DAG with a collect map failed there with
+  `checkpoint-write-failed`. The map now returns a plain frozen object.
+  **Breaking (source):** `CollectedMapOutput` no longer types `toString` and the
+  other names of `Object.prototype` as `undefined`.
+- **Host:** a mapped child that needs re-authorization parks the run at the map
+  node instead of failing it, and a resume runs only the unfinished items (#77).
+- The OpenAI client's timeout now covers reading the response body; a stalled
+  body could hang forever.
+- A trace sample ratio below 1 now keeps or drops a run's spans and events
+  together.
+
+[0.8.0]: https://github.com/peterstorm/fugue/releases/tag/v0.8.0
+
+## [0.7.1] — 2026-11-17
+
+### Fixed
+
+- Releasing a file lock moves it away in one rename. Two processes could hold the
+  same lock at once (ADR-0092).
+
+[0.7.1]: https://github.com/peterstorm/fugue/releases/tag/v0.7.1
+
+## [0.7.0] — 2026-11-16
+
+### Added
+
+- **Concurrent maps (ADR-0090).** `createMapNode` takes `childConcurrency`
+  (default 1) and an `estimator`. The whole map is admitted against the run
+  budget, and a map that would exceed it ends with `fan-budget-refused`. The host
+  caps the width with `FAN_CHILD_CONCURRENCY_MAX` (default 8).
+
+### Changed
+
+- The host proves a node checkpoint exact in one pass, which cuts the memory a
+  large output needs (ADR-0091).
+
+[0.7.0]: https://github.com/peterstorm/fugue/releases/tag/v0.7.0
+
+## [0.6.0] — 2026-11-10
+
+### Added
+
+- **Budget capability.** `budget` is the seventh built-in capability. Its
+  read-only `spent()` and `remaining()` views expose settled spend and
+  admission-safe projected headroom. `fixedBudgetCapability` is available from
+  `@fuguejs/framework/testing`.
+- **File spend store.** `@fuguejs/framework/file` exports
+  `createFileSpendStore`, a digest-addressed, locked, atomic whole-snapshot
+  persistence surface for host spend-ledger adapters.
+
+### Changed
+
 - **Breaking (source):** `BaseNodeContext` / explicit `NodeContext` literals now
   require `budget: null` when no budget capability is wired. Prefer
   `makeNodeContext`, whose `NodeContextInit.budget` remains optional.
@@ -196,45 +340,8 @@ pre-1.0, so a minor bump may carry breaking changes.
   `validateDagShape`; the unchecked `DagDef` brand constructor is no longer
   exported, and validated DAGs snapshot caller-owned node data before branding.
 
-### Security
-
-- **Host:** every HTTP response, from the host and from the multi-tenant supervisor (proxied worker answers, errors and 404s included), carries `Cache-Control: no-store`, so no shared cache or proxy keeps run results, status polls, manifests, listings or error bodies (#59).
-- **Host:** a Graph or Dataverse refusal's `downstream-denied.reason`, which the caller reads at 403, is now `Graph denied (HTTP <status>, <code>)` with a bounded upstream code, never the upstream `error.message`; the message, cut to 500 characters, goes to an operator log line instead (#59).
-- **Framework:** `downstream-denied.reason` is documented as caller-facing: a producer writes no upstream or internal text into it, and upstream detail goes to the operator log (#59, ADR-0059 amendment, ADR-0112).
-- **Breaking (wire), host:** a run that fails at 500 (an execution failure,
-  `validation` included) or 503 (`infra-unreachable`) answers the generic
-  message `An unexpected error occurred` with the error kind, `dagId` and
-  `runId` and no `details`, instead of `formatFrameworkError`'s line, which
-  names internal nodes and can carry internal and downstream text. The detail
-  is logged at `error` with the run id: `host: DAG run failed` for a sync run,
-  `hitl: run failed` once when an execution slice settles a durable run
-  failed. Settled answers
-  keep their line; a fan answers through its primary child, and a retry wrapper
-  answers `the run gave up after N attempts (<rootKind>)`, without its node or
-  `lastError` (#59, ADR-0112).
-- **Host:** a failed run's `GET /runs/:runId` view reads the same disclosure:
-  its `error` block is `{kind, message, details?}`, with the generic message for
-  a 500 or 503 class (#59).
-- **Host:** the multi-tenant supervisor renders its own error bodies through
-  `discloseHostError`, as the worker does: a 500 or 503 (a worker it cannot
-  reach, the token store down) answers the generic message and logs
-  `[supervisor] request refused with a server fault` with the kind and detail;
-  a throw while answering is logged and answered as a generic 500 (#59).
-
 ### Fixed
 
-- **The LLM response cache no longer answers for another model.** The cache key
-  now always includes the model, for `createLlmNode` and
-  `createLlmWithToolsNode`, with the default key and with a custom
-  `computeCacheKey`. Before, a changed `model` could keep returning the
-  previous model's cached output until the entry expired (`createLlmNode`, and
-  `createLlmWithToolsNode` with a custom `computeCacheKey`). It also includes the prompt,
-  thinking budget, output schema and, for `createLlmWithToolsNode`, the tools,
-  tool choice and iteration limit (#106). Existing entries miss once after the
-  upgrade.
-- `resumeRun` resumed every run with an `undefined` DAG input, so any node that
-  ran again and read `$input` (the root of a run that failed at its root, or a
-  sibling of a checkpointed node) failed its input validation (#57).
 - Malformed provider cache parts can no longer exceed inclusive `tokensIn` and
   bypass token budgets; violations settle as durable unknown usage.
 - Metered LLM requests now parse required runtime fields and hostile tool arrays
@@ -292,6 +399,8 @@ pre-1.0, so a minor bump may carry breaking changes.
   authorization handling.
 - Hostile request-body, confidence-extractor, checkpoint-inspection, logger, and
   wrapped-cause values preserve their original typed failure boundaries.
+
+[0.6.0]: https://github.com/peterstorm/fugue/releases/tag/v0.6.0
 
 ## [0.5.1] — 2026-08-24
 

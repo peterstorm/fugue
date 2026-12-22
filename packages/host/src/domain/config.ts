@@ -30,6 +30,7 @@ import {
 import { parseAgentClientId, type AgentClientId } from "./auth.js";
 import { parseDelegatedScope } from "./delegated-scope.js";
 import { parseDynamicsOrgHost, type DynamicsOrgHost } from "./dynamics-org-host.js";
+import { parsePostgresUrl, type PostgresUrl } from "./postgres-url.js";
 import type {
   DelegatedScope,
   EntraClientId,
@@ -564,6 +565,24 @@ const HostConfigFieldsSchema = z.object({
   ORACLE_POOL_MIN: z.coerce.number().int().min(0).optional(),
   /** Adapter default 4. */
   ORACLE_POOL_MAX: z.coerce.number().int().min(1).optional(),
+  // ── Postgres capability (`db`, ADR-0122) ──
+  /**
+   * Wires `@fuguejs/pg` as `db`; unset, DAGs requiring it fail the boot
+   * capability check. Sensitive: only its `target` may be logged.
+   */
+  POSTGRES_URL: z
+    .string()
+    .optional()
+    .transform((raw, ctx): PostgresUrl | undefined =>
+      raw === undefined
+        ? undefined
+        : valueOrIssue(
+            mapErr(parsePostgresUrl(raw), () => "must be postgres://user:password@host[:port]/database, with special characters in the password percent-encoded and no host, port, user or password parameter"),
+            ctx,
+          ),
+    ),
+  /** Adapter default 10. */
+  POSTGRES_POOL_MAX: z.coerce.number().int().min(1).optional(),
   // ── Multi-tenant single-host: worker + supervisor wiring (AD-1, AD-3) ──
   /**
    * Worker mode (FR-007): the one tenant this worker is bound to; set with
