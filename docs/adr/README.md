@@ -172,6 +172,7 @@ ADR [0117](0117-an-edge-is-checked-against-both-schemas-before-the-first-run.md)
 ADR [0118](0118-an-effect-says-what-happens-when-it-runs-twice.md) (2026-12-22, issue #108) requires every effect to declare an idempotency key or why a repeat is harmless, and gives the node the key, scoped to tenant, DAG, node and map item.
 ADR [0119](0119-a-dag-is-tested-by-killing-it-at-every-durable-write.md) (2026-12-22) adds `crashMatrix` to the testing subpath: it kills a run before and after each durable write, resumes it, and reports what the DAG does not survive.
 ADR [0120](0120-a-dag-version-is-compared-with-the-deployed-one-before-the-deploy.md) (2026-12-22) adds `fugue snapshot` and `fugue diff`: before a deploy, they say which parked runs the new version refuses, with the check a resume uses, and which LLM nodes lose their cached answers.
+ADR [0121](0121-a-recorded-run-is-replayed-asking-only-the-models-that-changed.md) (2026-12-22) adds `replayRun` to the testing subpath: it runs a changed DAG on a completed run's checkpoint, asks a model only where its settings, prompt or input changed, and answers everything else outside from the recording.
 
 The ADR records:
 

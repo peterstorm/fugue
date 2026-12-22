@@ -1433,6 +1433,61 @@ before the third write, which would have logged an event.
 
 ---
 
+## Trying a changed prompt or model on recorded runs
+
+`replayRun` runs a changed DAG on a run that completed before, and gives you the
+old and the new output (ADR-0121). It asks a model again only where its settings,
+its prompt or its input changed. Code runs. Reads, writes and every other external
+call answer from the recording and are never made.
+
+```ts
+import { readdirSync, readFileSync } from "node:fs";
+import { expect, it } from "bun:test";
+import { parseRecordedRun, replayRun } from "@fuguejs/framework/testing";
+import { dag } from "../dag.js";
+import { llm, prompts } from "./live-model.js"; // your own client and prompts/
+
+for (const file of readdirSync("recorded")) {
+  it(`still names the customer: ${file}`, async () => {
+    const run = parseRecordedRun(readFileSync(`recorded/${file}`, "utf8"));
+    if (!run.ok) throw new Error(`${file} ${run.error}`);
+    const replay = await replayRun(run.value, { dag, capabilities: { llm, prompts } });
+    expect(replay).toMatchObject({ kind: "completed", outdated: [] });
+    if (replay.kind !== "completed") return;
+    expect(replay.output).toMatchObject({ customer: (replay.recordedOutput as { customer: string }).customer });
+  }, 60_000);
+}
+```
+
+A recorded run is the `checkpoint.json` of the file runtime, or the value the host
+keeps under `fugue:<tenant>:hitl:ckpt:<run>` until it expires. Only durable runs
+have one. It holds everything the run did, so do not commit real customers' data.
+
+| `kind` | Meaning |
+|---|---|
+| `completed` | `output`, `recordedOutput` and `sameOutput`, plus `judgesPassed` when the DAG has judges (they are asked too). |
+| `unrecorded` | The replay needed an answer the recording does not have; `node` and `reason` say which. |
+| `failed` | The run failed; `message` says why. |
+
+Each result also has `nodes`, with who answered each node (`code`, `model` or
+`recording`), and `outdated`: the nodes whose recorded answer was used although
+their input is different now. For a last write that is expected. For a read it
+means that the nodes after it worked with the answer to another question.
+
+- **After changing `buildInput`, `buildUser` or another function of an LLM node,
+  name the node in `rerun`.** That is code, and a change to it is not seen.
+- **`rerun` runs a node for real**, with its reads, tools and effects. A tool loop
+  whose model, prompt or input changed needs it, since its tool calls are not in
+  the recording. Point its tools at something harmless.
+- A map whose child only calls models is always run again. One whose child reads,
+  writes or uses tools answers from the recording as a whole.
+- Gates are approved; pass `onHumanReview` to decide otherwise.
+- A model does not answer the same every time. Replay a few times before you
+  trust a difference, and compare what matters instead of the whole text.
+- Check that your test can fail: replay with a prompt that must do badly.
+
+---
+
 ## Verifying with the `fugue` CLI
 
 The `fugue` binary (`packages/framework/bin/fugue.ts`) validates and

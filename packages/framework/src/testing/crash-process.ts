@@ -6,12 +6,10 @@ import { compileDagToMachine } from "../dag-runtime/machine.js";
 import { InMemoryFreshnessIndex, type FreshnessIndex } from "../dag-runtime/freshness-check.js";
 import { persistDagContext } from "../dag-runtime/persistence.js";
 import type { Checkpointer } from "../checkpoint/checkpointer.js";
-import { RedisCheckpointer, type RedisCheckpointerDriver } from "../checkpoint/redis-checkpointer.js";
 import "../checkpoint/capability.js";
 import { runDag } from "../executor/run-dag.js";
 import { createInMemoryJob } from "../queue/in-memory-job.js";
 import { makeNodeContext } from "../shared/make-node-context.js";
-import { recordFromNodeArray, validateDagShape } from "../shared/validate-dag.js";
 import { fromJson, toJson } from "../state-machine/serialize.js";
 import type { JobLike } from "../state-machine/types.js";
 import type { DagDef } from "../types/dag.js";
@@ -20,6 +18,7 @@ import type { NodeId } from "../types/ids.js";
 import type { Logger, NodeContext, NodeContextInit } from "../types/node.js";
 import type { NonEmptyString } from "../types/non-empty-string.js";
 import { type Result, ok } from "../types/result.js";
+import { inMemoryCheckpointer, replaceNodes, type DagNode } from "./dag-under-test.js";
 
 /** Where to kill a process: just before or just after its `write`-th durable write, counted from 1. */
 export interface CrashSite {
@@ -82,40 +81,6 @@ const never = <T>(): Promise<T> => new Promise<T>(() => {});
 /** A value as it comes back from a store that keeps JSON with tagged dates, maps and sets. */
 const revived = <T>(value: T): T => fromJson(toJson(value)) as T;
 
-type DagNode = DagDef["nodes"][number];
-
-/** The same DAG with every node, those of mapped children included, replaced. */
-const replaceNodes = (dag: DagDef, replace: (node: DagNode, dagId: string) => DagNode): Result<DagDef, FrameworkError> => {
-  const nodes: DagNode[] = [];
-  for (const node of dag.nodes) {
-    if (node.kind !== "map") {
-      nodes.push(replace(node, dag.id));
-      continue;
-    }
-    const child = replaceNodes(node.mapping.child, replace);
-    if (!child.ok) return child;
-    nodes.push(replace({ ...node, mapping: { ...node.mapping, child: child.value } }, dag.id));
-  }
-  return validateDagShape({ ...dag, nodes: recordFromNodeArray(nodes) }, dag.provenance);
-};
-
-/** Enough of Redis for the real checkpointer; nothing expires within a run. */
-const inMemoryRedis = (): RedisCheckpointerDriver => {
-  const strings = new Map<string, string>();
-  const hashes = new Map<string, Map<string, string>>();
-  const saveNode: RedisCheckpointerDriver["eval"] = async (_script, _numKeys, nodesKey, _metaKey, nodeKey, payload) => {
-    hashes.set(nodesKey, (hashes.get(nodesKey) ?? new Map()).set(nodeKey, payload));
-  };
-  return {
-    get: async (key) => strings.get(key) ?? null,
-    set: async (key, value) => strings.set(key, value),
-    hgetall: async (key) => Object.fromEntries(hashes.get(key) ?? []),
-    script: async () => "save-node",
-    evalsha: saveNode,
-    eval: saveNode,
-  };
-};
-
 export const createDurableStore = ({ dag: authored, input, capabilities }: CrashScenario): Result<DurableStore, FrameworkError> => {
   // Retries keep their number and lose their delays.
   const prepared = replaceNodes(authored, (node) => ({ ...node, retry: { ...node.retry, backoffMs: [0] } }));
@@ -128,7 +93,7 @@ export const createDurableStore = ({ dag: authored, input, capabilities }: Crash
   return ok({
     dag,
     job: createInMemoryJob<DagPhase, DagMachineContextPersisted>({ state: compiled.value.initialState, context }),
-    checkpointer: new RedisCheckpointer(inMemoryRedis()),
+    checkpointer: inMemoryCheckpointer(),
     freshnessIndex: new InMemoryFreshnessIndex(),
     calls: [],
   });

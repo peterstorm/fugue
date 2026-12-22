@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { createTransformNode, defineLinearDag, GENESIS_TRANSITIONS, ok, toJson } from "@fuguejs/framework";
 import type { DagId, Result, RunId } from "@fuguejs/framework";
+import { parseRecordedRun } from "@fuguejs/framework/testing";
 import { compileDagToMachine, persistDagContext } from "@fuguejs/framework/advanced";
 import { markTeam } from "../../../domain/auth.js";
 import { unbrokeredAccessOf } from "../../../domain/run-authority.js";
@@ -45,10 +46,12 @@ export default { dag: defineLinearDag({ id: "letters", nodes: [
   return file;
 };
 
-const checkpoint = (): string => {
+const checkpoint = (state?: object): string => {
   const compiled = unwrap(compileDagToMachine(dag, { text: "hello" }));
-  return toJson({ state: compiled.initialState, context: persistDagContext(compiled.initialContext, dag, null), transitions: GENESIS_TRANSITIONS });
+  return toJson({ state: state ?? compiled.initialState, context: persistDagContext(compiled.initialContext, dag, null), transitions: GENESIS_TRANSITIONS });
 };
+
+const completed = (): string => checkpoint({ kind: "succeeded", output: { text: "done" } });
 
 describe("a run in the host's Redis", () => {
   it("is read by `fugue diff --runs`, before its first slice and after it", async () => {
@@ -67,6 +70,12 @@ describe("a run in the host's Redis", () => {
     unwrap(await redis.setNx("fugue:tenant-a:hitl:lock:started", "owner", { expiresInSec: 60 }));
     const lease = authority.issuer.issue(runIds[1]!, "owner", new AbortController().signal);
     const fence = unwrap(await store.beginExecution(lease, 30_000));
+    unwrap(await store.saveCheckpoint(lease, fence, { checkpoint: checkpoint(), approvals: [] }));
+
+    // A replay reads the same bytes (ADR-0121), and refuses a run that is not done.
+    expect(parseRecordedRun(kv.get("fugue:tenant-a:hitl:ckpt:started")!)).toEqual({ ok: false, error: "is of a run that did not complete: it is pending" });
+    unwrap(await store.saveCheckpoint(lease, fence, { checkpoint: completed(), approvals: [] }));
+    expect(parseRecordedRun(kv.get("fugue:tenant-a:hitl:ckpt:started")!)).toMatchObject({ ok: true, value: { input: { text: "hello" }, output: { text: "done" } } });
     unwrap(await store.saveCheckpoint(lease, fence, { checkpoint: checkpoint(), approvals: [] }));
 
     // The guide's keys: the active runs, each run's DAG, each run's checkpoint.

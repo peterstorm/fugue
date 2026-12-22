@@ -788,6 +788,8 @@
     "packages/framework/src/shared/validate.ts",
     "packages/framework/src/dag-runtime/transition.ts",
     "packages/framework/src/dag-runtime/checkpoint-envelope.ts",
+    "packages/framework/src/file/stored-checkpoint.ts",
+    "packages/framework/src/testing/replay-plan.ts",
     "packages/framework/src/dag-runtime/routing.ts",
     "packages/framework/src/dag-runtime/wave-resolution.ts",
     "packages/framework/src/dag-runtime/retry-policy.ts",
