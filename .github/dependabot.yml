@@ -1,0 +1,27 @@
+# Dependabot opens version-update PRs. It has no security updates for Bun, and its
+# alerts see only the packages package.json names. audit.yml checks all of them.
+version: 2
+updates:
+  - package-ecosystem: bun
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+        # Minor zod versions have changed which values a schema accepts, so zod
+        # gets its own PR.
+        exclude-patterns: [zod]
+    ignore:
+      # Pinned to a commit, and moved by hand together with the lint rules.
+      - dependency-name: "@peterstorm/loom"
+
+  # No docker entry: the host image's Bun version must equal the one CI runs
+  # (scripts/verify-prerequisites.ts), which Dependabot cannot change with it.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
