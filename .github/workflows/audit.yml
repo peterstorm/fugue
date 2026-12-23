@@ -29,4 +29,10 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
-      - run: bun audit --audit-level=high
+      # Ignored, because only the tests of packages/xlsx use these two (ADR-0088).
+      # verification-workflows.test.ts maps each ID to its package and fails when a
+      # published package can reach it:
+      # - GHSA-4r6h-8v6p-xvw6, GHSA-5pgg-2g8v-p4x9: xlsx. SheetJS puts no fix on npm.
+      # - GHSA-2756-j7rr-9464: unzipper. exceljs does not accept the fixed 0.12.5,
+      #   and the tests never extract an archive to disk.
+      - run: bun audit --audit-level=high --ignore=GHSA-4r6h-8v6p-xvw6 --ignore=GHSA-5pgg-2g8v-p4x9 --ignore=GHSA-2756-j7rr-9464
