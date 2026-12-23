@@ -101,8 +101,8 @@ type ActionWithoutActor<A extends HumanAction> = A extends HumanAction ? Omit<A,
 /** A gate's one decision, written whole by one conditional create guarded on its pending marker. */
 export type HitlDecision = ApprovalChannel & { readonly action: DecidedAction; readonly decidedAtMs: EpochMs };
 
-/** The run's current gate (HTTP names none), or the one the card was issued for. */
-export type DecisionGate = { readonly kind: "current" } | { readonly kind: "card"; readonly nodeId: NodeId };
+/** The run's current gate, or the one the reviewer was shown: a card's or the review page's. */
+export type DecisionGate = { readonly kind: "current" } | { readonly kind: "named"; readonly nodeId: NodeId };
 
 export type DecideAttemptFields = { readonly kind: "decide"; readonly gate: DecisionGate; readonly action: DecidedAction } & ApprovalChannel;
 

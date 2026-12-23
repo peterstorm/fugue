@@ -2,7 +2,8 @@
  * Webhook review notifier (ADR-0060): the zero-setup Teams transport. Posts an
  * Adaptive Card to a Teams Incoming Webhook (Workflows) URL. Incoming webhooks
  * cannot receive button callbacks (only `Action.OpenUrl`), so the card links
- * out to the run's auth-protected review endpoint; approving is the
+ * out: to the review page when the host serves one (ADR-0124), else to the run's
+ * auth-protected review endpoint. Without the page, approving is the
  * authenticated `POST /runs/<runId>/approve`. In-Teams Approve/Reject buttons
  * are the Bot Framework adapter.
  */
@@ -12,7 +13,8 @@ import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../../domain/host-error.js";
 import type { HumanReviewNotifierPort } from "../ports.js";
 import type { RunNotification } from "../types.js";
-import { ADAPTIVE_CARD_CONTENT_TYPE, adaptiveCard, notificationContentOf, reviewPath } from "./notification-content.js";
+import type { ReviewPageLink } from "./notification-content.js";
+import { ADAPTIVE_CARD_CONTENT_TYPE, adaptiveCard, notificationContentOf, openReviewAction, reviewPath } from "./notification-content.js";
 
 export interface WebhookHttp {
   /** Resolves to the HTTP status; rejects only on a transport-level failure. */
@@ -23,24 +25,23 @@ interface WebhookNotifierConfig {
   readonly webhookUrl: string;
   /** Base URL of the host, e.g. `https://fugue.example.com`; a review card links to `<approvalBaseUrl>/runs/<runId>/review`, a re-authorization notice to `<approvalBaseUrl>/runs/<runId>`. */
   readonly approvalBaseUrl: string;
+  /** When present, a review card links there instead. */
+  readonly reviewPage?: ReviewPageLink;
 }
 
-/** A review links to what is under review, a notice to the run's status. */
-const linkOf = (n: RunNotification): { readonly title: string; readonly path: string } =>
-  n.kind === "reauthorization-required"
-    ? { title: "View run", path: `/runs/${encodeURIComponent(n.runId)}` }
-    : { title: "Review", path: reviewPath(n.runId) };
-
-/** The Teams `attachments`-envelope card: the shared notification content plus one `Action.OpenUrl` link. */
+/** The Teams `attachments`-envelope card: the shared notification content plus one link, to what is under review or to the parked run. */
 export const buildAdaptiveCardPayload = (
   notification: RunNotification,
-  approvalBaseUrl: string,
+  { approvalBaseUrl, reviewPage }: Pick<WebhookNotifierConfig, "approvalBaseUrl" | "reviewPage">,
 ): unknown => {
-  const { title, path } = linkOf(notification);
-  const link = { type: "Action.OpenUrl", title, url: `${approvalBaseUrl.replace(/\/$/, "")}${path}` };
+  const base = approvalBaseUrl.replace(/\/$/, "");
+  const link =
+    notification.kind === "reauthorization-required"
+      ? { type: "Action.OpenUrl", title: "View run", url: `${base}/runs/${encodeURIComponent(notification.runId)}` }
+      : openReviewAction(reviewPage?.(notification.runId) ?? `${base}${reviewPath(notification.runId)}`);
   return {
     type: "message",
-    attachments: [{ contentType: ADAPTIVE_CARD_CONTENT_TYPE, content: adaptiveCard(notificationContentOf(notification).body, [link]) }],
+    attachments: [{ contentType: ADAPTIVE_CARD_CONTENT_TYPE, content: adaptiveCard(notificationContentOf(notification, reviewPage).body, [link]) }],
   };
 };
 
@@ -57,7 +58,7 @@ export const createWebhookNotifier = (
     // Card build inside the try: a hostile output that still throws maps to `notification-failed`.
     let body: string;
     try {
-      body = JSON.stringify(buildAdaptiveCardPayload(notification, config.approvalBaseUrl));
+      body = JSON.stringify(buildAdaptiveCardPayload(notification, config));
     } catch (e) {
       return err({
         kind: "notification-failed",

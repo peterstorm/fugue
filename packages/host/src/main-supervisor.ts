@@ -17,6 +17,8 @@ import type { Result } from "@fuguejs/framework";
 import { ok, err, safeErrorMessage } from "@fuguejs/framework";
 import type { LogPort, TokenStorePort } from "./ports.js";
 import { createSupervisor, createTerminationHandler } from "./supervisor/supervisor.js";
+import { configuredReviewPage } from "./http/review-page.js";
+import type { ServedReviewPage } from "./http/review-page.js";
 import type { AdmissionPort, AdmissionOutcome, AuthDeps } from "./supervisor/supervisor.js";
 import {
   initTenantConcurrency,
@@ -485,6 +487,7 @@ interface SupervisorWiring {
   readonly auth: AuthDeps;
   readonly adminTenants: AdminTenantsDeps;
   readonly sweepTimers: SweepTimers;
+  readonly page: ServedReviewPage;
 }
 
 const startSupervisor = (wiring: SupervisorWiring, logger: LogPort) =>
@@ -496,6 +499,7 @@ const startSupervisor = (wiring: SupervisorWiring, logger: LogPort) =>
     admission: wiring.admission,
     lifecycle: wiring.lifecycle,
     adminTenants: wiring.adminTenants,
+    ...wiring.page,
     // FR-022: the probe drives the registry's new-run gate.
     onRedisProbeEdge: (dead: boolean) => wiring.registry.markRedisDegraded(dead),
     logger,
@@ -538,6 +542,8 @@ const main = async () => {
   const redisBundle = await connectRedisOrExit(config, logger);
   const { redis, disconnect } = redisBundle;
   const failClosed = createFailClosed(logger, disconnect);
+  const page = await configuredReviewPage(config);
+  if (!page.ok) return failClosed(`[supervisor] review page refused: ${formatHostError(page.error)}`);
 
   const registry = await hydrateRegistryOrFailClosed(redisBundle, logger, failClosed);
   const registryView = createRegistryView(registry);
@@ -559,7 +565,7 @@ const main = async () => {
   const gracePurgeTimer = startGracePurgeSweep(config, gracePurgeDeps, registry, logger);
 
   const supervisorResult = await startSupervisor(
-    { config, redisBundle, registry, registryView, admission, lifecycle, auth, adminTenants, sweepTimers: [...lifecycleTimers, gracePurgeTimer] },
+    { config, redisBundle, registry, registryView, admission, lifecycle, auth, adminTenants, page: page.value, sweepTimers: [...lifecycleTimers, gracePurgeTimer] },
     logger,
   );
   if (!supervisorResult.ok) {

@@ -92,7 +92,7 @@ const channelArb = fc.oneof(httpChannelArb, teamsChannelArb);
 
 const gateArb: fc.Arbitrary<DecisionGate> = fc.oneof(
   fc.constant<DecisionGate>({ kind: "current" }),
-  nodeIdArb.map((n): DecisionGate => ({ kind: "card", nodeId: n })),
+  nodeIdArb.map((n): DecisionGate => ({ kind: "named", nodeId: n })),
 );
 
 /** A caller the run's owner team admits, named by `approver` exactly as its channel verifies it. */

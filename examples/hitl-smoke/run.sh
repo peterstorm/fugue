@@ -116,4 +116,4 @@ if ! curl -fsS "http://localhost:${PORT}/health" >/dev/null 2>&1; then
 fi
 
 # --- 4. Drive the loop --------------------------------------------------------
-SMOKE_BASE_URL="http://localhost:${PORT}" bun "$HERE/smoke.ts"
+SMOKE_BASE_URL="http://localhost:${PORT}" bun "$HERE/${SMOKE_DRIVER:-smoke.ts}"

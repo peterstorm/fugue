@@ -18,6 +18,7 @@ import type { AuthIdentity } from "../../domain/auth.js";
 import { GENERIC_SERVER_FAULT_MESSAGE, internalInvariantViolated } from "../../domain/host-error.js";
 import { runViewOf } from "../../hitl/run-view.js";
 import type { ReauthorizationPresenter } from "../../hitl/run-view.js";
+import { describeActingPrincipal } from "../../hitl/approval-display.js";
 import type { ApprovalAnswer, HitlRunService } from "../../hitl/service.js";
 import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { openDelegationWindow } from "../../domain/delegated-custody.js";
@@ -491,7 +492,7 @@ describe("GET /runs/:runId/review (ADR-0123)", () => {
     }));
     expect(res.status).toBe(200);
     const { data } = await res.json();
-    expect(data).toEqual({ runId: "run-1", dagId: "hitl-dag", nodeId: "review", prompt: "ok?", executesAs: EXECUTES_AS, output: { long, counts: expect.anything(), at: expect.anything() } });
+    expect(data).toEqual({ runId: "run-1", dagId: "hitl-dag", nodeId: "review", prompt: "ok?", executesAs: EXECUTES_AS, actsAs: describeActingPrincipal(EXECUTES_AS), output: { long, counts: expect.anything(), at: expect.anything() } });
     expect(tryFromJson(JSON.stringify(data.output))).toEqual(ok({ long, counts: new Map([["a", 1]]), at: new Date(0) }));
   });
 
@@ -527,6 +528,19 @@ describe("POST /runs/:runId/approve", () => {
     expect(hitl.attempts).toEqual([
       { kind: "decide", gate: { kind: "current" }, action: { kind: "approve" }, channel: "http", approver: { kind: "admin" } },
     ]);
+  });
+
+  it("ADR-0124: a decision naming the gate it was read at is an attempt at that gate, never the current one", async () => {
+    const hitl = fakeHitl();
+    await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve", nodeId: "first" });
+    expect(hitl.attempts.map((a) => a.kind === "decide" && a.gate)).toEqual([{ kind: "named", nodeId: "first" as NodeId }]);
+  });
+
+  it.each([7, "", "not a node", null])("a gate that is no node id (%j) is refused 400, attempting nothing", async (nodeId) => {
+    const hitl = fakeHitl();
+    const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve", nodeId });
+    expect(res.status).toBe(400);
+    expect(hitl.attempts).toEqual([]);
   });
 
   it("AS-043: a duplicate (the same approver's retried request) answers 200 with outcome duplicate", async () => {

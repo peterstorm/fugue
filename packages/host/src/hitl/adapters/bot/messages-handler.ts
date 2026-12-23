@@ -309,7 +309,7 @@ const requestOf = (clicker: TeamsClicker, click: ReviewClick): ApprovalRequest =
   channel: "teams",
   clicker,
   teamsActivityId: click.teamsActivityId,
-  gate: { kind: "card", nodeId: click.nodeId },
+  gate: { kind: "named", nodeId: click.nodeId },
   action: click.action,
 });
 

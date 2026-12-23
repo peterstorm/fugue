@@ -120,6 +120,7 @@ Set these on the host (cross-checked against
 | `BOT_APP_PASSWORD` | the client secret (step 2.2) — SENSITIVE | **required when `BOT_APP_ID` is set** (enforced at boot, `config.ts` superRefine) |
 | `BOT_TOKEN_URL` | `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token` | **required for single-tenant bots**; omit for multi-tenant (defaults to the `botframework.com` login). Must be `https://`. |
 | `HITL_APPROVAL_BASE_URL` | your public host URL (e.g. `https://fugue.example.com`) | recommended; used to build deep-links |
+| `REVIEW_PAGE_CLIENT_ID` | the realm client of the review page | optional; adds a Review button that opens the whole output. Set up as in `packages/host/docs/hitl-teams.md`, "The review page" |
 | `HITL_APPROVER_TEAMS` | JSON `aadObjectId → string[]` (team ids) for every approver, e.g. `{"<aad-oid>":["business-sales"]}` | **required for in-Teams approvals** — the button-path authz gate fails closed without it (no one can approve) |
 | `HITL_TEAM_CHANNELS` | JSON `aadGroupId → fugue team id`, e.g. `{"<aad-group-id>":"business-sales"}` | optional; routes each team's cards to its own channel (confidentiality) |
 

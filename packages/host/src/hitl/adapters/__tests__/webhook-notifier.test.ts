@@ -31,7 +31,7 @@ const DELEGATING: ReviewNotification["executesAs"] = {
 };
 
 const cardTexts = (n: ReviewNotification): string => {
-  const payload = buildAdaptiveCardPayload(n, "https://fugue.example.com") as {
+  const payload = buildAdaptiveCardPayload(n, { approvalBaseUrl: "https://fugue.example.com" }) as {
     attachments: { content: { body: { text?: string }[] } }[];
   };
   return payload.attachments[0]!.content.body.map((b) => b.text ?? "").join("\n");
@@ -59,7 +59,7 @@ describe("webhook notifier — the acting principal (AS-043)", () => {
 
 describe("webhook notifier — card payload", () => {
   it("builds an Adaptive Card with the prompt and an OpenUrl link to the review", () => {
-    const payload = buildAdaptiveCardPayload(notification, "https://fugue.example.com/") as {
+    const payload = buildAdaptiveCardPayload(notification, { approvalBaseUrl: "https://fugue.example.com/" }) as {
       attachments: { content: { body: { text?: string }[]; actions: { type: string; url: string }[] } }[];
     };
     const card = payload.attachments[0]!.content;
@@ -132,7 +132,7 @@ describe("webhook notifier — POST + status mapping", () => {
 // ── The re-authorization notice (AD-13, AS-034): what to present, where, until when ──
 
 const noticeCard = (n: ReauthorizationNotice) => {
-  const payload = buildAdaptiveCardPayload(n, "https://fugue.example.com") as {
+  const payload = buildAdaptiveCardPayload(n, { approvalBaseUrl: "https://fugue.example.com" }) as {
     attachments: { content: { body: { text?: string }[]; actions: { type: string; title: string; url: string }[] } }[];
   };
   const card = payload.attachments[0]!.content;
@@ -168,7 +168,7 @@ describe("webhook notifier — the re-authorization notice (AS-034)", () => {
   });
 
   it("AS-034: a review notification keeps its Review action: only the notice is re-routed", () => {
-    const payload = buildAdaptiveCardPayload(notification, "https://fugue.example.com") as {
+    const payload = buildAdaptiveCardPayload(notification, { approvalBaseUrl: "https://fugue.example.com" }) as {
       attachments: { content: { actions: { title: string }[] } }[];
     };
     expect(payload.attachments[0]!.content.actions.map((a) => a.title)).toEqual(["Review"]);

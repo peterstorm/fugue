@@ -82,6 +82,19 @@ describe("notificationContentOf — the output preview is cut at 4000 characters
     ]);
   });
 
+  it("ADR-0124: with a review page, a cut card points at its Review button on both transports, and the button opens the page", () => {
+    const page = (runId: string): string => `https://fugue.example.com/review?run=${runId}`;
+    const oversized = reviewNotificationOf({ output: outputRendering(PREVIEW_LIMIT + 1) });
+    for (const message of [buildRunMessage(oversized, page), buildAdaptiveCardPayload(oversized, { approvalBaseUrl: "https://fugue.example.com", reviewPage: page })]) {
+      const card = JSON.stringify(message);
+      expect(card).toContain("Read the rest before you decide: choose Review below");
+      expect(card).not.toContain("/runs/run-1/review");
+      expect(message).toMatchObject({
+        attachments: [{ content: { actions: expect.arrayContaining([{ type: "Action.OpenUrl", title: "Review", url: "https://fugue.example.com/review?run=run-1" }]) } }],
+      });
+    }
+  });
+
   it("a Map's entries are on the card, in the encoding the review route answers", () => {
     const output = { byDay: new Map([["2026-12-23", "Carelink"]]) };
     expect(previewOf(output)).toContain("Carelink");
@@ -91,7 +104,7 @@ describe("notificationContentOf — the output preview is cut at 4000 characters
   it("both transports send the cut preview, never the oversized output", () => {
     const oversized = reviewNotificationOf({ output: "z".repeat(10_000) });
     const expected = previewOf(oversized.output);
-    for (const message of [buildRunMessage(oversized), buildAdaptiveCardPayload(oversized, "https://fugue.example.com")]) {
+    for (const message of [buildRunMessage(oversized), buildAdaptiveCardPayload(oversized, { approvalBaseUrl: "https://fugue.example.com" })]) {
       expect(sentBy(message).body).toContainEqual({ type: "TextBlock", wrap: true, fontType: "Monospace", text: expected });
       expect(JSON.stringify(message)).not.toContain("z".repeat(PREVIEW_LIMIT + 1));
     }
@@ -147,7 +160,7 @@ describe("both transports send the shared content, adding only their controls", 
   ])("FR-028: for %s, the bot and webhook cards both open with the shared body, and the bot's text is its summary", (_label, n) => {
     const { summary, body } = notificationContentOf(n);
     const bot = sentBy(buildRunMessage(n));
-    const webhook = sentBy(buildAdaptiveCardPayload(n, "https://fugue.example.com"));
+    const webhook = sentBy(buildAdaptiveCardPayload(n, { approvalBaseUrl: "https://fugue.example.com" }));
     expect(bot.body.slice(0, body.length)).toEqual([...body]);
     expect(webhook.body).toEqual([...body]);
     expect(bot.text).toBe(summary);

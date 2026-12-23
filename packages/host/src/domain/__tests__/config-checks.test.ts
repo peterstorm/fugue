@@ -5,7 +5,7 @@
  * to report the checks' issues in HOST_CONFIG_CHECKS order. The schema-level
  * behaviour of the same rules is covered in config.test.ts and
  * config-security.test.ts; these pin the checks themselves, and are the one
- * home of the direct cases for the four checks below (config-security.test.ts
+ * home of the direct cases for the checks below (config-security.test.ts
  * pins the other checks directly).
  */
 
@@ -15,6 +15,7 @@ import {
   documentsAdapterIssues,
   parseHostConfig,
   realmIssuerIssues,
+  reviewPageIssues,
   workerModeIssues,
   type ConfigIssue,
 } from "../config.js";
@@ -43,6 +44,26 @@ describe("realmIssuerIssues", () => {
     ["agent credentials with no issuer (no realm JWT path, no derived token URL)", { KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDENTIALS, KEYCLOAK_TOKEN_URL: undefined, REALM_JWT_ISSUER: undefined, REALM_JWKS_URL: undefined }, []],
   ] as const)("%s", (_case, fields, issues) => {
     expect(realmIssuerIssues(fields)).toEqual(issues);
+  });
+});
+
+describe("reviewPageIssues (ADR-0124)", () => {
+  const ISSUER = "https://kc.example/realms/r";
+  const BASE = "https://fugue.example";
+  const insecure = (field: "REALM_JWT_ISSUER" | "HITL_APPROVAL_BASE_URL"): ConfigIssue => ({
+    field,
+    message: "must be an https:// URL (or http on localhost) when REVIEW_PAGE_CLIENT_ID is set",
+  });
+  const missing = (field: "REALM_JWT_ISSUER" | "HITL_APPROVAL_BASE_URL"): ConfigIssue => ({ field, message: "Required when REVIEW_PAGE_CLIENT_ID is set" });
+  it.each([
+    ["no page, whatever else is set", { REVIEW_PAGE_CLIENT_ID: undefined, REALM_JWT_ISSUER: "http://kc/realms/r", HITL_APPROVAL_BASE_URL: undefined }, []],
+    ["a page over https", { REVIEW_PAGE_CLIENT_ID: "page", REALM_JWT_ISSUER: ISSUER, HITL_APPROVAL_BASE_URL: BASE }, []],
+    ["a page on loopback", { REVIEW_PAGE_CLIENT_ID: "page", REALM_JWT_ISSUER: "http://127.0.0.1:8180/realms/r", HITL_APPROVAL_BASE_URL: "http://localhost:3000" }, []],
+    ["a page with neither realm nor address", { REVIEW_PAGE_CLIENT_ID: "page", REALM_JWT_ISSUER: undefined, HITL_APPROVAL_BASE_URL: undefined }, [missing("REALM_JWT_ISSUER"), missing("HITL_APPROVAL_BASE_URL")]],
+    ["a realm in clear", { REVIEW_PAGE_CLIENT_ID: "page", REALM_JWT_ISSUER: "http://kc.example/realms/r", HITL_APPROVAL_BASE_URL: BASE }, [insecure("REALM_JWT_ISSUER")]],
+    ["an address in clear, named to look local", { REVIEW_PAGE_CLIENT_ID: "page", REALM_JWT_ISSUER: ISSUER, HITL_APPROVAL_BASE_URL: "http://localhost.example" }, [insecure("HITL_APPROVAL_BASE_URL")]],
+  ] as const)("%s", (_case, fields, issues) => {
+    expect(reviewPageIssues(fields)).toEqual(issues);
   });
 });
 

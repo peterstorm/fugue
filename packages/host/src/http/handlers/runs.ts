@@ -2,7 +2,7 @@
  * HITL run handlers (ADR-0060):
  *   GET  /runs/:runId            — poll a run's LC-2 status.
  *   GET  /runs/:runId/review     — what a suspended run has under review, whole (ADR-0123).
- *   POST /runs/:runId/approve    — one approval attempt at the current gate (FR-028).
+ *   POST /runs/:runId/approve    — one approval attempt at the named or current gate (FR-028).
  *   POST /runs/:runId/delegation — the initiator's re-authorization (AD-13).
  *
  * Authorization uses the immutable owning team captured on the run at durable
@@ -32,7 +32,8 @@ import type {
 import type { ApprovalAnswer, HitlRunService } from "../../hitl/service.js";
 import type { GateReview, ReviewAnswer } from "../../hitl/review.js";
 import { encodeReviewedOutput } from "../../hitl/reviewed-output.js";
-import type { RunView } from "../../hitl/types.js";
+import { describeActingPrincipal } from "../../hitl/approval-display.js";
+import type { ApprovalRequest, DecisionGate, RunView } from "../../hitl/types.js";
 import { isJsonObject } from "../../hitl/json-object.js";
 import type { LogPort } from "../../ports.js";
 import { DELEGATED_AUTHORIZATION_HEADER, parseDelegatedTokenHeader } from "../delegated-token-header.js";
@@ -210,14 +211,31 @@ const parseDecision = (body: unknown): Result<HumanAction, string> => {
     .otherwise(() => err("decision must be one of: approve, approve-with-edit, reject, reroute"));
 };
 
-const parseDecisionBody = async (c: Context<HostEnv>, runId: RunId): Promise<RouteStep<HumanAction>> => {
+/** `nodeId` names the gate the caller read, so the decision cannot land on a later one; without it, the current gate. */
+const parseGate = (body: Readonly<Record<string, unknown>>): Result<DecisionGate, string> => {
+  if (body.nodeId === undefined) return ok({ kind: "current" });
+  if (typeof body.nodeId !== "string") return err("nodeId must be a string");
+  const nodeId = tryNodeId(body.nodeId);
+  return nodeId.ok ? ok({ kind: "named", nodeId: nodeId.value }) : nodeId;
+};
+
+type RequestedDecision = Pick<ApprovalRequest, "gate" | "action">;
+
+const parseRequestedDecision = (body: unknown): Result<RequestedDecision, string> => {
+  const action = parseDecision(body);
+  if (!action.ok) return action;
+  const gate = parseGate(isJsonObject(body) ? body : {});
+  return gate.ok ? ok({ gate: gate.value, action: action.value }) : gate;
+};
+
+const parseDecisionBody = async (c: Context<HostEnv>, runId: RunId): Promise<RouteStep<RequestedDecision>> => {
   let body: unknown;
   try {
     body = await c.req.json();
   } catch {
     return { ok: false, response: errorResponse(c, 400, "body-parse-failed", "request body is not valid JSON", { runId }) };
   }
-  const parsed = parseDecision(body);
+  const parsed = parseRequestedDecision(body);
   return parsed.ok
     ? parsed
     : { ok: false, response: errorResponse(c, 400, "invalid-decision", parsed.error, { runId }) };
@@ -229,7 +247,11 @@ const noPendingReview = (c: Context<HostEnv>, runId: RunId, { record: { status }
     details: { status: status.kind },
   });
 
-const reviewBody = ({ output, ...review }: GateReview): Readonly<Record<string, unknown>> => ({ ...review, output: encodeReviewedOutput(output) });
+const reviewBody = ({ output, ...review }: GateReview): Readonly<Record<string, unknown>> => ({
+  ...review,
+  actsAs: describeActingPrincipal(review.executesAs),
+  output: encodeReviewedOutput(output),
+});
 
 const reviewResponse = (c: Context<HostEnv>, runId: RunId, identity: AuthIdentity, answer: ReviewAnswer): Response =>
   match(answer)
@@ -270,15 +292,14 @@ export const createApproveRunHandler = (deps: RunsHandlerDeps) =>
     if (!loaded.ok) return loaded.response;
     const { runId, identity } = loaded.value;
 
-    const action = await parseDecisionBody(c, runId);
-    if (!action.ok) return action.response;
+    const requested = await parseDecisionBody(c, runId);
+    if (!requested.ok) return requested.response;
 
     // A caller the owning team does not admit is `unauthorized`: audited, nothing written.
     const recorded = await hitl.recordApproval(runId, {
       channel: "http",
       identity,
-      gate: { kind: "current" },
-      action: action.value,
+      ...requested.value,
     });
     return recorded.ok ? approvalResponse(c, runId, identity, recorded.value) : hostErrorResponse(c, recorded.error, runId, deps.logger);
   };

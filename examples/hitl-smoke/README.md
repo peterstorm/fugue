@@ -45,6 +45,20 @@ SMOKE_DECISION=reject bun run hitl:smoke                     # run ends 'failed'
 TEAMS_WEBHOOK_URL=https://webhook.site/<your-id> bun run hitl:smoke   # SEE the card land (no local receiver; delivery not checked)
 ```
 
+## The review page
+
+```bash
+bash examples/hitl-smoke/run-review-page.sh
+```
+
+Checks the page where a reviewer signs in, reads and decides (ADR-0124). It starts a
+throwaway Keycloak in docker or podman and runs the same host and card receiver as
+above. Then it drives Chrome: sign in, read an output longer than a card, approve
+after the token was renewed, reject, be refused as an outsider, switch account. Set
+`CHROME` to the browser's path if `google-chrome-stable` is not on yours, and
+`SCREENSHOTS` to a directory to keep a picture of each screen. It takes about half a
+minute once the Keycloak image is downloaded.
+
 ## Files
 
 ```
@@ -56,6 +70,9 @@ smoke-logic.ts                pure decision logic (parseDecision, expectedTermin
 smoke-logic.test.ts           unit tests for the decision logic — no host (pins the reject → failed path)
 webhook-receiver.ts           the local https review-card receiver run.sh starts
 smoke-dag.test.ts             lints the approval DAG via the CLI's runLint — catches wiring typos at build time
+run-review-page.sh            the review page's live check: Keycloak + run.sh + Chrome
+review-page-realm.ts          prints that Keycloak's realm: the page's client and two users
+verify-review-page.ts         the browser driver
 run.sh                        turnkey orchestrator (Redis + receiver + host + smoke + teardown)
 ```
 

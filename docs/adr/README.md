@@ -186,4 +186,6 @@ ADR [0122](0122-the-host-wires-postgres-from-one-url.md) (2026-12-22) registers 
 
 ADR [0123](0123-a-reviewer-can-read-the-whole-output-they-approve.md) (2026-12-23) adds `GET /runs/:runId/review`: whoever may decide a human gate can read the whole output first, audited. A card shows only its first 4,000 characters.
 
+ADR [0124](0124-a-reviewer-signs-in-on-a-page-the-host-serves.md) (2026-12-23) adds the page a card links to: the reviewer signs in at the realm, reads the whole output and approves or rejects. The browser holds the token; the host keeps no session.
+
 A stale `## ADR 0020` heading exists in `docs/plans/2026-05-10-typed-tool-names.md` — that plan is still draft and proposed claiming slot 0020 before slot 0020 was assigned to `0020-ontrace-vs-run-end-ordering.md`. The plan must renumber its proposal when it leaves draft; the ADR itself is unaffected.

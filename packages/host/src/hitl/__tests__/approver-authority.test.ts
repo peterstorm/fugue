@@ -165,7 +165,7 @@ const decideArb: fc.Arbitrary<DecideAttempt> = fc.oneof(
       channel: "teams",
       clicker: { kind: "teams-approver", aadObjectId, canRunDag: () => true },
       teamsActivityId: ACTIVITY,
-      gate: { kind: "card", nodeId: GATE },
+      gate: { kind: "named", nodeId: GATE },
       action: { kind: "reject", reason: "no" },
     }, OWNER_TEAM)),
 );

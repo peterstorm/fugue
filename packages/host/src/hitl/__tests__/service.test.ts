@@ -283,7 +283,7 @@ const OUTSIDER: HttpApproverRef = { kind: "team", team: markTeam("other-team") }
 const MEMBER_OID = unwrap(parseEntraObjectId("0d0d0d0d-0000-4000-8000-00000000000d"));
 const MEMBER_CLICKER: TeamsClicker = { kind: "teams-approver", aadObjectId: MEMBER_OID, canRunDag: (team) => team === markTeam("test-team") };
 const ACTIVITY = unwrap(parseTeamsActivityId("f:activity-1"));
-const REVIEW_CARD: DecisionGate = { kind: "card", nodeId: "review" as NodeId };
+const REVIEW_CARD: DecisionGate = { kind: "named", nodeId: "review" as NodeId };
 
 /**
  * The service as the route and the bot drive it: `start` admits the admin's
@@ -306,7 +306,7 @@ const createTestService = ({ newRunId, runAuthority, ...deps }: TestServiceDeps)
     // The route's half: the admin's run of the test DAG under the next id, admitted unbrokered.
     start: (input = null) => service.startRun(admittedOf({ id: "test-dag" as DagId, team: OWNER_TEAM }, newRunId()), input),
     decide: (runId, nodeId, action, identity = ADMIN_IDENTITY) =>
-      service.recordApproval(runId, { channel: "http", identity, gate: { kind: "card", nodeId }, action }),
+      service.recordApproval(runId, { channel: "http", identity, gate: { kind: "named", nodeId }, action }),
   };
 };
 

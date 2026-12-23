@@ -318,6 +318,7 @@
         "packages/host/src/ports",
         "packages/host/src/diagnostic-logging",
         "packages/host/src/hitl/",
+        "packages/host/src/review-page/sign-in",
         "@fuguejs/framework",
         "hono",
         "ts-pattern",
@@ -346,6 +347,26 @@
           "reason": "the admin tenant routes parse tenant config, read the tenant registry, drive the worker-lifecycle port and record admin audit events — all supervisor-owned seams"
         }
       }
+    },
+    {
+      "module": "packages/host/src/review-page/",
+      "description": "The review page (ADR-0124): code that runs in the reviewer's browser. Everything it imports is sent to the browser, so it takes the one JSON predicate from hitl/ and nothing else of the host or the framework.",
+      "allow": [
+        "./",
+        "packages/host/src/review-page/",
+        "packages/host/src/hitl/json-object",
+        "ts-pattern",
+        "bun:test",
+        "fast-check"
+      ],
+      "deny": [
+        "node:",
+        "@fuguejs/framework",
+        "packages/host/src/domain/",
+        "packages/host/src/adapters/",
+        "packages/host/src/http/",
+        "packages/host/src/supervisor/"
+      ]
     },
     {
       "module": "packages/host/src/lifecycle/",
@@ -688,6 +709,7 @@
         "@fuguejs/host/contract",
         "@fuguejs/host",
         "zod",
+        "playwright-core",
         "node:",
         "bun:test"
       ],
@@ -809,7 +831,8 @@
     "packages/framework/src/cli/stored-version.ts",
     "packages/framework/src/checkpoint/dag-stamp.ts",
     "packages/framework/src/file/append-plan.ts",
-    "packages/host/src/supervisor/secrets/redis-acl.ts"
+    "packages/host/src/supervisor/secrets/redis-acl.ts",
+    "packages/host/src/review-page/answers.ts"
   ],
   "impureModules": [
     {
@@ -1177,7 +1200,6 @@
           "fsync",
           "openat",
           "O_NOFOLLOW",
-          "chmod",
           "pid_max",
           "ru_maxrss",
           "unshare",

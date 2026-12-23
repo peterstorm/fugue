@@ -421,8 +421,14 @@ const HostConfigFieldsSchema = z.object({
    * (`wireHitlRunEngine`); without both, a `humanReview` DAG is refused with 501.
    */
   TEAMS_WEBHOOK_URL: z.string().url().optional(),
-  /** Base of the card's link (a review's is `<base>/runs/<runId>/review`); falls back to `http://localhost:<PORT>`. */
+  /** Base of the card's link (a review's is `<base>/review?run=<runId>` with the review page, else `<base>/runs/<runId>/review`); falls back to `http://localhost:<PORT>`. */
   HITL_APPROVAL_BASE_URL: z.string().url().optional(),
+  /**
+   * The realm's public client for the review page (ADR-0124). Set, the host serves
+   * `GET /review`, where a reviewer signs in, reads the whole output and decides,
+   * and cards link to it. Needs REALM_JWT_ISSUER and HITL_APPROVAL_BASE_URL.
+   */
+  REVIEW_PAGE_CLIENT_ID: z.string().min(1).optional(),
   /** TTL of persisted HITL runs and decisions; also bounds the custody max. Default 7 days. */
   HITL_RUN_TTL_SEC: z.coerce
     .number()
@@ -853,6 +859,25 @@ export const realmIssuerIssues = (
   ),
 ];
 
+/** Browsers offer the page its cryptography only over https or on loopback, and a sign-in must not cross a network in clear. */
+const isBrowserSecure = (raw: string): boolean => {
+  const { protocol, hostname } = new URL(raw);
+  return protocol === "https:" || (protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname));
+};
+
+/** The review page (ADR-0124) signs in at the realm and returns to the host's public address, so it needs both. */
+export const reviewPageIssues = (
+  c: Pick<HostConfigFields, "REVIEW_PAGE_CLIENT_ID" | "REALM_JWT_ISSUER" | "HITL_APPROVAL_BASE_URL">,
+): readonly ConfigIssue[] =>
+  c.REVIEW_PAGE_CLIENT_ID === undefined
+    ? []
+    : (["REALM_JWT_ISSUER", "HITL_APPROVAL_BASE_URL"] as const).flatMap((field) => {
+        const url = c[field];
+        return url === undefined
+          ? [{ field, message: "Required when REVIEW_PAGE_CLIENT_ID is set" }]
+          : issueWhen(!isBrowserSecure(url), field, "must be an https:// URL (or http on localhost) when REVIEW_PAGE_CLIENT_ID is set");
+      });
+
 /**
  * Worker mode (FR-007): TENANT_ID alone would boot with no secrets (fail-open);
  * the reverse has no tenant to scope keys/ACL under.
@@ -902,6 +927,7 @@ const HOST_CONFIG_CHECKS: readonly ((c: HostConfigFields) => readonly ConfigIssu
   cdratorBasicClientIssues,
   botTransportIssues,
   realmIssuerIssues,
+  reviewPageIssues,
   workerModeIssues,
   tokenStoreIssues,
 ];
