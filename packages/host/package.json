@@ -22,7 +22,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.91.1",
-    "@azure/identity": "^4.13.0",
+    "@azure/identity": "^4.14.1",
     "@fuguejs/framework": "workspace:*",
     "@fuguejs/fs": "workspace:*",
     "@fuguejs/http-auth": "workspace:*",
@@ -32,16 +32,16 @@
     "applicationinsights": "^3.10.0",
     "hono": "^4.13.26",
     "ioredis": "^5.10.1",
-    "jose": "6.1.0",
+    "jose": "6.3.1",
     "oracledb": "^7.0.0",
-    "pg": "^8.13.0",
-    "ts-pattern": "^5.9.0",
+    "pg": "^8.23.1",
+    "ts-pattern": "^5.9.2",
     "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/bun": "1.4.1",
     "bullmq": "^5.76.6",
-    "fast-check": "^4.8.0"
+    "fast-check": "^4.11.0"
   },
   "publishConfig": {
     "access": "public"

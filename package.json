@@ -24,12 +24,12 @@
     "test:redis": "bash scripts/test-redis.sh"
   },
   "devDependencies": {
-    "@opentelemetry/api": "^1.9.1",
-    "@opentelemetry/sdk-node": "^0.215.0",
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/sdk-node": "^0.303.0",
     "@peterstorm/loom": "github:peterstorm/loom#cf163352bb7c07a3e9c2458932ed9c85436c9477",
     "@types/bun": "1.4.1",
-    "ts-pattern": "^5.9.0",
+    "ts-pattern": "^5.9.2",
     "typescript": "^6.0.3",
-    "yaml": "^2.8.3"
+    "yaml": "^2.9.1"
   }
 }

@@ -32,9 +32,9 @@
     }
   },
   "devDependencies": {
-    "@types/pg": "^8.0.0",
+    "@types/pg": "^8.23.1",
     "@types/bun": "1.4.1",
-    "pg": "^8.13.0",
+    "pg": "^8.23.1",
     "zod": "^4.6.6"
   },
   "publishConfig": {
