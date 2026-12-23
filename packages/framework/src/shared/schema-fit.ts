@@ -415,11 +415,24 @@ const isClosed = ({ extra }: ArmOf<"object">): boolean => extra === "strip" || e
 
 const ignoresExtraKeys = ({ extra }: ArmOf<"object">): boolean => extra === "strip" || extra === "keep";
 
+/**
+ * A key that is left out. A field can accept `undefined` and still require its
+ * key (`z.unknown()`, `z.string().or(z.undefined())`); Zod marks one that does not.
+ */
+const fitMissingKey = (nested: FitSchemas, field: Schema): SchemaFit => {
+  const fit = fitArms(nested, [ABSENT], armsOf(field, "input"));
+  return fit.kind === "compatible" && field._zod.optin === undefined ? mismatch("every", "the key is required") : fit;
+};
+
 const fitObjects = (nested: FitSchemas, from: ArmOf<"object">, to: ArmOf<"object">): SchemaFit => {
   const declared = [...to.fields].map(([key, field]): SchemaFit => {
     const produced = from.fields.get(key);
-    if (produced !== undefined) return under(key, nested(produced, field));
-    const fit = under(key, fitArms(nested, [isClosed(from) ? ABSENT : OPAQUE], armsOf(field, "input")));
+    if (produced !== undefined) {
+      const fit = under(key, nested(produced, field));
+      // The producer may leave the key out, or return it as `undefined`, which the field takes.
+      return fit.kind === "compatible" && produced._zod.optout === "optional" && field._zod.optin === undefined ? UNKNOWN : fit;
+    }
+    const fit = under(key, isClosed(from) ? fitMissingKey(nested, field) : fitArms(nested, [OPAQUE], armsOf(field, "input")));
     return fit.kind === "incompatible" ? { ...fit, reason: "required key is never produced" } : fit;
   });
   return allOf([...declared, fitExtraKeys(from, to)]);
@@ -463,7 +476,7 @@ const fitRecordToObject = (nested: FitSchemas, from: ArmOf<"record">, to: ArmOf<
   if (!from.anyKey) return UNKNOWN;
   return allOf([
     ...[...to.fields].map(([key, field]): SchemaFit => {
-      const missing = under(key, fitArms(nested, [ABSENT], armsOf(field, "input")));
+      const missing = under(key, fitMissingKey(nested, field));
       return missing.kind === "incompatible"
         ? { ...missing, rejects: "some", reason: "required key may be missing from a record" }
         : allOf([missing, sometimes(under(key, nested(from.value, field)))]);

@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { z } from "zod";
+import { BEHAVIOUR_MANIFEST_VERSION } from "../checkpoint/behaviour-manifest.js";
 import { compileDagToMachine } from "../dag-runtime/machine.js";
 import { parsePersistedDagContext, persistDagContext, type PersistedDagContext } from "../dag-runtime/persistence.js";
 import { runDagStatefulOutcome } from "../dag-runtime/run-dag-stateful.js";
@@ -181,7 +182,7 @@ describe("a parked run under a changed DAG", () => {
     expect(changedFields(h.events)).toEqual(["polish.llm.prompt"]);
   });
 
-  for (const [what, manifest] of [["no manifest", undefined], ["another manifest version", { version: 2 }]] as const) {
+  for (const [what, manifest] of [["no manifest", undefined], ["another manifest version", { version: BEHAVIOUR_MANIFEST_VERSION + 1 }]] as const) {
     it(`refuses another topology with ${what}`, async () => {
       const h = harness();
       const job = await park(dagOf(), h);
@@ -242,17 +243,17 @@ describe("a parked run under a changed DAG", () => {
   it("holds a checkpoint of another manifest version to its topology, and says so", async () => {
     const h = harness();
     const job = await park(dagOf(), h);
-    await restamp(job, { version: 2, nodes: "another shape" });
+    await restamp(job, { version: BEHAVIOUR_MANIFEST_VERSION + 1, nodes: "another shape" });
     const warnings = await warningsDuring(async () => { expect((await resume(dagOf({ model: "m2" }), h, job)).ok).toBe(true); });
     expect(changedFields(h.events)).toEqual([]);
     expect(warnings.filter((message) => message.includes("run-1") && message.includes("topology"))).toHaveLength(1);
-    expect(contextOf(job).__behaviourManifest?.version).toBe(1);
+    expect(contextOf(job).__behaviourManifest?.version).toBe(BEHAVIOUR_MANIFEST_VERSION);
   });
 
   it("fails a resume on a malformed stored manifest with a typed error, before any node runs", async () => {
     const h = harness();
     const job = await park(dagOf(), h);
-    await restamp(job, { version: 1 });
+    await restamp(job, { version: BEHAVIOUR_MANIFEST_VERSION });
     const resumed = await resume(dagOf(), h, job);
     if (resumed.ok) throw new Error("expected a refusal");
     expect(resumed.error.kind).toBe("checkpoint-corrupt");
@@ -272,7 +273,7 @@ describe("a parked run under a changed DAG", () => {
     const context = contextOf(await park(dagOf(), harness()));
     const { __dagFingerprint: _unstamped, ...unstamped } = context;
     expect(parsePersistedDagContext(unstamped).ok).toBe(false);
-    expect(parsePersistedDagContext({ ...context, __behaviourManifest: { version: 1 } }).ok).toBe(false);
+    expect(parsePersistedDagContext({ ...context, __behaviourManifest: { version: BEHAVIOUR_MANIFEST_VERSION } }).ok).toBe(false);
     expect(parsePersistedDagContext({ ...context, __behaviourChanges: [{ nodeId: "not an id!", field: "x", from: "a", to: "b" }] }).ok).toBe(false);
   });
 });

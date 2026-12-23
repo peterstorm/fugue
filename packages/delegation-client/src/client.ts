@@ -85,7 +85,8 @@ const jsonOf = (text: string): unknown => {
 };
 
 const HostErrorWire = z.looseObject({ ok: z.literal(false), error: z.string(), message: z.string(), details: z.unknown().optional() });
-const CompletedWire = z.looseObject({ ok: z.literal(true), data: z.unknown(), runId: z.string().optional() });
+/** JSON has no `undefined`, so a run that returned nothing has no `data`. */
+const CompletedWire = z.looseObject({ ok: z.literal(true), data: z.unknown().optional(), runId: z.string().optional() });
 const QueuedWire = z.looseObject({ ok: z.literal(true), data: z.looseObject({ runId: z.string(), status: z.literal("queued") }) });
 const ReauthorizedWire = z.looseObject({ ok: z.literal(true), data: z.looseObject({ runId: z.string(), status: z.literal("reauthorized") }) });
 

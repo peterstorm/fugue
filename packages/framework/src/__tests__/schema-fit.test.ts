@@ -37,6 +37,13 @@ describe("schemaFit — types and keys", () => {
     ["an optional key into a record", z.object({ a: z.number().optional() }), z.record(z.string(), z.number()), "unknown"],
     ["a strict consumer refuses an undeclared key", z.object({ a: z.string(), b: z.string() }), z.strictObject({ a: z.string() }), "rejects every", "b"],
     ["a strict consumer and an optional extra key", z.object({ b: z.string().optional() }), z.strictObject({}), "rejects some", "b"],
+    ["no key into a field that takes any value but requires its key", z.object({}), z.object({ a: z.unknown() }), "rejects every", "a"],
+    ["no key into a field that takes `undefined` but requires its key", z.object({}), z.object({ a: z.string().or(z.undefined()) }), "rejects every", "a"],
+    ["no key into an optional field", z.object({}), z.object({ a: z.unknown().optional() }), "compatible"],
+    ["no key into a field with a default", z.object({}), z.object({ a: z.string().default("x") }), "compatible"],
+    ["an optional key into a field that requires its key", z.object({ a: z.string().optional() }), z.object({ a: z.unknown() }), "unknown"],
+    ["an optional key into an optional field", z.object({ a: z.string().optional() }), z.object({ a: z.unknown().optional() }), "compatible"],
+    ["a record may lack a key that takes any value", z.record(z.string(), z.number()), z.object({ a: z.unknown() }), "rejects some", "a"],
     ["a loose producer may carry the key", z.looseObject({}), z.object({ a: z.string() }), "unknown"],
     ["a date is an object to Zod", z.date(), z.object({}), "unknown"],
     ["an array is not", z.array(z.string()), z.object({}), "rejects every"],
@@ -202,6 +209,7 @@ const leaf: fc.Arbitrary<Sampled> = fc.constantFrom<Sampled>(
   { schema: z.literal("a"), raw: fc.constant("a") },
   { schema: z.date(), raw: fc.constant(new Date(0)) },
   { schema: z.unknown(), raw: fc.constantFrom<unknown>("a", 1, null, undefined, {}) },
+  { schema: z.string().or(z.undefined()), raw: fc.constantFrom("a", undefined) },
   { schema: z.string().transform((s) => s.length), raw: fc.constantFrom("", "a") },
   { schema: z.coerce.string(), raw: fc.constantFrom<unknown>(1, "a") },
   { schema: z.string().default("x"), raw: fc.constantFrom("a", "zz", undefined) },
@@ -227,10 +235,13 @@ const sampled = fc.letrec<{ node: Sampled; leaf: Sampled }>((tie) => ({
     fc.tuple(tie("node"), tie("node")).map(([l, r]) => ({ schema: z.union([l.schema, r.schema]), raw: fc.oneof(l.raw, r.raw) })),
     fc.tuple(tie("node"), tie("node")).map(([l, r]) => ({ schema: z.tuple([l.schema, r.schema]), raw: fc.tuple(l.raw, r.raw) })),
     fc.tuple(tie("node"), fc.option(tie("node"), { nil: undefined }), fc.constantFrom(z.object, z.strictObject, z.looseObject))
-      .map(([a, b, build]) => ({
-        schema: build({ a: a.schema, ...(b === undefined ? {} : { b: b.schema }) }) as z.ZodType,
-        raw: fc.record({ a: a.raw, ...(b === undefined ? {} : { b: b.raw }) }),
-      })),
+      .map(([a, b, build]) => {
+        const keys = { a: a.raw, ...(b === undefined ? {} : { b: b.raw }) };
+        return {
+          schema: build({ a: a.schema, ...(b === undefined ? {} : { b: b.schema }) }) as z.ZodType,
+          raw: fc.oneof(fc.record(keys), fc.record(keys, { requiredKeys: [] })),
+        };
+      }),
   ),
 })).node;
 

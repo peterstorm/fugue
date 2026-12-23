@@ -17,9 +17,9 @@
     "@fuguejs/host": "workspace:*",
     "@types/bun": "1.4.1",
     "playwright-core": "1.57.0",
-    "zod": "^4.3.6"
+    "zod": "^4.6.6"
   },
   "peerDependencies": {
-    "zod": "^4.3.6"
+    "zod": "^4.6.6"
   }
 }

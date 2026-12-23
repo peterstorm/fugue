@@ -66,7 +66,8 @@ export type ConversationItem =
  */
 const tokenCountSchema = z
   .unknown()
-  .transform((count): number | undefined => (typeof count === "number" ? count : undefined));
+  .transform((count): number | undefined => (typeof count === "number" ? count : undefined))
+  .optional();
 
 const responsesUsageSchema = z.object({
   input_tokens: tokenCountSchema,

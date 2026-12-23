@@ -502,7 +502,7 @@ describe("manifest byte-stability", () => {
       version: BEHAVIOUR_MANIFEST_VERSION, zoo: schemaShapeHash(zoo), provider: schemaContractHash(zoo),
       contract: manifestContractHash(behaviourManifest(pinnedDag, prompts)), resume: resumeContractHash(pinnedDag),
     }).toEqual({
-      version: 1, zoo: "65ac668d6f4eef9e", provider: "4d1df6365410afa2", contract: "c7c439dfa66cd9a5", resume: "04ae7468a138510b",
+      version: 2, zoo: "ea51551176fb1f65", provider: "aefd0ce521678373", contract: "c7c439dfa66cd9a5", resume: "04ae7468a138510b",
     });
   });
 });

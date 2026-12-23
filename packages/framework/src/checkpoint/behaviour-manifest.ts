@@ -21,7 +21,7 @@ import { edgeKey } from "./fingerprint.js";
  * `resumeContractHash` has no such fallback: a change that moves it refuses the
  * runs stamped with the old value, whether or not this is bumped.
  */
-export const BEHAVIOUR_MANIFEST_VERSION = 1;
+export const BEHAVIOUR_MANIFEST_VERSION = 2;
 
 const llmSchema = z.object({
   model: z.string(),
