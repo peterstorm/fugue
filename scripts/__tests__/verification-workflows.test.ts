@@ -68,20 +68,22 @@ type BuildableTestLeaf = Readonly<{
   testScript: string;
 }>;
 
-const buildableTestLeaves = (): readonly BuildableTestLeaf[] => {
+const workspaceManifestPaths = (): readonly string[] => {
   const rootManifest = record(
     JSON.parse(readFileSync(resolve(repoRoot, "package.json"), "utf8")),
     "package.json",
   );
   const workspacePatterns = list(rootManifest.workspaces, "package.json workspaces")
     .map((pattern, index) => text(pattern, `workspaces[${index}]`));
-  const manifestPaths = workspacePatterns
+  return workspacePatterns
     .flatMap((pattern) => [
       ...new Bun.Glob(`${pattern}/package.json`).scanSync({ cwd: repoRoot, onlyFiles: true }),
     ])
     .sort();
+};
 
-  return manifestPaths.flatMap((manifestPath): readonly BuildableTestLeaf[] => {
+const buildableTestLeaves = (): readonly BuildableTestLeaf[] =>
+  workspaceManifestPaths().flatMap((manifestPath): readonly BuildableTestLeaf[] => {
     const directory = resolve(repoRoot, dirname(manifestPath));
     const manifest = record(
       JSON.parse(readFileSync(resolve(repoRoot, manifestPath), "utf8")),
@@ -102,7 +104,6 @@ const buildableTestLeaves = (): readonly BuildableTestLeaf[] => {
       ? [{ manifestPath, testScript: scripts.test }]
       : [];
   });
-};
 
 const runFixtureTest = async (cwd: string): Promise<Readonly<{
   exitCode: number;
@@ -149,6 +150,16 @@ describe("the weekly dependency audit", () => {
     const commands = stepsOf(jobOf(workflow("audit.yml"), "audit")).flatMap(({ run }) => run ?? []);
     expect(commands).toHaveLength(1);
     expect(commands[0]).toMatch(/^bun audit --audit-level=high( --ignore=GHSA(-[a-z0-9]{4}){3})*$/);
+  });
+
+  it("keeps the packages behind the ignored advisories out of what we publish", () => {
+    const shipped = workspaceManifestPaths().flatMap((manifestPath) => {
+      const manifest = record(JSON.parse(readFileSync(resolve(repoRoot, manifestPath), "utf8")), manifestPath);
+      return ["dependencies", "optionalDependencies", "peerDependencies"]
+        .flatMap((field) => Object.keys(record(manifest[field] ?? {}, `${manifestPath} ${field}`)));
+    });
+    expect(shipped).toContain("fflate");
+    expect(shipped.filter((name) => ["xlsx", "exceljs", "unzipper"].includes(name))).toEqual([]);
   });
 });
 
