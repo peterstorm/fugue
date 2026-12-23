@@ -5,9 +5,11 @@
  */
 
 import { safeErrorMessage } from "@fuguejs/framework";
+import type { RunId } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import type { DelegatedAudienceAnswer } from "../../domain/delegated-custody-contract.js";
 import { describeActingPrincipal } from "../approval-display.js";
+import { encodeReviewedOutput } from "../reviewed-output.js";
 import type { ReauthorizationNotice, ReviewNotification, RunNotification } from "../types.js";
 
 export const ADAPTIVE_CARD_CONTENT_TYPE = "application/vnd.microsoft.card.adaptive";
@@ -21,21 +23,39 @@ export const adaptiveCard = (body: readonly unknown[], actions?: readonly unknow
 });
 
 /**
- * Total preview of the output under review. `JSON.stringify` throws on cyclic
+ * Total rendering of the output under review. `JSON.stringify` throws on cyclic
  * values and `String(output)` can throw again on a null-prototype object or a
  * hostile `toString`; a throw here would escalate a parked run to a retriable
  * node-failed, so the fallback is the never-throwing `safeErrorMessage` (FR-040).
  */
-const outputPreview = (output: unknown): string => {
-  let s: string;
+const renderedOutput = (output: unknown): string => {
   try {
-    // Indented from the text: Bun blocks for seconds before refusing a cyclic value with an indent.
-    const json: string | undefined = JSON.stringify(output);
-    s = json === undefined ? String(output) : JSON.stringify(JSON.parse(json), null, 2);
+    return JSON.stringify(encodeReviewedOutput(output), null, 2);
   } catch {
-    s = safeErrorMessage(output);
+    return safeErrorMessage(output);
   }
-  return s.length > 4000 ? `${s.slice(0, 4000)}\n… (truncated)` : s;
+};
+
+const PREVIEW_CHARS = 4000;
+
+export const reviewPath = (runId: RunId): string => `/runs/${encodeURIComponent(runId)}/review`;
+
+/** The output's preview and, when it is cut, where to read the rest before deciding. */
+const outputBlocks = (n: ReviewNotification): readonly unknown[] => {
+  const whole = renderedOutput(n.output);
+  const preview = (text: string): unknown => ({ type: "TextBlock", wrap: true, fontType: "Monospace", text });
+  return whole.length <= PREVIEW_CHARS
+    ? [preview(whole)]
+    : [
+        preview(`${whole.slice(0, PREVIEW_CHARS)}\n… (truncated)`),
+        {
+          type: "TextBlock",
+          wrap: true,
+          weight: "Bolder",
+          color: "Warning",
+          text: `Only the first ${PREVIEW_CHARS} of ${whole.length} characters are shown. Read the rest before you decide: GET \`${reviewPath(n.runId)}\``,
+        },
+      ];
 };
 
 /** A review card body: gate, prompt, output under review, and the principal the gated step acts as (FR-028). */
@@ -49,7 +69,7 @@ export const reviewCardBody = (n: ReviewNotification): readonly unknown[] => [
   },
   { type: "TextBlock", wrap: true, text: n.prompt },
   { type: "TextBlock", weight: "Bolder", text: "Output under review:" },
-  { type: "TextBlock", wrap: true, fontType: "Monospace", text: outputPreview(n.output) },
+  ...outputBlocks(n),
   { type: "TextBlock", wrap: true, text: describeActingPrincipal(n.executesAs) },
 ];
 

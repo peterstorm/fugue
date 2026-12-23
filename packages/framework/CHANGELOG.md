@@ -9,6 +9,21 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **Read the whole output before approving it (ADR-0123).** `GET
+  /runs/:runId/review` answers what a run waiting at a human gate has under
+  review, for a caller who may decide it, and leaves a `hitl-review-read` audit
+  record. A Teams card still shows the first 4,000 characters; when it cuts the
+  output it now says how much is missing and where to read it.
+
+### Changed
+
+- A Teams card shows the entries of a `Map` or `Set` under review, which it
+  used to show as `{}`, and tags a `Date`. Plain JSON looks the same.
+- The webhook card's Review link opens `/runs/<id>/review`, no longer
+  `/runs/<id>`.
+
 ## [0.8.0] — 2026-12-22
 
 ### Upgrading from 0.7.x

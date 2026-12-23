@@ -4,12 +4,12 @@
 
 import { describe, it, expect, mock } from "bun:test";
 import type { Hono } from "hono";
-import { dagId, err, frameworkError, gitSha, nonEmptyString, ok, runId as mkRunId } from "@fuguejs/framework";
+import { dagId, err, frameworkError, gitSha, nonEmptyString, ok, runId as mkRunId, tryFromJson } from "@fuguejs/framework";
 import type { FrameworkError, NodeId, NodeContext, RunId } from "@fuguejs/framework";
 import { z } from "zod";
 import type { HostEnv } from "../../http/env.js";
 import type { RunDagDeps } from "../../http/handlers/run-dag.js";
-import { createGetRunHandler, createApproveRunHandler } from "../../http/handlers/runs.js";
+import { createGetRunHandler, createApproveRunHandler, createReadReviewHandler } from "../../http/handlers/runs.js";
 import type { RegisteredDag, Registry } from "../../domain/registry.js";
 import { freeze } from "../../domain/registry.js";
 import type { HostState } from "../../domain/host-state.js";
@@ -183,6 +183,7 @@ const fakeHitl = (
     reauthorizeRun: async () => { throw new Error("no route here re-authorizes a run"); },
     reconcileActiveRuns: async () => ok([]),
     getRun: mock(async () => ok(view ?? null)),
+    readReview: async () => { throw new Error("only the review route reads a review"); },
   };
 };
 
@@ -190,6 +191,7 @@ const fakeHitl = (
 const app = (deps: RunDagDeps, state: HostState, identity: AuthIdentity = { kind: "admin" }): Hono<HostEnv> =>
   runRouteApp(deps, state, identity, (mount) => {
     mount.get("/runs/:runId", createGetRunHandler(deps));
+    mount.get("/runs/:runId/review", createReadReviewHandler(deps));
     mount.post("/runs/:runId/approve", createApproveRunHandler(deps));
   });
 
@@ -468,6 +470,44 @@ describe("GET /runs/:runId", () => {
       { kind: "team", team: markTeam("test-team"), label: "Original" },
     ).request("/runs/run-1");
     expect(res.status).toBe(200);
+  });
+});
+
+// ── GET /runs/:runId/review ──────────────────────────────────────────────────
+
+describe("GET /runs/:runId/review (ADR-0123)", () => {
+  const state = readyState([makeRegisteredDag("hitl-dag", true)]);
+  const read = (answer: Awaited<ReturnType<HitlRunService["readReview"]>>, path = "/runs/run-1/review") =>
+    app(baseRunDagDeps({ hitl: { ...fakeHitl(), readReview: async () => answer } }), state).request(path);
+
+  it("answers the whole output, however long, with a Map or Date tagged instead of dropped", async () => {
+    const long = "x".repeat(50_000);
+    const res = await read(ok({
+      outcome: "shown",
+      review: {
+        runId: mkRunId("run-1"), dagId: dagId("hitl-dag"), nodeId: "review" as NodeId, prompt: nonEmptyString("ok?"), executesAs: EXECUTES_AS,
+        output: { long, counts: new Map([["a", 1]]), at: new Date(0) },
+      },
+    }));
+    expect(res.status).toBe(200);
+    const { data } = await res.json();
+    expect(data).toEqual({ runId: "run-1", dagId: "hitl-dag", nodeId: "review", prompt: "ok?", executesAs: EXECUTES_AS, output: { long, counts: expect.anything(), at: expect.anything() } });
+    expect(tryFromJson(JSON.stringify(data.output))).toEqual(ok({ long, counts: new Map([["a", 1]]), at: new Date(0) }));
+  });
+
+  it("answers 409 with the status when nothing is pending, 403 for another team's caller, 404 for an unknown run", async () => {
+    const running = await read(ok({ outcome: "not-pending", view: viewOf(record({ status: { kind: "running" } })) }));
+    expect(running.status).toBe(409);
+    expect(await running.json()).toMatchObject({ error: "run-not-suspended", details: { status: "running" } });
+    expect((await read(ok({ outcome: "unauthorized", view: viewOf(record()) }))).status).toBe(403);
+    expect((await read(ok({ outcome: "run-unknown" }))).status).toBe(404);
+  });
+
+  it("a read failure is answered generically, and a host without HITL answers 501", async () => {
+    const failed = await read(err(internalInvariantViolated("torn checkpoint", { runId: "run-1" })));
+    expect(failed.status).toBe(500);
+    expect(await failed.json()).toMatchObject({ message: GENERIC_SERVER_FAULT_MESSAGE });
+    expect((await app(baseRunDagDeps(), state).request("/runs/run-1/review")).status).toBe(501);
   });
 });
 

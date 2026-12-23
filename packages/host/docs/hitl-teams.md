@@ -9,7 +9,7 @@ in how the review is delivered and how the decision comes back.
 
 | Transport | Delivery | Decision | Setup |
 |---|---|---|---|
-| **Webhook** (smoke-test) | Incoming Webhook posts an Adaptive Card | Card **deep-links out** to the run's status endpoint; approval is `POST /runs/<id>/approve` | Just a webhook URL |
+| **Webhook** (smoke-test) | Incoming Webhook posts an Adaptive Card | Card **deep-links out** to the run's review endpoint; approval is `POST /runs/<id>/approve` | Just a webhook URL |
 | **Bot Framework** (in-Teams) | Bot posts a card proactively | **Approve/Reject buttons inside Teams** | Azure Bot + app manifest |
 
 The Bot Framework transport is selected when `BOT_APP_ID`/`BOT_APP_PASSWORD` are
@@ -28,9 +28,24 @@ POST /dags/<id>/run            (HITL DAG)
   → worker resumes from the durable checkpoint → completes
 
 GET  /runs/<runId>             # poll status: queued|running|suspended|completed|failed
+GET  /runs/<runId>/review      # the whole output under review, while suspended
 POST /runs/<runId>/approve     # webhook/manual path; body { decision, ... }
 POST /teams/messages           # Bot Framework inbound (button clicks); BF-JWT auth
 ```
+
+A card shows the first 4,000 characters of the output. When it cuts the rest, it
+says so and names `GET /runs/:runId/review`, which answers all of it to anyone
+who may decide the gate (ADR-0123):
+
+```jsonc
+{ "ok": true, "runId": "…", "data": { "runId": "…", "dagId": "…", "nodeId": "review",
+  "prompt": "…", "executesAs": { /* … */ }, "output": { /* whole */ } } }
+```
+
+It needs the same bearer credential as the other `/runs` routes, so a browser that
+follows the card's link without one gets 401. If your reviewers only use Teams,
+keep the gated output within 4,000 characters of indented JSON, which is longer than
+its compact form.
 
 `POST /runs/:runId/approve` body:
 
@@ -46,7 +61,7 @@ POST /teams/messages           # Bot Framework inbound (button clicks); BF-JWT a
 | Env var | Required | Purpose |
 |---|---|---|
 | `TEAMS_WEBHOOK_URL` | webhook transport | Incoming Webhook (Workflows) URL |
-| `HITL_APPROVAL_BASE_URL` | webhook transport | Public host URL for the card's deep-link to the run's status endpoint (`<base>/runs/<id>`); approval is `POST <base>/runs/<id>/approve` |
+| `HITL_APPROVAL_BASE_URL` | webhook transport | Public host URL for the card's deep-link to the run's review endpoint (`<base>/runs/<id>/review`; a re-authorization notice links to `<base>/runs/<id>`); approval is `POST <base>/runs/<id>/approve` |
 | `BOT_APP_ID` | bot transport | Azure Bot / Entra app (client) id |
 | `BOT_APP_PASSWORD` | bot transport | Bot app client secret |
 | `BOT_TOKEN_URL` | optional | Override the BF token endpoint (single-tenant bots) |

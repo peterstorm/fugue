@@ -421,7 +421,7 @@ const HostConfigFieldsSchema = z.object({
    * (`wireHitlRunEngine`); without both, a `humanReview` DAG is refused with 501.
    */
   TEAMS_WEBHOOK_URL: z.string().url().optional(),
-  /** Base of the card's approval deep-link (`<base>/runs/<runId>`); falls back to `http://localhost:<PORT>`. */
+  /** Base of the card's link (a review's is `<base>/runs/<runId>/review`); falls back to `http://localhost:<PORT>`. */
   HITL_APPROVAL_BASE_URL: z.string().url().optional(),
   /** TTL of persisted HITL runs and decisions; also bounds the custody max. Default 7 days. */
   HITL_RUN_TTL_SEC: z.coerce

@@ -2,7 +2,7 @@
  * Webhook review notifier (ADR-0060): the zero-setup Teams transport. Posts an
  * Adaptive Card to a Teams Incoming Webhook (Workflows) URL. Incoming webhooks
  * cannot receive button callbacks (only `Action.OpenUrl`), so the card links
- * out to the run's auth-protected status endpoint; approving is the
+ * out to the run's auth-protected review endpoint; approving is the
  * authenticated `POST /runs/<runId>/approve`. In-Teams Approve/Reject buttons
  * are the Bot Framework adapter.
  */
@@ -12,7 +12,7 @@ import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../../domain/host-error.js";
 import type { HumanReviewNotifierPort } from "../ports.js";
 import type { RunNotification } from "../types.js";
-import { ADAPTIVE_CARD_CONTENT_TYPE, adaptiveCard, notificationContentOf } from "./notification-content.js";
+import { ADAPTIVE_CARD_CONTENT_TYPE, adaptiveCard, notificationContentOf, reviewPath } from "./notification-content.js";
 
 export interface WebhookHttp {
   /** Resolves to the HTTP status; rejects only on a transport-level failure. */
@@ -21,22 +21,23 @@ export interface WebhookHttp {
 
 interface WebhookNotifierConfig {
   readonly webhookUrl: string;
-  /** Base URL of the host, e.g. `https://fugue.example.com`; the card links to `<approvalBaseUrl>/runs/<runId>`. */
+  /** Base URL of the host, e.g. `https://fugue.example.com`; a review card links to `<approvalBaseUrl>/runs/<runId>/review`, a re-authorization notice to `<approvalBaseUrl>/runs/<runId>`. */
   readonly approvalBaseUrl: string;
 }
 
-export const approvalUrl = (approvalBaseUrl: string, runId: string): string =>
-  `${approvalBaseUrl.replace(/\/$/, "")}/runs/${encodeURIComponent(runId)}`;
-
-const linkTitleOf = (notification: RunNotification): string =>
-  notification.kind === "reauthorization-required" ? "View run" : "Review";
+/** A review links to what is under review, a notice to the run's status. */
+const linkOf = (n: RunNotification): { readonly title: string; readonly path: string } =>
+  n.kind === "reauthorization-required"
+    ? { title: "View run", path: `/runs/${encodeURIComponent(n.runId)}` }
+    : { title: "Review", path: reviewPath(n.runId) };
 
 /** The Teams `attachments`-envelope card: the shared notification content plus one `Action.OpenUrl` link. */
 export const buildAdaptiveCardPayload = (
   notification: RunNotification,
   approvalBaseUrl: string,
 ): unknown => {
-  const link = { type: "Action.OpenUrl", title: linkTitleOf(notification), url: approvalUrl(approvalBaseUrl, notification.runId) };
+  const { title, path } = linkOf(notification);
+  const link = { type: "Action.OpenUrl", title, url: `${approvalBaseUrl.replace(/\/$/, "")}${path}` };
   return {
     type: "message",
     attachments: [{ contentType: ADAPTIVE_CARD_CONTENT_TYPE, content: adaptiveCard(notificationContentOf(notification).body, [link]) }],

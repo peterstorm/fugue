@@ -184,4 +184,6 @@ ADR [0121](0121-a-recorded-run-is-replayed-asking-only-the-models-that-changed.m
 
 ADR [0122](0122-the-host-wires-postgres-from-one-url.md) (2026-12-22) registers `@fuguejs/pg` as the host's `db` capability from `POSTGRES_URL`. It is the host's first capability that can write to a database, and every DAG on a host shares its role.
 
+ADR [0123](0123-a-reviewer-can-read-the-whole-output-they-approve.md) (2026-12-23) adds `GET /runs/:runId/review`: whoever may decide a human gate can read the whole output first, audited. A card shows only its first 4,000 characters.
+
 A stale `## ADR 0020` heading exists in `docs/plans/2026-05-10-typed-tool-names.md` — that plan is still draft and proposed claiming slot 0020 before slot 0020 was assigned to `0020-ontrace-vs-run-end-ordering.md`. The plan must renumber its proposal when it leaves draft; the ADR itself is unaffected.
