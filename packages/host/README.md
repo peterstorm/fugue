@@ -406,7 +406,7 @@ Only needed when a DAG uses human-review gates or identity-scoped capabilities. 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `HITL_APPROVAL_BASE_URL` | — | Public base URL embedded in approval deep links |
-| `REVIEW_PAGE_CLIENT_ID` | — | Public realm client of the review page at `/review`, where a reviewer signs in, reads and decides (ADR-0124). Requires `REALM_JWT_ISSUER` and `HITL_APPROVAL_BASE_URL` |
+| `REVIEW_PAGE_CLIENT_ID` | — | Public realm client of the review page at `/review`, where a reviewer signs in, reads and decides (ADR-0124). Requires `REALM_JWT_ISSUER` and `HITL_APPROVAL_BASE_URL`; single-tenant hosts only |
 | `HITL_RUN_TTL_SEC` | `604800` | Suspended-run retention (7 days) |
 | `HITL_LOCK_TTL_SEC` | `300` | Per-run worker lock TTL |
 | `HITL_WORKER_CONCURRENCY` | `4` | HITL resume-worker concurrency |

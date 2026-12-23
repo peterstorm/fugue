@@ -5,6 +5,7 @@ import { isJsonObject } from "../hitl/json-object.js";
 
 /** `GET /runs/:runId/review`, as the page shows it. */
 export interface ShownReview {
+  readonly runId: string;
   readonly dagId: string;
   readonly nodeId: string;
   readonly prompt: string;
@@ -12,10 +13,26 @@ export interface ShownReview {
   readonly output: unknown;
 }
 
-export type Decision = { readonly kind: "approve" } | { readonly kind: "reject"; readonly reason: string };
+declare const reasonBrand: unique symbol;
+/** Why a reviewer rejects: never blank. Minted by `rejectionOf`. */
+export type Reason = string & { readonly [reasonBrand]: void };
+
+export type Decision = { readonly kind: "approve" } | { readonly kind: "reject"; readonly reason: Reason };
+
+/** `undefined` when nothing was typed: a rejection says why. */
+export const rejectionOf = (typed: string): Decision | undefined => {
+  const reason = typed.trim();
+  return reason === "" ? undefined : { kind: "reject", reason: reason as Reason };
+};
+
+/** What the reviewer had typed, to show it again. */
+export const typedReasonOf = (decision: Decision): string => (decision.kind === "reject" ? decision.reason : "");
 
 /** An HTTP answer; `unreachable` when none came. */
-export type HostAnswer = { readonly kind: "answered"; readonly status: number; readonly body: unknown } | { readonly kind: "unreachable" };
+export type HttpAnswer = { readonly kind: "answered"; readonly status: number; readonly body: unknown } | { readonly kind: "unreachable" };
+
+/** What came of asking the host. The last two were never sent: the sign-in had ended, or could not be renewed just now. */
+export type HostAnswer = HttpAnswer | { readonly kind: "signed-out" } | { readonly kind: "not-renewed"; readonly detail: string };
 
 /** Why the page cannot go on, for either request. */
 export type Refusal =
@@ -23,12 +40,17 @@ export type Refusal =
   | { readonly kind: "not-allowed" }
   | { readonly kind: "run-unknown" }
   | { readonly kind: "not-pending" }
+  /** The host was never asked. */
+  | { readonly kind: "not-sent"; readonly detail: string }
+  /** The host was asked; what it did is unknown. */
   | { readonly kind: "failed"; readonly detail: string };
 
 const refusalOf = (answer: HostAnswer): Refusal =>
   match(answer)
     .returnType<Refusal>()
     .with({ kind: "unreachable" }, () => ({ kind: "failed", detail: "The host did not answer." }))
+    .with({ kind: "signed-out" }, () => ({ kind: "signed-out" }))
+    .with({ kind: "not-renewed" }, ({ detail }) => ({ kind: "not-sent", detail }))
     .with({ status: 401 }, () => ({ kind: "signed-out" }))
     .with({ status: 403 }, () => ({ kind: "not-allowed" }))
     .with({ status: 404 }, () => ({ kind: "run-unknown" }))
@@ -49,9 +71,9 @@ const refusedOrUnreadable = (answer: HostAnswer): Refusal =>
 export const reviewOf = (answer: HostAnswer): { readonly kind: "shown"; readonly review: ShownReview } | Refusal => {
   const data = dataOf(answer);
   if (data === undefined || !("output" in data)) return refusedOrUnreadable(answer);
-  const { dagId, nodeId, prompt, actsAs, output } = data;
-  return typeof dagId === "string" && typeof nodeId === "string" && typeof prompt === "string" && typeof actsAs === "string"
-    ? { kind: "shown", review: { dagId, nodeId, prompt, actsAs, output } }
+  const { runId, dagId, nodeId, prompt, actsAs, output } = data;
+  return typeof runId === "string" && typeof dagId === "string" && typeof nodeId === "string" && typeof prompt === "string" && typeof actsAs === "string"
+    ? { kind: "shown", review: { runId, dagId, nodeId, prompt, actsAs, output } }
     : UNREADABLE;
 };
 
@@ -60,7 +82,7 @@ export const decisionAnswerOf = (answer: HostAnswer): { readonly kind: "recorded
   return outcome === "accepted" || outcome === "duplicate" ? { kind: "recorded" } : refusedOrUnreadable(answer);
 };
 
-/** The gate the reviewer read is named, so a decision never lands on a later one. */
+/** Names the gate the reviewer read, so the decision cannot land on another one. A reroute back to the same gate is not told apart (ADR-0124). */
 export const decisionBodyOf = ({ nodeId }: ShownReview, decision: Decision): Readonly<Record<string, unknown>> => ({
   nodeId,
   decision: decision.kind,

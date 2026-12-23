@@ -252,7 +252,7 @@ A HITL decision and its approver are written as one value in one first-writer-wi
 | `REALM_JWT_ISSUER` | Realm | Enables the user JWT path and capability brokering |
 | `REALM_JWT_AUDIENCE` | Realm | Required `aud` of realm user JWTs (default `fugue-host`) |
 | `REALM_JWKS_URL` | Realm | Optional key-fetch URL (split-horizon); requires `REALM_JWT_ISSUER` |
-| `REVIEW_PAGE_CLIENT_ID` | Realm | Optional public client the review page signs reviewers in with (ADR-0124, [`hitl-teams.md`](./hitl-teams.md#the-review-page)); not a secret |
+| `REVIEW_PAGE_CLIENT_ID` | Realm | Optional public client the review page signs reviewers in with; single-tenant hosts only (ADR-0124, [`hitl-teams.md`](./hitl-teams.md#the-review-page)); not a secret |
 | `KEYCLOAK_AGENT_CLIENT_CREDENTIALS` | Keycloak | Agent client id → `{clientId, clientSecret}` for the assertion mint (sensitive) |
 | `KEYCLOAK_TOKEN_URL` | Keycloak | Optional https token endpoint; else derived from `REALM_JWT_ISSUER` |
 | `AGENT_CLIENT_MAP` | Brokering | DAG id → agent client id; an unmapped DAG is refused |

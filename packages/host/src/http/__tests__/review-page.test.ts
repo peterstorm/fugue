@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import fc from "fast-check";
 import { runId } from "@fuguejs/framework";
-import { buildReviewPage, configuredReviewPage, reviewPageDocumentOf, reviewPageSettingsOf } from "../review-page.js";
+import { buildReviewPage, bundleFaultOf, configuredReviewPage, reviewPageDocumentOf, reviewPageSettingsOf } from "../review-page.js";
 
 const CLIENT = { issuer: "https://kc.example/realms/fugue", clientId: "review-page" };
 const CONFIG = { REVIEW_PAGE_CLIENT_ID: "review-page", REALM_JWT_ISSUER: CLIENT.issuer, HITL_APPROVAL_BASE_URL: "https://fugue.example/base/" };
@@ -12,12 +12,22 @@ const sha256 = (text: string): string => `'sha256-${new Bun.CryptoHasher("sha256
 describe("reviewPageDocumentOf", () => {
   it("allows exactly the script and style it holds, and calls to this host and the realm", () => {
     const { html, headers } = reviewPageDocumentOf(CLIENT, 'const a = "</script><!--";', "body{}");
-    const policy = headers["Content-Security-Policy"] ?? "";
-    expect(policy).toContain(`script-src ${sha256(inlineOf(html, 'script type="module"'))};`);
-    expect(policy).toContain(`style-src ${sha256("body{}")};`);
-    expect(policy).toContain("connect-src 'self' https://kc.example;");
-    expect(policy).toContain("frame-ancestors 'none'");
-    expect(policy).toContain("default-src 'none'");
+    expect(headers).toEqual({
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Security-Policy": [
+        "default-src 'none'",
+        `script-src ${sha256(inlineOf(html, 'script type="module"'))}`,
+        `style-src ${sha256("body{}")}`,
+        "connect-src 'self' https://kc.example",
+        "base-uri 'none'",
+        "form-action 'none'",
+        "frame-ancestors 'none'",
+        "require-trusted-types-for 'script'",
+      ].join("; "),
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+      "Cross-Origin-Opener-Policy": "same-origin",
+    });
   });
 
   it("property: no script text or client id can close its element, and the client reads back unchanged", () => {
@@ -39,6 +49,12 @@ describe("the configured page", () => {
     expect(script.length).toBeGreaterThan(1_000);
     expect(script).not.toMatch(/\bimport\s*[("'{]/);
     expect(script).not.toMatch(/innerHTML|localStorage|document\.cookie/);
+  });
+
+  it("a bundle that fails says what failed, not only that it did", async () => {
+    const fault = await Bun.build({ entrypoints: ["/no-such-review-page.ts"] }).then(() => undefined, (e: unknown) => e);
+    expect(bundleFaultOf(fault)).toContain("no-such-review-page.ts");
+    expect(bundleFaultOf(new Error("disk full"))).toBe("disk full");
   });
 
   it("is there only when configured, and links a run under the public address", async () => {

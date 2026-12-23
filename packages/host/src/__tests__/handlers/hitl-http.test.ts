@@ -19,6 +19,7 @@ import { GENERIC_SERVER_FAULT_MESSAGE, internalInvariantViolated } from "../../d
 import { runViewOf } from "../../hitl/run-view.js";
 import type { ReauthorizationPresenter } from "../../hitl/run-view.js";
 import { describeActingPrincipal } from "../../hitl/approval-display.js";
+import { decisionAnswerOf, decisionBodyOf, rejectionOf, reviewOf, type HostAnswer } from "../../review-page/answers.js";
 import type { ApprovalAnswer, HitlRunService } from "../../hitl/service.js";
 import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { openDelegationWindow } from "../../domain/delegated-custody.js";
@@ -509,6 +510,40 @@ describe("GET /runs/:runId/review (ADR-0123)", () => {
     expect(failed.status).toBe(500);
     expect(await failed.json()).toMatchObject({ message: GENERIC_SERVER_FAULT_MESSAGE });
     expect((await app(baseRunDagDeps(), state).request("/runs/run-1/review")).status).toBe(501);
+  });
+});
+
+// ── the review page's reading of these routes ────────────────────────────────
+
+describe("the review page against the real routes (ADR-0124)", () => {
+  const state = readyState([makeRegisteredDag("hitl-dag", true)]);
+  const answered = async (res: Response): Promise<HostAnswer> => ({ kind: "answered", status: res.status, body: await res.json() });
+
+  it("reads what the review route answers, and decides at the gate it read", async () => {
+    const hitl = fakeHitl();
+    const routes = app(baseRunDagDeps({ hitl: { ...hitl, readReview: async () => ok({
+      outcome: "shown",
+      review: { runId: mkRunId("run-1"), dagId: dagId("hitl-dag"), nodeId: "review" as NodeId, prompt: nonEmptyString("ok?"), executesAs: EXECUTES_AS, output: { a: 1 } },
+    }) } }), state);
+
+    const read = reviewOf(await answered(await routes.request("/runs/run-1/review")));
+    if (read.kind !== "shown") throw new Error(`the page read ${read.kind}`);
+    expect(read.review).toEqual({ runId: "run-1", dagId: "hitl-dag", nodeId: "review", prompt: "ok?", actsAs: describeActingPrincipal(EXECUTES_AS), output: { a: 1 } });
+
+    for (const decision of [{ kind: "approve" } as const, rejectionOf("no")!]) {
+      const res = await postJson(routes, "/runs/run-1/approve", decisionBodyOf(read.review, decision));
+      expect(decisionAnswerOf(await answered(res))).toEqual({ kind: "recorded" });
+    }
+    const gate = { kind: "named", nodeId: "review" };
+    expect(hitl.attempts).toMatchObject([{ gate, action: { kind: "approve" } }, { gate, action: { kind: "reject", reason: "no" } }]);
+  });
+
+  it("tells a refused caller, an unknown run and a decided one apart", async () => {
+    const reading = async (answer: Awaited<ReturnType<HitlRunService["readReview"]>>) =>
+      reviewOf(await answered(await app(baseRunDagDeps({ hitl: { ...fakeHitl(), readReview: async () => answer } }), state).request("/runs/run-1/review"))).kind;
+    expect(await reading(ok({ outcome: "unauthorized", view: viewOf(record()) }))).toBe("not-allowed");
+    expect(await reading(ok({ outcome: "run-unknown" }))).toBe("run-unknown");
+    expect(await reading(ok({ outcome: "not-pending", view: viewOf(record({ status: { kind: "running" } })) }))).toBe("not-pending");
   });
 });
 

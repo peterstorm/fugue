@@ -29,7 +29,6 @@ import { emptyRegistry } from "../../domain/registry.js";
 import { gitSha } from "@fuguejs/framework";
 import type { AuthDeps, AdmissionPort, SupervisorDeps } from "../../supervisor/supervisor.js";
 import type { WorkerLifecyclePort, EnsuredWorker } from "../../supervisor/lifecycle/spawn-port.js";
-import { reviewPageDocumentOf } from "../../http/review-page.js";
 import { createSupervisor, createTerminationHandler } from "../../supervisor/supervisor.js";
 import { TENANT_HEADER_NAME } from "../../domain/tenant-header.js";
 import type { UdsTransport } from "../../supervisor/uds-proxy.js";
@@ -501,22 +500,6 @@ describe("createSupervisor — unauthenticated health probes (Docker HEALTHCHECK
       expect(((await res.json()) as { ready: boolean }).ready).toBe(true);
     } finally {
       await sup.value.shutdown();
-    }
-  });
-
-  it("ADR-0124: GET /review answers the page before auth when it is configured, and 401 like any route when it is not", async () => {
-    const reviewPage = reviewPageDocumentOf({ issuer: "https://kc.example/realms/r", clientId: "page" }, "void 0", "");
-    for (const [over, status] of [[{ reviewPage }, 200], [{}, 401]] as const) {
-      const sup = await createSupervisor(buildDeps(over));
-      if (!sup.ok) throw new Error("supervisor boot failed");
-      try {
-        const res = await sup.value.handle(new Request("http://host/review?run=run-1"));
-        expect(res.status).toBe(status);
-        expect(res.headers.get("Content-Security-Policy")).toBe(status === 200 ? reviewPage.headers["Content-Security-Policy"] ?? "" : null);
-        expect((await sup.value.handle(new Request("http://host/review", { method: "POST" }))).status).toBe(401);
-      } finally {
-        await sup.value.shutdown();
-      }
     }
   });
 

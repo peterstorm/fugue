@@ -5,6 +5,7 @@
  */
 
 import { isJsonObject } from "../hitl/json-object.js";
+import type { HttpAnswer } from "./answers.js";
 
 export interface RealmClient {
   readonly issuer: string;
@@ -114,4 +115,22 @@ export const realmSessionOf = (body: unknown, nowMs: number): RealmSession | und
     refreshToken: typeof body.refresh_token === "string" ? body.refresh_token : undefined,
     renewAtMs: typeof body.expires_in === "number" ? nowMs + body.expires_in * 1000 - RENEWAL_MARGIN_MS : Number.POSITIVE_INFINITY,
   };
+};
+
+/** `refused`: the realm will not honour this grant again. `failed`: it might, later. */
+export type GrantAnswer =
+  | { readonly kind: "signed-in"; readonly session: RealmSession }
+  | { readonly kind: "refused"; readonly error: string }
+  | { readonly kind: "failed"; readonly detail: string };
+
+export const grantAnswerOf = (answer: HttpAnswer, nowMs: number): GrantAnswer => {
+  // A browser does not tell a page whether the network failed or the realm does not list its origin.
+  if (answer.kind === "unreachable") return { kind: "failed", detail: "The sign-in service did not answer, or does not allow this page." };
+  const { status, body } = answer;
+  // RFC 6749 section 5.2.
+  if (status === 400 || status === 401) {
+    return { kind: "refused", error: isJsonObject(body) && typeof body.error === "string" ? body.error : `HTTP ${status}` };
+  }
+  const session = status === 200 ? realmSessionOf(body, nowMs) : undefined;
+  return session === undefined ? { kind: "failed", detail: `The sign-in service gave no usable answer (HTTP ${status}).` } : { kind: "signed-in", session };
 };

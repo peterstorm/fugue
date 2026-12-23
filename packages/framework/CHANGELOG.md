@@ -21,7 +21,8 @@ pre-1.0, so a minor bump may carry breaking changes.
   /review?run=<id>` lets a reviewer who only has Teams read the whole output and
   approve or reject it. Cards then link to the page; the bot's card gets a
   Review button. Needs `REALM_JWT_ISSUER` and `HITL_APPROVAL_BASE_URL`, both
-  https; the host refuses to boot otherwise. Off by default.
+  https; the host refuses to boot otherwise. Off by default, and for
+  single-tenant hosts only: the multi-tenant supervisor refuses the setting.
 - `POST /runs/:runId/approve` takes an optional `nodeId`, the gate the decision
   is meant for. When the run waits at another gate, the answer is 409 and
   nothing is decided.

@@ -4,13 +4,13 @@
  * the browser.
  */
 
-import { match } from "ts-pattern";
-import { decisionAnswerOf, decisionBodyOf, reviewOf } from "./answers.js";
+import { match, P } from "ts-pattern";
+import { decisionAnswerOf, decisionBodyOf, reviewOf, typedReasonOf } from "./answers.js";
 import type { Decision, HostAnswer, Refusal, ShownReview } from "./answers.js";
 import { createConnection } from "./connection.js";
 import type { ConnectionPorts } from "./connection.js";
 import { authorizationUrl, newSignInAttempt, parseSignInAttempt, realmCallbackOf } from "./sign-in.js";
-import type { RealmCallback, SignInPrompt } from "./sign-in.js";
+import type { GrantAnswer, RealmCallback, SignInPrompt } from "./sign-in.js";
 
 /** What the reviewer can do about a stop. */
 export type NextStep = "sign-in" | "switch-account" | "read-again";
@@ -22,6 +22,21 @@ export type PageState =
   | { readonly kind: "deciding"; readonly review: ShownReview; readonly decision: Decision }
   | { readonly kind: "decided"; readonly decision: Decision["kind"] }
   | { readonly kind: "stopped"; readonly text: string; readonly next: NextStep | undefined };
+
+/** The states that show the output. */
+export type OpenReview = Extract<PageState, { kind: "reviewing" | "deciding" }>;
+
+export interface DecisionForm {
+  readonly reason: string;
+  readonly notice: string | undefined;
+  /** The decision on its way; the form is locked meanwhile. */
+  readonly sending: Decision["kind"] | undefined;
+}
+
+export const decisionFormOf = (state: OpenReview): DecisionForm =>
+  state.kind === "deciding"
+    ? { reason: typedReasonOf(state.decision), notice: undefined, sending: state.decision.kind }
+    : { reason: state.reason, notice: state.notice, sending: undefined };
 
 export interface PagePorts extends ConnectionPorts {
   readonly address: () => URL;
@@ -57,7 +72,7 @@ const stopFor = (refusal: Refusal): PageState =>
     .with({ kind: "not-allowed" }, () => ({ kind: "stopped", text: "Your account is not in the team that owns this run, so you cannot review it.", next: "switch-account" }))
     .with({ kind: "run-unknown" }, () => ({ kind: "stopped", text: "The host does not know this run. It may have expired.", next: undefined }))
     .with({ kind: "not-pending" }, () => ({ kind: "stopped", text: "This run has nothing waiting for review now. Someone may already have decided.", next: "read-again" }))
-    .with({ kind: "failed" }, ({ detail }) => ({ kind: "stopped", text: detail, next: "read-again" }))
+    .with({ kind: P.union("not-sent", "failed") }, ({ detail }) => ({ kind: "stopped", text: detail, next: "read-again" }))
     .exhaustive();
 
 const NO_RUN: PageState = { kind: "stopped", text: "This address names no run. Open the review from its card.", next: undefined };
@@ -75,14 +90,20 @@ const readState = (answer: HostAnswer): PageState => {
 const decidedState = (review: ShownReview, decision: Decision, answer: HostAnswer): PageState => {
   const decided = decisionAnswerOf(answer);
   if (decided.kind === "recorded") return { kind: "decided", decision: decision.kind };
-  if (decided.kind !== "failed") return stopFor(decided);
-  // Recorded or not is unknown. Sending the same decision again is safe: the host keeps one per gate.
+  if (decided.kind !== "failed" && decided.kind !== "not-sent") return stopFor(decided);
+  // Sending the same decision again is safe either way: the host keeps one per gate.
+  const outcome = decided.kind === "failed" ? "may not be recorded" : "was not sent";
   return {
     kind: "reviewing",
     review,
-    reason: decision.kind === "reject" ? decision.reason : "",
-    notice: `${decided.detail} Your decision may not be recorded. You can send it again.`,
+    reason: typedReasonOf(decision),
+    notice: `${decided.detail} Your decision ${outcome}. You can send it again.`,
   };
+};
+
+const signInStopped = (answer: Exclude<GrantAnswer, { kind: "signed-in" }>): PageState => {
+  const why = answer.kind === "refused" ? `The sign-in service refused it (${answer.error}).` : answer.detail;
+  return { kind: "stopped", text: `The sign-in could not be completed. ${why}`, next: "sign-in" };
 };
 
 export const createReviewPage = (ports: PagePorts): ReviewPage => {
@@ -90,11 +111,8 @@ export const createReviewPage = (ports: PagePorts): ReviewPage => {
   const connection = createConnection(ports);
   const here = (): string => pageAddress(ports.address());
 
-  /** Asks about the run in the address. */
-  const askAbout = async (path: "review" | "approve", init: RequestInit, stateOf: (answer: HostAnswer) => PageState): Promise<void> => {
-    const runId = runIdIn(ports.address());
-    render(runId === undefined ? NO_RUN : stateOf(await connection.ask(new URL(`runs/${encodeURIComponent(runId)}/${path}`, here()).href, init)));
-  };
+  const askAbout = (runId: string, path: "review" | "approve", init: RequestInit): Promise<HostAnswer> =>
+    connection.ask(new URL(`runs/${encodeURIComponent(runId)}/${path}`, here()).href, init);
 
   const signIn = async (prompt: SignInPrompt): Promise<void> => {
     const runId = runIdIn(ports.address());
@@ -106,14 +124,17 @@ export const createReviewPage = (ports: PagePorts): ReviewPage => {
   };
 
   const read = async (): Promise<void> => {
+    const runId = runIdIn(ports.address());
+    if (runId === undefined) return render(NO_RUN);
     render({ kind: "working", text: "Loading the review…" });
-    await askAbout("review", { method: "GET" }, readState);
+    render(readState(await askAbout(runId, "review", { method: "GET" })));
   };
 
   const decide = async (review: ShownReview, decision: Decision): Promise<void> => {
     render({ kind: "deciding", review, decision });
     const body = JSON.stringify(decisionBodyOf(review, decision));
-    await askAbout("approve", { method: "POST", headers: { "Content-Type": "application/json" }, body }, (answer) => decidedState(review, decision, answer));
+    const answer = await askAbout(review.runId, "approve", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+    render(decidedState(review, decision, answer));
   };
 
   /** An answer is used only by the tab that asked for it, once. */
@@ -125,8 +146,9 @@ export const createReviewPage = (ports: PagePorts): ReviewPage => {
     if (started === undefined) return render(NOT_STARTED_HERE);
     if (callback.kind === "refused") return render({ kind: "stopped", text: `You were not signed in (${callback.error}).`, next: "sign-in" });
     render({ kind: "working", text: "Signing you in…" });
-    const signedIn = await connection.signIn({ kind: "code", code: callback.code, verifier: started.verifier, redirectUri });
-    return signedIn ? read() : render({ kind: "stopped", text: "The sign-in could not be completed.", next: "sign-in" });
+    const answer = await connection.signIn({ kind: "code", code: callback.code, verifier: started.verifier, redirectUri });
+    if (answer.kind === "signed-in") return read();
+    return render(signInStopped(answer));
   };
 
   const open = async (): Promise<void> => {

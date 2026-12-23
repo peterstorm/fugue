@@ -132,6 +132,18 @@ describe("bot notifier", () => {
     expect(sent[0]!.activity).toEqual(buildReviewMessage(notification));
   });
 
+  it("ADR-0124: a notifier with a review page sends a card whose Review button opens it", async () => {
+    const sent: unknown[] = [];
+    const connector: BotConnectorPort = { sendToConversation: async (_ref, activity) => { sent.push(activity); return ok(undefined); } };
+    const conversations = createInMemoryConversationStore();
+    await conversations.saveTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
+    const reviewPage = (runId: string): string => `https://fugue.example.com/review?run=${runId}`;
+
+    expect((await createBotFrameworkNotifier({ connector, conversations, reviewPage }).notify(notification)).ok).toBe(true);
+    expect(sent).toEqual([buildReviewMessage(notification, reviewPage)]);
+    expect(JSON.stringify(sent)).toContain('{"type":"Action.OpenUrl","title":"Review","url":"https://fugue.example.com/review?run=run-1"}');
+  });
+
   it("FR-028: the review card itself states the principal the gated step acts as, so no caller of buildReviewCard drops it", () => {
     const card = buildReviewCard(notification) as { body: { text?: string }[] };
     expect(card.body.map((b) => b.text)).toContain("Acts as agent agent-mail with its own permissions: mail.send.");

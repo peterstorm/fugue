@@ -426,7 +426,8 @@ const HostConfigFieldsSchema = z.object({
   /**
    * The realm's public client for the review page (ADR-0124). Set, the host serves
    * `GET /review`, where a reviewer signs in, reads the whole output and decides,
-   * and cards link to it. Needs REALM_JWT_ISSUER and HITL_APPROVAL_BASE_URL.
+   * and cards link to it. Needs REALM_JWT_ISSUER and HITL_APPROVAL_BASE_URL; a
+   * multi-tenant host refuses it.
    */
   REVIEW_PAGE_CLIENT_ID: z.string().min(1).optional(),
   /** TTL of persisted HITL runs and decisions; also bounds the custody max. Default 7 days. */
@@ -859,24 +860,36 @@ export const realmIssuerIssues = (
   ),
 ];
 
-/** Browsers offer the page its cryptography only over https or on loopback, and a sign-in must not cross a network in clear. */
-const isBrowserSecure = (raw: string): boolean => {
+/**
+ * An address the review page can use: browsers offer it their cryptography only
+ * over https or on loopback, a sign-in must not cross a network in clear, and
+ * paths are appended to it, so it holds no query or fragment.
+ */
+const isPageAddress = (raw: string): boolean => {
   const { protocol, hostname } = new URL(raw);
-  return protocol === "https:" || (protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname));
+  const secure = protocol === "https:" || (protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname));
+  return secure && !/[?#]/.test(raw);
+};
+
+/** The supervisor resolves a token to a tenant by its team, and a signed-in user has none: every request of the page would be refused. */
+const REVIEW_PAGE_NEEDS_ONE_TENANT: ConfigIssue = {
+  field: "REVIEW_PAGE_CLIENT_ID",
+  message: "the review page works on a single-tenant host only: a multi-tenant host routes no signed-in user to a tenant (ADR-0124)",
 };
 
 /** The review page (ADR-0124) signs in at the realm and returns to the host's public address, so it needs both. */
 export const reviewPageIssues = (
-  c: Pick<HostConfigFields, "REVIEW_PAGE_CLIENT_ID" | "REALM_JWT_ISSUER" | "HITL_APPROVAL_BASE_URL">,
-): readonly ConfigIssue[] =>
-  c.REVIEW_PAGE_CLIENT_ID === undefined
-    ? []
-    : (["REALM_JWT_ISSUER", "HITL_APPROVAL_BASE_URL"] as const).flatMap((field) => {
-        const url = c[field];
-        return url === undefined
-          ? [{ field, message: "Required when REVIEW_PAGE_CLIENT_ID is set" }]
-          : issueWhen(!isBrowserSecure(url), field, "must be an https:// URL (or http on localhost) when REVIEW_PAGE_CLIENT_ID is set");
-      });
+  c: Pick<HostConfigFields, "REVIEW_PAGE_CLIENT_ID" | "REALM_JWT_ISSUER" | "HITL_APPROVAL_BASE_URL" | "TENANT_ID">,
+): readonly ConfigIssue[] => {
+  if (c.REVIEW_PAGE_CLIENT_ID === undefined) return [];
+  if (c.TENANT_ID !== undefined) return [REVIEW_PAGE_NEEDS_ONE_TENANT];
+  return (["REALM_JWT_ISSUER", "HITL_APPROVAL_BASE_URL"] as const).flatMap((field) => {
+    const url = c[field];
+    return url === undefined
+      ? [{ field, message: "Required when REVIEW_PAGE_CLIENT_ID is set" }]
+      : issueWhen(!isPageAddress(url), field, "must be an https:// URL (or http on localhost) with no query or fragment when REVIEW_PAGE_CLIENT_ID is set");
+  });
+};
 
 /**
  * Worker mode (FR-007): TENANT_ID alone would boot with no secrets (fail-open);
@@ -1041,6 +1054,14 @@ export const parseHostConfig = (env: Record<string, string | undefined>): Result
   return plan.ok
     ? ok({ ...config, observability: plan.value })
     : err({ kind: "config-invalid", message: keyedMessage(plan.error.map((i) => ({ key: i.field, message: i.message }))) });
+};
+
+/** The multi-tenant supervisor's config: the host's, without what only a single-tenant host can serve. */
+export const parseSupervisorConfig = (env: Record<string, string | undefined>): Result<HostConfig, HostError> => {
+  const parsed = parseHostConfig(env);
+  if (!parsed.ok || parsed.value.REVIEW_PAGE_CLIENT_ID === undefined) return parsed;
+  const { field, message } = REVIEW_PAGE_NEEDS_ONE_TENANT;
+  return err({ kind: "config-invalid", message: keyedMessage([{ key: field, message }]) });
 };
 
 /** The one rendering every config refusal uses. No issue echoes a value. */

@@ -1,12 +1,16 @@
 // The whole flow over plain fakes: a realm and a host that answer over fetch, and a tab.
 
 import { describe, expect, it } from "bun:test";
-import { createReviewPage, type PageState } from "../page.js";
+import { rejectionOf } from "../answers.js";
+import { createReviewPage, decisionFormOf, type PageState } from "../page.js";
 
 const PAGE = "https://fugue.example/base/review";
-const REVIEW = { dagId: "call-list", nodeId: "review", prompt: "Send it?", actsAs: "Acts as agent x.", output: { calls: ["Carelink"] } };
+const REVIEW = { runId: "run-1", dagId: "call-list", nodeId: "review", prompt: "Send it?", actsAs: "Acts as agent x.", output: { calls: ["Carelink"] } };
 const SHOWN: Reply = [200, { ok: true, data: REVIEW }];
 const RECORDED: Reply = [200, { ok: true, data: { outcome: "accepted" } }];
+
+const REJECTION = rejectionOf(" Wrong list\n") ?? { kind: "approve" };
+const GRANT: Reply = [200, { access_token: "t1", refresh_token: "r1", expires_in: 300 }];
 
 type Reply = readonly [status: number, body: unknown] | "unreachable";
 type Sent = { readonly url: string; readonly init: RequestInit };
@@ -98,8 +102,16 @@ describe("signing in", () => {
     expect(refused.shown()).toEqual({ kind: "stopped", text: "You were not signed in (access_denied).", next: "sign-in" });
     expect(refused.address()).toBe(`${PAGE}?run=run-1`);
 
-    for (const reply of [[400, { error: "invalid_grant" }], [200, {}], "unreachable"] as const) {
-      expect((await signedIn({ realm: [reply] })).shown()).toMatchObject({ kind: "stopped", next: "sign-in" });
+    for (const [reply, why] of [
+      [[400, { error: "invalid_grant" }], "refused it (invalid_grant)"],
+      [[401, "not json"], "refused it (HTTP 401)"],
+      [[200, {}], "no usable answer (HTTP 200)"],
+      [[503, {}], "no usable answer (HTTP 503)"],
+      ["unreachable", "does not allow this page"],
+    ] as const) {
+      const shown = (await signedIn({ realm: [reply] })).shown();
+      expect(shown).toMatchObject({ kind: "stopped", next: "sign-in" });
+      expect(shown).toHaveProperty("text", expect.stringContaining(why));
     }
   });
 
@@ -152,7 +164,7 @@ describe("deciding", () => {
     expect(t.sent.at(-1)?.url).toBe("https://fugue.example/base/runs/run-1/approve");
     expect(bodyOf(t.sent.at(-1)!)).toEqual({ nodeId: "review", decision: "approve" });
 
-    await t.page.decide(REVIEW, { kind: "reject", reason: "Wrong list" });
+    await t.page.decide(REVIEW, REJECTION);
     expect(bodyOf(t.sent.at(-1)!)).toEqual({ nodeId: "review", decision: "reject", reason: "Wrong list" });
   });
 
@@ -170,18 +182,53 @@ describe("deciding", () => {
     expect(ended.sent.filter(({ url }) => url.endsWith("/approve"))).toEqual([]);
   });
 
+  it.each([["unreachable"], [[503, {}]]] as const)("a renewal that only fails (%j) sends nothing, keeps the reason, and can be tried again", async (fault) => {
+    const t = await signedIn({ host: [SHOWN, RECORDED], realm: [GRANT, fault, [200, { access_token: "t2", refresh_token: "r2", expires_in: 300 }]] });
+    t.pass(290_000);
+    await t.page.decide(REVIEW, REJECTION);
+    expect(t.shown()).toMatchObject({ kind: "reviewing", review: REVIEW, reason: "Wrong list", notice: expect.stringContaining("Your decision was not sent.") });
+    expect(t.sent.filter(({ url }) => url.endsWith("/approve"))).toEqual([]);
+
+    await t.page.decide(REVIEW, REJECTION);
+    expect(t.shown()).toEqual({ kind: "decided", decision: "reject" });
+    expect(t.sent.at(-2)?.init.body?.toString()).toContain("refresh_token=r1");
+    expect(bearerOf(t.sent.at(-1)!)).toBe("Bearer t2");
+  });
+
+  it("a decision is about the run that was read, whatever the address says now", async () => {
+    const t = await signedIn({ host: [SHOWN, RECORDED] });
+    t.goTo(`${PAGE}?run=run-2`);
+    await t.page.decide(REVIEW, { kind: "approve" });
+    expect(t.sent.at(-1)?.url).toBe("https://fugue.example/base/runs/run-1/approve");
+  });
+
   it("when no answer comes, the output and the reason stay, and the reviewer is told the outcome is unknown", async () => {
     const t = await signedIn({ host: [SHOWN, "unreachable"] });
-    await t.page.decide(REVIEW, { kind: "reject", reason: "Wrong list" });
+    await t.page.decide(REVIEW, REJECTION);
     expect(t.shown()).toEqual({
       kind: "reviewing", review: REVIEW, reason: "Wrong list",
       notice: "The host did not answer. Your decision may not be recorded. You can send it again.",
     });
   });
 
+  it("the retry of a decision that did arrive is answered duplicate, which is recorded", async () => {
+    const t = await signedIn({ host: [SHOWN, "unreachable", [200, { ok: true, data: { outcome: "duplicate" } }]] });
+    await t.page.decide(REVIEW, { kind: "approve" });
+    await t.page.decide(REVIEW, { kind: "approve" });
+    expect(t.shown()).toEqual({ kind: "decided", decision: "approve" });
+  });
+
   it("a gate decided by someone else is not reported as recorded", async () => {
     const t = await signedIn({ host: [SHOWN, [409, {}]] });
     await t.page.decide(REVIEW, { kind: "approve" });
     expect(t.shown()).toMatchObject({ kind: "stopped", next: "read-again" });
+  });
+});
+
+describe("decisionFormOf", () => {
+  it("is open with what was typed and why it was not recorded, and locked with the reason while a decision is sent", () => {
+    expect(decisionFormOf({ kind: "reviewing", review: REVIEW, reason: "typed", notice: "try again" })).toEqual({ reason: "typed", notice: "try again", sending: undefined });
+    expect(decisionFormOf({ kind: "deciding", review: REVIEW, decision: REJECTION })).toEqual({ reason: "Wrong list", notice: undefined, sending: "reject" });
+    expect(decisionFormOf({ kind: "deciding", review: REVIEW, decision: { kind: "approve" } })).toEqual({ reason: "", notice: undefined, sending: "approve" });
   });
 });

@@ -15,7 +15,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KEYCLOAK_PORT="${KEYCLOAK_PORT:-8190}"
 KEYCLOAK_IMAGE="${KEYCLOAK_IMAGE:-quay.io/keycloak/keycloak:26.8.2}"
-ENGINE="${CONTAINER_ENGINE:-$(command -v docker || command -v podman)}"
+ENGINE="${CONTAINER_ENGINE:-$(command -v docker || command -v podman || true)}"
+[[ -n "$ENGINE" ]] || { echo "✖ docker or podman is required (or set CONTAINER_ENGINE)." >&2; exit 1; }
 REALM_TMP="$(mktemp -d -t fugue-review-page.XXXXXX)"
 KEYCLOAK=""
 

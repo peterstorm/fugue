@@ -43,7 +43,7 @@ export type ReviewPageLink = (runId: RunId) => string;
 
 export const reviewPath = (runId: RunId): string => `/runs/${encodeURIComponent(runId)}/review`;
 
-/** Opens the run's review page. */
+/** A card's Review link: to the review page, or to the review route when the host serves no page. */
 export const openReviewAction = (url: string): unknown => ({ type: "Action.OpenUrl", title: "Review", url });
 
 /** The output's preview and, when it is cut, where to read the rest before deciding. */

@@ -10,15 +10,13 @@
 import path from "node:path";
 import { rm } from "node:fs/promises";
 import { readFileSync } from "node:fs";
-import { parseHostConfig, tokenDigestPostureOf } from "./domain/config.js";
+import { parseSupervisorConfig, tokenDigestPostureOf } from "./domain/config.js";
 import { formatHostError, fsPurgeFailed } from "./domain/host-error.js";
 import type { HostError } from "./domain/host-error.js";
 import type { Result } from "@fuguejs/framework";
 import { ok, err, safeErrorMessage } from "@fuguejs/framework";
 import type { LogPort, TokenStorePort } from "./ports.js";
 import { createSupervisor, createTerminationHandler } from "./supervisor/supervisor.js";
-import { configuredReviewPage } from "./http/review-page.js";
-import type { ServedReviewPage } from "./http/review-page.js";
 import type { AdmissionPort, AdmissionOutcome, AuthDeps } from "./supervisor/supervisor.js";
 import {
   initTenantConcurrency,
@@ -77,7 +75,7 @@ type SweepTimers = readonly ReturnType<typeof setInterval>[];
 
 const parseHostConfigOrExit = (logger: LogPort) => {
   logger.info("[supervisor] parsing configuration");
-  const configResult = parseHostConfig(process.env as Record<string, string | undefined>);
+  const configResult = parseSupervisorConfig(process.env as Record<string, string | undefined>);
   if (!configResult.ok) {
     logger.error(`[supervisor] configuration error: ${formatHostError(configResult.error)}`);
     process.exit(1);
@@ -487,7 +485,6 @@ interface SupervisorWiring {
   readonly auth: AuthDeps;
   readonly adminTenants: AdminTenantsDeps;
   readonly sweepTimers: SweepTimers;
-  readonly page: ServedReviewPage;
 }
 
 const startSupervisor = (wiring: SupervisorWiring, logger: LogPort) =>
@@ -499,7 +496,6 @@ const startSupervisor = (wiring: SupervisorWiring, logger: LogPort) =>
     admission: wiring.admission,
     lifecycle: wiring.lifecycle,
     adminTenants: wiring.adminTenants,
-    ...wiring.page,
     // FR-022: the probe drives the registry's new-run gate.
     onRedisProbeEdge: (dead: boolean) => wiring.registry.markRedisDegraded(dead),
     logger,
@@ -542,8 +538,6 @@ const main = async () => {
   const redisBundle = await connectRedisOrExit(config, logger);
   const { redis, disconnect } = redisBundle;
   const failClosed = createFailClosed(logger, disconnect);
-  const page = await configuredReviewPage(config);
-  if (!page.ok) return failClosed(`[supervisor] review page refused: ${formatHostError(page.error)}`);
 
   const registry = await hydrateRegistryOrFailClosed(redisBundle, logger, failClosed);
   const registryView = createRegistryView(registry);
@@ -565,7 +559,7 @@ const main = async () => {
   const gracePurgeTimer = startGracePurgeSweep(config, gracePurgeDeps, registry, logger);
 
   const supervisorResult = await startSupervisor(
-    { config, redisBundle, registry, registryView, admission, lifecycle, auth, adminTenants, page: page.value, sweepTimers: [...lifecycleTimers, gracePurgeTimer] },
+    { config, redisBundle, registry, registryView, admission, lifecycle, auth, adminTenants, sweepTimers: [...lifecycleTimers, gracePurgeTimer] },
     logger,
   );
   if (!supervisorResult.ok) {

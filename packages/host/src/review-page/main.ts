@@ -1,10 +1,9 @@
 /** Binds the review page to the browser: the ports, and one screen per state. Output is only ever set as text. */
 
-import { match } from "ts-pattern";
-import { outputTextOf } from "./answers.js";
-import type { Decision, ShownReview } from "./answers.js";
-import { createReviewPage } from "./page.js";
-import type { NextStep, PageState } from "./page.js";
+import { match, P } from "ts-pattern";
+import { outputTextOf, rejectionOf } from "./answers.js";
+import { createReviewPage, decisionFormOf } from "./page.js";
+import type { NextStep, OpenReview, PageState } from "./page.js";
 import { isJsonObject } from "../hitl/json-object.js";
 import type { RealmClient } from "./sign-in.js";
 
@@ -28,12 +27,6 @@ const realmClient = (): RealmClient => {
     throw new Error("the page names no realm client");
   }
   return { issuer: raw.issuer, clientId: raw.clientId };
-};
-
-const NEXT_LABEL: Readonly<Record<NextStep, string>> = {
-  "sign-in": "Sign in again",
-  "switch-account": "Use another account",
-  "read-again": "Check again",
 };
 
 const main = document.querySelector("main") ?? document.body.appendChild(element("main", {}));
@@ -68,27 +61,28 @@ const focused = <T extends HTMLElement>(node: T): T => {
   return node;
 };
 
+const NEXT_STEPS: Readonly<Record<NextStep, { readonly label: string; readonly take: () => Promise<void> }>> = {
+  "sign-in": { label: "Sign in again", take: () => page.signIn("realm-session") },
+  "switch-account": { label: "Use another account", take: () => page.signIn("switch-account") },
+  "read-again": { label: "Check again", take: () => page.read() },
+};
+
 const nextStep = (next: NextStep): HTMLElement =>
-  element("button", {
-    className: "primary",
-    textContent: NEXT_LABEL[next],
-    onclick: () => void (next === "read-again" ? page.read() : page.signIn(next === "switch-account" ? "switch-account" : "realm-session")),
-  });
+  element("button", { className: "primary", textContent: NEXT_STEPS[next].label, onclick: () => void NEXT_STEPS[next].take() });
 
 const messageScreen = (title: string, text: string, ...actions: readonly Child[]): readonly Child[] => [
   element("section", { className: "message" }, focused(element("h1", { textContent: title })), element("p", { textContent: text }), ...actions),
 ];
 
-const reviewScreen = (
-  review: ShownReview,
-  { reason, notice, sending }: { readonly reason: string; readonly notice: string | undefined; readonly sending: Decision["kind"] | undefined },
-): readonly Child[] => {
+const reviewScreen = (state: OpenReview): readonly Child[] => {
+  const { review } = state;
+  const { sending, notice, reason } = decisionFormOf(state);
   const busy = sending !== undefined;
   const missing = element("p", { id: "reason-missing", className: "notice", role: "alert", hidden: true, textContent: "Say why you are rejecting it." });
   const reasonBox = element("textarea", { id: "reason", value: reason, rows: 1, disabled: busy });
   const reject = (): void => {
-    const why = reasonBox.value.trim();
-    if (why !== "") return void page.decide(review, { kind: "reject", reason: why });
+    const rejection = rejectionOf(reasonBox.value);
+    if (rejection !== undefined) return void page.decide(review, rejection);
     missing.hidden = false;
     reasonBox.setAttribute("aria-invalid", "true");
     reasonBox.setAttribute("aria-describedby", missing.id);
@@ -120,9 +114,7 @@ const screenOf = (state: PageState): readonly Child[] =>
   match(state)
     .returnType<readonly Child[]>()
     .with({ kind: "working" }, ({ text }) => [element("p", { className: "message", role: "status", textContent: text })])
-    .with({ kind: "reviewing" }, ({ review, reason, notice }) => reviewScreen(review, { reason, notice, sending: undefined }))
-    .with({ kind: "deciding" }, ({ review, decision }) =>
-      reviewScreen(review, { reason: decision.kind === "reject" ? decision.reason : "", notice: undefined, sending: decision.kind }))
+    .with({ kind: P.union("reviewing", "deciding") }, reviewScreen)
     .with({ kind: "decided" }, ({ decision }) =>
       messageScreen(decision === "approve" ? "Approved" : "Rejected", "Your decision is recorded. You can close this page."))
     .with({ kind: "stopped" }, ({ text, next }) => messageScreen("Review", text, ...(next === undefined ? [] : [nextStep(next)])))

@@ -184,10 +184,10 @@ export const createGetRunHandler = (deps: RunsHandlerDeps) =>
     return successResponse(c, statusView(view));
   };
 
-const parseDecision = (body: unknown): Result<HumanAction, string> => {
-  if (!isJsonObject(body)) return err("body must be a JSON object");
+type DecisionBody = Readonly<Record<string, unknown>>;
 
-  return match(body.decision)
+const parseAction = (body: DecisionBody): Result<HumanAction, string> =>
+  match(body.decision)
     .returnType<Result<HumanAction, string>>()
     .with("approve", () => ok({ kind: "approve" }))
     .with("approve-with-edit", () =>
@@ -209,10 +209,13 @@ const parseDecision = (body: unknown): Result<HumanAction, string> => {
       });
     })
     .otherwise(() => err("decision must be one of: approve, approve-with-edit, reject, reroute"));
-};
 
-/** `nodeId` names the gate the caller read, so the decision cannot land on a later one; without it, the current gate. */
-const parseGate = (body: Readonly<Record<string, unknown>>): Result<DecisionGate, string> => {
+/**
+ * `nodeId` names the gate the caller read, so the decision cannot land on
+ * another one; without it, the current gate. A reroute back to the same gate is
+ * not told apart (ADR-0124).
+ */
+const parseGate = (body: DecisionBody): Result<DecisionGate, string> => {
   if (body.nodeId === undefined) return ok({ kind: "current" });
   if (typeof body.nodeId !== "string") return err("nodeId must be a string");
   const nodeId = tryNodeId(body.nodeId);
@@ -222,9 +225,10 @@ const parseGate = (body: Readonly<Record<string, unknown>>): Result<DecisionGate
 type RequestedDecision = Pick<ApprovalRequest, "gate" | "action">;
 
 const parseRequestedDecision = (body: unknown): Result<RequestedDecision, string> => {
-  const action = parseDecision(body);
+  if (!isJsonObject(body)) return err("body must be a JSON object");
+  const action = parseAction(body);
   if (!action.ok) return action;
-  const gate = parseGate(isJsonObject(body) ? body : {});
+  const gate = parseGate(body);
   return gate.ok ? ok({ gate: gate.value, action: action.value }) : gate;
 };
 

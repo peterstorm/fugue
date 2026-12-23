@@ -301,9 +301,12 @@ type HostHitlArgs = HitlWiringArgs & {
   readonly queueBackend: QueueBackend | undefined;
 };
 
-const buildHitlNotifier = (selection: HitlNotifierSelection, args: HostHitlArgs): NotifierWiring => {
-  const settings = reviewPageSettingsOf(args.config);
-  const reviewPage = settings === undefined ? {} : { reviewPage: settings.link };
+/** Exported for its tests: every page and transport dependency is optional, so the compiler cannot see one dropped. */
+export const buildHitlNotifier = (
+  selection: HitlNotifierSelection,
+  args: Pick<HostHitlArgs, "config" | "sharedInfra" | "routedTenant" | "logger">,
+): NotifierWiring => {
+  const reviewPage = reviewPageSettingsOf(args.config)?.link;
   return match(selection)
     .with({ kind: "bot-framework" }, (bot): NotifierWiring => {
       // Bound to `routedTenant`, so every HITL key falls under its ACL (FR-013 / SC-001).
@@ -317,11 +320,11 @@ const buildHitlNotifier = (selection: HitlNotifierSelection, args: HostHitlArgs)
         },
         sharedInfra.logger,
       );
-      return { notifier: createBotFrameworkNotifier({ connector, conversations, ...reviewPage }), conversations };
+      return { notifier: createBotFrameworkNotifier({ connector, conversations, reviewPage }), conversations };
     })
     .with({ kind: "webhook" }, (webhook): NotifierWiring => ({
       notifier: createWebhookNotifier(
-        { webhookUrl: webhook.webhookUrl, approvalBaseUrl: webhook.approvalBaseUrl, ...reviewPage },
+        { webhookUrl: webhook.webhookUrl, approvalBaseUrl: webhook.approvalBaseUrl, reviewPage },
         fetchWebhookHttp(),
       ),
       conversations: undefined,

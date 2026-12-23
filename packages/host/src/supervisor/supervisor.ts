@@ -38,8 +38,6 @@ import { proxyToWorker, makeBunUdsTransport, UDS_PROXY_OVERHEAD_MS } from "./uds
 import type { UdsTransport } from "./uds-proxy.js";
 import { handleAdminTenants } from "../http/handlers/admin/tenants.js";
 import type { AdminTenantsDeps } from "../http/handlers/admin/tenants.js";
-import { REVIEW_PAGE_PATH, reviewPageResponse } from "../http/review-page.js";
-import type { ReviewPageDocument } from "../http/review-page.js";
 
 import type { WorkerLifecyclePort, EnsuredWorker } from "./lifecycle/spawn-port.js";
 
@@ -85,8 +83,6 @@ export interface SupervisorDeps {
   readonly lifecycle: WorkerLifecyclePort;
   /** Admin tenant lifecycle API (multi-tenant spec FR-025), dispatched before tenant resolution. */
   readonly adminTenants?: AdminTenantsDeps;
-  /** The one public page (ADR-0124), the same for every tenant: served before auth, never proxied. */
-  readonly reviewPage?: ReviewPageDocument;
   readonly transport?: UdsTransport;
   /**
    * Fired on every probe tick (multi-tenant spec FR-022) to drive
@@ -273,23 +269,21 @@ const routeAndProxy = async (
 };
 
 /**
- * The unauthenticated answers, served before admin dispatch and auth: the
- * probes (otherwise `/health` would 401 and the container would read as
- * permanently unhealthy) and the review page.
+ * Unauthenticated probes, served before admin dispatch and auth; otherwise
+ * `/health` would 401 and the container would read as permanently unhealthy.
  */
-const publicResponseFor = (request: Request, state: HostState, reviewPage: ReviewPageDocument | undefined): Response | undefined => {
+const probeResponseFor = (request: Request, state: HostState): Response | undefined => {
   if (request.method !== "GET") return undefined;
   const pathname = new URL(request.url).pathname;
   if (pathname === "/health") return buildLivenessResponse(state);
   if (pathname === "/readiness") return buildReadinessResponse(state);
-  if (pathname === REVIEW_PAGE_PATH && reviewPage !== undefined) return reviewPageResponse(reviewPage);
   return undefined;
 };
 
 const handleRequest = async (ctx: RequestContext, request: Request): Promise<Response> => {
   const { deps, shell } = ctx;
-  const open = publicResponseFor(request, shell.state, deps.reviewPage);
-  if (open !== undefined) return open;
+  const probe = probeResponseFor(request, shell.state);
+  if (probe !== undefined) return probe;
 
   // An admin request is never resolved as a tenant or proxied; the handler does
   // its own authz and returns `undefined` for a non-admin route.

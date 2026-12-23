@@ -33,9 +33,9 @@ import type { BrokeringNow } from "../domain/run-authority-contract.js";
 import { errorResponse, requireServingRegistry } from "./response.js";
 import type { HostEnv } from "./env.js";
 import { REVIEW_PAGE_PATH, reviewPageResponse } from "./review-page.js";
-import type { ReviewPageDocument } from "./review-page.js";
+import type { ServedReviewPage } from "./review-page.js";
 
-export interface RouterDeps extends RunDagDeps, AuthMiddlewareDeps {
+export interface RouterDeps extends RunDagDeps, AuthMiddlewareDeps, ServedReviewPage {
   readonly getHostState: () => HostState;
   readonly logger: LogPort;
   /** IN-21: the manifest publishes each DAG's modes and delegated header from it. */
@@ -44,8 +44,6 @@ export interface RouterDeps extends RunDagDeps, AuthMiddlewareDeps {
   readonly adminHandlerDeps: AdminHandlerDeps;
   /** Read lazily: the host assigns the handles during boot, after this router is built. */
   readonly capabilityHealthDeps: CapabilityHealthHandlerDeps;
-  /** Undefined when the review page is not configured (ADR-0124). */
-  readonly reviewPage?: ReviewPageDocument;
   /** Inbound Bot Framework activity handler (ADR-0060); undefined when the in-Teams transport isn't configured. */
   readonly teamsBot?: (input: { authHeader: string | undefined; activity: unknown }) => Promise<{ status: number; body?: unknown }>;
 }

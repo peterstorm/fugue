@@ -81,6 +81,12 @@ export const reviewPageDocumentOf = (client: RealmClient, script: string, style:
   };
 };
 
+/** `Bun.build` rejects with a bare "Bundle failed"; the diagnostics are in `errors`. */
+export const bundleFaultOf = (fault: unknown): string => {
+  const causes: readonly unknown[] = fault instanceof AggregateError ? fault.errors : [];
+  return [fault, ...causes].map(safeErrorMessage).join("; ");
+};
+
 /** Bundled once at boot from the shipped source, as the host itself runs from source. */
 export const buildReviewPage = async (client: RealmClient): Promise<Result<ReviewPageDocument, HostError>> => {
   try {
@@ -89,12 +95,13 @@ export const buildReviewPage = async (client: RealmClient): Promise<Result<Revie
     if (!built.success || script === undefined) return err(internalInvariantViolated("the review page did not bundle", { logs: built.logs.map(String) }));
     return ok(reviewPageDocumentOf(client, await script.text(), await Bun.file(sourceFile("page.css")).text()));
   } catch (e) {
-    return err(internalInvariantViolated(`the review page did not bundle: ${safeErrorMessage(e)}`, {}));
+    return err(internalInvariantViolated(`the review page did not bundle: ${bundleFaultOf(e)}`, {}));
   }
 };
 
-/** What a router or supervisor is handed: the page, or nothing when it is not configured. */
+/** What the router is handed. */
 export interface ServedReviewPage {
+  /** Undefined when the review page is not configured. */
   readonly reviewPage?: ReviewPageDocument;
 }
 
