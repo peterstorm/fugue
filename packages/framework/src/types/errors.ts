@@ -536,6 +536,8 @@ const PersistedNonEmptyStringSchema: z.ZodType<NonEmptyString> = z.string().tran
   context.addIssue({ code: "custom", message: "value must contain at least one non-whitespace character" });
   return z.NEVER;
 });
+/** `string | undefined`, whose key plain JSON leaves out when it is `undefined`. */
+const PersistedMaybeStringSchema = z.string().optional().transform((value): string | undefined => value);
 const PersistedMapIndexSchema: z.ZodType<MapIndex> = z.number().transform((value, context) => {
   const index = asMapIndex(value);
   if (index !== undefined) return index;
@@ -655,7 +657,7 @@ const PersistedFrameworkErrorSchemaDefinition = z.discriminatedUnion("kind", [
   z.looseObject({ kind: z.literal("checkpoint-missing"), runId: PersistedRunIdSchema }),
   z.looseObject({ kind: z.literal("checkpoint-expired"), runId: PersistedRunIdSchema, expiredAt: z.string() }),
   z.looseObject({ kind: z.literal("checkpoint-corrupt"), runId: PersistedRunIdSchema, nodeId: PersistedNodeIdSchema.optional(), message: z.string() }),
-  z.looseObject({ kind: z.literal("checkpoint-version-mismatch"), runId: PersistedRunIdSchema, expected: z.string(), actual: z.union([z.string(), z.undefined()]), changes: z.tuple([BehaviourChangeSchema], BehaviourChangeSchema).optional() }),
+  z.looseObject({ kind: z.literal("checkpoint-version-mismatch"), runId: PersistedRunIdSchema, expected: z.string(), actual: PersistedMaybeStringSchema, changes: z.tuple([BehaviourChangeSchema], BehaviourChangeSchema).optional() }),
   z.looseObject({ kind: z.literal("checkpoint-write-failed"), runId: PersistedRunIdSchema, nodeId: PersistedNodeIdSchema, invalidRunId: z.string().optional(), invalidNodeId: z.string().optional(), message: z.string() }),
   z.looseObject({ kind: z.literal("prompt-not-found"), promptName: z.string(), reason: z.string() }),
   z.looseObject({ kind: z.literal("cache-error"), operation: z.string(), message: z.string(), failureClass: z.enum(["transient", "permanent"]).optional() }),

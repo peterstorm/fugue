@@ -79,10 +79,10 @@ const ANSWER_UNREADABLE = "realm-token-answer-unreadable";
 const ANSWER_UNMINTED = "realm-token-answer-unminted";
 const TRANSPORT_FAILED = "realm-token-transport-failed";
 
-/** A non-object body or empty access_token reads as absent; a non-numeric status fails the parse. */
+/** A minted answer has no `error`. A non-object body or empty access_token reads as absent; a non-numeric status fails the parse. */
 const realmResponseSchema = z.object({
   status: z.number(),
-  json: z.object({ access_token: z.string().min(1).optional().catch(undefined), error: z.unknown() }).catch({ error: undefined }),
+  json: z.object({ access_token: z.string().min(1).optional().catch(undefined), error: z.unknown().optional() }).catch({}),
 });
 
 /** The realm answers no AADSTS codes, so a failure carries only status and OAuth error code. */

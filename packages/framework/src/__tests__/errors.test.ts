@@ -281,6 +281,16 @@ describe("PersistedFrameworkErrorSchema", () => {
     expect(PersistedFrameworkErrorSchema.safeParse(unknownUsage(Infinity)).success).toBe(false);
   });
 
+  it("reads a version mismatch with no stored version, in memory and after plain JSON drops the key", () => {
+    const mismatch = { kind: "checkpoint-version-mismatch", runId: "run-1", expected: "v2", actual: undefined };
+    for (const wire of [mismatch, JSON.parse(JSON.stringify(mismatch)) as unknown]) {
+      const read = asFrameworkError(wire);
+      if (read?.kind !== "checkpoint-version-mismatch") throw new Error("expected a version mismatch");
+      expect(read.actual).toBeUndefined();
+    }
+    expect(asFrameworkError({ ...mismatch, actual: 2 })).toBeUndefined();
+  });
+
   it("recovers a pre-prompt-caching usage record through asFrameworkError", () => {
     // A record written before prompt caching carries only the two token counts.
     // `persistedUsageSchema` exists to accept it, defaulting the cache figures.

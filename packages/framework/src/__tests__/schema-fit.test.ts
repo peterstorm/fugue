@@ -37,6 +37,14 @@ describe("schemaFit — types and keys", () => {
     ["an optional key into a record", z.object({ a: z.number().optional() }), z.record(z.string(), z.number()), "unknown"],
     ["a strict consumer refuses an undeclared key", z.object({ a: z.string(), b: z.string() }), z.strictObject({ a: z.string() }), "rejects every", "b"],
     ["a strict consumer and an optional extra key", z.object({ b: z.string().optional() }), z.strictObject({}), "rejects some", "b"],
+    ["no key into a field that takes any value but requires its key", z.object({}), z.object({ a: z.unknown() }), "rejects every", "a"],
+    ["no key into a field that takes `undefined` but requires its key", z.object({}), z.object({ a: z.string().or(z.undefined()) }), "rejects every", "a"],
+    ["no key into an optional field", z.object({}), z.object({ a: z.unknown().optional() }), "compatible"],
+    ["no key into a field with a default", z.object({}), z.object({ a: z.string().default("x") }), "compatible"],
+    ["an optional key into a field that requires its key", z.object({ a: z.string().optional() }), z.object({ a: z.unknown() }), "unknown"],
+    ["an optional key into an optional field", z.object({ a: z.string().optional() }), z.object({ a: z.unknown().optional() }), "compatible"],
+    ["a record may lack a key that takes any value", z.record(z.string(), z.number()), z.object({ a: z.unknown() }), "rejects some", "a"],
+    ["a loose producer may leave out a key that takes any value", z.looseObject({}), z.object({ a: z.unknown() }), "unknown"],
     ["a loose producer may carry the key", z.looseObject({}), z.object({ a: z.string() }), "unknown"],
     ["a date is an object to Zod", z.date(), z.object({}), "unknown"],
     ["an array is not", z.array(z.string()), z.object({}), "rejects every"],
@@ -115,6 +123,26 @@ describe("schemaFit — what only a parse can tell never blocks", () => {
   ]);
 });
 
+describe("schemaFit — why a missing key is refused", () => {
+  const reasonOf = (fit: SchemaFit) => (fit.kind === "incompatible" ? fit.reason : undefined);
+
+  it.each([["a type", z.number()], ["any value", z.unknown()]])("names the missing key of a field that takes %s, not a type", (_takes, field) => {
+    expect(reasonOf(schemaFit(z.object({}), z.object({ a: field })))).toBe("required key is never produced");
+    expect(reasonOf(schemaFit(z.record(z.string(), z.number()), z.object({ a: field })))).toBe("required key may be missing from a record");
+  });
+});
+
+describe("schemaFit — an option an earlier one always beats is no counterexample", () => {
+  const length = z.string().transform((s) => s.length).pipe(z.number());
+  cases([
+    ["a transformed key", z.union([z.record(z.string(), z.string()), z.object({ a: length })]), z.record(z.string(), z.string()), "unknown"],
+    ["a transformed key beside an undeclared one", z.union([z.object({ a: z.string() }), z.looseObject({ a: length, b: z.string() })]), z.strictObject({ a: z.string() }), "unknown"],
+    ["a transformed item", z.union([z.array(z.string()), z.array(length)]), z.array(z.string()), "unknown"],
+    ["a transformed tuple item", z.union([z.tuple([z.string()]), z.tuple([length])]), z.tuple([z.string()]), "unknown"],
+    ["an option that can win still counts", z.union([z.object({ a: z.string() }), z.object({ a: z.number() })]), z.object({ a: z.string() }), "rejects some", "a"],
+  ]);
+});
+
 describe("schemaFit — hostile and recursive schemas", () => {
   interface Tree { readonly value: string; readonly next?: Tree | undefined }
   const tree = (value: z.ZodType<string>): z.ZodType<Tree> => {
@@ -165,6 +193,7 @@ describe("schemaFit — hostile and recursive schemas", () => {
   it("gives up on a getter that builds new schemas without end", () => {
     const endless = (): z.ZodType => z.lazy(() => z.object({ next: endless() }));
     expect(schemaFit(endless(), endless()).kind).toBe("unknown");
+    expect(schemaFit(z.union([z.string(), endless()]), z.string()).kind).toBe("unknown");
   });
 
   it("does not run a default factory, and treats a throwing getter as undecidable", () => {
@@ -202,6 +231,7 @@ const leaf: fc.Arbitrary<Sampled> = fc.constantFrom<Sampled>(
   { schema: z.literal("a"), raw: fc.constant("a") },
   { schema: z.date(), raw: fc.constant(new Date(0)) },
   { schema: z.unknown(), raw: fc.constantFrom<unknown>("a", 1, null, undefined, {}) },
+  { schema: z.string().or(z.undefined()), raw: fc.constantFrom("", "a", "b", "zz", undefined) },
   { schema: z.string().transform((s) => s.length), raw: fc.constantFrom("", "a") },
   { schema: z.coerce.string(), raw: fc.constantFrom<unknown>(1, "a") },
   { schema: z.string().default("x"), raw: fc.constantFrom("a", "zz", undefined) },
@@ -227,10 +257,13 @@ const sampled = fc.letrec<{ node: Sampled; leaf: Sampled }>((tie) => ({
     fc.tuple(tie("node"), tie("node")).map(([l, r]) => ({ schema: z.union([l.schema, r.schema]), raw: fc.oneof(l.raw, r.raw) })),
     fc.tuple(tie("node"), tie("node")).map(([l, r]) => ({ schema: z.tuple([l.schema, r.schema]), raw: fc.tuple(l.raw, r.raw) })),
     fc.tuple(tie("node"), fc.option(tie("node"), { nil: undefined }), fc.constantFrom(z.object, z.strictObject, z.looseObject))
-      .map(([a, b, build]) => ({
-        schema: build({ a: a.schema, ...(b === undefined ? {} : { b: b.schema }) }) as z.ZodType,
-        raw: fc.record({ a: a.raw, ...(b === undefined ? {} : { b: b.raw }) }),
-      })),
+      .map(([a, b, build]) => {
+        const keys = { a: a.raw, ...(b === undefined ? {} : { b: b.raw }) };
+        return {
+          schema: build({ a: a.schema, ...(b === undefined ? {} : { b: b.schema }) }) as z.ZodType,
+          raw: fc.oneof(fc.record(keys), fc.record(keys, { requiredKeys: [] })),
+        };
+      }),
   ),
 })).node;
 
@@ -251,7 +284,8 @@ describe("schemaFit — properties", () => {
       seen++;
       const isRefused = (value: unknown): boolean => !consumer.schema.safeParse(value).success;
       if (fit.rejects === "every") {
-        const outputs = outputsOf(producer, 20, seed);
+        // Few raw values may parse: draw more only while none does.
+        const outputs = [20, 200, 2000].reduce<readonly unknown[]>((found, count) => (found.length > 0 ? found : outputsOf(producer, count, seed)), []);
         expect(outputs.length).toBeGreaterThan(0);
         expect(outputs.every(isRefused)).toBe(true);
         return;

@@ -33,6 +33,29 @@ pre-1.0, so a minor bump may carry breaking changes.
   used to show as `{}`, and tags a `Date`. Plain JSON looks the same.
 - The webhook card's Review link opens `/runs/<id>/review`, no longer
   `/runs/<id>`.
+- **Every package needs `zod` 4.6.6 or later, `@fuguejs/ms-graph` included, which
+  asked for zod 3.** Older versions can exhaust memory on a large array of invalid
+  elements (GHSA-mrhx-c7xc-m3w5). 4.6.6 stops early only where the array schema
+  has a limit, so give an array in a DAG's input schema a `.max()`.
+- Newer zod versions require a key even when its schema accepts `undefined`, as
+  `z.unknown()` and `z.string().or(z.undefined())` do. Add `.optional()` where
+  the key can be left out. `defineDag` reports an edge that never delivers one.
+- The behaviour manifest is version 2, because newer zod versions hash
+  `z.email()` and `z.iso.datetime()` differently. A run waiting during the upgrade
+  resumes, checked by its topology only, with a warning. Save `fugue snapshot`
+  files again. If you stamp runs with `resumeContractHash` yourself, let those
+  whose schemas use either format finish first: they are refused afterwards.
+
+### Fixed
+
+- With a newer zod, which 0.8.0 allows, the host refused every Entra credential
+  as `grant-missing` and lost Entra's error code when a reply had no `claims`.
+  An OpenAI reply without a token count failed the call, and the delegation
+  client could not read a finished run that returned nothing.
+- `defineDag` could refuse a valid edge from a union, over an option that an
+  earlier one always beats and that transforms one of its keys or items.
+- `asFrameworkError` reads a `checkpoint-version-mismatch` that has no `actual`,
+  as plain JSON leaves it out.
 
 ## [0.8.0] — 2026-12-22
 

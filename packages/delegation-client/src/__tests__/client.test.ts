@@ -118,6 +118,14 @@ describe("startRun", () => {
     expect<unknown>(await client.startRun("review", {})).toEqual({ ok: true, value: { kind: "queued", runId: "run-9" } });
   });
 
+  test("a finished run that returned nothing is completed: JSON leaves its `data` out", async () => {
+    const { client } = clientOver({
+      "GET /dags/quiet/manifest": { status: 200, body: manifestWith({ kind: "refused" }) },
+      "POST /dags/quiet/run": { status: 200, body: { ok: true, runId: "run-1" } },
+    });
+    expect<unknown>(await client.startRun("quiet", {})).toEqual({ ok: true, value: { kind: "completed", output: undefined, runId: "run-1" } });
+  });
+
   test("a DAG that delegates nothing: no user token is asked, no delegated header sent", async () => {
     const { client, sent, asked } = clientOver({
       "GET /dags/app-only/manifest": { status: 200, body: manifestWith({ kind: "refused" }) },

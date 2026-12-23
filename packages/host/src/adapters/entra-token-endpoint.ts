@@ -166,10 +166,10 @@ const unansweredFailureOf = (logger: LogPort, grant: TokenEndpointGrant, unanswe
   return NETWORK;
 };
 
-/** A body that is no object has none of the fields. */
+/** Entra leaves out what does not apply. A body that is no object has none of the fields. */
 const errorBodySchema = z
-  .object({ error: z.unknown(), error_codes: z.array(z.unknown()).catch([]), claims: z.unknown() })
-  .catch({ error: undefined, error_codes: [], claims: undefined });
+  .object({ error: z.unknown().optional(), error_codes: z.array(z.unknown()).catch([]), claims: z.unknown().optional() })
+  .catch({ error_codes: [] });
 
 type StatusFailure = Extract<TokenEndpointFailure, { readonly kind: "status" }>;
 

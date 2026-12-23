@@ -23,7 +23,7 @@
     "saxes": "^6.0.0"
   },
   "peerDependencies": {
-    "zod": "^4.3.6"
+    "zod": "^4.6.6"
   },
   "peerDependenciesMeta": {
     "zod": {
@@ -37,7 +37,7 @@
     "fast-check": "^4.7.0",
     "jszip": "^3.10.1",
     "xlsx": "^0.18.5",
-    "zod": "^4.3.6"
+    "zod": "^4.6.6"
   },
   "publishConfig": {
     "access": "public"

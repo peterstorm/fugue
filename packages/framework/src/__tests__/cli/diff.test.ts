@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { BEHAVIOUR_MANIFEST_VERSION } from "../../checkpoint/behaviour-manifest.js";
 import { dagStampOf } from "../../checkpoint/dag-stamp.js";
 import { parseDiffArgs, runDiff, runSnapshot } from "../../cli/diff.js";
 import { parseSnapshot } from "../../cli/stored-version.js";
@@ -352,8 +353,8 @@ describe("a snapshot", () => {
     ["not JSON", () => "{", "is not JSON"],
     ["the output of a failed snapshot", () => ({ ok: false, problems: ["x"] }), "is not a snapshot"],
     ["a broken fingerprint", (s: object) => ({ ...s, fingerprint: "abc" }), "is not a snapshot"],
-    ["a broken manifest", (s: object) => ({ ...s, manifest: { version: 1 } }), "is not a version 1 behaviour manifest"],
-    ["another manifest version", (s: object) => ({ ...s, manifest: { version: 99 } }), "another manifest version than 1"],
+    ["a broken manifest", (s: object) => ({ ...s, manifest: { version: BEHAVIOUR_MANIFEST_VERSION } }), `is not a version ${BEHAVIOUR_MANIFEST_VERSION} behaviour manifest`],
+    ["another manifest version", (s: object) => ({ ...s, manifest: { version: 99 } }), `another manifest version than ${BEHAVIOUR_MANIFEST_VERSION}`],
   ])("is refused when it is %s", async (_name, spoil, problem) => {
     const { file, snapshot } = await save(dagFile());
     const spoiled = spoil(snapshot);

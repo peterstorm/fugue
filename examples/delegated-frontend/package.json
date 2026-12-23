@@ -13,7 +13,7 @@
     "@azure/msal-browser": "5.30.0",
     "@fuguejs/delegation-client": "workspace:*",
     "keycloak-js": "26.2.5",
-    "zod": "^4.3.6"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/bun": "1.4.1",

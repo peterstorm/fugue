@@ -63,10 +63,12 @@ export type ConversationItem =
 /**
  * A token count as the wire reports it. A malformed count must not discard an
  * otherwise good response, so a non-number parses as absent (FR-PC-010).
+ * `.optional()` lets the key be left out: `z.unknown()` alone requires it.
  */
 const tokenCountSchema = z
   .unknown()
-  .transform((count): number | undefined => (typeof count === "number" ? count : undefined));
+  .transform((count): number | undefined => (typeof count === "number" ? count : undefined))
+  .optional();
 
 const responsesUsageSchema = z.object({
   input_tokens: tokenCountSchema,
