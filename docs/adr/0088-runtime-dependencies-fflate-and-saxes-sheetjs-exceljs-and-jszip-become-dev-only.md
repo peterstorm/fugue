@@ -122,10 +122,14 @@ Where each dependency is used:
 
 Enforcement: **INV-1** (`.claude/linter/rules/inv-1-no-sheetjs-runtime-import.json`)
 is a checkable lint rule. It runs on every edit and fails closed. It rejects any
-static, side-effect, dynamic or `require` import of `xlsx` from a `.ts`, `.tsx`, `.mts`
-or `.cts` file, except files ending in `.test.ts` and `sheetjs-oracle.ts`. The
-`files` field of the package excludes `packages/xlsx/src/__tests__`, so the oracle never
-ships.
+static, side-effect, dynamic or `require` import of `xlsx`, `exceljs`, unzipper or
+`jszip` from a `.ts`, `.tsx`, `.mts` or `.cts` file, except files ending in `.test.ts`
+and those in `packages/xlsx/src/__tests__/support/`. The `files` field of the package
+excludes `packages/xlsx/src/__tests__`, so the oracle never ships.
+
+The weekly audit (`.github/workflows/audit.yml`) ignores the advisories on `xlsx` and
+unzipper on this ground. `scripts/__tests__/verification-workflows.test.ts` fails when
+a published package can reach either one through `bun.lock`.
 
 ## Consequences
 

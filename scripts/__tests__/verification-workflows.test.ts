@@ -27,6 +27,9 @@ const text = (value: unknown, label: string): string => {
   return value;
 };
 
+const jsonMapping = (path: string): Record<string, unknown> =>
+  record(JSON.parse(readFileSync(resolve(repoRoot, path), "utf8")), path);
+
 const workflow = (name: string): Record<string, unknown> =>
   record(parse(readWorkflowText(name)), name);
 
@@ -68,34 +71,22 @@ type BuildableTestLeaf = Readonly<{
   testScript: string;
 }>;
 
-const workspaceManifestPaths = (): readonly string[] => {
-  const rootManifest = record(
-    JSON.parse(readFileSync(resolve(repoRoot, "package.json"), "utf8")),
-    "package.json",
-  );
-  const workspacePatterns = list(rootManifest.workspaces, "package.json workspaces")
+const buildableTestLeaves = (): readonly BuildableTestLeaf[] => {
+  const workspacePatterns = list(jsonMapping("package.json").workspaces, "package.json workspaces")
     .map((pattern, index) => text(pattern, `workspaces[${index}]`));
-  return workspacePatterns
+  const manifestPaths = workspacePatterns
     .flatMap((pattern) => [
       ...new Bun.Glob(`${pattern}/package.json`).scanSync({ cwd: repoRoot, onlyFiles: true }),
     ])
     .sort();
-};
 
-const buildableTestLeaves = (): readonly BuildableTestLeaf[] =>
-  workspaceManifestPaths().flatMap((manifestPath): readonly BuildableTestLeaf[] => {
+  return manifestPaths.flatMap((manifestPath): readonly BuildableTestLeaf[] => {
     const directory = resolve(repoRoot, dirname(manifestPath));
-    const manifest = record(
-      JSON.parse(readFileSync(resolve(repoRoot, manifestPath), "utf8")),
-      manifestPath,
-    );
+    const manifest = jsonMapping(manifestPath);
     const scripts = isRecord(manifest.scripts) ? manifest.scripts : {};
     if (scripts.build !== "tsc" || typeof scripts.test !== "string") return [];
 
-    const tsconfig = record(
-      JSON.parse(readFileSync(resolve(directory, "tsconfig.json"), "utf8")),
-      `${dirname(manifestPath)}/tsconfig.json`,
-    );
+    const tsconfig = jsonMapping(join(dirname(manifestPath), "tsconfig.json"));
     const compilerOptions = record(tsconfig.compilerOptions, "tsconfig compilerOptions");
     const emittedTests = [
       ...new Bun.Glob("src/**/*.test.ts").scanSync({ cwd: directory, onlyFiles: true }),
@@ -104,6 +95,35 @@ const buildableTestLeaves = (): readonly BuildableTestLeaf[] =>
       ? [{ manifestPath, testScript: scripts.test }]
       : [];
   });
+};
+
+/**
+ * Every package name reachable from what the workspaces ship. Development
+ * dependencies are left out; optional and peer dependencies are kept, because an
+ * application may install them. Versions of one name are taken together, so the
+ * answer can be too wide, never too narrow.
+ */
+const shippedPackages = (lock: Record<string, unknown>): ReadonlySet<string> => {
+  const requires = (entry: Record<string, unknown>): readonly string[] =>
+    ["dependencies", "optionalDependencies", "peerDependencies"]
+      .flatMap((field) => Object.keys(record(entry[field] ?? {}, field)));
+  const locked = Object.entries(record(lock.packages, "bun.lock packages")).map(([path, entry]) => {
+    const [id, ...rest] = list(entry, "bun.lock package");
+    // The path ends in the name it is required by; the id has the real one, which an alias hides.
+    const requiredAs = path.match(/(@[^/]+\/)?[^/]+$/)?.[0];
+    const name = text(id, "bun.lock package id").replace(/(?<=.)@.*$/, "");
+    return { requiredAs, needs: [name, ...requires(rest.find(isRecord) ?? {})] };
+  });
+  const reached = new Set(
+    Object.values(record(lock.workspaces, "bun.lock workspaces"))
+      .flatMap((entry) => requires(record(entry, "bun.lock workspace"))),
+  );
+  // A Set visits the names added while it is iterated.
+  for (const name of reached) {
+    locked.filter(({ requiredAs }) => requiredAs === name).forEach(({ needs }) => needs.forEach((need) => reached.add(need)));
+  }
+  return reached;
+};
 
 const runFixtureTest = async (cwd: string): Promise<Readonly<{
   exitCode: number;
@@ -124,10 +144,7 @@ const runFixtureTest = async (cwd: string): Promise<Readonly<{
 
 describe("root verification authority", () => {
   it("delegates to every workspace and repository-owned local TypeScript", () => {
-    const manifest = record(
-      JSON.parse(readFileSync(resolve(repoRoot, "package.json"), "utf8")),
-      "package.json",
-    );
+    const manifest = jsonMapping("package.json");
     const scripts = record(manifest.scripts, "package.json scripts");
     const devDependencies = record(manifest.devDependencies, "package.json devDependencies");
     expect(scripts.verify).toBe("bash scripts/verify.sh");
@@ -146,20 +163,38 @@ describe("root verification authority", () => {
 });
 
 describe("the weekly dependency audit", () => {
-  it("checks every package in bun.lock: only a named advisory may be left out", () => {
+  // The audit ignores an advisory everywhere, so its package may not ship.
+  const TEST_ONLY_ADVISORIES: Readonly<Record<string, string>> = {
+    "GHSA-4r6h-8v6p-xvw6": "xlsx",
+    "GHSA-5pgg-2g8v-p4x9": "xlsx",
+    "GHSA-2756-j7rr-9464": "unzipper",
+  };
+  const bunLock = record(Bun.JSONC.parse(readFileSync(resolve(repoRoot, "bun.lock"), "utf8")), "bun.lock");
+
+  it("checks every package in bun.lock but the listed test-only advisories", () => {
     const commands = stepsOf(jobOf(workflow("audit.yml"), "audit")).flatMap(({ run }) => run ?? []);
-    expect(commands).toHaveLength(1);
-    expect(commands[0]).toMatch(/^bun audit --audit-level=high( --ignore=GHSA(-[a-z0-9]{4}){3})*$/);
+    expect(commands).toEqual([
+      ["bun audit --audit-level=high", ...Object.keys(TEST_ONLY_ADVISORIES).map((id) => `--ignore=${id}`)].join(" "),
+    ]);
   });
 
-  it("keeps the packages behind the ignored advisories out of what we publish", () => {
-    const shipped = workspaceManifestPaths().flatMap((manifestPath) => {
-      const manifest = record(JSON.parse(readFileSync(resolve(repoRoot, manifestPath), "utf8")), manifestPath);
-      return ["dependencies", "optionalDependencies", "peerDependencies"]
-        .flatMap((field) => Object.keys(record(manifest[field] ?? {}, `${manifestPath} ${field}`)));
-    });
-    expect(shipped).toContain("fflate");
-    expect(shipped.filter((name) => ["xlsx", "exceljs", "unzipper"].includes(name))).toEqual([]);
+  it.each(Object.entries(TEST_ONLY_ADVISORIES))("%s: %s is not reachable from what we publish", (_id, name) => {
+    expect([...shippedPackages(bunLock)]).not.toContain(name);
+  });
+
+  it("follows indirect and peer dependencies, through scoped names, aliases and every version", () => {
+    const lock = {
+      workspaces: { "packages/a": { dependencies: { "@s/direct": "1" }, peerDependencies: { peer: "1" }, devDependencies: { dev: "1" } } },
+      packages: {
+        "@s/direct": ["@s/direct@1.0.0", "", { dependencies: { nested: "1", alias: "npm:real@1" } }, "sha"],
+        "@s/direct/alias": ["real@1.0.0", "", {}, "sha"],
+        nested: ["nested@1.0.0", "", {}, "sha"],
+        "@s/direct/nested": ["nested@2.0.0", "", { optionalDependencies: { deep: "1", nested: "2" } }, "sha"],
+        deep: ["deep@github:o/deep#abc", { dependencies: {} }, "sha"],
+        dev: ["dev@1.0.0", "", { dependencies: { hidden: "1" } }, "sha"],
+      },
+    };
+    expect([...shippedPackages(lock)].sort()).toEqual(["@s/direct", "alias", "deep", "nested", "peer", "real"]);
   });
 });
 
