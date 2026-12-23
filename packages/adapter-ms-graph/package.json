@@ -19,7 +19,7 @@
   "dependencies": {
     "@fuguejs/framework": "workspace:*",
     "@fuguejs/document-source": "workspace:*",
-    "ts-pattern": "^5.9.0"
+    "ts-pattern": "^5.9.2"
   },
   "peerDependencies": {
     "zod": "^4.6.6"
