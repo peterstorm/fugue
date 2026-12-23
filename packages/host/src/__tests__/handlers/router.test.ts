@@ -118,6 +118,36 @@ describe("createRouter — /admin/* defense-in-depth guard", () => {
   });
 });
 
+// ── The auth middleware covers every path (GHSA-h7mg-cq63-vhpq) ─────────────
+//
+// The router attaches it with a wildcard. Hono before 4.13.16 matched no
+// wildcard on a path with an encoded line terminator, and ran none of them.
+describe("createRouter — no path gets past the wildcard middleware", () => {
+  const LINE_TERMINATORS = ["%0A", "%0D", "%E2%80%A8", "%E2%80%A9"];
+  const PROTECTED: readonly (readonly [method: string, path: (segment: string) => string])[] = [
+    ["GET", (s) => `/${s}`],
+    ["POST", (s) => `/${s}`],
+    ["GET", (s) => `/health/${s}`],
+    ["GET", (s) => `/admin/${s}`],
+    ["DELETE", (s) => `/admin/teams/${s}`],
+    ["GET", (s) => `/dags/${s}/manifest`],
+    ["POST", (s) => `/dags/${s}/run`],
+    ["GET", (s) => `/runs/${s}`],
+    ["GET", (s) => `/runs/${s}/review`],
+    ["POST", (s) => `/runs/${s}/approve`],
+    ["POST", (s) => `/runs/${s}/delegation`],
+  ];
+  const rows = PROTECTED.flatMap(([method, path]) =>
+    ["x", ...LINE_TERMINATORS.flatMap((end) => [end, `x${end}`, `${end}x`])].map((segment) => [method, path(segment)] as const));
+
+  it.each(rows)("%s %s without a token is refused, and not cached", async (method, path) => {
+    const app = createRouter(makeRouterDeps(createInMemoryTokenStore()));
+    const res = await app.request(path, { method });
+    expect(res.status).toBe(401);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+  });
+});
+
 // ── Cache-Control: no-store on every answer (#59) ───────────────────────────
 //
 // Run results, status polls, manifests, listings and error bodies can carry

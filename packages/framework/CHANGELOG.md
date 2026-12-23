@@ -9,6 +9,13 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- The host needs `hono` 4.13.26 or later, which fixes 32 advisories. One reached
+  the host (GHSA-h7mg-cq63-vhpq): a request without a token for an unknown path
+  with an encoded line break was answered 404 instead of 401, without
+  `Cache-Control: no-store`. No route could be reached that way.
+
 ## [0.8.1] — 2026-12-23
 
 ### Added
