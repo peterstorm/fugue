@@ -1,12 +1,17 @@
 # Dependabot opens version-update PRs. It has no security updates for Bun, and its
 # alerts see only the packages package.json names. audit.yml checks the rest
 # for high and critical advisories.
+#
+# The cooldown skips a version until it is a week old, so a hijacked release has
+# time to be found and withdrawn.
 version: 2
 updates:
   - package-ecosystem: bun
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       minor-and-patch:
         update-types: [minor, patch]
@@ -25,6 +30,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
