@@ -75,6 +75,7 @@ const recordingHitl = (recorded: Recorded): HitlRunService => ({
   },
   reconcileActiveRuns: unexpected("reconcileActiveRuns"),
   getRun: unexpected("getRun"),
+  readReview: unexpected("readReview"),
 });
 
 const routerDeps = (
@@ -169,6 +170,33 @@ describe("createRouter — POST /runs/:runId/delegation (AD-13)", () => {
 
     expect(res.status).toBe(401);
     expect(recorded.reauthorizations).toEqual([]);
+  });
+});
+
+// ── GET /runs/:runId/review ──────────────────────────────────────────────────
+
+describe("createRouter — GET /runs/:runId/review (ADR-0123)", () => {
+  const reviewApp = (reads: RunId[]) => {
+    const deps = routerDeps([], newRecorded());
+    const readReview: HitlRunService["readReview"] = async (runId) => {
+      reads.push(runId);
+      return ok({ outcome: "run-unknown" });
+    };
+    return createRouter({ ...deps, hitl: { ...recordingHitl(newRecorded()), readReview } });
+  };
+
+  it("reaches the run service for an authenticated caller, and answers no-store", async () => {
+    const reads: RunId[] = [];
+    const res = await reviewApp(reads).request(`/runs/${RUN_ID}/review`, { headers: { Authorization: `Bearer ${ADMIN_TOKEN}` } });
+    expect(res.status).toBe(404);
+    expect(res.headers.get("Cache-Control")).toContain("no-store");
+    expect(reads).toEqual([mkRunId(RUN_ID)]);
+  });
+
+  it("an unauthenticated read is 401 and never reaches the service", async () => {
+    const reads: RunId[] = [];
+    expect((await reviewApp(reads).request(`/runs/${RUN_ID}/review`)).status).toBe(401);
+    expect(reads).toEqual([]);
   });
 });
 

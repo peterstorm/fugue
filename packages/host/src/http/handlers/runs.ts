@@ -1,20 +1,21 @@
 /**
  * HITL run handlers (ADR-0060):
  *   GET  /runs/:runId            — poll a run's LC-2 status.
+ *   GET  /runs/:runId/review     — what a suspended run has under review, whole (ADR-0123).
  *   POST /runs/:runId/approve    — one approval attempt at the current gate (FR-028).
  *   POST /runs/:runId/delegation — the initiator's re-authorization (AD-13).
  *
  * Authorization uses the immutable owning team captured on the run at durable
  * acceptance, so later DAG reassignment or removal cannot change access to a
- * historical run. The poll checks it here; approval and re-authorization are
- * authorized by the service against the run it loads.
+ * historical run. The poll checks it here; a review read, approval and
+ * re-authorization are authorized by the service against the run it loads.
  */
 
 import { requireAuthIdentity, callerTeamLabel } from "./dag-access.js";
 import { match, P } from "ts-pattern";
 import type { Context } from "hono";
 import type { ClaimsChallenge, FrameworkError, HumanAction, Result, RunId } from "@fuguejs/framework";
-import { claimsField, err, ok, tryRunId, tryNodeId } from "@fuguejs/framework";
+import { claimsField, err, ok, toJson, tryRunId, tryNodeId } from "@fuguejs/framework";
 import type { HostEnv } from "../env.js";
 import { canAccessDag } from "../../domain/auth.js";
 import type { AuthIdentity } from "../../domain/auth.js";
@@ -29,6 +30,7 @@ import type {
   ReauthorizationView,
 } from "../../domain/delegated-custody-contract.js";
 import type { ApprovalAnswer, HitlRunService } from "../../hitl/service.js";
+import type { GateReview, ReviewAnswer } from "../../hitl/review.js";
 import type { RunView } from "../../hitl/types.js";
 import { isJsonObject } from "../../hitl/json-object.js";
 import type { LogPort } from "../../ports.js";
@@ -220,18 +222,45 @@ const parseDecisionBody = async (c: Context<HostEnv>, runId: RunId): Promise<Rou
     : { ok: false, response: errorResponse(c, 400, "invalid-decision", parsed.error, { runId }) };
 };
 
+const noPendingReview = (c: Context<HostEnv>, runId: RunId, { record: { status } }: RunView): Response =>
+  errorResponse(c, 409, "run-not-suspended", `Run '${runId}' has no pending review to decide (status '${status.kind}')`, {
+    runId,
+    details: { status: status.kind },
+  });
+
+/** In the checkpoint's own encoding: JSON as it is, and a `Map`, `Set` or `Date` tagged, never dropped as `JSON.stringify` would. */
+const reviewBody = ({ output, ...review }: GateReview): Readonly<Record<string, unknown>> => {
+  const encoded: unknown = JSON.parse(toJson(output));
+  return { ...review, output: encoded };
+};
+
+const reviewResponse = (c: Context<HostEnv>, runId: RunId, identity: AuthIdentity, answer: ReviewAnswer): Response =>
+  match(answer)
+    .returnType<Response>()
+    .with({ outcome: "shown" }, ({ review }) => successResponse(c, reviewBody(review), { runId }))
+    .with({ outcome: "not-pending" }, ({ view }) => noPendingReview(c, runId, view))
+    .with({ outcome: "unauthorized" }, ({ view }) => forbidden(c, identity, view))
+    .with({ outcome: "run-unknown" }, () => runNotFound(c, runId))
+    .exhaustive();
+
+export const createReadReviewHandler = (deps: RunsHandlerDeps) =>
+  async (c: Context<HostEnv>): Promise<Response> => {
+    const { hitl } = deps;
+    if (!hitl) return hitlNotConfigured(c);
+    const loaded = loadRunCaller(c);
+    if (!loaded.ok) return loaded.response;
+    const { runId, identity } = loaded.value;
+    const read = await hitl.readReview(runId, identity);
+    return read.ok ? reviewResponse(c, runId, identity, read.value) : hostErrorResponse(c, read.error, runId, deps.logger);
+  };
+
 const approvalResponse = (c: Context<HostEnv>, runId: RunId, identity: AuthIdentity, answer: ApprovalAnswer): Response =>
   match(answer)
     .returnType<Response>()
     .with({ outcome: "accepted" }, { outcome: "duplicate" }, ({ outcome, view }) =>
       successResponse(c, { runId, status: "resuming", outcome, executesAs: view.executesAs }, { runId }),
     )
-    .with({ outcome: "not-pending" }, ({ view }) =>
-      errorResponse(c, 409, "run-not-suspended", `Run '${runId}' has no pending review to decide (status '${view.record.status.kind}')`, {
-        runId,
-        details: { status: view.record.status.kind },
-      }),
-    )
+    .with({ outcome: "not-pending" }, ({ view }) => noPendingReview(c, runId, view))
     .with({ outcome: "unauthorized" }, ({ view }) => forbidden(c, identity, view))
     .with({ outcome: "run-unknown" }, () => runNotFound(c, runId))
     .exhaustive();

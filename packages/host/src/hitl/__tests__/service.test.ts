@@ -63,6 +63,8 @@ import type {
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../adapters/run-store.js";
 import { createHitlRunService } from "../service.js";
 import type { HitlRunService } from "../service.js";
+import { readReview } from "../review.js";
+import type { ReviewReader } from "../review.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import { openDelegationWindow } from "../../domain/delegated-custody.js";
 import { parseCustodySeconds } from "../../domain/__tests__/fixtures/custody-seconds.js";
@@ -1714,5 +1716,104 @@ describe("HitlRunService — startRun when establishment does not establish", ()
     expect(await service.start()).toEqual(err(storeError));
     expect(store.runs.size).toBe(0);
     expect(queue.pending).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Reading what is under review (ADR-0123)
+// ---------------------------------------------------------------------------
+
+describe("HITL run service — reading the output under review (ADR-0123)", () => {
+  /** Far longer than a card shows, with values plain JSON has no form for. */
+  const LONG_OUTPUT = { lines: Array.from({ length: 500 }, (_, i) => `line ${i} of the draft`), byDay: new Map([["2026-12-23", 2]]) };
+
+  const gatedDag = (): DagDef =>
+    defineDag({
+      id: "test-dag",
+      nodes: { review: makeNode("review", { humanReview: { prompt: nonEmptyString("Approve the draft?") }, run: async () => ok(LONG_OUTPUT) }) },
+      edges: [{ from: DAG_INPUT, to: "review" }],
+      outputNodeId: "review",
+    });
+
+  const parked = async (extra: { readonly logger?: LogPort } = {}) => {
+    const audit = recordingAudit(() => 0);
+    const world = setup(gatedDag(), { audit: audit.port, ...extra });
+    const runId = await startRunOrThrow(world.service);
+    await world.queue.drain();
+    return { ...world, audit, runId };
+  };
+
+  it("shows a member of the owning team the whole output, the prompt and who the step acts as, and audits the read without the output", async () => {
+    const { service, audit, runId } = await parked();
+    const read = await service.readReview(runId, BOB_IDENTITY);
+    expect(read).toEqual(ok({
+      outcome: "shown",
+      review: {
+        runId, dagId: "test-dag" as DagId, nodeId: "review" as NodeId, prompt: nonEmptyString("Approve the draft?"),
+        executesAs: { kind: "unbrokered" }, output: LONG_OUTPUT,
+      },
+    }));
+    expect(audit.records.map(({ message, data }) => [message, data])).toEqual([
+      ["hitl-review-read", { runId, atMs: epochMsOf(1_000), approver: BOB, outcome: "shown", nodeId: "review" as NodeId }],
+    ]);
+  });
+
+  it("refuses a caller who may not decide the gate, reading no checkpoint, and audits the refusal", async () => {
+    const { service, audit, runId, store } = await parked();
+    store.runs.set(runId, { ...store.runs.get(runId)!, checkpoint: "never read" });
+    const read = await service.readReview(runId, OUTSIDER_IDENTITY);
+    expect(read).toMatchObject({ ok: true, value: { outcome: "unauthorized" } });
+    expect(audit.records.map((r) => r.data)).toEqual([{ runId, atMs: epochMsOf(1_000), approver: OUTSIDER, outcome: "unauthorized" }]);
+  });
+
+  it("has nothing to show before the gate, after it, or for an unknown run, and audits none of them", async () => {
+    const { service, queue, audit, runId } = await parked();
+    const queued = await startRunOrThrow(service);
+    expect(await service.readReview(queued, ALICE_IDENTITY)).toMatchObject({ ok: true, value: { outcome: "not-pending" } });
+    queue.pending.length = 0;
+    await service.decide(runId, "review" as NodeId, { kind: "approve" });
+    await queue.drain();
+    audit.records.length = 0;
+    expect(await service.readReview(runId, ALICE_IDENTITY)).toMatchObject({ ok: true, value: { outcome: "not-pending" } });
+    expect(await service.readReview(mkRunId("ghost"), ALICE_IDENTITY)).toEqual(ok({ outcome: "run-unknown" }));
+    expect(audit.records).toEqual([]);
+  });
+
+  it("an unreadable checkpoint is an error, logged with its detail and not audited", async () => {
+    const logged = recordingAudit(() => 0);
+    const { service, audit, runId, store } = await parked({ logger: logged.port });
+    store.runs.set(runId, { ...store.runs.get(runId)!, checkpoint: "{" });
+    logged.records.length = 0;
+    expect(await service.readReview(runId, ALICE_IDENTITY)).toMatchObject({ ok: false, error: { kind: "internal-invariant-violated" } });
+    expect(logged.records).toMatchObject([{ level: "error", message: "hitl: review read failed", data: { runId, error: "internal-invariant-violated" } }]);
+    expect(audit.records).toEqual([]);
+  });
+
+  describe("the run leaves the gate between the two reads", () => {
+    /** The run's view at the gate and past it, over a store already past it. */
+    const passed = async () => {
+      const { service, store, queue, runId } = await parked();
+      const atGate = unwrap(await service.getRun(runId));
+      await service.decide(runId, "review" as NodeId, { kind: "approve" });
+      await queue.drain();
+      const past = unwrap(await service.getRun(runId));
+      const read = (views: readonly (typeof atGate)[]) => {
+        const left = [...views];
+        const reader: ReviewReader = { runStore: store.port, viewRun: async () => ok(left.shift() ?? null), logger: undefined, audit: undefined };
+        return readReview(reader, runId, ALICE_IDENTITY, ok(epochMsOf(1_000)));
+      };
+      return { atGate, past, read };
+    };
+
+    it("is answered from the status as it is now", async () => {
+      const { atGate, past, read } = await passed();
+      expect(await read([atGate, past])).toEqual(ok({ outcome: "not-pending", view: past! }));
+      expect(await read([atGate, null])).toEqual(ok({ outcome: "run-unknown" }));
+    });
+
+    it("a status still at the gate over a checkpoint past it is a torn record, never an empty review", async () => {
+      const { atGate, read } = await passed();
+      expect(await read([atGate, atGate])).toMatchObject({ ok: false, error: { kind: "internal-invariant-violated" } });
+    });
   });
 });

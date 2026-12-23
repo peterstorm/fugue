@@ -28,8 +28,9 @@ import type { AwaitingReauthorizationStatus } from "../domain/delegated-custody-
  * A run's lifecycle status.
  *
  *   - suspended: parked at a human gate. It deliberately does not carry the
- *     output under review: a generic status poll must not re-expose it (the
- *     output reaches a reviewer once, through the review notification).
+ *     output under review: a generic status poll must not re-expose it (a
+ *     reviewer gets it from the notification and, whole and audited, from
+ *     `GET /runs/:runId/review`, ADR-0123).
  *   - awaiting-reauthorization: the domain's `AwaitingReauthorizationStatus`
  *     (CT-3) itself, so `Exclude<RunStatus, AwaitingReauthorizationStatus>`
  *     always removes exactly this arm; only the initiator re-authorizing moves it on.

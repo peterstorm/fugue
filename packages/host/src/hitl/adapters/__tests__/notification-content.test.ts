@@ -72,6 +72,15 @@ describe("notificationContentOf — the output preview is cut at 4000 characters
     expect(previewOf(output)).toBe(`${JSON.stringify(output).slice(0, PREVIEW_LIMIT)}${TRUNCATED}`);
   });
 
+  it("a cut preview is followed by how much is missing and where to read it; a whole one is not", () => {
+    const pointers = (output: unknown) =>
+      notificationContentOf(reviewNotificationOf({ output })).body.filter((block) => JSON.stringify(block).includes("/review"));
+    expect(pointers(outputRendering(PREVIEW_LIMIT))).toEqual([]);
+    expect(pointers(outputRendering(PREVIEW_LIMIT + 1))).toEqual([
+      expect.objectContaining({ text: "Only the first 4000 of 4001 characters are shown. Read the rest before you decide: GET `/runs/run-1/review`" }),
+    ]);
+  });
+
   it("both transports send the cut preview, never the oversized output", () => {
     const oversized = reviewNotificationOf({ output: "z".repeat(10_000) });
     const expected = previewOf(oversized.output);

@@ -27,7 +27,7 @@ import type { Result } from "@fuguejs/framework";
 import type { HostError, RetryAfterSeconds } from "../domain/host-error.js";
 import { formatHostError, internalInvariantViolated, retryAfterSeconds, tenantOverQuota } from "../domain/host-error.js";
 import type { TenantId } from "../domain/tenant.js";
-import type { AgentClientId } from "../domain/auth.js";
+import type { AgentClientId, AuthIdentity } from "../domain/auth.js";
 import type {
   AwaitingReauthorizationStatus,
   DelegatedAudienceAnswer,
@@ -91,6 +91,8 @@ import {
   unknownRunAttemptOf,
 } from "./decision.js";
 import { approverDisplayOf } from "./approval-display.js";
+import { readReview } from "./review.js";
+import type { ReviewAnswer } from "./review.js";
 import type { AttemptResolution } from "./decision.js";
 import { discloseAndLogFrameworkError, logWithoutThrowing } from "../diagnostic-logging.js";
 
@@ -246,6 +248,11 @@ export interface HitlRunService {
   reconcileActiveRuns(): Promise<Result<readonly ReconciliationAttempt[], HostError>>;
   /** A run's view (status poll) at the service clock; `ok(null)` if unknown. */
   getRun(runId: RunId): Promise<Result<RunView | null, HostError>>;
+  /**
+   * What a suspended run has under review, whole (ADR-0123), for a caller who
+   * may decide it. Every read and refusal is audited once.
+   */
+  readReview(runId: RunId, identity: AuthIdentity): Promise<Result<ReviewAnswer, HostError>>;
 }
 
 /** Who presents for a parked run, and the delegated header they present (parsed, never verified). */
@@ -1033,5 +1040,7 @@ export const createHitlRunService = (deps: HitlRunServiceDeps): HitlRunService =
     reauthorizeRun: (runId, presentation) => sequenced(runId, () => reauthorizeRun(ctx, runId, presentation)),
     reconcileActiveRuns: () => reconcileActiveRuns(ctx),
     getRun: (runId) => getRun(ctx, runId),
+    readReview: (runId, identity) =>
+      readReview({ ...ctx, viewRun: (nowMs) => viewRun(ctx, runId, nowMs) }, runId, identity, readEpochMs(ctx.clock)),
   };
 };

@@ -10,7 +10,6 @@ import type { DelegatedScope, EntraClientId, EntraObjectId, EntraTenantId, Realm
 import type { ReauthorizationNotice, ReviewNotification } from "../../types.js";
 import {
   buildAdaptiveCardPayload,
-  approvalUrl,
   createWebhookNotifier,
   type WebhookHttp,
 } from "../webhook-notifier.js";
@@ -59,7 +58,7 @@ describe("webhook notifier — the acting principal (AS-043)", () => {
 });
 
 describe("webhook notifier — card payload", () => {
-  it("builds an Adaptive Card with the prompt and an OpenUrl approval deep-link", () => {
+  it("builds an Adaptive Card with the prompt and an OpenUrl link to the review", () => {
     const payload = buildAdaptiveCardPayload(notification, "https://fugue.example.com/") as {
       attachments: { content: { body: { text?: string }[]; actions: { type: string; url: string }[] } }[];
     };
@@ -73,11 +72,7 @@ describe("webhook notifier — card payload", () => {
 
     expect(card.actions).toHaveLength(1);
     expect(card.actions[0]!.type).toBe("Action.OpenUrl");
-    expect(card.actions[0]!.url).toBe("https://fugue.example.com/runs/run-1");
-  });
-
-  it("approvalUrl trims a trailing slash and encodes the run id", () => {
-    expect(approvalUrl("https://h.example.com/", "run/1")).toBe("https://h.example.com/runs/run%2F1");
+    expect(card.actions[0]!.url).toBe("https://fugue.example.com/runs/run-1/review");
   });
 });
 

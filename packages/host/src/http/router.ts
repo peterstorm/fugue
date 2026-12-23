@@ -21,7 +21,7 @@ import { listDagsHandler } from "./handlers/list-dags.js";
 import { createManifestHandler } from "./handlers/manifest.js";
 import { createRunDagHandler } from "./handlers/run-dag.js";
 import type { RunDagDeps } from "./handlers/run-dag.js";
-import { createGetRunHandler, createApproveRunHandler, createReauthorizeRunHandler } from "./handlers/runs.js";
+import { createGetRunHandler, createApproveRunHandler, createReadReviewHandler, createReauthorizeRunHandler } from "./handlers/runs.js";
 import { createCreateTeamHandler, createListTeamsHandler, createRevokeTeamHandler } from "./handlers/admin/teams.js";
 import type { AdminHandlerDeps } from "./handlers/admin/teams.js";
 import { createCapabilityHealthHandler } from "./handlers/admin/capabilities.js";
@@ -89,6 +89,7 @@ const registerDagRoutes = (app: Router, deps: RouterDeps): void => {
 
   // HITL run routes (ADR-0060), registered before the custom-route POST catch-all.
   app.get("/runs/:runId", createGetRunHandler(deps));
+  app.get("/runs/:runId/review", createReadReviewHandler(deps));
   app.post("/runs/:runId/approve", createApproveRunHandler(deps));
   // AD-13: the initiator's re-authorization of a run parked awaiting it.
   app.post("/runs/:runId/delegation", createReauthorizeRunHandler(deps));

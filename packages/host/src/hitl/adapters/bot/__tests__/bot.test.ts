@@ -259,6 +259,7 @@ const fakeHitl = (
     reauthorizeRun: async () => { throw new Error("the bot handler never re-authorizes a run"); },
     reconcileActiveRuns: async () => ok([]),
     getRun: async () => ok(record === null ? null : viewOf(record)),
+    readReview: async () => { throw new Error("the bot handler never reads a review"); },
   };
   attemptsMade.set(hitl, attempts);
   return hitl;

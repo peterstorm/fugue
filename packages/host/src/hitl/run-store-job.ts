@@ -87,7 +87,7 @@ export const makeRunStoreJobLike = (
   stored: Pick<RunRecord, "checkpoint" | "approvals">,
   delivered: Pick<DeliveredDecisions, "deliveredAt">,
 ): Result<RunStoreJob, HostError> => {
-  const initialEnvelope = parseInitialEnvelope(lease.runId, stored.checkpoint);
+  const initialEnvelope = parseStoredCheckpoint(lease.runId, stored.checkpoint);
   if (!initialEnvelope.ok) return initialEnvelope;
 
   const checkpoint: RunCheckpoint = {
@@ -144,7 +144,8 @@ const recordRejection = async (checkpoint: RunCheckpoint, nodeId: NodeId): Promi
   return ok(undefined);
 };
 
-const parseInitialEnvelope = (
+/** A stored checkpoint, parsed. `err(internal-invariant-violated)` when it is corrupt. */
+export const parseStoredCheckpoint = (
   runId: RunLease["runId"],
   initialCheckpoint: string,
 ): Result<Envelope, HostError> => {

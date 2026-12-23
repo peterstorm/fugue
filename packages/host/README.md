@@ -543,6 +543,7 @@ A DAG that reaches a `humanReview` gate suspends and the run is durably parked. 
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/runs/:runId` | Poll a suspended/terminal run's status |
+| `GET` | `/runs/:runId/review` | Read the whole output a suspended run has under review; for whoever may decide it, audited as `hitl-review-read` |
 | `POST` | `/runs/:runId/approve` | Resolve a pending review (approve / reject / approve-with-edit / reroute) |
 | `POST` | `/teams/messages` | Bot Framework messaging endpoint for in-Teams approvals |
 
