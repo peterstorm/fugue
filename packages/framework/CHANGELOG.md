@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.8.2] — 2026-12-23
+
 ### Fixed
 
 - The host needs `hono` 4.13.26 or later, which fixes 32 advisories. One reached
@@ -334,6 +336,7 @@ pre-1.0, so a minor bump may carry breaking changes.
 - A trace sample ratio below 1 now keeps or drops a run's spans and events
   together.
 
+[0.8.2]: https://github.com/peterstorm/fugue/releases/tag/v0.8.2
 [0.8.1]: https://github.com/peterstorm/fugue/releases/tag/v0.8.1
 [0.8.0]: https://github.com/peterstorm/fugue/releases/tag/v0.8.0
 
