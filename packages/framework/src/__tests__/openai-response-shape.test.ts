@@ -143,6 +143,15 @@ describe("parseResponsesBody — parse, don't validate", () => {
     expect(parsed.ok && parsed.value.document.output).toEqual([item]);
   });
 
+  it("a token count the reply leaves out is absent, and the rest of the reply is kept", () => {
+    const parsed = parseResponsesBody(JSON.stringify({ id: "r1", usage: { output_tokens: 7, input_tokens_details: {} } }));
+    if (!parsed.ok) throw new Error("expected the reply to parse");
+    expect(parsed.value.document.id).toBe("r1");
+    expect(parsed.value.document.usage?.input_tokens).toBeUndefined();
+    expect(parsed.value.document.usage?.output_tokens).toBe(7);
+    expect(parsed.value.document.usage?.input_tokens_details?.cached_tokens).toBeUndefined();
+  });
+
   it("a non-number token count parses as absent — the type no longer claims a number nothing checked", () => {
     const parsed = parseResponsesBody(JSON.stringify({ usage: { input_tokens: "5", output_tokens: 7 } }));
     expect(parsed.ok).toBe(true);

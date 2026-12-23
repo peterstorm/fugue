@@ -320,9 +320,30 @@ const fitArms = (nested: FitSchemas, from: readonly Arm[], to: readonly Arm[]): 
   return proven === undefined ? UNKNOWN : sometimes(proven.fit);
 };
 
-/** Whether a value of this arm that is refused can be named as one the producer returns. */
+/** The parts every value has, so one that does not fit refuses them all. An array or a record can be empty. */
+const fixedPartsOf = (a: Arm): readonly Schema[] =>
+  match(a)
+    .with({ kind: "object" }, ({ fields }) => [...fields.values()])
+    .with({ kind: "tuple" }, ({ items }) => items)
+    .with({ kind: P.union("literals", "scalar", "collection", "anything", "opaque", "array", "record") }, () => [])
+    .exhaustive();
+
+/** Past this many parts, a schema counts as narrowed: a getter can build new ones without end. */
+const MAX_PARTS = 1_000;
+
+/** Whether this arm, or a fixed part of it, is narrowed. */
+const isNarrowedInside = (a: Arm, seen: Set<Schema> = new Set()): boolean =>
+  a.narrowed || fixedPartsOf(a).some((part) =>
+    !seen.has(part)
+    && (seen.add(part).size > MAX_PARTS || armsOf(part, "output").some((inner) => isNarrowedInside(inner, seen))));
+
+/**
+ * Whether a value of this arm that is refused can be named as one the producer
+ * returns. The schemas tried first see the input, so an arm that transforms a
+ * part of it cannot be judged by what it returns.
+ */
 const canBeProduced = (nested: FitSchemas, a: Arm): boolean =>
-  !a.narrowed && a.after.every((earlier) => {
+  !a.narrowed && (a.after.length === 0 || !isNarrowedInside(a)) && a.after.every((earlier) => {
     const taken = fitOneOf(nested, { ...a, after: [] }, armsOf(earlier, "input"));
     return taken.kind === "incompatible" && taken.rejects === "every";
   });
@@ -415,25 +436,27 @@ const isClosed = ({ extra }: ArmOf<"object">): boolean => extra === "strip" || e
 
 const ignoresExtraKeys = ({ extra }: ArmOf<"object">): boolean => extra === "strip" || extra === "keep";
 
-/**
- * A key that is left out. A field can accept `undefined` and still require its
- * key (`z.unknown()`, `z.string().or(z.undefined())`); Zod marks one that does not.
- */
-const fitMissingKey = (nested: FitSchemas, field: Schema): SchemaFit => {
+/** A consumer's field can accept `undefined` and still require its key: `z.unknown()`, `z.string().or(z.undefined())`. */
+const requiresKey = (field: Schema): boolean => field._zod.optin === undefined;
+
+/** A producer's field whose key may be missing from what it returns. */
+const mayOmitKey = (field: Schema): boolean => field._zod.optout === "optional";
+
+/** The fit of a key that is left out; `reason` words any refusal. */
+const fitMissingKey = (nested: FitSchemas, field: Schema, reason: string): SchemaFit => {
   const fit = fitArms(nested, [ABSENT], armsOf(field, "input"));
-  return fit.kind === "compatible" && field._zod.optin === undefined ? mismatch("every", "the key is required") : fit;
+  if (fit.kind === "incompatible") return { ...fit, reason };
+  return fit.kind === "compatible" && requiresKey(field) ? mismatch("every", reason) : fit;
 };
 
 const fitObjects = (nested: FitSchemas, from: ArmOf<"object">, to: ArmOf<"object">): SchemaFit => {
   const declared = [...to.fields].map(([key, field]): SchemaFit => {
     const produced = from.fields.get(key);
-    if (produced !== undefined) {
-      const fit = under(key, nested(produced, field));
-      // The producer may leave the key out, or return it as `undefined`, which the field takes.
-      return fit.kind === "compatible" && produced._zod.optout === "optional" && field._zod.optin === undefined ? UNKNOWN : fit;
-    }
-    const fit = under(key, isClosed(from) ? fitMissingKey(nested, field) : fitArms(nested, [OPAQUE], armsOf(field, "input")));
-    return fit.kind === "incompatible" ? { ...fit, reason: "required key is never produced" } : fit;
+    if (produced === undefined && isClosed(from)) return under(key, fitMissingKey(nested, field, "required key is never produced"));
+    const fit = under(key, produced === undefined ? fitArms(nested, [OPAQUE], armsOf(field, "input")) : nested(produced, field));
+    // The field takes whatever is there, but a key left out is refused: undecided.
+    const mayBeMissing = produced === undefined || mayOmitKey(produced);
+    return fit.kind === "compatible" && mayBeMissing && requiresKey(field) ? UNKNOWN : fit;
   });
   return allOf([...declared, fitExtraKeys(from, to)]);
 };
@@ -476,9 +499,9 @@ const fitRecordToObject = (nested: FitSchemas, from: ArmOf<"record">, to: ArmOf<
   if (!from.anyKey) return UNKNOWN;
   return allOf([
     ...[...to.fields].map(([key, field]): SchemaFit => {
-      const missing = under(key, fitMissingKey(nested, field));
+      const missing = under(key, fitMissingKey(nested, field, "required key may be missing from a record"));
       return missing.kind === "incompatible"
-        ? { ...missing, rejects: "some", reason: "required key may be missing from a record" }
+        ? sometimes(missing)
         : allOf([missing, sometimes(under(key, nested(from.value, field)))]);
     }),
     ignoresExtraKeys(to) ? COMPATIBLE : UNKNOWN,

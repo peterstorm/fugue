@@ -240,10 +240,13 @@ describe("a parked run under a changed DAG", () => {
   const restamp = (job: Job, manifest: unknown) =>
     job.updateData({ ...job.data, context: { ...contextOf(job), __behaviourManifest: manifest } as unknown as DagMachineContextPersisted });
 
-  it("holds a checkpoint of another manifest version to its topology, and says so", async () => {
+  it.each([
+    ["an older", BEHAVIOUR_MANIFEST_VERSION - 1],
+    ["a newer", BEHAVIOUR_MANIFEST_VERSION + 1],
+  ])("holds a checkpoint of %s manifest version to its topology, and says so", async (_age, version) => {
     const h = harness();
     const job = await park(dagOf(), h);
-    await restamp(job, { version: BEHAVIOUR_MANIFEST_VERSION + 1, nodes: "another shape" });
+    await restamp(job, { version, nodes: "another shape" });
     const warnings = await warningsDuring(async () => { expect((await resume(dagOf({ model: "m2" }), h, job)).ok).toBe(true); });
     expect(changedFields(h.events)).toEqual([]);
     expect(warnings.filter((message) => message.includes("run-1") && message.includes("topology"))).toHaveLength(1);

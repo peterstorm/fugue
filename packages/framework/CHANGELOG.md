@@ -52,6 +52,10 @@ pre-1.0, so a minor bump may carry breaking changes.
   as `grant-missing` and lost Entra's error code when a reply had no `claims`.
   An OpenAI reply without a token count failed the call, and the delegation
   client could not read a finished run that returned nothing.
+- `defineDag` could refuse a valid edge from a union, over an option that an
+  earlier one always beats and that transforms one of its keys or items.
+- `asFrameworkError` reads a `checkpoint-version-mismatch` that has no `actual`,
+  as plain JSON leaves it out.
 
 ## [0.8.0] — 2026-12-22
 
