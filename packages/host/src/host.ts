@@ -53,6 +53,7 @@ import {
 import type { CapabilityCatalog, IdentityTransports } from "./domain/run-authority-contract.js";
 import { unbrokeredIdentityWarning, unwiredLegsWarning } from "./domain/authority-legs.js";
 import { createRouter } from "./http/router.js";
+import { configuredReviewPage, reviewPageSettingsOf } from "./http/review-page.js";
 import type { RouterDeps } from "./http/router.js";
 import type { QueueBackend, WorkerHandle } from "@fuguejs/framework";
 import { logWithoutThrowing } from "./diagnostic-logging.js";
@@ -300,8 +301,13 @@ type HostHitlArgs = HitlWiringArgs & {
   readonly queueBackend: QueueBackend | undefined;
 };
 
-const buildHitlNotifier = (selection: HitlNotifierSelection, args: HostHitlArgs): NotifierWiring =>
-  match(selection)
+/** Exported for its tests: every page and transport dependency is optional, so the compiler cannot see one dropped. */
+export const buildHitlNotifier = (
+  selection: HitlNotifierSelection,
+  args: Pick<HostHitlArgs, "config" | "sharedInfra" | "routedTenant" | "logger">,
+): NotifierWiring => {
+  const reviewPage = reviewPageSettingsOf(args.config)?.link;
+  return match(selection)
     .with({ kind: "bot-framework" }, (bot): NotifierWiring => {
       // Bound to `routedTenant`, so every HITL key falls under its ACL (FR-013 / SC-001).
       const { sharedInfra } = args;
@@ -314,11 +320,11 @@ const buildHitlNotifier = (selection: HitlNotifierSelection, args: HostHitlArgs)
         },
         sharedInfra.logger,
       );
-      return { notifier: createBotFrameworkNotifier({ connector, conversations }), conversations };
+      return { notifier: createBotFrameworkNotifier({ connector, conversations, reviewPage }), conversations };
     })
     .with({ kind: "webhook" }, (webhook): NotifierWiring => ({
       notifier: createWebhookNotifier(
-        { webhookUrl: webhook.webhookUrl, approvalBaseUrl: webhook.approvalBaseUrl },
+        { webhookUrl: webhook.webhookUrl, approvalBaseUrl: webhook.approvalBaseUrl, reviewPage },
         fetchWebhookHttp(),
       ),
       conversations: undefined,
@@ -333,6 +339,7 @@ const buildHitlNotifier = (selection: HitlNotifierSelection, args: HostHitlArgs)
       conversations: undefined,
     }))
     .exhaustive();
+};
 
 /**
  * Queue delivery is only a wakeup, not the ownership source: reconcile once after
@@ -591,7 +598,7 @@ export const buildRouterDeps = (
     readonly wiring: Pick<RunAuthorityWiring, "admitRunAuthority" | "lifecycle" | "brokering">;
     readonly routedTenant: TenantId;
   },
-  hitl: Pick<RouterDeps, "hitl" | "teamsBot">,
+  hitl: Pick<RouterDeps, "hitl" | "teamsBot" | "reviewPage">,
 ): RouterDeps => {
   const { config, sharedInfra, logger } = deps;
   const { wiring, routedTenant } = run;
@@ -1126,6 +1133,8 @@ export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, H
   const runtime = createHostRuntime(config);
   const resources = createHostResources();
 
+  const page = await configuredReviewPage(config);
+  if (!page.ok) return page;
   const startupResult = await executeStartup({ config, redis, git, loader, logger });
   if (!startupResult.ok) return startupResult as Result<never, HostError>;
   const { registry, sha, syncConfig } = startupResult.value;
@@ -1154,7 +1163,7 @@ export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, H
 
   const getCapabilities = (): readonly CapabilityHandle[] => resources.capabilities.peek() ?? [];
   const app = createRouter(
-    buildRouterDeps(deps, runtime, getCapabilities, { wiring: wiring.value, routedTenant }, routerHitlDeps(hitl)),
+    buildRouterDeps(deps, runtime, getCapabilities, { wiring: wiring.value, routedTenant }, { ...routerHitlDeps(hitl), ...page.value }),
   );
   const bound = await bindHttpServer(deps, resources, app, routedTenant);
   if (!bound.ok) return bound;

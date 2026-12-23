@@ -7,6 +7,7 @@
  *     custom DAG route (which would 404, or run a DAG registered at that path).
  *   - GET /dags/:id/manifest: published from the router's `brokering` and
  *     `agentClientMap` deps (IN-21), the same boot values admission reads.
+ *   - GET /review (ADR-0124): the review page, before authentication.
  *
  * The handler-level tests mount the handlers on hand-built Hono apps; these rows
  * guard the router's own registration of them.
@@ -16,6 +17,7 @@ import { describe, expect, it } from "bun:test";
 import { err, ok, runId as mkRunId } from "@fuguejs/framework";
 import type { DagId, RunId } from "@fuguejs/framework";
 import { createRouter, type RouterDeps } from "../../http/router.js";
+import { reviewPageDocumentOf } from "../../http/review-page.js";
 import { createInMemoryTokenStore } from "../../adapters/token-store.js";
 import { initConcurrency } from "../../domain/concurrency.js";
 import { initCircuit } from "../../domain/circuit-breaker.js";
@@ -245,5 +247,18 @@ describe("createRouter — GET /dags/:id/manifest publishes from the router's br
     expect(res.status).toBe(200);
     const body: unknown = await res.json();
     expect(body).toMatchObject({ id: DAG, authority: { kind: "unbrokered", delegatedHeader: { kind: "refused" } } });
+  });
+});
+
+describe("createRouter — GET /review (ADR-0124)", () => {
+  it("answers the page without credentials, uncached and under its policy; an unconfigured host answers 401 as for any route", async () => {
+    const reviewPage = reviewPageDocumentOf({ issuer: "https://kc.example/realms/r", clientId: "page" }, "void 0", "");
+    const res = await createRouter({ ...routerDeps([], newRecorded()), reviewPage }).request("/review?run=run-1");
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(reviewPage.html);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(res.headers.get("Content-Security-Policy")).toBe(reviewPage.headers["Content-Security-Policy"] ?? "");
+
+    expect((await createRouter(routerDeps([], newRecorded())).request("/review")).status).toBe(401);
   });
 });

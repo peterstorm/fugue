@@ -245,6 +245,7 @@ with 501 when neither transport is configured. See [`hitl-teams.md`](./hitl-team
 |---------|----------|---------|
 | `TEAMS_WEBHOOK_URL` | webhook transport | Teams Incoming Webhook (Workflows) URL — must be `https://` |
 | `HITL_APPROVAL_BASE_URL` | webhook transport | Public host URL for the card's link: a review opens `<base>/runs/<id>/review`, a re-authorization notice `<base>/runs/<id>` |
+| `REVIEW_PAGE_CLIENT_ID` | optional | Public realm client of the review page at `<base>/review`, which cards then link to. Single-tenant hosts only: the supervisor refuses to boot with it. Requires `REALM_JWT_ISSUER` and `HITL_APPROVAL_BASE_URL`, both https; see [`hitl-teams.md`](./hitl-teams.md#the-review-page) |
 | `BOT_APP_ID` | bot transport | Bot Framework / Entra app (client) id — takes precedence over the webhook |
 | `BOT_APP_PASSWORD` | bot transport | Bot app client secret (required when `BOT_APP_ID` is set) |
 | `BOT_TOKEN_URL` | optional | Override the BF token endpoint (single-tenant bots) — must be `https://` |

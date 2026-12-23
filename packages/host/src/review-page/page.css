@@ -1,0 +1,80 @@
+:root {
+  color-scheme: light dark;
+  --ground: light-dark(#f6f7f6, #161918);
+  --sheet: light-dark(#ffffff, #1e2221);
+  --ink: light-dark(#1b2321, #e6ebe9);
+  --quiet: light-dark(#586460, #9aa7a2);
+  --line: light-dark(#d5dcd9, #343b39);
+  --act: light-dark(#0b6352, #5cc9ae);
+  --on-act: light-dark(#ffffff, #0d1f1a);
+  --stop: light-dark(#a3271f, #f09a90);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font: 1rem/1.5 system-ui, sans-serif;
+}
+main {
+  display: flex;
+  flex-direction: column;
+  max-width: 60rem;
+  min-height: 100dvh;
+  margin: 0 auto;
+  padding: 0 1.25rem;
+}
+h1 { margin: 0; font-size: 1.375rem; line-height: 1.3; font-weight: 600; text-wrap: balance; overflow-wrap: anywhere; }
+h1:focus, .notice:focus { outline: none; }
+p { margin: 0; max-width: 70ch; }
+.message { margin: 20dvh auto 0; text-align: center; display: grid; gap: 1rem; justify-items: center; }
+header { padding: 1.75rem 0 1rem; }
+.origin, .acts-as { color: var(--quiet); font-size: 0.875rem; overflow-wrap: anywhere; }
+.output { flex: 1; padding-bottom: 1.25rem; }
+pre {
+  margin: 0;
+  padding: 1rem 1.125rem;
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: 0.875rem/1.6 ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+footer {
+  position: sticky;
+  bottom: 0;
+  display: grid;
+  gap: 0.5rem;
+  margin: 0 -1.25rem;
+  padding: 0.875rem 1.25rem 1.125rem;
+  background: var(--ground);
+  border-top: 1px solid var(--line);
+}
+label { font-size: 0.875rem; font-weight: 600; }
+textarea {
+  width: 100%;
+  padding: 0.5rem 0.625rem;
+  resize: vertical;
+  color: inherit;
+  background: var(--sheet);
+  border: 1px solid var(--quiet);
+  border-radius: 6px;
+  font: inherit;
+}
+.notice { color: var(--stop); font-weight: 600; }
+.actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+button {
+  min-width: 8rem;
+  padding: 0.625rem 1.25rem;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+button.primary { color: var(--on-act); background: var(--act); border-color: var(--act); }
+button.reject { color: var(--stop); }
+button:disabled { opacity: 0.55; cursor: default; }
+button:focus-visible, textarea:focus-visible { outline: 2px solid var(--act); outline-offset: 2px; }

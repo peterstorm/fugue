@@ -16,6 +16,7 @@ import type { HostError } from "../../../domain/host-error.js";
 import type { HumanReviewNotifierPort } from "../../ports.js";
 import type { ReauthorizationNotice, ReviewNotification, RunNotification } from "../../types.js";
 import { ADAPTIVE_CARD_CONTENT_TYPE, adaptiveCard, notificationContentOf, notificationSummaryOf } from "../notification-content.js";
+import type { ReviewPageLink } from "../notification-content.js";
 import { buildReviewCard } from "./card.js";
 import type { ConversationStorePort, BotConnectorPort } from "./ports.js";
 
@@ -26,27 +27,28 @@ const proactiveMessage = (summary: string, card: unknown): unknown => ({
 });
 
 /** The summary text names the principal the gated step acts as (FR-028). */
-export const buildReviewMessage = (n: ReviewNotification): unknown =>
-  proactiveMessage(notificationSummaryOf(n), buildReviewCard(n));
+export const buildReviewMessage = (n: ReviewNotification, page?: ReviewPageLink): unknown =>
+  proactiveMessage(notificationSummaryOf(n), buildReviewCard(n, page));
 
 export const buildReauthorizationMessage = (n: ReauthorizationNotice): unknown => {
   const { summary, body } = notificationContentOf(n);
   return proactiveMessage(summary, adaptiveCard(body));
 };
 
-export const buildRunMessage = (n: RunNotification): unknown =>
-  n.kind === "reauthorization-required" ? buildReauthorizationMessage(n) : buildReviewMessage(n);
+export const buildRunMessage = (n: RunNotification, page?: ReviewPageLink): unknown =>
+  n.kind === "reauthorization-required" ? buildReauthorizationMessage(n) : buildReviewMessage(n, page);
 
 export const createBotFrameworkNotifier = (deps: {
   readonly connector: BotConnectorPort;
   readonly conversations: ConversationStorePort;
+  readonly reviewPage?: ReviewPageLink;
 }): HumanReviewNotifierPort => ({
   async notify(notification): Promise<Result<void, HostError>> {
     // The preview renderer is total, but any residual build throw maps to
     // `notification-failed` instead of escaping as a raw rejection.
     let activity: unknown;
     try {
-      activity = buildRunMessage(notification);
+      activity = buildRunMessage(notification, deps.reviewPage);
     } catch (e) {
       return err({
         kind: "notification-failed",

@@ -17,7 +17,7 @@
     "./contract": "./src/contract.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p src/review-page",
     "test": "bun test"
   },
   "dependencies": {

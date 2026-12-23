@@ -10,7 +10,7 @@
 import path from "node:path";
 import { rm } from "node:fs/promises";
 import { readFileSync } from "node:fs";
-import { parseHostConfig, tokenDigestPostureOf } from "./domain/config.js";
+import { parseSupervisorConfig, tokenDigestPostureOf } from "./domain/config.js";
 import { formatHostError, fsPurgeFailed } from "./domain/host-error.js";
 import type { HostError } from "./domain/host-error.js";
 import type { Result } from "@fuguejs/framework";
@@ -75,7 +75,7 @@ type SweepTimers = readonly ReturnType<typeof setInterval>[];
 
 const parseHostConfigOrExit = (logger: LogPort) => {
   logger.info("[supervisor] parsing configuration");
-  const configResult = parseHostConfig(process.env as Record<string, string | undefined>);
+  const configResult = parseSupervisorConfig(process.env as Record<string, string | undefined>);
   if (!configResult.ok) {
     logger.error(`[supervisor] configuration error: ${formatHostError(configResult.error)}`);
     process.exit(1);

@@ -88,6 +88,7 @@ gates, freshness-aware state management, and production observability.
 | Term | Definition |
 |------|-----------|
 | **Human Review Gate** | A node declares `humanReview: { prompt }`. The prompt is parsed once as a `NonEmptyString` and remains non-blank through compiled context, durable gate phases, resume parsing, and worker outcomes. After execution, the run pauses in `awaiting-human`. |
+| **Review Page** | The page a single-tenant host serves at `/review` when `REVIEW_PAGE_CLIENT_ID` is set: a reviewer signs in at the realm, reads the whole output a run has under review, and approves or rejects it. It runs in the browser with the reviewer's own token and holds no authority of its own (ADR-0124; `packages/host/src/review-page/`, served by `packages/host/src/http/review-page.ts`). |
 | **HumanAction** | The reviewer's response: `"approve"`, `"approve-with-edit"`, `"reject"`, `"reroute"`. |
 | **HumanInterventionEvent** | Phase 4 capstone: first-class telemetry capturing the full decision context (confidence, side-effects, prior witnesses). |
 | **Run Owner Team** | Immutable resource owner captured from the registered DAG when a durable HITL run is accepted. Historical status, approval authorization, and review routing use this persisted team; later DAG reassignment/removal cannot transfer access. |

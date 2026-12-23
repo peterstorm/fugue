@@ -132,6 +132,18 @@ describe("bot notifier", () => {
     expect(sent[0]!.activity).toEqual(buildReviewMessage(notification));
   });
 
+  it("ADR-0124: a notifier with a review page sends a card whose Review button opens it", async () => {
+    const sent: unknown[] = [];
+    const connector: BotConnectorPort = { sendToConversation: async (_ref, activity) => { sent.push(activity); return ok(undefined); } };
+    const conversations = createInMemoryConversationStore();
+    await conversations.saveTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
+    const reviewPage = (runId: string): string => `https://fugue.example.com/review?run=${runId}`;
+
+    expect((await createBotFrameworkNotifier({ connector, conversations, reviewPage }).notify(notification)).ok).toBe(true);
+    expect(sent).toEqual([buildReviewMessage(notification, reviewPage)]);
+    expect(JSON.stringify(sent)).toContain('{"type":"Action.OpenUrl","title":"Review","url":"https://fugue.example.com/review?run=run-1"}');
+  });
+
   it("FR-028: the review card itself states the principal the gated step acts as, so no caller of buildReviewCard drops it", () => {
     const card = buildReviewCard(notification) as { body: { text?: string }[] };
     expect(card.body.map((b) => b.text)).toContain("Acts as agent agent-mail with its own permissions: mail.send.");
@@ -229,7 +241,7 @@ const answerOf = (record: RunMetadata | null, attempt: ApprovalAttempt): Approva
   if (record === null) return { outcome: "run-unknown" };
   const view = viewOf(record);
   if (attempt.kind === "unauthorized") return { outcome: "unauthorized", view };
-  const pending = attempt.kind === "decide" && record.status.kind === "suspended" && attempt.gate.kind === "card" && record.status.nodeId === attempt.gate.nodeId;
+  const pending = attempt.kind === "decide" && record.status.kind === "suspended" && attempt.gate.kind === "named" && record.status.nodeId === attempt.gate.nodeId;
   return pending ? { outcome: "accepted", view } : { outcome: "not-pending", view };
 };
 
@@ -536,7 +548,7 @@ describe("bot messages handler", () => {
     expect(attempts).toEqual([
       {
         kind: "decide",
-        gate: { kind: "card", nodeId: "review" as NodeId },
+        gate: { kind: "named", nodeId: "review" as NodeId },
         action: { kind: "approve" },
         channel: "teams",
         approver: ALICE_REF,
@@ -608,7 +620,7 @@ describe("bot messages handler", () => {
     expect(res.status).toBe(200);
     expect((res.body as { type: string }).type).toBe("application/vnd.microsoft.card.adaptive");
     expect(JSON.stringify(res.body)).toContain("moved on to a later step");
-    expect(decideAttemptsOf(hitl).map((a) => a.gate)).toEqual([{ kind: "card", nodeId: "review" as NodeId }]);
+    expect(decideAttemptsOf(hitl).map((a) => a.gate)).toEqual([{ kind: "named", nodeId: "review" as NodeId }]);
   });
 
   it("answers 'Failed to record the decision' when the service fails — a run it could not load included — and logs the run and error kind", async () => {
@@ -631,7 +643,7 @@ describe("bot messages handler", () => {
     expect(JSON.stringify(res.body)).toContain("Approved by Alice.");
     const [request] = requestsOf(hitl);
     expect(request?.channel === "teams" && request.clicker.kind === "teams-approver" ? String(request.clicker.aadObjectId) : undefined).toBe(ALICE_OID);
-    expect(request?.channel === "teams" ? [String(request.teamsActivityId), request.gate] : undefined).toEqual(["activity-request", { kind: "card", nodeId: "review" as NodeId }]);
+    expect(request?.channel === "teams" ? [String(request.teamsActivityId), request.gate] : undefined).toEqual(["activity-request", { kind: "named", nodeId: "review" as NodeId }]);
   });
 
   it("rejects a malformed runId off the wire ('Malformed review action.') without recording", async () => {

@@ -26,8 +26,8 @@ Option 2. The route answers the output whole, with the gate's node, its prompt a
 
 ## Consequences
 
-- The route needs a bearer credential, as every `/runs` route does. A browser that follows the card's link without one gets 401. A reviewer who only has Teams still sees 4,000 characters; reading the rest there needs a page that signs them in, which does not exist yet.
-- A DAG whose reviewers use only Teams should still keep its output within the card: 4,000 characters of the output as indented JSON, which is longer than its compact form.
+- The route needs a bearer credential, as every `/runs` route does. A browser that follows the card's link without one gets 401. A reviewer who only has Teams still sees 4,000 characters; reading the rest needs a page that signs them in, which [ADR-0124](0124-a-reviewer-signs-in-on-a-page-the-host-serves.md) adds.
+- Without that page, a DAG whose reviewers use only Teams should still keep its output within the card: 4,000 characters of the output as indented JSON, which is longer than its compact form.
 - Nothing proves that the reviewer read the output before deciding. The audit log shows only whether they fetched it from this route; reading the card leaves no record.
 - The status and the checkpoint are two reads. When the run leaves the gate between them, both are read again: the reader gets the next gate's output, or 409 when none is pending. A record that disagrees with itself is a server fault, never an empty review.
 

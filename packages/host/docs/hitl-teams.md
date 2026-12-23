@@ -34,18 +34,21 @@ POST /teams/messages           # Bot Framework inbound (button clicks); BF-JWT a
 ```
 
 A card shows the first 4,000 characters of the output. When it cuts the rest, it
-says so and names `GET /runs/:runId/review`, which answers all of it to anyone
-who may decide the gate (ADR-0123):
+says so and tells the reviewer where to read the rest: on the
+[review page](#the-review-page) when the host has one, else at
+`GET /runs/:runId/review`. That route answers all of it to anyone who may decide
+the gate (ADR-0123):
 
 ```jsonc
 { "ok": true, "runId": "…", "data": { "runId": "…", "dagId": "…", "nodeId": "review",
   "prompt": "…", "executesAs": { /* … */ }, "output": { /* whole */ } } }
 ```
 
-It needs the same bearer credential as the other `/runs` routes, so a browser that
-follows the card's link without one gets 401. If your reviewers only use Teams,
-keep the gated output within 4,000 characters of indented JSON, which is longer than
-its compact form.
+`data` also has `actsAs`, the acting principal in words. The route needs the same
+bearer credential as the other `/runs` routes, so a browser that follows the card's
+link without one gets 401. Reviewers who only use Teams need the
+[review page](#the-review-page). Without it, keep the gated output within 4,000
+characters of indented JSON, which is longer than its compact form.
 
 `POST /runs/:runId/approve` body:
 
@@ -56,12 +59,17 @@ its compact form.
 { "decision": "reroute", "targetNodeId": "draft", "reason": "..." }
 ```
 
+Add `"nodeId": "review"` to say which gate the decision is meant for. If the run now
+waits at another gate, the answer is 409 and nothing is decided. Without it, the
+decision goes to the current gate.
+
 ## Configuration
 
 | Env var | Required | Purpose |
 |---|---|---|
 | `TEAMS_WEBHOOK_URL` | webhook transport | Incoming Webhook (Workflows) URL |
 | `HITL_APPROVAL_BASE_URL` | webhook transport | Public host URL for the card's deep-link to the run's review endpoint (`<base>/runs/<id>/review`; a re-authorization notice links to `<base>/runs/<id>`); approval is `POST <base>/runs/<id>/approve` |
+| `REVIEW_PAGE_CLIENT_ID` | optional | The realm client of the [review page](#the-review-page). Requires `REALM_JWT_ISSUER` and `HITL_APPROVAL_BASE_URL`, both https (http only on localhost). Single-tenant hosts only |
 | `BOT_APP_ID` | bot transport | Azure Bot / Entra app (client) id |
 | `BOT_APP_PASSWORD` | bot transport | Bot app client secret |
 | `BOT_TOKEN_URL` | optional | Override the BF token endpoint (single-tenant bots) |
@@ -71,6 +79,48 @@ its compact form.
 
 Setting any HITL transport also requires Redis (already a host dependency) and
 constructs a BullMQ queue backend over `REDIS_URL`.
+
+## The review page
+
+With `REVIEW_PAGE_CLIENT_ID` set, the host serves a page at
+`<HITL_APPROVAL_BASE_URL>/review?run=<id>`. The reviewer signs in at the realm, reads
+the whole output, and approves or rejects it (ADR-0124). Both transports then link to
+it: the webhook card's Review link, and a Review button on the bot's card.
+
+The page calls the `/runs` routes with the reviewer's own token, so the same checks
+and audit records apply. It keeps the token in memory only.
+
+**It works on a single-tenant host only.** The multi-tenant supervisor finds the tenant
+from a team token and routes no signed-in user, so it refuses to boot with
+`REVIEW_PAGE_CLIENT_ID` set.
+
+**Who may review here is decided by the token's `teams` claim**, not by
+`HITL_APPROVER_TEAMS`, which only covers the buttons in Teams. Keep the two in step.
+
+Create a client for it in the realm (Keycloak):
+
+| Setting | Value |
+|---|---|
+| Client authentication | Off (a public client) |
+| Flows | Standard flow only |
+| PKCE method | `S256` |
+| Valid redirect URIs | `<HITL_APPROVAL_BASE_URL>/review`, exactly |
+| Web origins | The origin of `HITL_APPROVAL_BASE_URL` |
+| Audience mapper | Adds `REALM_JWT_AUDIENCE` (default `fugue-host`) to the access token |
+| Attribute mappers | `entra_oid` and `entra_tid` as strings, `teams` as a multi-valued string, in the access token ([`auth.md`](./auth.md)) |
+
+If a proxy sits in front of the host, let `/review` through as it is, and do not
+replace its `Content-Security-Policy`.
+
+To try all of it against a throwaway Keycloak and a real browser, run
+`examples/hitl-smoke/run-review-page.sh` in the monorepo.
+
+| What the reviewer sees | Why |
+|---|---|
+| "Your account is not in the team that owns this run" | The `teams` claim does not hold the run's team. "Use another account" returns to the realm; Keycloak first suggests the same account, and its restart button lets you type another |
+| "The host did not accept your sign-in" | The token lacks the audience or an Entra claim (the host's log says which), or the sign-in has ended at the realm (the host logs nothing; signing in again is enough) |
+| "The sign-in could not be completed" | The text after it says why: `invalid_grant` and the like come from the realm; "does not allow this page" usually means that the client's web origins do not list the host |
+| "nothing waiting for review now" | The run was decided, or has moved on |
 
 ## Provisioning the Bot Framework transport (in-Teams buttons)
 

@@ -18,6 +18,8 @@ import type { AuthIdentity } from "../../domain/auth.js";
 import { GENERIC_SERVER_FAULT_MESSAGE, internalInvariantViolated } from "../../domain/host-error.js";
 import { runViewOf } from "../../hitl/run-view.js";
 import type { ReauthorizationPresenter } from "../../hitl/run-view.js";
+import { describeActingPrincipal } from "../../hitl/approval-display.js";
+import { decisionAnswerOf, decisionBodyOf, rejectionOf, reviewOf, type HostAnswer } from "../../review-page/answers.js";
 import type { ApprovalAnswer, HitlRunService } from "../../hitl/service.js";
 import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { openDelegationWindow } from "../../domain/delegated-custody.js";
@@ -491,7 +493,7 @@ describe("GET /runs/:runId/review (ADR-0123)", () => {
     }));
     expect(res.status).toBe(200);
     const { data } = await res.json();
-    expect(data).toEqual({ runId: "run-1", dagId: "hitl-dag", nodeId: "review", prompt: "ok?", executesAs: EXECUTES_AS, output: { long, counts: expect.anything(), at: expect.anything() } });
+    expect(data).toEqual({ runId: "run-1", dagId: "hitl-dag", nodeId: "review", prompt: "ok?", executesAs: EXECUTES_AS, actsAs: describeActingPrincipal(EXECUTES_AS), output: { long, counts: expect.anything(), at: expect.anything() } });
     expect(tryFromJson(JSON.stringify(data.output))).toEqual(ok({ long, counts: new Map([["a", 1]]), at: new Date(0) }));
   });
 
@@ -511,6 +513,40 @@ describe("GET /runs/:runId/review (ADR-0123)", () => {
   });
 });
 
+// ── the review page's reading of these routes ────────────────────────────────
+
+describe("the review page against the real routes (ADR-0124)", () => {
+  const state = readyState([makeRegisteredDag("hitl-dag", true)]);
+  const answered = async (res: Response): Promise<HostAnswer> => ({ kind: "answered", status: res.status, body: await res.json() });
+
+  it("reads what the review route answers, and decides at the gate it read", async () => {
+    const hitl = fakeHitl();
+    const routes = app(baseRunDagDeps({ hitl: { ...hitl, readReview: async () => ok({
+      outcome: "shown",
+      review: { runId: mkRunId("run-1"), dagId: dagId("hitl-dag"), nodeId: "review" as NodeId, prompt: nonEmptyString("ok?"), executesAs: EXECUTES_AS, output: { a: 1 } },
+    }) } }), state);
+
+    const read = reviewOf(await answered(await routes.request("/runs/run-1/review")));
+    if (read.kind !== "shown") throw new Error(`the page read ${read.kind}`);
+    expect(read.review).toEqual({ runId: "run-1", dagId: "hitl-dag", nodeId: "review", prompt: "ok?", actsAs: describeActingPrincipal(EXECUTES_AS), output: { a: 1 } });
+
+    for (const decision of [{ kind: "approve" } as const, rejectionOf("no")!]) {
+      const res = await postJson(routes, "/runs/run-1/approve", decisionBodyOf(read.review, decision));
+      expect(decisionAnswerOf(await answered(res))).toEqual({ kind: "recorded" });
+    }
+    const gate = { kind: "named", nodeId: "review" };
+    expect(hitl.attempts).toMatchObject([{ gate, action: { kind: "approve" } }, { gate, action: { kind: "reject", reason: "no" } }]);
+  });
+
+  it("tells a refused caller, an unknown run and a decided one apart", async () => {
+    const reading = async (answer: Awaited<ReturnType<HitlRunService["readReview"]>>) =>
+      reviewOf(await answered(await app(baseRunDagDeps({ hitl: { ...fakeHitl(), readReview: async () => answer } }), state).request("/runs/run-1/review"))).kind;
+    expect(await reading(ok({ outcome: "unauthorized", view: viewOf(record()) }))).toBe("not-allowed");
+    expect(await reading(ok({ outcome: "run-unknown" }))).toBe("run-unknown");
+    expect(await reading(ok({ outcome: "not-pending", view: viewOf(record({ status: { kind: "running" } })) }))).toBe("not-pending");
+  });
+});
+
 // ── POST /runs/:runId/approve ────────────────────────────────────────────────
 
 describe("POST /runs/:runId/approve", () => {
@@ -527,6 +563,19 @@ describe("POST /runs/:runId/approve", () => {
     expect(hitl.attempts).toEqual([
       { kind: "decide", gate: { kind: "current" }, action: { kind: "approve" }, channel: "http", approver: { kind: "admin" } },
     ]);
+  });
+
+  it("ADR-0124: a decision naming the gate it was read at is an attempt at that gate, never the current one", async () => {
+    const hitl = fakeHitl();
+    await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve", nodeId: "first" });
+    expect(hitl.attempts.map((a) => a.kind === "decide" && a.gate)).toEqual([{ kind: "named", nodeId: "first" as NodeId }]);
+  });
+
+  it.each([7, "", "not a node", null])("a gate that is no node id (%j) is refused 400, attempting nothing", async (nodeId) => {
+    const hitl = fakeHitl();
+    const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve", nodeId });
+    expect(res.status).toBe(400);
+    expect(hitl.attempts).toEqual([]);
   });
 
   it("AS-043: a duplicate (the same approver's retried request) answers 200 with outcome duplicate", async () => {

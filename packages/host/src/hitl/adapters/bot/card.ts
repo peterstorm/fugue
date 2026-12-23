@@ -7,7 +7,8 @@
 
 import type { NodeId, RunId } from "@fuguejs/framework";
 import type { ReviewNotification } from "../../types.js";
-import { adaptiveCard, reviewCardBody } from "../notification-content.js";
+import { adaptiveCard, openReviewAction, reviewCardBody } from "../notification-content.js";
+import type { ReviewPageLink } from "../notification-content.js";
 
 /** Tags our card actions, so the bot endpoint ignores foreign cards. */
 export const REVIEW_VERB = "fugue.review" as const;
@@ -19,10 +20,10 @@ interface ReviewActionData {
   readonly decision: "approve" | "reject";
 }
 
-export const buildReviewCard = (n: ReviewNotification): unknown =>
+export const buildReviewCard = (n: ReviewNotification, page?: ReviewPageLink): unknown =>
   adaptiveCard(
     [
-      ...reviewCardBody(n),
+      ...reviewCardBody(n, page),
       { type: "Input.Text", id: "reason", isMultiline: true, placeholder: "Reason (required to reject)" },
     ],
     [
@@ -40,6 +41,7 @@ export const buildReviewCard = (n: ReviewNotification): unknown =>
         verb: REVIEW_VERB,
         data: { verb: REVIEW_VERB, runId: n.runId, nodeId: n.nodeId, decision: "reject" } satisfies ReviewActionData,
       },
+      ...(page === undefined ? [] : [openReviewAction(page(n.runId))]),
     ],
   );
 

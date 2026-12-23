@@ -4,6 +4,7 @@
  * Route protection:
  * - /health, /readiness — unauthenticated (k8s probes)
  * - /teams/messages — Bot Framework JWT, verified in the handler (ADR-0060)
+ * - /review — the review page, a static document (ADR-0124)
  * - /admin/* — admin token
  * - /dags/*, /runs/* — any valid token, authorization checked per DAG
  */
@@ -31,8 +32,10 @@ import type { AgentClientMap } from "../domain/auth.js";
 import type { BrokeringNow } from "../domain/run-authority-contract.js";
 import { errorResponse, requireServingRegistry } from "./response.js";
 import type { HostEnv } from "./env.js";
+import { REVIEW_PAGE_PATH, reviewPageResponse } from "./review-page.js";
+import type { ServedReviewPage } from "./review-page.js";
 
-export interface RouterDeps extends RunDagDeps, AuthMiddlewareDeps {
+export interface RouterDeps extends RunDagDeps, AuthMiddlewareDeps, ServedReviewPage {
   readonly getHostState: () => HostState;
   readonly logger: LogPort;
   /** IN-21: the manifest publishes each DAG's modes and delegated header from it. */
@@ -145,6 +148,8 @@ export const createRouter = (deps: RouterDeps): Hono<HostEnv> => {
   app.get("/readiness", readinessHandler);
 
   if (deps.teamsBot) registerTeamsBotRoute(app, deps.teamsBot);
+  const { reviewPage } = deps;
+  if (reviewPage) app.get(REVIEW_PAGE_PATH, () => reviewPageResponse(reviewPage));
 
   // Every route registered below is authenticated.
   app.use("*", createAuthMiddleware(deps));

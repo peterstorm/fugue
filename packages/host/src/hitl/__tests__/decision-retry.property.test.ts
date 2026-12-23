@@ -65,7 +65,7 @@ const actionArb: fc.Arbitrary<HumanAction> = fc
 
 const gateArb: fc.Arbitrary<DecisionGate> = fc.oneof(
   fc.constant<DecisionGate>({ kind: "current" }),
-  nodeIdArb.map((n): DecisionGate => ({ kind: "card", nodeId: n })),
+  nodeIdArb.map((n): DecisionGate => ({ kind: "named", nodeId: n })),
 );
 
 /** The decide attempt `caller`'s request for `action` at `gate` is, through its one issuer, at the run that admits `caller`. */

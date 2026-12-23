@@ -38,11 +38,18 @@ const renderedOutput = (output: unknown): string => {
 
 const PREVIEW_CHARS = 4000;
 
+/** Where a card sends a reviewer who signs in there (ADR-0124); absent when the host serves no review page. */
+export type ReviewPageLink = (runId: RunId) => string;
+
 export const reviewPath = (runId: RunId): string => `/runs/${encodeURIComponent(runId)}/review`;
 
+/** A card's Review link: to the review page, or to the review route when the host serves no page. */
+export const openReviewAction = (url: string): unknown => ({ type: "Action.OpenUrl", title: "Review", url });
+
 /** The output's preview and, when it is cut, where to read the rest before deciding. */
-const outputBlocks = (n: ReviewNotification): readonly unknown[] => {
+const outputBlocks = (n: ReviewNotification, page: ReviewPageLink | undefined): readonly unknown[] => {
   const whole = renderedOutput(n.output);
+  const rest = page === undefined ? `GET \`${reviewPath(n.runId)}\`` : "choose Review below";
   const preview = (text: string): unknown => ({ type: "TextBlock", wrap: true, fontType: "Monospace", text });
   return whole.length <= PREVIEW_CHARS
     ? [preview(whole)]
@@ -53,13 +60,13 @@ const outputBlocks = (n: ReviewNotification): readonly unknown[] => {
           wrap: true,
           weight: "Bolder",
           color: "Warning",
-          text: `Only the first ${PREVIEW_CHARS} of ${whole.length} characters are shown. Read the rest before you decide: GET \`${reviewPath(n.runId)}\``,
+          text: `Only the first ${PREVIEW_CHARS} of ${whole.length} characters are shown. Read the rest before you decide: ${rest}`,
         },
       ];
 };
 
 /** A review card body: gate, prompt, output under review, and the principal the gated step acts as (FR-028). */
-export const reviewCardBody = (n: ReviewNotification): readonly unknown[] => [
+export const reviewCardBody = (n: ReviewNotification, page?: ReviewPageLink): readonly unknown[] => [
   { type: "TextBlock", size: "Large", weight: "Bolder", text: "Human review required" },
   {
     type: "TextBlock",
@@ -69,7 +76,7 @@ export const reviewCardBody = (n: ReviewNotification): readonly unknown[] => [
   },
   { type: "TextBlock", wrap: true, text: n.prompt },
   { type: "TextBlock", weight: "Bolder", text: "Output under review:" },
-  ...outputBlocks(n),
+  ...outputBlocks(n, page),
   { type: "TextBlock", wrap: true, text: describeActingPrincipal(n.executesAs) },
 ];
 
@@ -109,7 +116,7 @@ export const notificationSummaryOf = (n: RunNotification): string =>
     ? `Run ${n.runId} is awaiting re-authorization at node ${n.status.nodeId}.`
     : describeActingPrincipal(n.executesAs);
 
-export const notificationContentOf = (n: RunNotification): NotificationContent => ({
+export const notificationContentOf = (n: RunNotification, page?: ReviewPageLink): NotificationContent => ({
   summary: notificationSummaryOf(n),
-  body: n.kind === "reauthorization-required" ? reauthorizationNoticeBody(n) : reviewCardBody(n),
+  body: n.kind === "reauthorization-required" ? reauthorizationNoticeBody(n) : reviewCardBody(n, page),
 });

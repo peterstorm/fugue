@@ -252,6 +252,7 @@ A HITL decision and its approver are written as one value in one first-writer-wi
 | `REALM_JWT_ISSUER` | Realm | Enables the user JWT path and capability brokering |
 | `REALM_JWT_AUDIENCE` | Realm | Required `aud` of realm user JWTs (default `fugue-host`) |
 | `REALM_JWKS_URL` | Realm | Optional key-fetch URL (split-horizon); requires `REALM_JWT_ISSUER` |
+| `REVIEW_PAGE_CLIENT_ID` | Realm | Optional public client the review page signs reviewers in with; single-tenant hosts only (ADR-0124, [`hitl-teams.md`](./hitl-teams.md#the-review-page)); not a secret |
 | `KEYCLOAK_AGENT_CLIENT_CREDENTIALS` | Keycloak | Agent client id → `{clientId, clientSecret}` for the assertion mint (sensitive) |
 | `KEYCLOAK_TOKEN_URL` | Keycloak | Optional https token endpoint; else derived from `REALM_JWT_ISSUER` |
 | `AGENT_CLIENT_MAP` | Brokering | DAG id → agent client id; an unmapped DAG is refused |
@@ -532,6 +533,7 @@ Authorization check: `identity.team === dag.team` → allowed. Admin always allo
 | Method | Path | Purpose |
 |--------|------|---------|
 | `GET` | `/health` | Liveness — always `200` if process alive |
+| `GET` | `/review` | The review page's static document, with `REVIEW_PAGE_CLIENT_ID` set. It holds the realm's address and the client id; the runs it shows need the reviewer's token |
 | `GET` | `/readiness` | Readiness — `200` with `dagCount` when serving |
 
 ### Admin (`ADMIN_TOKEN` required)

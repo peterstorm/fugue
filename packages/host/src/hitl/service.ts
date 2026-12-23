@@ -739,17 +739,17 @@ const processRun = async (ctx: ProcessCtx, lease: RunLease): Promise<Result<void
   return ok(undefined);
 };
 
-/** The card's own node, or (HTTP) the node the run is suspended at; `undefined` when parked at no gate. */
+/** The gate named, or the node the run is suspended at; `undefined` when parked at no gate. */
 const gateNodeOf = (gate: DecisionGate, view: RunView): NodeId | undefined => {
-  if (gate.kind === "card") return gate.nodeId;
+  if (gate.kind === "named") return gate.nodeId;
   const { status } = view.record;
   return status.kind === "suspended" ? status.nodeId : undefined;
 };
 
 /**
  * Decide one attempt at a known run (IN-20). The pending marker is the gate's
- * authority during a run's brief `running` window, so a card naming its gate
- * is written even then.
+ * authority during a run's brief `running` window, so an attempt
+ * naming its gate is written even then.
  */
 const decideAtRun = async (
   ctx: Pick<ApprovalCtx, "decisions">,

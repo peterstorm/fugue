@@ -406,6 +406,7 @@ Only needed when a DAG uses human-review gates or identity-scoped capabilities. 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `HITL_APPROVAL_BASE_URL` | — | Public base URL embedded in approval deep links |
+| `REVIEW_PAGE_CLIENT_ID` | — | Public realm client of the review page at `/review`, where a reviewer signs in, reads and decides (ADR-0124). Requires `REALM_JWT_ISSUER` and `HITL_APPROVAL_BASE_URL`; single-tenant hosts only |
 | `HITL_RUN_TTL_SEC` | `604800` | Suspended-run retention (7 days) |
 | `HITL_LOCK_TTL_SEC` | `300` | Per-run worker lock TTL |
 | `HITL_WORKER_CONCURRENCY` | `4` | HITL resume-worker concurrency |
@@ -544,7 +545,8 @@ A DAG that reaches a `humanReview` gate suspends and the run is durably parked. 
 |--------|------|-------------|
 | `GET` | `/runs/:runId` | Poll a suspended/terminal run's status |
 | `GET` | `/runs/:runId/review` | Read the whole output a suspended run has under review; for whoever may decide it, audited as `hitl-review-read` |
-| `POST` | `/runs/:runId/approve` | Resolve a pending review (approve / reject / approve-with-edit / reroute) |
+| `POST` | `/runs/:runId/approve` | Resolve a pending review (approve / reject / approve-with-edit / reroute); an optional `nodeId` names the gate it is meant for |
+| `GET` | `/review?run=<runId>` | The review page (HTML, no credential needed to load it); only with `REVIEW_PAGE_CLIENT_ID` |
 | `POST` | `/teams/messages` | Bot Framework messaging endpoint for in-Teams approvals |
 
 ### Response Format
