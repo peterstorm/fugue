@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.8.1] — 2026-12-23
+
 ### Added
 
 - **Read the whole output before approving it (ADR-0123).** `GET
@@ -312,6 +314,7 @@ pre-1.0, so a minor bump may carry breaking changes.
 - A trace sample ratio below 1 now keeps or drops a run's spans and events
   together.
 
+[0.8.1]: https://github.com/peterstorm/fugue/releases/tag/v0.8.1
 [0.8.0]: https://github.com/peterstorm/fugue/releases/tag/v0.8.0
 
 ## [0.7.1] — 2026-11-17
