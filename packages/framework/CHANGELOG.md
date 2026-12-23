@@ -22,6 +22,10 @@ pre-1.0, so a minor bump may carry breaking changes.
   `@opentelemetry/propagator-jaeger`; the OTLP exporter for MLflow no longer
   needs protobuf.js. An application with its own lockfile should also refresh
   protobuf.js (7.6.6) and `@grpc/grpc-js` (1.14.7).
+- `@azure/identity` needs 4.14.1 or later, whose MSAL Node 7 fixes
+  GHSA-xcx6-jx8p-x3h5. That advisory concerns sign-in with an authorization code,
+  which Fugue does not use through this package. An application with its own
+  lockfile should also refresh `ws` (8.23.3), which `openai` brings in.
 
 ## [0.8.1] — 2026-12-23
 
