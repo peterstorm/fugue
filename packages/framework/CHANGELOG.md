@@ -15,6 +15,13 @@ pre-1.0, so a minor bump may carry breaking changes.
   the host (GHSA-h7mg-cq63-vhpq): a request without a token for an unknown path
   with an encoded line break was answered 404 instead of 401, without
   `Cache-Control: no-store`. No route could be reached that way.
+- OpenTelemetry moves to 0.221 and 2.10, and the Azure Monitor exporter to
+  `1.0.0-beta.47`. The 2.x ranges are `~2.10.0`, the version `sdk-node` 0.221 pins,
+  so Fugue builds spans with the same copy the SDK runs. This fixes advisories in
+  protobuf.js, `@opentelemetry/exporter-prometheus` and
+  `@opentelemetry/propagator-jaeger`; the OTLP exporter for MLflow no longer
+  needs protobuf.js. An application with its own lockfile should also refresh
+  protobuf.js (7.6.6) and `@grpc/grpc-js` (1.14.7).
 
 ## [0.8.1] — 2026-12-23
 
