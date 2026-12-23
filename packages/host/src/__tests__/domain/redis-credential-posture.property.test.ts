@@ -50,7 +50,8 @@ const loopbackHost: fc.Arbitrary<GeneratedHost> = fc
 
 const remoteHost: fc.Arbitrary<GeneratedHost> = fc
   .oneof(
-    fc.stringMatching(/^[a-z][a-z0-9-]{0,12}(\.[a-z]{2,6})?$/).filter((h) => h !== "localhost"),
+    // `xn--` announces punycode, and the driver's parser refuses a name that is not valid punycode.
+    fc.stringMatching(/^[a-z][a-z0-9-]{0,12}(\.[a-z]{2,6})?$/).filter((h) => h !== "localhost" && !h.startsWith("xn--")),
     fc
       .tuple(fc.integer({ min: 1, max: 223 }).filter((a) => a !== 127), octet, octet, octet)
       .map((parts) => parts.join(".")),
