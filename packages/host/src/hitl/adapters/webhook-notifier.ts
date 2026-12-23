@@ -21,7 +21,7 @@ export interface WebhookHttp {
 
 interface WebhookNotifierConfig {
   readonly webhookUrl: string;
-  /** Base URL of the host, e.g. `https://fugue.example.com`; the card links to `<approvalBaseUrl>/runs/<runId>/review`. */
+  /** Base URL of the host, e.g. `https://fugue.example.com`; a review card links to `<approvalBaseUrl>/runs/<runId>/review`, a re-authorization notice to `<approvalBaseUrl>/runs/<runId>`. */
   readonly approvalBaseUrl: string;
 }
 

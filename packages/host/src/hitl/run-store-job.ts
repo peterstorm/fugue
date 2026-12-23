@@ -27,7 +27,6 @@ import type {
   DagMachineContextPersisted,
   DagPhase,
   JobLike,
-  KernelCheckpoint,
   NodeId,
 } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
@@ -38,8 +37,10 @@ import type { RunExecutionFence, RunExecutionJob, RunLease, RunStorePort } from 
 import type { ApprovalRecord, HitlDecision, RunRecord } from "./types.js";
 import { approvalRecordOf } from "./decision.js";
 import { isJsonObject } from "./json-object.js";
+import { parseStoredCheckpoint } from "./stored-checkpoint.js";
+import type { StoredCheckpoint } from "./stored-checkpoint.js";
 
-type Envelope = KernelCheckpoint<DagPhase, DagMachineContextPersisted>;
+type Envelope = StoredCheckpoint;
 
 const parseNodeId = (value: unknown): NodeId | null => {
   if (typeof value !== "string") return null;
@@ -142,25 +143,6 @@ const recordRejection = async (checkpoint: RunCheckpoint, nodeId: NodeId): Promi
   if (!persisted.ok) return persisted;
   checkpoint.approvals = approvals;
   return ok(undefined);
-};
-
-/** A stored checkpoint, parsed. `err(internal-invariant-violated)` when it is corrupt. */
-export const parseStoredCheckpoint = (
-  runId: RunLease["runId"],
-  initialCheckpoint: string,
-): Result<Envelope, HostError> => {
-  const parsed = tryFromJson(initialCheckpoint);
-  if (!parsed.ok) {
-    return err(internalInvariantViolated(
-      `corrupt checkpoint for run '${runId}' (malformed JSON)`,
-      { runId, error: parsed.error.message },
-    ));
-  }
-  const initialEnvelope = parseDagCheckpoint(parsed.value);
-  return initialEnvelope.ok ? initialEnvelope : err(internalInvariantViolated(
-    `corrupt checkpoint for run '${runId}' (invalid envelope shape)`,
-    { runId },
-  ));
 };
 
 /** One run's checkpoint as every slice's handle shares it. */

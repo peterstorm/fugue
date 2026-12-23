@@ -15,7 +15,7 @@ import { requireAuthIdentity, callerTeamLabel } from "./dag-access.js";
 import { match, P } from "ts-pattern";
 import type { Context } from "hono";
 import type { ClaimsChallenge, FrameworkError, HumanAction, Result, RunId } from "@fuguejs/framework";
-import { claimsField, err, ok, toJson, tryRunId, tryNodeId } from "@fuguejs/framework";
+import { claimsField, err, ok, tryRunId, tryNodeId } from "@fuguejs/framework";
 import type { HostEnv } from "../env.js";
 import { canAccessDag } from "../../domain/auth.js";
 import type { AuthIdentity } from "../../domain/auth.js";
@@ -31,6 +31,7 @@ import type {
 } from "../../domain/delegated-custody-contract.js";
 import type { ApprovalAnswer, HitlRunService } from "../../hitl/service.js";
 import type { GateReview, ReviewAnswer } from "../../hitl/review.js";
+import { encodeReviewedOutput } from "../../hitl/reviewed-output.js";
 import type { RunView } from "../../hitl/types.js";
 import { isJsonObject } from "../../hitl/json-object.js";
 import type { LogPort } from "../../ports.js";
@@ -228,11 +229,7 @@ const noPendingReview = (c: Context<HostEnv>, runId: RunId, { record: { status }
     details: { status: status.kind },
   });
 
-/** In the checkpoint's own encoding: JSON as it is, and a `Map`, `Set` or `Date` tagged, never dropped as `JSON.stringify` would. */
-const reviewBody = ({ output, ...review }: GateReview): Readonly<Record<string, unknown>> => {
-  const encoded: unknown = JSON.parse(toJson(output));
-  return { ...review, output: encoded };
-};
+const reviewBody = ({ output, ...review }: GateReview): Readonly<Record<string, unknown>> => ({ ...review, output: encodeReviewedOutput(output) });
 
 const reviewResponse = (c: Context<HostEnv>, runId: RunId, identity: AuthIdentity, answer: ReviewAnswer): Response =>
   match(answer)

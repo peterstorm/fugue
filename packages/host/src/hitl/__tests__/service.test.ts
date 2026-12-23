@@ -44,7 +44,7 @@ import { markTeam } from "../../domain/auth.js";
 import type { AuthIdentity } from "../../domain/auth.js";
 import { parseEntraObjectId, parseEntraPrincipal } from "../../domain/entra-guid.js";
 import { parseRealmSubject } from "../../domain/jwt-validation.js";
-import { parseTeamsActivityId } from "../types.js";
+import { parseTeamsActivityId, tryRunTimestampMs } from "../types.js";
 import type { DecisionGate, TeamsClicker } from "../types.js";
 import { tenantId } from "../../domain/tenant.js";
 import type { TenantId } from "../../domain/tenant.js";
@@ -1789,31 +1789,79 @@ describe("HITL run service — reading the output under review (ADR-0123)", () =
     expect(audit.records).toEqual([]);
   });
 
-  describe("the run leaves the gate between the two reads", () => {
-    /** The run's view at the gate and past it, over a store already past it. */
-    const passed = async () => {
-      const { service, store, queue, runId } = await parked();
-      const atGate = unwrap(await service.getRun(runId));
-      await service.decide(runId, "review" as NodeId, { kind: "approve" });
-      await queue.drain();
-      const past = unwrap(await service.getRun(runId));
-      const read = (views: readonly (typeof atGate)[]) => {
-        const left = [...views];
-        const reader: ReviewReader = { runStore: store.port, viewRun: async () => ok(left.shift() ?? null), logger: undefined, audit: undefined };
-        return readReview(reader, runId, ALICE_IDENTITY, ok(epochMsOf(1_000)));
+  describe("over a store that answers something else than the status said", () => {
+    const twoGates = (): DagDef =>
+      defineDag({
+        id: "test-dag",
+        nodes: {
+          first: makeNode("first", { humanReview: { prompt: nonEmptyString("First?") }, run: async () => ok("first-out") }),
+          second: makeNode("second", { humanReview: { prompt: nonEmptyString("Second?") }, run: async () => ok("second-out") }),
+        },
+        edges: [{ from: DAG_INPUT, to: "first" }, { from: "first", to: "second" }],
+        outputNodeId: "second",
+      });
+
+    /** The run's views at its first gate, its second and completed, with the record stored at each. */
+    const stages = async () => {
+      const { service, store, queue } = setup(twoGates());
+      const runId = await startRunOrThrow(service);
+      const stage = async () => {
+        await queue.drain();
+        return { view: unwrap(await service.getRun(runId))!, record: store.runs.get(runId)! };
       };
-      return { atGate, past, read };
+      const first = await stage();
+      await service.decide(runId, "first" as NodeId, { kind: "approve" });
+      const second = await stage();
+      await service.decide(runId, "second" as NodeId, { kind: "approve" });
+      return { runId, first, second, done: await stage() };
     };
 
-    it("is answered from the status as it is now", async () => {
-      const { atGate, past, read } = await passed();
-      expect(await read([atGate, past])).toEqual(ok({ outcome: "not-pending", view: past! }));
-      expect(await read([atGate, null])).toEqual(ok({ outcome: "run-unknown" }));
+    type Stage = Awaited<ReturnType<typeof stages>>["first"];
+
+    /** Reads with the given answers, in order; the last one repeats. */
+    const read = async (runId: RunId, views: readonly (Stage["view"] | null)[], stored: readonly Result<RunRecord | null, HostError>[]) => {
+      const inOrder = <T,>(answers: readonly T[]) => { let i = 0; return () => answers[Math.min(i++, answers.length - 1)]!; };
+      const nextView = inOrder(views.map((view) => ok(view)));
+      const nextStored = inOrder(stored);
+      const [logger, audit] = [recordingAudit(() => 0), recordingAudit(() => 0)];
+      const reader: ReviewReader = {
+        runStore: { get: async () => nextStored() }, viewRun: async () => nextView(), logger: logger.port, audit: audit.port,
+      };
+      const answer = await readReview(reader, runId, ALICE_IDENTITY, ok(epochMsOf(1_000)));
+      return { answer, logged: logger.records.length, audited: audit.records.length };
+    };
+
+    it("a run that moved to its next gate shows that gate's output under that gate's prompt", async () => {
+      const { runId, first, second } = await stages();
+      const { answer, audited } = await read(runId, [first.view, second.view], [ok(second.record)]);
+      expect(answer).toMatchObject({ ok: true, value: { outcome: "shown", review: { nodeId: "second", prompt: "Second?", output: "second-out" } } });
+      expect(audited).toBe(1);
     });
 
-    it("a status still at the gate over a checkpoint past it is a torn record, never an empty review", async () => {
-      const { atGate, read } = await passed();
-      expect(await read([atGate, atGate])).toMatchObject({ ok: false, error: { kind: "internal-invariant-violated" } });
+    it("a run rerouted back into the same gate is read again, not called torn", async () => {
+      const { runId, first, second } = await stages();
+      const again = { ...first.view, record: { ...first.view.record, updatedAtMs: unwrap(tryRunTimestampMs(2_000)) } } as Stage["view"];
+      const { answer } = await read(runId, [first.view, again], [ok(second.record), ok(first.record)]);
+      expect(answer).toMatchObject({ ok: true, value: { outcome: "shown", review: { nodeId: "first", output: "first-out" } } });
+    });
+
+    it("a run that completed, or is gone, has nothing pending", async () => {
+      const { runId, first, done } = await stages();
+      expect((await read(runId, [first.view, done.view], [ok(done.record)])).answer).toEqual(ok({ outcome: "not-pending", view: done.view }));
+      expect(await read(runId, [first.view], [ok(null)])).toEqual({ answer: ok({ outcome: "run-unknown" }), logged: 0, audited: 0 });
+    });
+
+    it("an unchanged status over a checkpoint elsewhere is a torn record, never an empty review", async () => {
+      const { runId, first, second } = await stages();
+      const { answer, logged, audited } = await read(runId, [first.view], [ok(second.record)]);
+      expect(answer).toMatchObject({ ok: false, error: { kind: "internal-invariant-violated" } });
+      expect([logged, audited]).toEqual([1, 0]);
+    });
+
+    it("a store that fails is that failure, logged once and not audited, never 'nothing pending'", async () => {
+      const { runId, first } = await stages();
+      const outage: HostError = { kind: "redis-unavailable", operation: "GET" };
+      expect(await read(runId, [first.view], [err(outage)])).toEqual({ answer: err(outage), logged: 1, audited: 0 });
     });
   });
 });

@@ -5,9 +5,11 @@
  */
 
 import { safeErrorMessage } from "@fuguejs/framework";
+import type { RunId } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import type { DelegatedAudienceAnswer } from "../../domain/delegated-custody-contract.js";
 import { describeActingPrincipal } from "../approval-display.js";
+import { encodeReviewedOutput } from "../reviewed-output.js";
 import type { ReauthorizationNotice, ReviewNotification, RunNotification } from "../types.js";
 
 export const ADAPTIVE_CARD_CONTENT_TYPE = "application/vnd.microsoft.card.adaptive";
@@ -27,20 +29,16 @@ export const adaptiveCard = (body: readonly unknown[], actions?: readonly unknow
  * node-failed, so the fallback is the never-throwing `safeErrorMessage` (FR-040).
  */
 const renderedOutput = (output: unknown): string => {
-  let s: string;
   try {
-    // Indented from the text: Bun blocks for seconds before refusing a cyclic value with an indent.
-    const json: string | undefined = JSON.stringify(output);
-    s = json === undefined ? String(output) : JSON.stringify(JSON.parse(json), null, 2);
+    return JSON.stringify(encodeReviewedOutput(output), null, 2);
   } catch {
-    s = safeErrorMessage(output);
+    return safeErrorMessage(output);
   }
-  return s;
 };
 
 const PREVIEW_CHARS = 4000;
 
-export const reviewPath = (runId: string): string => `/runs/${encodeURIComponent(runId)}/review`;
+export const reviewPath = (runId: RunId): string => `/runs/${encodeURIComponent(runId)}/review`;
 
 /** The output's preview and, when it is cut, where to read the rest before deciding. */
 const outputBlocks = (n: ReviewNotification): readonly unknown[] => {

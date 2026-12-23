@@ -44,7 +44,8 @@ who may decide the gate (ADR-0123):
 
 It needs the same bearer credential as the other `/runs` routes, so a browser that
 follows the card's link without one gets 401. If your reviewers only use Teams,
-keep the gated output within 4,000 characters.
+keep the gated output within 4,000 characters of indented JSON, which is longer than
+its compact form.
 
 `POST /runs/:runId/approve` body:
 
@@ -60,7 +61,7 @@ keep the gated output within 4,000 characters.
 | Env var | Required | Purpose |
 |---|---|---|
 | `TEAMS_WEBHOOK_URL` | webhook transport | Incoming Webhook (Workflows) URL |
-| `HITL_APPROVAL_BASE_URL` | webhook transport | Public host URL for the card's deep-link to the run's review endpoint (`<base>/runs/<id>/review`); approval is `POST <base>/runs/<id>/approve` |
+| `HITL_APPROVAL_BASE_URL` | webhook transport | Public host URL for the card's deep-link to the run's review endpoint (`<base>/runs/<id>/review`; a re-authorization notice links to `<base>/runs/<id>`); approval is `POST <base>/runs/<id>/approve` |
 | `BOT_APP_ID` | bot transport | Azure Bot / Entra app (client) id |
 | `BOT_APP_PASSWORD` | bot transport | Bot app client secret |
 | `BOT_TOKEN_URL` | optional | Override the BF token endpoint (single-tenant bots) |

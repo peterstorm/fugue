@@ -6,6 +6,7 @@ import { describe, it, expect } from "bun:test";
 import type { RunNotification } from "../../types.js";
 import { describeActingPrincipal } from "../../approval-display.js";
 import { notificationContentOf, notificationSummaryOf } from "../notification-content.js";
+import { encodeReviewedOutput } from "../../reviewed-output.js";
 import { buildAdaptiveCardPayload } from "../webhook-notifier.js";
 import { buildRunMessage } from "../bot/notifier.js";
 import { reauthorizationNoticeOf, reviewNotificationOf } from "./fixtures/run-notifications.js";
@@ -81,6 +82,12 @@ describe("notificationContentOf — the output preview is cut at 4000 characters
     ]);
   });
 
+  it("a Map's entries are on the card, in the encoding the review route answers", () => {
+    const output = { byDay: new Map([["2026-12-23", "Carelink"]]) };
+    expect(previewOf(output)).toContain("Carelink");
+    expect(JSON.parse(previewOf(output))).toEqual(encodeReviewedOutput(output));
+  });
+
   it("both transports send the cut preview, never the oversized output", () => {
     const oversized = reviewNotificationOf({ output: "z".repeat(10_000) });
     const expected = previewOf(oversized.output);
@@ -147,11 +154,15 @@ describe("both transports send the shared content, adding only their controls", 
   });
 
   it("the bot renders a review's output preview once per message: its summary line never builds the card body", () => {
-    let renders = 0;
-    const output = { toJSON: () => { renders += 1; return { reply: "Hi" }; } };
+    let calls = 0;
+    const output = { toJSON: () => { calls += 1; return { reply: "Hi" }; } };
+    encodeReviewedOutput(output);
+    const callsPerRender = calls;
+    calls = 0;
     const n = reviewNotificationOf({ output });
     const message = buildRunMessage(n);
-    expect(renders).toBe(1);
+    expect(callsPerRender).toBeGreaterThan(0);
+    expect(calls).toBe(callsPerRender);
     expect(sentBy(message).text).toBe(notificationSummaryOf(n));
   });
 });

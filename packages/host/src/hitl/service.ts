@@ -250,7 +250,7 @@ export interface HitlRunService {
   getRun(runId: RunId): Promise<Result<RunView | null, HostError>>;
   /**
    * What a suspended run has under review, whole (ADR-0123), for a caller who
-   * may decide it. Every read and refusal is audited once.
+   * may decide it. Each output shown and each unauthorized caller is audited once.
    */
   readReview(runId: RunId, identity: AuthIdentity): Promise<Result<ReviewAnswer, HostError>>;
 }
@@ -1041,6 +1041,6 @@ export const createHitlRunService = (deps: HitlRunServiceDeps): HitlRunService =
     reconcileActiveRuns: () => reconcileActiveRuns(ctx),
     getRun: (runId) => getRun(ctx, runId),
     readReview: (runId, identity) =>
-      readReview({ ...ctx, viewRun: (nowMs) => viewRun(ctx, runId, nowMs) }, runId, identity, readEpochMs(ctx.clock)),
+      readReview({ ...ctx, viewRun: (id, nowMs) => viewRun(ctx, id, nowMs) }, runId, identity, readEpochMs(ctx.clock)),
   };
 };

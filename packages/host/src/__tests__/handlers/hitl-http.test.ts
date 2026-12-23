@@ -486,13 +486,13 @@ describe("GET /runs/:runId/review (ADR-0123)", () => {
       outcome: "shown",
       review: {
         runId: mkRunId("run-1"), dagId: dagId("hitl-dag"), nodeId: "review" as NodeId, prompt: nonEmptyString("ok?"), executesAs: EXECUTES_AS,
-        output: { long, counts: new Map([["a", 1]]) },
+        output: { long, counts: new Map([["a", 1]]), at: new Date(0) },
       },
     }));
     expect(res.status).toBe(200);
     const { data } = await res.json();
-    expect(data).toEqual({ runId: "run-1", dagId: "hitl-dag", nodeId: "review", prompt: "ok?", executesAs: EXECUTES_AS, output: { long, counts: expect.anything() } });
-    expect(tryFromJson(JSON.stringify(data.output))).toEqual(ok({ long, counts: new Map([["a", 1]]) }));
+    expect(data).toEqual({ runId: "run-1", dagId: "hitl-dag", nodeId: "review", prompt: "ok?", executesAs: EXECUTES_AS, output: { long, counts: expect.anything(), at: expect.anything() } });
+    expect(tryFromJson(JSON.stringify(data.output))).toEqual(ok({ long, counts: new Map([["a", 1]]), at: new Date(0) }));
   });
 
   it("answers 409 with the status when nothing is pending, 403 for another team's caller, 404 for an unknown run", async () => {

@@ -19,6 +19,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ### Changed
 
+- A Teams card shows the entries of a `Map` or `Set` under review, which it
+  used to show as `{}`, and tags a `Date`. Plain JSON looks the same.
 - The webhook card's Review link opens `/runs/<id>/review`, no longer
   `/runs/<id>`.
 

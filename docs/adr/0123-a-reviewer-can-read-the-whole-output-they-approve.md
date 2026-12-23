@@ -19,17 +19,17 @@ A run that waits at a human gate sends its reviewer a Teams card. The card shows
 Option 2. The route answers the output whole, with the gate's node, its prompt and the principal the next step acts as.
 
 - **Who may read is who may decide.** The rule is `authorizeApproval`, against the owning team recorded on the run, and it is checked before the output is read.
-- **Each read and each refusal is one `hitl-review-read` audit record.** It names the reader and the gate, never the output.
+- **Each output shown and each unauthorized caller is one `hitl-review-read` audit record.** It names the reader and the gate, never the output.
 - **It is there only while the run waits at the gate.** Before and after, the answer is 409 `run-not-suspended`, as for an approval.
-- **The output comes from the run's checkpoint**, the value the run continues with, not from a copy made for the notification. It is in the checkpoint's encoding, so a `Map`, `Set` or `Date` is tagged where `JSON.stringify` would lose it. Plain JSON is unchanged.
+- **The output comes from the run's checkpoint**, the value the run continues with, not from a copy made for the notification. It is in the checkpoint's encoding, so a `Map`, `Set` or `Date` is tagged where `JSON.stringify` would lose it. Plain JSON is unchanged. The card uses the same encoding, so its text is the start of what the route answers.
 - **A cut card says so**: how many characters there are, and the route to read them. The webhook card's Review link opens the route.
 
 ## Consequences
 
 - The route needs a bearer credential, as every `/runs` route does. A browser that follows the card's link without one gets 401. A reviewer who only has Teams still sees 4,000 characters; reading the rest there needs a page that signs them in, which does not exist yet.
-- A DAG whose reviewers use only Teams should still keep its output within the card.
-- Nothing proves that the reviewer read the output before deciding. The audit log shows whether they did.
-- The status and the checkpoint are two reads. When the run leaves the gate between them, the status is read again: a run that moved on answers 409, and a record that disagrees with itself is a server fault, never an empty review.
+- A DAG whose reviewers use only Teams should still keep its output within the card: 4,000 characters of the output as indented JSON, which is longer than its compact form.
+- Nothing proves that the reviewer read the output before deciding. The audit log shows only whether they fetched it from this route; reading the card leaves no record.
+- The status and the checkpoint are two reads. When the run leaves the gate between them, both are read again: the reader gets the next gate's output, or 409 when none is pending. A record that disagrees with itself is a server fault, never an empty review.
 
 ## Related
 
