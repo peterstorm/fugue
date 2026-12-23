@@ -1,10 +1,14 @@
-# Fails when a production dependency, direct or indirect, has a known high or
-# critical vulnerability. Dependabot alerts do not read bun.lock, so they miss the
-# indirect ones. Not a PR check: a new advisory should not block other work.
+# Fails when any package in bun.lock has a known high or critical vulnerability.
+# Dependabot alerts do not read bun.lock, so they miss the indirect packages. Not
+# a PR check: a new advisory should not block other work.
 #
-# To fix: `bun audit fix` stays inside the declared ranges; the rest needs a
-# newer direct dependency. An advisory that cannot reach us goes in `--ignore`
-# with the reason beside it.
+# Development packages are included: `--production` also skips optional peers,
+# such as BullMQ, which users of the framework do install.
+#
+# To fix: see `bun audit fix --dry-run` first. It upgrades inside the declared
+# ranges, but also moves an exact pin; `@types/bun` moves with Bun (ADR-0084).
+# The rest needs a newer direct dependency. An advisory that cannot reach us goes
+# in `--ignore` with the reason beside it.
 name: audit
 
 on:
@@ -25,4 +29,4 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
-      - run: bun audit --production --audit-level=high
+      - run: bun audit --audit-level=high

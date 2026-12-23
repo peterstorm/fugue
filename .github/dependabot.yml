@@ -1,5 +1,6 @@
 # Dependabot opens version-update PRs. It has no security updates for Bun, and its
-# alerts see only the packages package.json names. audit.yml checks all of them.
+# alerts see only the packages package.json names. audit.yml checks the rest
+# for high and critical advisories.
 version: 2
 updates:
   - package-ecosystem: bun
@@ -15,6 +16,8 @@ updates:
     ignore:
       # Pinned to a commit, and moved by hand together with the lint rules.
       - dependency-name: "@peterstorm/loom"
+      # Moves with the Bun version (ADR-0084).
+      - dependency-name: "@types/bun"
 
   # No docker entry: the host image's Bun version must equal the one CI runs
   # (scripts/verify-prerequisites.ts), which Dependabot cannot change with it.

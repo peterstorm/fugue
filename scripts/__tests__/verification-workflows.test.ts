@@ -144,6 +144,14 @@ describe("root verification authority", () => {
   });
 });
 
+describe("the weekly dependency audit", () => {
+  it("checks every package in bun.lock: only a named advisory may be left out", () => {
+    const commands = stepsOf(jobOf(workflow("audit.yml"), "audit")).flatMap(({ run }) => run ?? []);
+    expect(commands).toHaveLength(1);
+    expect(commands[0]).toMatch(/^bun audit --audit-level=high( --ignore=GHSA(-[a-z0-9]{4}){3})*$/);
+  });
+});
+
 describe("buildable leaf test scope", () => {
   it("keeps every compile-to-dist leaf scoped to source tests", () => {
     const leaves = buildableTestLeaves();
@@ -267,6 +275,7 @@ describe("reusable verification workflow", () => {
     const expected = expectedProductionBunVersion();
     const verify = workflow("verify.yml");
     const release = workflow("release.yaml");
+    expect(setupBunVersion(jobOf(workflow("audit.yml"), "audit"))).toBe(expected);
     expect(setupBunVersion(jobOf(verify, "workspace-gate"))).toBe(expected);
     expect(setupBunVersion(jobOf(release, "publish"))).toBe(expected);
     expect(
