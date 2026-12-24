@@ -95,7 +95,7 @@ const main = async () => {
   setFrameworkLogger(frameworkLoggerOver(logger));
 
   const config = parseConfigOrExit(logger);
-  warnIfRedisUnauthenticated(logger, config.REDIS_URL);
+  await warnIfRedisUnauthenticated(logger, config.REDIS_URL);
 
   const redis = await connectRedisOrExit(config, logger);
 

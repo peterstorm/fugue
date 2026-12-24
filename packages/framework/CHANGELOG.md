@@ -9,6 +9,19 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- A project that uses ioredis 5.11 type-checks again, with BullMQ 5 or 6. Fugue ships
+  its source, and its BullMQ adapter did not compile there. Running code was not affected.
+- The boot warning about a Redis without a password now asks the driver what it
+  will dial. It missed `//host:port` and some repeated `password` parameters.
+
+### Changed
+
+- The host image uses ioredis 5.11, which accepts fewer spellings of `REDIS_URL`:
+  `redis://`, `rediss://`, `host:port` and a socket path. It takes any other
+  scheme, such as `tcp://host:6379`, for a socket path and fails to connect.
+
 ## [0.9.1] — 2026-12-24
 
 ### Fixed

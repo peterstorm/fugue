@@ -310,18 +310,22 @@ describe("reusable verification workflow", () => {
     expect(workflowText).not.toContain("continue-on-error");
   });
 
-  it("tests the queue on the oldest BullMQ 5 the framework accepts, after everything else", () => {
+  it("tests the queue on the oldest BullMQ and ioredis the framework accepts, after everything else", () => {
     const steps = stepsOf(jobOf(workflow("verify.yml"), "workspace-gate"));
     const last = steps.at(-1);
-    const run = text(last?.run, "Queue tests on BullMQ 5.run");
+    const run = text(last?.run, "Queue tests on the oldest BullMQ and ioredis.run");
     const framework: unknown = JSON.parse(readFileSync(resolve(repoRoot, "packages/framework/package.json"), "utf8"));
     const peers = record(record(framework, "framework").peerDependencies, "framework.peerDependencies");
-    const oldest = /\^(5\.\d+\.\d+)/.exec(text(peers.bullmq, "peer bullmq"))?.[1];
 
-    expect(last?.name).toBe("Queue tests on BullMQ 5");
-    expect(oldest).toBeDefined();
-    expect(run).toContain(`bullmq@${oldest}\n`);
-    expect(run).toContain(`= ${oldest}\n`);
+    expect(last?.name).toBe("Queue tests on the oldest BullMQ and ioredis");
+    for (const peer of ["bullmq", "ioredis"]) {
+      const oldest = /\^(5\.\d+\.\d+)/.exec(text(peers[peer], `peer ${peer}`))?.[1];
+      expect(oldest).toBeDefined();
+      expect(run).toContain(`${peer}@${oldest}\n`);
+      expect(run).toContain(`= ${oldest}\n`);
+    }
+    // Once beside the newest ioredis, once beside the oldest.
+    expect(run.match(/^queue_checks$/gm)).toHaveLength(2);
     expect(run).toContain("packages/framework/src/queue-bullmq ");
   });
 

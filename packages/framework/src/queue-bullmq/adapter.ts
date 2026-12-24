@@ -2,7 +2,7 @@
 // bullmq is imported only by queue-bullmq/** (check-imports.ts).
 
 import { Queue, Worker } from "bullmq";
-import type { ConnectionOptions } from "bullmq";
+import type { ConnectionOptions, RedisOptions as BullRedisOptions } from "bullmq";
 import Redis from "ioredis";
 import type { RedisOptions } from "ioredis";
 import type { JobLike } from "../state-machine/types.js";
@@ -24,8 +24,14 @@ import { safeErrorMessage } from "../types/safe-error.js";
 /** Redis connection inputs accepted by the BullMQ infrastructure adapter. */
 type ConnectionInput = string | { readonly host: string; readonly port: number };
 
+/**
+ * Only what a connection input can hold. BullMQ and ioredis type some of the
+ * other options differently, and consumers compile this source with their versions.
+ */
+type ParsedConnection = { readonly host: string; readonly port: number } & Pick<RedisOptions, "username" | "password" | "db" | "tls">;
+
 /** Parse a Redis URL, keeping credentials, database and TLS. */
-export const __parseConnection = (connection: ConnectionInput): RedisOptions => {
+export const __parseConnection = (connection: ConnectionInput): ParsedConnection => {
   if (typeof connection !== "string") return connection;
 
   const url = new URL(connection);
@@ -317,10 +323,12 @@ export function createBullMQBackend(
   connection: ConnectionInput,
   eventLogOpts?: EventLogOpts,
 ): QueueBackend {
-  const redisConnection = { ...__parseConnection(connection), Connector: silenceDetecting(SILENCE_CHECKS) };
+  const parsed = __parseConnection(connection);
+  const Connector = silenceDetecting(SILENCE_CHECKS);
 
   const redis = new Redis({
-    ...redisConnection,
+    ...parsed,
+    Connector,
     maxRetriesPerRequest: null,
     enableReadyCheck: false,
     lazyConnect: false,
@@ -333,7 +341,9 @@ export function createBullMQBackend(
 
   const state: BullBackendState = {
     redis,
-    bullConnection: redisConnection,
+    // BullMQ 5 can bring its own ioredis. The connector contract is the same, but
+    // TypeScript tells the two copies of its class apart.
+    bullConnection: { ...parsed, Connector: Connector as unknown as NonNullable<BullRedisOptions["Connector"]> },
     eventLogOpts,
     queueClosers: new Set(),
     workerClosers: new Set(),

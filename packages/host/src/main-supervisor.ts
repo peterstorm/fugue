@@ -534,7 +534,7 @@ const warnIfHmacKeyUnset = (config: SupervisorConfig, logger: LogPort): void => 
 const main = async () => {
   const logger = createJsonConsoleLogger();
   const config = parseHostConfigOrExit(logger);
-  warnIfRedisUnauthenticated(logger, config.REDIS_URL);
+  await warnIfRedisUnauthenticated(logger, config.REDIS_URL);
   const redisBundle = await connectRedisOrExit(config, logger);
   const { redis, disconnect } = redisBundle;
   const failClosed = createFailClosed(logger, disconnect);

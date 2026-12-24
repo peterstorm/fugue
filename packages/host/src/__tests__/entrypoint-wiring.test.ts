@@ -246,9 +246,9 @@ describe("closeInfrastructure", () => {
 });
 
 describe("the boot's Redis credential warning (#69)", () => {
-  it("warns once, naming the host and not the URL, for a network Redis reached without a password", () => {
+  it("warns once, naming the host and not the URL, for a network Redis reached without a password", async () => {
     const logger = testLogger();
-    warnIfRedisUnauthenticated(logger, "redis://zqusrzq@redis.internal:6379/0");
+    await warnIfRedisUnauthenticated(logger, "redis://zqusrzq@redis.internal:6379/0");
     const warnings = logger.logs.filter((entry) => entry.level === "warn");
     expect(warnings).toHaveLength(1);
     expect(warnings[0]?.msg).toContain("redis.internal");
@@ -263,17 +263,18 @@ describe("the boot's Redis credential warning (#69)", () => {
       const source = readFileSync(join(import.meta.dir, "..", entry), "utf8");
       const main = source.slice(source.indexOf("const main = async"));
       const parsedAt = main.indexOf(`const config = ${parse};`);
-      const warnedAt = main.indexOf("warnIfRedisUnauthenticated(logger, config.REDIS_URL);");
+      const warnedAt = main.indexOf("await warnIfRedisUnauthenticated(logger, config.REDIS_URL);");
       const connectedAt = main.indexOf("await connectRedisOrExit(config, logger)");
       expect([entry, parsedAt > -1 && parsedAt < warnedAt && warnedAt < connectedAt]).toEqual([entry, true]);
     }
   });
 
-  it("stays silent for a password-bearing or loopback REDIS_URL", () => {
+  it("stays silent for a password-bearing, loopback or unreadable REDIS_URL", async () => {
     const logger = testLogger();
-    warnIfRedisUnauthenticated(logger, "redis://default:secret@redis.internal:6379");
-    warnIfRedisUnauthenticated(logger, "redis://127.0.0.1:6379");
-    warnIfRedisUnauthenticated(logger, "/run/redis/redis.sock");
+    await warnIfRedisUnauthenticated(logger, "redis://default:secret@redis.internal:6379");
+    await warnIfRedisUnauthenticated(logger, "redis://127.0.0.1:6379");
+    await warnIfRedisUnauthenticated(logger, "/run/redis/redis.sock");
+    await warnIfRedisUnauthenticated(logger, "redis://[not-an-address:6379");
     expect(logger.logs).toEqual([]);
   });
 });

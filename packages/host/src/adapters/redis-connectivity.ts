@@ -13,6 +13,7 @@ import type {
   RedisValueGuard,
 } from "../ports.js";
 import type { HostError } from "../domain/host-error.js";
+import type { RedisTarget } from "../domain/redis-credential-posture.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 import { ok, err, safeErrorMessage } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
@@ -505,6 +506,21 @@ export const ensureConnected = async (client: ConnectableRedis): Promise<void> =
 export const defaultIoredisFactory = async (): Promise<RedisClientFactory> => {
   const { Redis } = await import("ioredis");
   return (redisUrl, options) => new Redis(redisUrl, options);
+};
+
+/**
+ * What the driver would dial for `redisUrl`: its own reading, so none of its URL
+ * rules are repeated here. A lazy client opens no connection. `undefined` for a
+ * string the driver rejects, which the boot's connect then reports.
+ */
+export const readRedisTarget = async (redisUrl: string): Promise<RedisTarget | undefined> => {
+  const createClient = await defaultIoredisFactory();
+  try {
+    const { path, host, password } = createClient(redisUrl, { lazyConnect: true }).options;
+    return path ? { kind: "socket" } : { kind: "network", host: host ?? "localhost", presentsPassword: Boolean(password) };
+  } catch {
+    return undefined;
+  }
 };
 
 /**
