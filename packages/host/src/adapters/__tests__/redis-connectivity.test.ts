@@ -17,6 +17,8 @@ import {
   createIoredisRedisPort,
   createRedisConnectivity,
   disconnectRedisQuietly,
+  quitOrDrop,
+  REDIS_COMMAND_TIMEOUT_MS,
   type RedisClientFactory,
 } from "../redis-connectivity.js";
 import {
@@ -269,6 +271,7 @@ class FakeRedis {
     const hash = this.hashes.get(key);
     return hash === undefined ? { tokens: "10", micros: "5" } : Object.fromEntries(hash);
   }
+  disconnect(reconnect = false): void { this.rec("disconnect", [reconnect]); }
   async quit(): Promise<string> {
     this.rec("quit", []);
     return "OK";
@@ -373,6 +376,7 @@ describe("createRedisConnectivity — per-tenant ACL credential override", () =>
       expect("password" in opts()).toBe(false);
       expect(opts().lazyConnect).toBe(true);
       expect(opts().autoResendUnfulfilledCommands).toBe(false);
+      expect(opts().enableOfflineQueue).toBe(false);
       expect(opts().enableReadyCheck).toBe(false);
     }
   });
@@ -385,6 +389,7 @@ describe("createRedisConnectivity — per-tenant ACL credential override", () =>
     expect("username" in opts()).toBe(false);
     expect("password" in opts()).toBe(false);
     expect("enableReadyCheck" in opts()).toBe(false);
+    expect(opts().commandTimeout).toBe(REDIS_COMMAND_TIMEOUT_MS);
   });
 });
 
@@ -500,23 +505,30 @@ describe("createRedisConnectivity — data port", () => {
     ]);
   });
 
-  it("surfaces primary + UNWATCH cleanup failures and poisons later WATCH transactions", async () => {
+  it("surfaces primary + UNWATCH cleanup failures and replaces the watching connection", async () => {
     const fake = new FakeRedis({ throwOn: ["get", "unwatch"] });
     const { bundle } = await wire(fake);
 
     const first = await bundle.redis.compareAndDelete("lease", "owner-a");
-    const callsAfterFailure = [...fake.calls];
-    const second = await bundle.redis.compareAndDelete("another-lease", "owner-b");
-
     expect(isErr(first)).toBe(true);
     if (isErr(first) && first.error.kind === "redis-unavailable") {
       expect(first.error.operation).toContain("primary failure: get boom");
       expect(first.error.operation).toContain("UNWATCH cleanup failure: unwatch boom");
-      expect(first.error.operation).toContain("optimistic transactions disabled");
     }
-    expect(second).toEqual(first);
-    expect(fake.calls).toEqual(callsAfterFailure);
-    expect(fake.calls.map((call) => call.m)).toEqual(["watch", "get", "unwatch"]);
+    expect(fake.calls.map((call) => call.m)).toEqual(["watch", "get", "unwatch", "disconnect"]);
+    expect(fake.calls.at(-1)?.args).toEqual([true]);
+
+    // The new connection watches nothing, so later transactions are not refused.
+    await bundle.redis.compareAndDelete("another-lease", "owner-b");
+    expect(fake.calls.filter((call) => call.m === "watch")).toHaveLength(2);
+  });
+
+  it("does not cut a redial short when the watching connection is already gone", async () => {
+    const fake = new FakeRedis({ throwOn: ["unwatch"] });
+    const { bundle } = await wire(fake);
+    fake.get = async () => { fake.status = "reconnecting"; throw new Error("Connection is closed."); };
+    expect(isErr(await bundle.redis.compareAndDelete("lease", "owner-a"))).toBe(true);
+    expect(fake.calls.map((call) => call.m)).toEqual(["watch", "unwatch"]);
   });
 
   it("serializes optimistic transactions on the shared command connection", async () => {
@@ -783,10 +795,23 @@ describe("createRedisConnectivity — data port", () => {
   });
 
   it("disconnect quits the client", async () => {
-    const fake = new FakeRedis();
+    const fake = new FakeRedis({ initialStatus: "ready" });
     const { bundle } = await wire(fake);
     await bundle.disconnect();
-    expect(fake.calls.some((c) => c.m === "quit")).toBe(true);
+    expect(fake.calls.map((c) => c.m)).toEqual(["quit"]);
+  });
+
+  it("drops the connection when QUIT fails, and rejects only when Redis did not answer", async () => {
+    const calls: string[] = [];
+    const client = (status: "ready" | "reconnecting", failure: string) => ({
+      status,
+      quit: async (): Promise<"OK"> => { calls.push("quit"); throw new Error(failure); },
+      disconnect: () => { calls.push("drop"); },
+    });
+    await expect(quitOrDrop(client("ready", "Command timed out"))).rejects.toThrow("Command timed out");
+    await quitOrDrop(client("ready", "Connection is closed."));
+    await quitOrDrop(client("reconnecting", "never asked"));
+    expect(calls).toEqual(["quit", "drop", "quit", "drop", "drop"]);
   });
 
   it("quiet disconnect contains hostile cleanup failures and fallback logger throws", async () => {
@@ -866,35 +891,6 @@ describe("createRedisConnectivity — spend-ledger capability", () => {
       { m: "multi.expire", args: ["run:spend", 900] },
       { m: "multi.exec", args: [] },
     ]);
-  });
-
-  // WATCH state is per-CONNECTION, so once a prior transaction's own UNWATCH
-  // cleanup has failed, every later transaction on this shared connection is
-  // unreliable — not only the WATCH-issuing ones. The checkpoint/spend commit
-  // shares that connection and must honour the same poison gate, failing fast
-  // with the recorded diagnostic instead of issuing commands.
-  it("refuses the atomic checkpoint once the shared connection's WATCH state is poisoned", async () => {
-    const fake = new FakeRedis({ throwOn: ["get", "unwatch"] });
-    const { bundle } = await wire(fake);
-
-    const poisoning = await bundle.redis.compareAndDelete("lease", "owner-a");
-    expect(isErr(poisoning)).toBe(true);
-    const callsAfterPoisoning = [...fake.calls];
-
-    const result = await bundle.redis.commitCheckpointAndRetainSpend?.({
-      checkpointKey: "run:node",
-      checkpointValue: "checkpoint",
-      spendKey: "run:spend",
-      checkpointTtlSec: 300,
-      spendTtlSec: 900,
-    });
-
-    expect(result !== undefined && isErr(result)).toBe(true);
-    if (result !== undefined && isErr(result) && result.error.kind === "redis-unavailable") {
-      expect(result.error.operation).toContain("optimistic transactions disabled");
-    }
-    // Fails fast: no MULTI is issued on the poisoned connection.
-    expect(fake.calls).toEqual(callsAfterPoisoning);
   });
 
   it("fails the atomic checkpoint when spend retention reports a command error", async () => {
@@ -1239,6 +1235,7 @@ describe("createIoredisRedisPort — transaction serialization (fake client)", (
     };
 
     const client = {
+      status: "ready",
       watch: async () => { calls.push("append:watch"); return "OK"; },
       unwatch: async () => "OK",
       hget: async () => {

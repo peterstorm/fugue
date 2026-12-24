@@ -5,7 +5,7 @@ import {
   nonEmptyString,
   safeErrorMessage,
 } from "@fuguejs/framework";
-import type { FrameworkLogger, LlmClient, LlmPricingModel, TracingResource } from "@fuguejs/framework";
+import type { FrameworkLogger, LlmClient, LlmPricingModel, QueueBackend, TracingResource } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import type { HostConfig } from "./domain/config.js";
 import type { HostError } from "./domain/host-error.js";
@@ -13,6 +13,7 @@ import { redisCredentialPosture, redisCredentialWarning } from "./domain/redis-c
 import type { LogPort } from "./ports.js";
 import type { ProcessSignalPort } from "./lifecycle/signals.js";
 import type { TenantId } from "./domain/tenant.js";
+import { closeHitlQueueBackend } from "./hitl/queue-backend.js";
 import { startObservability, type ObservabilityRuntime, type ObservabilitySeams } from "./adapters/observability.js";
 
 export interface JsonLogSink {
@@ -115,6 +116,28 @@ export const disconnectRedisClients = async (
       `Redis disconnect failed: ${failures.map((failure) => failure.message).join("; ")}`,
     );
   }
+};
+
+/**
+ * A booted host's `onShutdown`. The three share nothing, so none waits for
+ * another: traces still go out while an unreachable Redis is being given up on.
+ */
+export const closeInfrastructure = async (
+  infrastructure: {
+    readonly queueBackend: Pick<QueueBackend, "close"> | undefined;
+    readonly observability: Pick<ObservabilityRuntime, "shutdown">;
+    readonly redis: { readonly disconnect: () => Promise<void> };
+  },
+  logger: Pick<LogPort, "error">,
+): Promise<void> => {
+  const { queueBackend, observability, redis } = infrastructure;
+  const outcomes = await Promise.allSettled([
+    closeHitlQueueBackend(queueBackend, logger),
+    observability.shutdown(),
+    redis.disconnect(),
+  ]);
+  const failures = outcomes.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason as unknown] : []));
+  if (failures.length > 0) throw failures.length === 1 ? failures[0] : new AggregateError(failures, "Infrastructure cleanup failed");
 };
 
 /** Structured JSON logger shared by every executable shell entrypoint. */

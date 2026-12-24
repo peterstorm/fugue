@@ -16,6 +16,7 @@ import { describe, it, expect } from "bun:test";
 import { isOk, isErr } from "@fuguejs/framework";
 import type { Redis as IoRedis } from "ioredis";
 import { createRedisBundle } from "../redis-bundle.js";
+import { REDIS_COMMAND_OPTIONS } from "../redis-connectivity.js";
 import type { RedisClientFactory } from "../redis-connectivity.js";
 import type { LogPort } from "../../ports.js";
 
@@ -73,7 +74,12 @@ class FakeClient {
     this.connectCalls += 1;
     this.status = "ready";
   }
-  async ping(): Promise<string> { this.rec("ping", []); return "PONG"; }
+  pingFailure: string | undefined;
+  async ping(): Promise<string> {
+    this.rec("ping", []);
+    if (this.pingFailure !== undefined) throw new Error(this.pingFailure);
+    return "PONG";
+  }
   async publish(channel: string, message: string): Promise<number> {
     this.rec("publish", [channel, message]);
     return 1;
@@ -85,7 +91,13 @@ class FakeClient {
     this.rec("xadd", args);
     return "1700000000000-0";
   }
-  async quit(): Promise<string> { this.rec("quit", []); return "OK"; }
+  quitFails = false;
+  async quit(): Promise<string> {
+    this.rec("quit", []);
+    if (this.quitFails) throw new Error("Command timed out");
+    return "OK";
+  }
+  disconnect(reconnect = false): void { this.rec("disconnect", [reconnect]); }
 }
 
 const silentLogger = (): LogPort & { readonly errors: string[] } => {
@@ -174,13 +186,13 @@ describe("createRedisBundle — connection-error listeners", () => {
 // ── Client construction ──────────────────────────────────────────────────────
 
 describe("createRedisBundle — client construction", () => {
-  it("builds both clients lazily and with a bounded retry count", async () => {
+  it("builds both clients lazily; only commands get a time limit and are never sent late", async () => {
     const { options } = await wire(new FakeClient(), new FakeClient());
-    expect(options).toHaveLength(2);
-    for (const opts of options) {
-      expect(opts.lazyConnect).toBe(true);
-      expect(opts.maxRetriesPerRequest).toBe(3);
-    }
+    expect(options).toEqual([
+      REDIS_COMMAND_OPTIONS,
+      // ioredis leaves a timed-out automatic resubscribe unhandled, which would end the process.
+      { maxRetriesPerRequest: 3, lazyConnect: true },
+    ]);
   });
 
   it("a factory that throws yields Err with the URL credential redacted", async () => {
@@ -217,6 +229,26 @@ describe("createRedisBundle — connect guard", () => {
     const result = await bundle.connectivity.ping();
     expect(isErr(result)).toBe(true);
     if (isErr(result)) expect(JSON.stringify(result.error)).toContain("PING");
+  });
+});
+
+describe("createRedisBundle — liveness ping", () => {
+  const reconnects = (client: FakeClient) => client.calls.filter((c) => c.m === "disconnect").map((c) => c.args);
+
+  it("replaces the connection when it times out, and reports it", async () => {
+    const command = new FakeClient();
+    command.pingFailure = "Command timed out";
+    const { bundle } = await wire(command, new FakeClient());
+    expect(isErr(await bundle.connectivity.ping())).toBe(true);
+    expect(reconnects(command)).toEqual([[true]]);
+  });
+
+  it("keeps a connection whose Redis answers with an error", async () => {
+    const command = new FakeClient();
+    command.pingFailure = "LOADING Redis is loading the dataset in memory";
+    const { bundle } = await wire(command, new FakeClient());
+    expect(isErr(await bundle.connectivity.ping())).toBe(true);
+    expect(reconnects(command)).toEqual([]);
   });
 });
 
@@ -375,10 +407,23 @@ describe("createRedisBundle — disconnect", () => {
   it("quits BOTH clients, so a restart loop cannot leak a connection per attempt", async () => {
     const command = new FakeClient();
     const sub = new FakeClient();
+    command.status = sub.status = "ready";
     const { bundle } = await wire(command, sub);
 
     await bundle.disconnect();
     expect(command.calls.map((c) => c.m)).toContain("quit");
     expect(sub.calls.map((c) => c.m)).toContain("quit");
+  });
+
+  it("drops each client that does not answer QUIT, and names both", async () => {
+    const command = new FakeClient();
+    const sub = new FakeClient();
+    command.status = sub.status = "ready";
+    command.quitFails = sub.quitFails = true;
+    const { bundle } = await wire(command, sub);
+
+    await expect(bundle.disconnect()).rejects.toThrow("command: Command timed out; subscriber: Command timed out");
+    expect(command.calls.map((c) => c.m)).toContain("disconnect");
+    expect(sub.calls.map((c) => c.m)).toContain("disconnect");
   });
 });

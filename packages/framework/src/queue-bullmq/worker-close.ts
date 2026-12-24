@@ -40,6 +40,29 @@ export const closeOrDrop = (target: Closable, isBusy: () => boolean, checks: Clo
     target.close().finally(() => clearInterval(timer)).then(() => resolve(), reject);
   });
 
+/** The part of an ioredis client that tells whether Redis is there. */
+export interface PingableRedis {
+  readonly status: string;
+  readonly ping: () => Promise<unknown>;
+}
+
+/**
+ * Whether Redis is connected and answered the ping sent on an earlier look. A
+ * connection can stay open to a Redis that has gone silent, so its status alone
+ * does not tell. The first look trusts the status.
+ */
+export const answeringRedis = (redis: PingableRedis): (() => boolean) => {
+  let awaitingReply = false;
+  return () => {
+    if (redis.status !== "ready") return false;
+    if (awaitingReply) return false;
+    awaitingReply = true;
+    const answered = (): void => { awaitingReply = false; };
+    redis.ping().then(answered, answered);
+    return true;
+  };
+};
+
 /** What closing needs of BullMQ's `Worker`. `force` skips running jobs and drops the connections. */
 export interface ClosableWorker {
   readonly close: (force?: boolean) => Promise<void>;
@@ -48,16 +71,18 @@ export interface ClosableWorker {
 
 export interface WorkerCloseOpts {
   readonly queueName: string;
-  readonly isRedisConnected: () => boolean;
+  /** Call once per check: a call may send a ping, and the next is false until that is answered. */
+  readonly probeRedis: () => boolean;
   readonly runningJobs: () => number;
   readonly checks: CloseChecks;
 }
 
-const connectsInTime = async ({ isRedisConnected, checks }: WorkerCloseOpts): Promise<boolean> => {
-  for (let look = 0; look < checks.maxReconnect && !isRedisConnected(); look += 1) {
-    await new Promise((resolve) => setTimeout(resolve, checks.everyMs));
+const connectsInTime = async ({ probeRedis, checks }: WorkerCloseOpts): Promise<boolean> => {
+  for (let look = 0; look <= checks.maxReconnect; look += 1) {
+    if (look > 0) await new Promise((resolve) => setTimeout(resolve, checks.everyMs));
+    if (probeRedis()) return true;
   }
-  return isRedisConnected();
+  return false;
 };
 
 /**
@@ -71,7 +96,7 @@ const connectsInTime = async ({ isRedisConnected, checks }: WorkerCloseOpts): Pr
  * Rejects when the close stays pending while Redis is away or no job is running.
  */
 export const closeWorker = async (worker: ClosableWorker, opts: WorkerCloseOpts): Promise<void> => {
-  const { queueName, isRedisConnected, runningJobs, checks } = opts;
+  const { queueName, probeRedis, runningJobs, checks } = opts;
   if (!(await connectsInTime(opts))) {
     logFrameworkWithoutThrowing(
       "warn",
@@ -87,7 +112,7 @@ export const closeWorker = async (worker: ClosableWorker, opts: WorkerCloseOpts)
       // Not awaited: BullMQ waits here for the same event its close is missing.
       drop: () => void worker.disconnect().catch(() => {}),
     },
-    () => isRedisConnected() && runningJobs() > 0,
+    () => probeRedis() && runningJobs() > 0,
     checks,
   );
 };

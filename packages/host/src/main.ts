@@ -10,8 +10,9 @@ import { parseHostConfig, type HostConfig } from "./domain/config.js";
 import { formatHostError } from "./domain/host-error.js";
 import { createHost } from "./host.js";
 import { createRedisConnectivity, disconnectRedisQuietly } from "./adapters/redis-connectivity.js";
-import { closeHitlQueueBackend, createHitlQueueBackend } from "./hitl/queue-backend.js";
+import { createHitlQueueBackend } from "./hitl/queue-backend.js";
 import {
+  closeInfrastructure,
   createJsonConsoleLogger,
   frameworkLoggerOver,
   observabilityResource,
@@ -74,11 +75,7 @@ const serveHost = async (
         sharedInfra,
         logger,
         queueBackend,
-        onShutdown: async () => {
-          await closeHitlQueueBackend(queueBackend, logger);
-          await observability.shutdown();
-          await redis.disconnect();
-        },
+        onShutdown: () => closeInfrastructure({ queueBackend, observability, redis }, logger),
       }),
     { logger, process: realProcessSignalPort },
   );

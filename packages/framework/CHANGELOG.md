@@ -12,12 +12,26 @@ pre-1.0, so a minor bump may carry breaking changes.
 ### Fixed
 
 - Closing the BullMQ backend no longer waits forever when Redis is gone, which kept
-  a host with approvals enabled from shutting down.
-  While Redis is there, running jobs still finish first. When it does not come
+  a host with approvals enabled from shutting down. While Redis is there, running jobs still finish first. When it does not come
   back within a second, the worker closes without them, and BullMQ's stalled-job
   check delivers them again, or fails a job that had already stalled once. A
   close that still cannot finish rejects after about five seconds with nothing
   left to wait for, and drops its connections.
+- The host waits at most five seconds for Redis to answer a command on its own
+  connection; enqueues use the BullMQ connections below. When Redis
+  went silent but kept its connections open, as in a network failure, requests
+  hung until TCP gave up, and so did shutdown. Such a request now fails, and
+  shutdown finishes and exits 1. Traces no longer wait for the queue and Redis
+  to close.
+- A host recovers by itself when Redis fails over and leaves the old connections
+  open but dead. The host and the supervisor replace a connection whose liveness
+  ping goes unanswered, and the BullMQ queue one that has not answered for
+  15 to 20 seconds. Before, they stayed on the dead connection until TCP gave up.
+- The host and supervisor no longer send a Redis command after reporting it as
+  failed. Commands used to wait inside the driver while it reconnected; now
+  they wait up to one second for the connection and are otherwise never sent.
+- Losing Redis during a guarded write no longer disables guarded writes, which
+  approvals need, until the host restarts. The connection is replaced instead.
 
 ## [0.9.0] — 2026-12-24
 

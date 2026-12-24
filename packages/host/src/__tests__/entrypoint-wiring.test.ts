@@ -6,6 +6,7 @@ import { parseHostConfig } from "../domain/config.js";
 import {
   createHostLlmClient,
   createJsonConsoleLogger,
+  closeInfrastructure,
   disconnectRedisClients,
   frameworkLoggerOver,
   hostLlmPricingModel,
@@ -201,6 +202,46 @@ describe("Redis entrypoint cleanup", () => {
       kind: "redis-unavailable",
       operation: "GET fugue:key (NOAUTH password [redacted] from [redacted])",
     });
+  });
+});
+
+describe("closeInfrastructure", () => {
+  const logged: string[] = [];
+  const logger = { error: (message: string) => { logged.push(message); } };
+
+  it("does not make traces wait for the queue or Redis", async () => {
+    const flushed = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const closing = closeInfrastructure({
+      queueBackend: { close: () => release.promise },
+      observability: { shutdown: async () => { flushed.resolve(); } },
+      redis: { disconnect: () => release.promise },
+    }, logger);
+    await flushed.promise;
+    release.resolve();
+    await expect(closing).resolves.toBeUndefined();
+  });
+
+  it("rejects with Redis's own failure after everything has closed; a queue failure is only logged", async () => {
+    const redisDown = new Error("Command timed out");
+    let shutdowns = 0;
+    await expect(closeInfrastructure({
+      queueBackend: { close: async () => { throw new Error("queue gone"); } },
+      observability: { shutdown: async () => { await Bun.sleep(5); shutdowns += 1; } },
+      redis: { disconnect: async () => { throw redisDown; } },
+    }, logger)).rejects.toBe(redisDown);
+    expect(shutdowns).toBe(1);
+    expect(logged).toEqual(["Failed to close HITL queue backend"]);
+  });
+
+  it("reports both when telemetry and Redis fail", async () => {
+    const failures = [new Error("exporter gone"), new Error("Command timed out")];
+    const failure = await closeInfrastructure({
+      queueBackend: undefined,
+      observability: { shutdown: async () => { throw failures[0]; } },
+      redis: { disconnect: async () => { throw failures[1]; } },
+    }, logger).then(() => undefined, (error: unknown) => error);
+    expect((failure as AggregateError).errors).toEqual(failures);
   });
 });
 
