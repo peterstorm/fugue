@@ -31,7 +31,7 @@
     "@fuguejs/pg": "workspace:*",
     "applicationinsights": "^3.10.0",
     "hono": "^4.13.26",
-    "ioredis": "^5.10.1",
+    "ioredis": "^6.2.0",
     "jose": "6.1.0",
     "oracledb": "^7.0.0",
     "pg": "^8.13.0",
