@@ -15,19 +15,26 @@ Accepted (2026-12-24).
 |---|---|---|
 | `0 5 1 * 1-7`, a day field naming every value | the 1st | daily |
 | `0 5 * * 2/7`, a weekday with a step | Tuesday and Sunday | Tuesday |
-| `0 0 1,1 * *`, a repeated value | accepted | refused |
+| `0 0 1,1 * *`, `0 0 * * 1-5,3` or `0 0 * * 0,7`, a value named twice | accepted | refused |
+| `0 5 1-30 * 1`, days complete in some of the chosen months | Mondays in April, daily in May | daily |
+| `0 0 * * *` where the clock skips midnight (Santiago, Havana, Beirut) | not that day | at 01:00 that day |
 | `H * * * *` | refused | a random minute, new on each parse |
+| most, near the April clock change in Lord Howe | the right time | no time, or one already gone |
+
+The last row is a fault in version 5: it cannot step past a clock that goes back by half an hour, which only Australia/Lord_Howe does. An hourly task there would have stopped, or been enqueued without pause for half an hour.
 
 ## Decision
 
 - `@fuguejs/framework` accepts BullMQ `^5.76.6 || ^6.7.15`, so an application chooses when it moves. The host image and the tests use 6.
 - `nextFireAfter` is the only caller of `cron-parser`.
-- A day field that names every value is read as `*`, as before. A monthly task that silently runs daily is worse than any gain from the new reading.
+- `nextFireAfter` never answers a time that is not later than the one asked about. If the search fails and the clock goes back by part of an hour within a year, it asks again from that change.
+- A day field that names every day of the chosen months is read as `*`, as before. A monthly task that silently runs daily is worse than any gain from the new reading.
 - `H` is seeded with the task's id, so each process and each re-arm gets the same time.
-- The weekday step and the repeated value follow `cron-parser` 5. The first was a fault in 4; the second is reported when the task is armed.
+- The other rows follow `cron-parser` 5. The weekday step and the skipped midnight were faults in 4; a value named twice is reported when the task is armed.
+- CI runs the queue tests a second time on the oldest BullMQ 5 the framework accepts.
 
 ## Consequences
 
-- A task with a repeated value in its expression is no longer armed. The scheduler logs an error that names the task, as for any invalid expression.
+- A task that names a value twice is no longer armed. The scheduler logs an error that names the task, as for any invalid expression.
 - `0-6` as the weekday stays a restriction, as in 4 and in other crons: `0 5 1 * 0-6` runs daily.
 - Hosts on BullMQ 5 and 6 can share a queue during a rollout, and a rollback does not lose jobs.

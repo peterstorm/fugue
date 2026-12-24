@@ -6,7 +6,8 @@ on:
 # `scripts/verify.sh` is the authoritative phase list. CI splits it across two
 # parallel jobs: the phases that need no Redis (static-checks) and the ones
 # that need a Redis server (workspace-gate). Together they run exactly
-# verify.sh's phases (pinned by scripts/__tests__/verification-workflows.test.ts).
+# verify.sh's phases (pinned by scripts/__tests__/verification-workflows.test.ts),
+# and then the queue tests again on BullMQ 5, which changes the install.
 jobs:
   static-checks:
     runs-on: ubuntu-latest
@@ -58,6 +59,14 @@ jobs:
         run: bun run test:scripts
       - name: Package tests
         run: bun run test
+      # The framework accepts BullMQ 5 and 6; bun.lock holds 6. Last, because it
+      # replaces the installed BullMQ.
+      - name: Queue tests on BullMQ 5
+        run: |
+          bun add --dev --exact --cwd packages/host bullmq@5.76.6
+          test "$(cd packages/framework && bun -p 'require("bullmq/package.json").version')" = 5.76.6
+          bun run --cwd packages/framework typecheck
+          bun test packages/framework/src/queue-bullmq bullmq-adapter-unit bullmq-unrecorded-ordinal enqueue-genesis-ordinal job-like-conformance packages/host/src/hitl/adapters/__tests__/run-queue
 
   original-image-oracle-smoke:
     runs-on: ubuntu-latest

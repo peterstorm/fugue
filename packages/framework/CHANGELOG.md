@@ -11,10 +11,13 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ### Changed
 
-- `cron-parser` 5.10.7, which fixes GHSA-r9w7-75q6-r884. Schedules keep their
-  times, with three exceptions (ADR-0125): a weekday with a step (2/7) no
-  longer also fires on Sunday; a repeated value, such as `1,1`, is refused and
-  logged; and `H` is accepted, as a time chosen from the task's id.
+- `cron-parser` 5.10.7, which fixes GHSA-r9w7-75q6-r884. These
+  schedules change (ADR-0125): a weekday with a step (2/7) no longer also fires
+  on Sunday; an expression that names a value twice (`1,1`, `1-5,3`, or Sunday
+  as both 0 and 7) is refused and logged; a day-of-month list that is complete
+  in only some of the chosen months counts as a restriction in all of them; a
+  task due in an hour the clock skips over midnight runs that day instead of
+  not at all; and `H` is accepted, as a time chosen from the task's id.
 - `@fuguejs/framework` accepts BullMQ 6 as well as 5, and the host image uses 6,
   which fixes GHSA-rfgr-cjwv-66j6. Both read the same jobs in Redis, so a rollout
   or a rollback keeps them.
@@ -24,6 +27,9 @@ pre-1.0, so a minor bump may carry breaking changes.
 - `createCronScheduler` fired a task at once, and again without pause, when its
   next time was more than about 25 days away, which is longer than one timer can
   wait. A monthly task was enqueued hundreds of times a second.
+- A timer that woke just before the due time enqueued the task twice.
+- `stop()` left a timer armed when a fire was under way.
+- The error for a schedule that yields no next time names the task.
 
 ## [0.8.2] — 2026-12-23
 

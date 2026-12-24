@@ -310,6 +310,21 @@ describe("reusable verification workflow", () => {
     expect(workflowText).not.toContain("continue-on-error");
   });
 
+  it("tests the queue on the oldest BullMQ 5 the framework accepts, after everything else", () => {
+    const steps = stepsOf(jobOf(workflow("verify.yml"), "workspace-gate"));
+    const last = steps.at(-1);
+    const run = text(last?.run, "Queue tests on BullMQ 5.run");
+    const framework: unknown = JSON.parse(readFileSync(resolve(repoRoot, "packages/framework/package.json"), "utf8"));
+    const peers = record(record(framework, "framework").peerDependencies, "framework.peerDependencies");
+    const oldest = /\^(5\.\d+\.\d+)/.exec(text(peers.bullmq, "peer bullmq"))?.[1];
+
+    expect(last?.name).toBe("Queue tests on BullMQ 5");
+    expect(oldest).toBeDefined();
+    expect(run).toContain(`bullmq@${oldest}\n`);
+    expect(run).toContain(`= ${oldest}\n`);
+    expect(run).toContain("packages/framework/src/queue-bullmq ");
+  });
+
   it("preserves the original production-image Oracle smoke", () => {
     const oracle = jobOf(workflow("verify.yml"), "original-image-oracle-smoke");
     const container = record(oracle.container, "oracle.container");
