@@ -1,11 +1,11 @@
-// CronScheduler — imperative shell over cron-parser.
+// CronScheduler — imperative shell over `nextFireAfter`.
 // Must not import bullmq, ioredis or queue-bullmq/** (check-imports.ts).
 
-import { parseExpression } from "cron-parser";
 import type { MarkerStore } from "../queue/types.js";
 import type { TaskConfig, TaskRegistry, TaskRegistryStore } from "./types.js";
 import { diffRegistry } from "./diff.js";
 import { hasCycle } from "./cycle.js";
+import { nextFireAfter } from "./next-fire.js";
 import { fwLogger } from "../logger.js";
 import { retryAsync } from "../shared/retry-async.js";
 
@@ -27,7 +27,7 @@ export interface CronSchedulerOpts {
    * `${task.id}-${triggeredAt.getTime()}`).
    */
   enqueue: (task: TaskConfig, triggeredAt: Date) => Promise<void>;
-  /** Clock; defaults to `() => new Date()` (a `Date`, as cron-parser wants). */
+  /** Clock; defaults to `() => new Date()`. */
   now?: () => Date;
   /** Shared registry for cross-process `resolveDependents`; omitted, the reconciled local one. */
   registryStore?: TaskRegistryStore;
@@ -55,16 +55,6 @@ export function createCronScheduler(
   const consecutiveFailures = new Map<string, number>();
   let activeRegistry: TaskRegistry = new Map();
 
-  function getNextDate(cron: string, after: Date): Date | null {
-    try {
-      const interval = parseExpression(cron, { currentDate: after });
-      return interval.next().toDate();
-    } catch (err) {
-      fwLogger().error(`[CronScheduler] Failed to parse cron "${cron}" after ${after.toISOString()}:`, err);
-      return null;
-    }
-  }
-
   // Each fire re-reads the live task, so a config `reconcile` updated between
   // arm and fire wins over a stale closure; a removed task ends the chain.
   function onTimerFire(taskId: string): void {
@@ -90,8 +80,12 @@ export function createCronScheduler(
     }
   }
 
+  // A longer wait is made in steps: a timer asked for more fires at once.
   function armTimer(taskId: string, delayMs: number): void {
-    timers.set(taskId, setTimeout(() => onTimerFire(taskId), delayMs));
+    const stepMs = Math.min(delayMs, MAX_TIMER_MS);
+    const onStep = (): void =>
+      stepMs < delayMs ? armTimer(taskId, delayMs - stepMs) : onTimerFire(taskId);
+    timers.set(taskId, setTimeout(onStep, stepMs));
   }
 
   /** Arm the next cron fire after `after` (a re-arm), or after now (a first arm). */
@@ -99,12 +93,13 @@ export function createCronScheduler(
     disarmTask(task.id);
     const nowDate = now();
     const from = after ?? nowDate;
-    const nextDate = getNextDate(task.cron, from);
-    if (nextDate === null) {
+    const next = nextFireAfter(task, from);
+    if (!next.ok) {
+      fwLogger().error(`[CronScheduler] Failed to parse cron "${task.cron}" after ${from.toISOString()}:`, next.error.cause);
       fwLogger().warn(`[CronScheduler] Task "${task.id}" will NOT be ${after === undefined ? "armed" : "re-armed"} — cron "${task.cron}" yielded no next date after ${from.toISOString()}`);
       return;
     }
-    armTimer(task.id, Math.max(0, nextDate.getTime() - nowDate.getTime()));
+    armTimer(task.id, Math.max(0, next.value.getTime() - nowDate.getTime()));
   }
 
   // A failed fire re-arms at an exponentially growing delay instead of the cron tick.
@@ -264,6 +259,9 @@ export function createCronScheduler(
 
 /** A marker outlives the task's validity window by a 60s grace period. */
 const markerTtlSeconds = (task: TaskConfig): number => Math.ceil(task.validForMs / 1000) + 60;
+
+/** The longest delay `setTimeout` holds, about 25 days. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** Backoff for the first consecutive failure; each further failure doubles it. */
 export const BACKOFF_BASE_MS = 1_000;

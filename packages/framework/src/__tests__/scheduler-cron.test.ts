@@ -674,6 +674,42 @@ const recordTimerDelays = (): { readonly delays: number[]; readonly restore: () 
   return { delays, restore: () => { globalThis.setTimeout = original; } };
 };
 
+describe("createCronScheduler — a fire further away than one timer can wait", () => {
+  it("waits in steps a timer can hold, and fires only at the cron time", async () => {
+    let clock = new Date(2026, 11, 2, 12, 0, 0);
+    const pending: Array<{ fn: () => void; ms: number }> = [];
+    const original = globalThis.setTimeout;
+    globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+      pending.push({ fn, ms: ms ?? 0 });
+      return 0;
+    }) as unknown as typeof setTimeout;
+    const firedAt: Date[] = [];
+    const scheduler = createCronScheduler(makeMarkerStore(), {
+      now: () => clock,
+      enqueue: async (_task, at) => { firedAt.push(at); },
+    });
+
+    try {
+      // Two months and a day away: more than two full timers.
+      scheduler.reconcile(makeRegistry([{ id: "A", cron: "0 5 3 2 *" }]));
+      let steps = 0;
+      while (firedAt.length === 0 && steps < 10) {
+        const timer = pending.shift();
+        if (timer === undefined) break;
+        expect(timer.ms).toBeLessThanOrEqual(2 ** 31 - 1);
+        clock = new Date(clock.getTime() + timer.ms);
+        timer.fn();
+        steps += 1;
+      }
+      expect(firedAt).toEqual([new Date(2027, 1, 3, 5, 0, 0)]);
+      expect(steps).toBe(3);
+    } finally {
+      globalThis.setTimeout = original;
+      await scheduler.stop();
+    }
+  });
+});
+
 describe("createCronScheduler — failure backoff", () => {
   it("a clock that throws on the fire tick is logged and re-armed at the first backoff delay", async () => {
     const { warnings, errors } = captureFrameworkLog();
