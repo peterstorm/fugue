@@ -5,6 +5,7 @@
  * is testable through the injected `createClient`.
  */
 
+import type { Redis as IoRedis } from "ioredis";
 import type { Result } from "@fuguejs/framework";
 import { ok, err } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
@@ -17,6 +18,8 @@ import {
   defaultIoredisFactory,
   ensureConnected,
   pingPortOf,
+  quitOrDrop,
+  REDIS_COMMAND_TIMEOUT_MS,
   redisCallOf,
 } from "./redis-connectivity.js";
 import type { RedisClientFactory } from "./redis-connectivity.js";
@@ -36,6 +39,64 @@ export interface RedisBundle {
   readonly disconnect: () => Promise<void>;
 }
 
+type RedisFailure = (operation: string, error: unknown) => HostError;
+
+const pubSubPortOf = (client: IoRedis, subClient: IoRedis, redisFailure: RedisFailure): RedisPubSubPort => {
+  const redisCall = redisCallOf(redisFailure);
+  return {
+    publish: (channel, message) =>
+      redisCall(() => `PUBLISH ${channel}`, async () => { await client.publish(channel, message); }),
+    subscribe: (channel, handler) =>
+      redisCall(() => `SUBSCRIBE ${channel}`, async () => {
+        await ensureConnected(subClient);
+        // Named so unsubscribe detaches exactly this listener from the shared
+        // connection; otherwise each cycle leaks one and a resubscribe double-delivers.
+        const onMessage = (receivedChannel: string, message: string): void => {
+          if (receivedChannel === channel) handler(message);
+        };
+        subClient.on("message", onMessage);
+        await subClient.subscribe(channel);
+        return {
+          unsubscribe: async () => {
+            // Listener first, so no delivery reaches the handler even if UNSUBSCRIBE rejects.
+            subClient.off("message", onMessage);
+            await subClient.unsubscribe(channel);
+          },
+        };
+      }),
+  };
+};
+
+const aclAdminPortOf = (client: IoRedis, redisFailure: RedisFailure): RedisAclAdminPort => {
+  const aclCommand = async (
+    subcommand: "SETUSER" | "DELUSER",
+    username: string,
+    rules: readonly string[],
+  ): Promise<Result<void, HostError>> => {
+    try {
+      await ensureConnected(client);
+      await client.call("ACL", subcommand, username, ...rules);
+      return ok(undefined);
+    } catch (error) {
+      return err(redisFailure(`ACL ${subcommand} ${username}`, error));
+    }
+  };
+
+  return {
+    setUser: (username, rules) => aclCommand("SETUSER", username, rules),
+    delUser: (username) => aclCommand("DELUSER", username, []),
+  };
+};
+
+// No catch: `AuditStreamPort` is a plain Promise; `createRedisStreamAuditSink` owns the catch.
+const auditStreamPortOf = (client: IoRedis): AuditStreamPort => ({
+  xAdd: async (streamKey, fields) => {
+    await ensureConnected(client);
+    const id = await client.xadd(streamKey, "*", ...Object.entries(fields).flat());
+    return String(id);
+  },
+});
+
 /** @param redisUrl may carry credentials; every error raised here is redacted. */
 export const createRedisBundle = async (
   redisUrl: string,
@@ -44,7 +105,13 @@ export const createRedisBundle = async (
 ): Promise<Result<RedisBundle, HostError>> => {
   try {
     const makeClient = createClient ?? (await defaultIoredisFactory());
-    const clientOptions = { maxRetriesPerRequest: 3, lazyConnect: true } as const;
+    const clientOptions = {
+      maxRetriesPerRequest: 3,
+      commandTimeout: REDIS_COMMAND_TIMEOUT_MS,
+      // A command already reported as failed must not run after a reconnect.
+      autoResendUnfulfilledCommands: false,
+      lazyConnect: true,
+    } as const;
     const client = makeClient(redisUrl, clientOptions);
     const subClient = makeClient(redisUrl, clientOptions);
     // Before either can dial: this process has no uncaughtException handler,
@@ -55,70 +122,26 @@ export const createRedisBundle = async (
     const redisFailure = (operation: string, error: unknown): HostError =>
       redisOperationFailure(operation, error, redisRedactions);
 
-    const connectivity: RedisConnectivityPort = pingPortOf(client, (error) => redisFailure("PING", error));
-    const redis = createIoredisRedisPort(client, redisFailure);
-    const redisCall = redisCallOf(redisFailure);
-
-    const pubsub: RedisPubSubPort = {
-      publish: (channel, message) =>
-        redisCall(() => `PUBLISH ${channel}`, async () => { await client.publish(channel, message); }),
-      subscribe: (channel, handler) =>
-        redisCall(() => `SUBSCRIBE ${channel}`, async () => {
-          await ensureConnected(subClient);
-          // Named so unsubscribe detaches exactly this listener from the shared
-          // connection; otherwise each cycle leaks one and a resubscribe double-delivers.
-          const onMessage = (receivedChannel: string, message: string): void => {
-            if (receivedChannel === channel) handler(message);
-          };
-          subClient.on("message", onMessage);
-          await subClient.subscribe(channel);
-          return {
-            unsubscribe: async () => {
-              // Listener first, so no delivery reaches the handler even if UNSUBSCRIBE rejects.
-              subClient.off("message", onMessage);
-              await subClient.unsubscribe(channel);
-            },
-          };
-        }),
-    };
-
-    const aclCommand = async (
-      subcommand: "SETUSER" | "DELUSER",
-      username: string,
-      rules: readonly string[],
-    ): Promise<Result<void, HostError>> => {
-      try {
-        await ensureConnected(client);
-        await client.call("ACL", subcommand, username, ...rules);
-        return ok(undefined);
-      } catch (error) {
-        return err(redisFailure(`ACL ${subcommand} ${username}`, error));
-      }
-    };
-
-    const aclAdmin: RedisAclAdminPort = {
-      setUser: (username, rules) => aclCommand("SETUSER", username, rules),
-      delUser: (username) => aclCommand("DELUSER", username, []),
-    };
-
-    // No catch: `AuditStreamPort` is a plain Promise; `createRedisStreamAuditSink` owns the catch.
-    const auditStream: AuditStreamPort = {
-      xAdd: async (streamKey, fields) => {
-        await ensureConnected(client);
-        const id = await client.xadd(streamKey, "*", ...Object.entries(fields).flat());
-        return String(id);
+    const commandPing = pingPortOf(client, (error) => redisFailure("PING", error));
+    const subscriberPing = pingPortOf(subClient, (error) => redisFailure("PING subscriber", error));
+    // A subscriber only listens, so without a ping it would never notice a dead connection.
+    const connectivity: RedisConnectivityPort = {
+      ping: async () => {
+        const command = await commandPing.ping();
+        return command.ok && subClient.status === "ready" ? subscriberPing.ping() : command;
       },
     };
+    const redis = createIoredisRedisPort(client, redisFailure);
 
     return ok({
       connectivity,
       redis,
-      pubsub,
-      aclAdmin,
-      auditStream,
+      pubsub: pubSubPortOf(client, subClient, redisFailure),
+      aclAdmin: aclAdminPortOf(client, redisFailure),
+      auditStream: auditStreamPortOf(client),
       disconnect: () => disconnectRedisClients([
-        { name: "command", quit: () => client.quit() },
-        { name: "subscriber", quit: () => subClient.quit() },
+        { name: "command", quit: () => quitOrDrop(client) },
+        { name: "subscriber", quit: () => quitOrDrop(subClient) },
       ]),
     });
   } catch (error) {

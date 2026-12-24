@@ -73,6 +73,7 @@ import type { SyncLoopHandle, SyncLogger, SyncConfig } from "./sync/sync-loop.js
 import { createSyncCallbacks } from "./sync/sync-callbacks.js";
 import { executeStartup } from "./lifecycle/startup.js";
 import { startRedisProbe } from "./lifecycle/redis-probe.js";
+import { settleBeforeDeadline } from "./domain/settle-before-deadline.js";
 import type { RedisProbeHandle } from "./lifecycle/redis-probe.js";
 import { owned } from "./lifecycle/owned.js";
 import type { Owned } from "./lifecycle/owned.js";
@@ -268,7 +269,7 @@ export const selectHitlNotifierTransport = (
 export interface HitlReconciliationHandle {
   /** Idempotent. */
   readonly stop: () => void;
-  /** Resolves once the in-flight sweep, if any, finishes. */
+  /** Resolves once the in-flight sweep, if any, finishes; rejects when it takes over `SWEEP_SETTLE_MS`. */
   readonly settle: () => Promise<void>;
 }
 
@@ -342,6 +343,12 @@ export const buildHitlNotifier = (
 };
 
 /**
+ * How long shutdown waits for a sweep. Giving up is safe: a sweep only wakes
+ * runs, and the next host's first sweep wakes them again.
+ */
+const SWEEP_SETTLE_MS = 5_000;
+
+/**
  * Queue delivery is only a wakeup, not the ownership source: reconcile once after
  * the worker exists (restart recovery), then periodically for failed enqueues.
  * Sweeps never overlap; every wakeup is idempotent at processRun.
@@ -380,7 +387,11 @@ const startHitlReconciliation = async (
   );
   return {
     stop: () => { clearInterval(timer); },
-    settle: async () => { await inFlight; },
+    settle: async () => {
+      if (inFlight === undefined) return;
+      const sweep = await settleBeforeDeadline(inFlight, SWEEP_SETTLE_MS, () => {});
+      if (sweep.kind === "timed-out") throw new Error(`the sweep did not finish within ${SWEEP_SETTLE_MS} ms`);
+    },
   };
 };
 

@@ -16,7 +16,8 @@ import type {
 } from "../queue/types.js";
 import { adaptBullMQJob } from "./job.js";
 import { queueHandleOver } from "./queue-handle.js";
-import { CLOSE_CHECKS, closeOrDrop, closeWorker } from "./worker-close.js";
+import { SILENCE_CHECKS, silenceDetecting } from "./silence.js";
+import { answeringRedis, CLOSE_CHECKS, closeOrDrop, closeWorker } from "./worker-close.js";
 import { logFrameworkWithoutThrowing } from "../logger.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 
@@ -211,7 +212,7 @@ const openWorker = <S, C>(
   const close = closeOnce(() =>
     closeWorker(worker, {
       queueName: name,
-      isRedisConnected: () => state.redis.status === "ready",
+      isRedisConnected: answeringRedis(state.redis),
       runningJobs: () => runningJobs,
       checks: CLOSE_CHECKS,
     }));
@@ -256,10 +257,28 @@ const closeFailures = (label: string, results: readonly PromiseSettledResult<unk
   for (const r of results) {
     if (r.status === "rejected") {
       const e = r.reason instanceof Error ? r.reason : new Error(String(r.reason));
-      errors.push(new Error(`${label} close failed: ${e.message}`, { cause: e }));
+      errors.push(new Error(`${label} failed: ${e.message}`, { cause: e }));
     }
   }
   return errors;
+};
+
+/** quit() flushes pending commands, then closes; one that finds the connection already closed is done. */
+const quitSharedRedis = async (redis: Redis): Promise<void> => {
+  if (redis.status === "end") return;
+  const quit = async (): Promise<void> => {
+    try {
+      await redis.quit();
+    } catch (error) {
+      redis.disconnect();
+      if (!(error instanceof Error && error.message === "Connection is closed.")) throw error;
+    }
+  };
+  await closeOrDrop(
+    { describe: () => "Shared Redis connection", close: quit, drop: () => redis.disconnect() },
+    () => false,
+    CLOSE_CHECKS,
+  );
 };
 
 const closeBackend = async (state: BullBackendState): Promise<void> => {
@@ -271,28 +290,14 @@ const closeBackend = async (state: BullBackendState): Promise<void> => {
 
   // Workers first: while Redis is there, running jobs settle before queues go away.
   const workerResults = await Promise.allSettled([...state.workerClosers].map((close) => close()));
-  errors.push(...closeFailures("Worker", workerResults));
+  errors.push(...closeFailures("Worker close", workerResults));
 
-  const queueResults = await Promise.allSettled([...state.queueClosers].map((close) => close()));
-  errors.push(...closeFailures("Queue", queueResults));
-
-  // quit() flushes pending commands, then closes; skipped once the client has ended.
-  try {
-    if (state.redis.status !== "end") {
-      const { redis } = state;
-      await closeOrDrop(
-        { describe: () => "Shared Redis connection", close: () => redis.quit(), drop: () => redis.disconnect() },
-        () => false,
-        CLOSE_CHECKS,
-      );
-    }
-  } catch (e) {
-    errors.push(
-      new Error(`Redis quit failed: ${e instanceof Error ? e.message : String(e)}`, {
-        cause: e instanceof Error ? e : undefined,
-      }),
-    );
-  }
+  // Each has its own connection, so they are given up on together, not in turn.
+  const [queueResults, quitResults] = await Promise.all([
+    Promise.allSettled([...state.queueClosers].map((close) => close())),
+    Promise.allSettled([quitSharedRedis(state.redis)]),
+  ]);
+  errors.push(...closeFailures("Queue close", queueResults), ...closeFailures("Redis quit", quitResults));
 
   if (errors.length > 0) {
     throw new AggregateError(
@@ -312,7 +317,7 @@ export function createBullMQBackend(
   connection: ConnectionInput,
   eventLogOpts?: EventLogOpts,
 ): QueueBackend {
-  const redisConnection = __parseConnection(connection);
+  const redisConnection = { ...__parseConnection(connection), Connector: silenceDetecting(SILENCE_CHECKS) };
 
   const redis = new Redis({
     ...redisConnection,

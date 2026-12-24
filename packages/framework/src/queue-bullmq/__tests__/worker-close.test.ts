@@ -1,10 +1,9 @@
-import { connect, createServer } from "node:net";
-import type { AddressInfo, Socket } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { __resetFrameworkLogger, setFrameworkLogger } from "../../logger.js";
 import { createBullMQBackend } from "../adapter.js";
-import { CLOSE_CHECKS, closeOrDrop, closeWorker } from "../worker-close.js";
+import { answeringRedis, CLOSE_CHECKS, closeOrDrop, closeWorker } from "../worker-close.js";
 import type { WorkerCloseOpts } from "../worker-close.js";
+import { redisBehindProxy } from "./fixtures/redis-proxy.js";
 
 const REDIS_URL = process.env.REDIS_URL;
 const redisIt = REDIS_URL ? it : it.skip;
@@ -60,6 +59,31 @@ describe("closeOrDrop", () => {
   });
 });
 
+describe("answeringRedis", () => {
+  const fakeRedis = (status: string) => {
+    const replies: ReturnType<typeof Promise.withResolvers<unknown>>[] = [];
+    const ping = () => { const reply = Promise.withResolvers<unknown>(); replies.push(reply); return reply.promise; };
+    return { status, replies, ping };
+  };
+
+  it("is false without a ping when the connection is not ready", () => {
+    const redis = fakeRedis("reconnecting");
+    expect(answeringRedis(redis)()).toBe(false);
+    expect(redis.replies).toHaveLength(0);
+  });
+
+  it.each(["resolve", "reject"] as const)("is false until the last ping settles, and one ping is out at a time (%s)", async (settle) => {
+    const redis = fakeRedis("ready");
+    const isAnswering = answeringRedis(redis);
+    expect([isAnswering(), isAnswering(), isAnswering()]).toEqual([true, false, false]);
+    expect(redis.replies).toHaveLength(1);
+    redis.replies[0]![settle](new Error("NOPERM"));
+    await Bun.sleep(0);
+    expect(isAnswering()).toBe(true);
+    expect(redis.replies).toHaveLength(2);
+  });
+});
+
 const fakeWorker = (closing: Promise<void>) => {
   const worker = {
     forced: [] as (boolean | undefined)[],
@@ -96,6 +120,13 @@ describe("closeWorker", () => {
     expect(worker.forced).toEqual([undefined]);
   });
 
+  it("asks once whether Redis is there before letting jobs finish", async () => {
+    const worker = fakeWorker(Promise.resolve());
+    let looks = 0;
+    await closeWorker(worker, opts({ isRedisConnected: () => ++looks === 1 }));
+    expect({ looks, forced: worker.forced }).toEqual({ looks: 1, forced: [undefined] });
+  });
+
   it("forces the close when Redis stays away, and says how many jobs were running", async () => {
     const worker = fakeWorker(Promise.resolve());
     await closeWorker(worker, opts({ isRedisConnected: () => false, runningJobs: () => 2 }));
@@ -122,39 +153,6 @@ describe("closeWorker", () => {
     expect(checks).toBeGreaterThanOrEqual(40);
   });
 });
-
-/** Redis behind a proxy, so a test can take it away without stopping the server. */
-const redisBehindProxy = async (redisUrl: string) => {
-  const target = new URL(redisUrl);
-  const sockets = new Set<Socket>();
-  let silent = false;
-  const server = createServer((client) => {
-    const upstream = connect(Number(target.port || "6379"), target.hostname);
-    for (const [from, to] of [[client, upstream], [upstream, client]] as const) {
-      sockets.add(from);
-      from.on("error", () => {});
-      from.on("close", () => { sockets.delete(from); to.destroy(); });
-      from.on("data", (bytes) => { if (!silent) to.write(bytes); });
-    }
-  });
-  const listen = (port: number) => new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
-  await listen(0);
-  const { port } = server.address() as AddressInfo;
-  const url = new URL(redisUrl);
-  url.hostname = "127.0.0.1";
-  url.port = String(port);
-  return {
-    url: url.href,
-    /** Refuse and end every connection. */
-    cut: (): void => {
-      server.close();
-      for (const socket of sockets) socket.destroy();
-    },
-    /** Keep the connections open and pass nothing on. */
-    silence: (): void => { silent = true; },
-    openConnections: () => sockets.size,
-  };
-};
 
 const startJob = async (url: string, run: () => Promise<void>) => {
   const backend = createBullMQBackend(url);
@@ -222,6 +220,15 @@ describe.concurrent("giving up on a real backend", () => {
     expect((error as AggregateError).errors.map(String)).toEqual([expect.stringContaining("(running jobs: 1) did not finish closing")]);
     await expect(worker.close()).rejects.toThrow("did not finish closing");
   }, 15_000);
+
+  redisIt("gives up on a running job when Redis stops answering", async () => {
+    const proxy = await redisBehindProxy(REDIS_URL!);
+    const { backend, worker } = await startJob(proxy.url, () => never);
+    proxy.silence();
+    await expect(worker.close()).rejects.toThrow("(running jobs: 1) did not finish closing");
+    // The queue and the shared connection are given up on together.
+    expect(await elapsed(() => backend.close().catch(() => {}))).toBeLessThan(GIVE_UP_MS * 1.5);
+  }, 20_000);
 
   redisIt("gives up on every connection when Redis stops answering", async () => {
     const proxy = await redisBehindProxy(REDIS_URL!);

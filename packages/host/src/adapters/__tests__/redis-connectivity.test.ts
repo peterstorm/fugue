@@ -17,6 +17,8 @@ import {
   createIoredisRedisPort,
   createRedisConnectivity,
   disconnectRedisQuietly,
+  quitOrDrop,
+  REDIS_COMMAND_TIMEOUT_MS,
   type RedisClientFactory,
 } from "../redis-connectivity.js";
 import {
@@ -385,6 +387,7 @@ describe("createRedisConnectivity — per-tenant ACL credential override", () =>
     expect("username" in opts()).toBe(false);
     expect("password" in opts()).toBe(false);
     expect("enableReadyCheck" in opts()).toBe(false);
+    expect(opts().commandTimeout).toBe(REDIS_COMMAND_TIMEOUT_MS);
   });
 });
 
@@ -787,6 +790,18 @@ describe("createRedisConnectivity — data port", () => {
     const { bundle } = await wire(fake);
     await bundle.disconnect();
     expect(fake.calls.some((c) => c.m === "quit")).toBe(true);
+  });
+
+  it("drops the connection, and still rejects, when Redis does not answer QUIT", async () => {
+    const calls: string[] = [];
+    const client = (quit: () => Promise<"OK">) => ({ quit, disconnect: () => { calls.push("dropped"); } });
+    await quitOrDrop(client(async () => "OK"));
+    expect(calls).toEqual([]);
+    await expect(quitOrDrop(client(async () => { throw new Error("Command timed out"); }))).rejects.toThrow("Command timed out");
+    expect(calls).toEqual(["dropped"]);
+    // What ioredis says when the socket went away first; it would otherwise reconnect.
+    await quitOrDrop(client(async () => { throw new Error("Connection is closed."); }));
+    expect(calls).toEqual(["dropped", "dropped"]);
   });
 
   it("quiet disconnect contains hostile cleanup failures and fallback logger throws", async () => {

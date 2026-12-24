@@ -32,10 +32,11 @@ import {
 } from "./supervisor/secrets/redis-acl.js";
 import { createRedisConnectivity, disconnectRedisQuietly } from "./adapters/redis-connectivity.js";
 import type { RedisAclCredential, RedisConnectivityBundle } from "./adapters/redis-connectivity.js";
-import { closeHitlQueueBackend, createHitlQueueBackend } from "./hitl/queue-backend.js";
+import { createHitlQueueBackend } from "./hitl/queue-backend.js";
 import { ok, err, setFrameworkLogger } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import {
+  closeInfrastructure,
   createJsonConsoleLogger,
   frameworkLoggerOver,
   observabilityResource,
@@ -212,11 +213,7 @@ const serveWorkerHost = async (
         queueBackend,
         tenant,
         bind: { unix: socketPath },
-        onShutdown: async () => {
-          await closeHitlQueueBackend(queueBackend, logger);
-          await observability.shutdown();
-          await redis.disconnect();
-        },
+        onShutdown: () => closeInfrastructure({ queueBackend, observability, redis }, logger),
       }),
     { logger, process: realProcessSignalPort },
   );

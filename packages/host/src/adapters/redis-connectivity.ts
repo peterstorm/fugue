@@ -499,6 +499,26 @@ export const defaultIoredisFactory = async (): Promise<RedisClientFactory> => {
 };
 
 /**
+ * A Redis that stops answering but keeps its connection open would otherwise
+ * hold every caller until TCP gives up, minutes later. Not ioredis's
+ * socket timeout: its timer outlives a reconnect and then drops the new connection.
+ */
+export const REDIS_COMMAND_TIMEOUT_MS = 5_000;
+
+/**
+ * QUIT, or drop the connection when Redis does not answer it, which is still
+ * reported. A connection that turns out to be closed already is not a failure.
+ */
+export const quitOrDrop = async (client: Pick<IoRedis, "quit" | "disconnect">): Promise<void> => {
+  try {
+    await client.quit();
+  } catch (error) {
+    client.disconnect();
+    if (!(error instanceof Error && error.message === "Connection is closed.")) throw error;
+  }
+};
+
+/**
  * ioredis gives URL credentials precedence over `RedisOptions`, so the scoped
  * identity must replace the URL userinfo; otherwise inherited admin userinfo
  * would silently authenticate the worker as admin.
@@ -513,9 +533,12 @@ const bindRedisAclCredential = (
   return scopedUrl.toString();
 };
 
-/** A startup probe that dials the lazy client on first use. */
+/**
+ * Dials the lazy client on first use. A ping that times out also replaces the
+ * connection: a server that vanished, as in a failover, never closes it.
+ */
 export const pingPortOf = (
-  client: Pick<IoRedis, "status" | "connect" | "ping">,
+  client: Pick<IoRedis, "status" | "connect" | "ping" | "disconnect">,
   failure: (error: unknown) => HostError,
 ): RedisConnectivityPort => ({
   ping: async () => {
@@ -524,6 +547,7 @@ export const pingPortOf = (
       await client.ping();
       return ok(undefined);
     } catch (error) {
+      if (error instanceof Error && error.message === "Command timed out") client.disconnect(true);
       return err(failure(error));
     }
   },
@@ -548,6 +572,7 @@ export const createRedisConnectivity = async (
       : bindRedisAclCredential(redisUrl, aclCredential);
     const client = makeClient(clientUrl, {
       maxRetriesPerRequest: 3,
+      commandTimeout: REDIS_COMMAND_TIMEOUT_MS,
       // Additive MULTI/EXEC acknowledgement is ambiguous: replay can double spend.
       autoResendUnfulfilledCommands: false,
       lazyConnect: true,
@@ -565,9 +590,7 @@ export const createRedisConnectivity = async (
     return ok({
       port,
       redis,
-      disconnect: async () => {
-        await client.quit();
-      },
+      disconnect: () => quitOrDrop(client),
     });
   } catch (e) {
     return err(redisErr("Redis client initialization", e));
