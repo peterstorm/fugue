@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@fuguejs/framework": "workspace:*",
-    "ts-pattern": "^5.9.0"
+    "ts-pattern": "^5.9.2"
   },
   "devDependencies": {
     "@fuguejs/host": "workspace:*",
