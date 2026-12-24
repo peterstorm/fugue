@@ -59,12 +59,14 @@ jobs:
         run: bun run test:scripts
       - name: Package tests
         run: bun run test
-      # The framework accepts BullMQ 5 and 6; bun.lock holds 6. Last, because it
-      # replaces the installed BullMQ.
-      - name: Queue tests on BullMQ 5
+      # The framework accepts BullMQ 5 and 6 and ioredis from 5.10.1; bun.lock
+      # holds the newest. Last, because it replaces the installed ones.
+      - name: Queue tests on the oldest BullMQ and ioredis
         run: |
           bun add --dev --exact --cwd packages/host bullmq@5.76.6
+          bun add --exact --cwd packages/host ioredis@5.10.1
           test "$(cd packages/framework && bun -p 'require("bullmq/package.json").version')" = 5.76.6
+          test "$(cd packages/framework && bun -p 'require("ioredis/package.json").version')" = 5.10.1
           bun run --cwd packages/framework typecheck
           bun test packages/framework/src/queue-bullmq bullmq-adapter-unit bullmq-unrecorded-ordinal enqueue-genesis-ordinal job-like-conformance packages/host/src/hitl/adapters/__tests__/run-queue
 

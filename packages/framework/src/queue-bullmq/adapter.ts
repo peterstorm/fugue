@@ -28,7 +28,7 @@ type ConnectionInput = string | { readonly host: string; readonly port: number }
  * Only what a connection input can hold. BullMQ and ioredis type some of the
  * other options differently, and consumers compile this source with their versions.
  */
-type ParsedConnection = Pick<RedisOptions, "host" | "port" | "username" | "password" | "db" | "tls">;
+type ParsedConnection = { readonly host: string; readonly port: number } & Pick<RedisOptions, "username" | "password" | "db" | "tls">;
 
 /** Parse a Redis URL, keeping credentials, database and TLS. */
 export const __parseConnection = (connection: ConnectionInput): ParsedConnection => {

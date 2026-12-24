@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { redisCredentialPosture } from "../../packages/host/src/domain/redis-credential-posture.ts";
+import { isLoopbackHost } from "../../packages/host/src/domain/redis-credential-posture.ts";
 import {
   composePortExposure,
   containerRunExposures,
@@ -322,18 +322,16 @@ describe("runCli", () => {
   });
 });
 
-describe("isLoopbackAddress and the host's REDIS_URL posture agree on numeric loopback", () => {
-  // Two predicates, one per input grammar: bind addresses here, URL hostnames
-  // in the host (`redis-credential-posture.ts`). Over one table of numeric
-  // addresses they must answer alike; only the URL grammar adds `localhost`.
+describe("isLoopbackAddress and the host's isLoopbackHost agree on numeric loopback", () => {
+  // Two predicates: bind addresses here, hosts to dial in the host
+  // (`redis-credential-posture.ts`). Over one table of numeric addresses they
+  // must answer alike; only a host to dial may be `localhost`.
   it("classifies every address in the table the same way", () => {
     for (const address of [...LOOPBACK_V4, ...NETWORK_V4, "::1", "fd00::1", "2001:db8::7"]) {
-      const urlHost = address.includes(":") ? `[${address}]` : address;
-      const hostSaysLocal = redisCredentialPosture(`redis://${urlHost}:6379`).kind === "local";
-      expect([address, isLoopbackAddress(address)]).toEqual([address, hostSaysLocal]);
+      expect([address, isLoopbackAddress(address)]).toEqual([address, isLoopbackHost(address)]);
     }
     expect(isLoopbackAddress("localhost")).toBe(false);
-    expect(redisCredentialPosture("redis://localhost:6379").kind).toBe("local");
+    expect(isLoopbackHost("localhost")).toBe(true);
   });
 });
 

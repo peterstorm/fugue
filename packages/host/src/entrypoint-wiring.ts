@@ -9,11 +9,12 @@ import type { FrameworkLogger, LlmClient, LlmPricingModel, QueueBackend, Tracing
 import { match } from "ts-pattern";
 import type { HostConfig } from "./domain/config.js";
 import type { HostError } from "./domain/host-error.js";
-import { redisCredentialPosture, redisCredentialWarning } from "./domain/redis-credential-posture.js";
+import { redisCredentialWarning } from "./domain/redis-credential-posture.js";
 import type { LogPort } from "./ports.js";
 import type { ProcessSignalPort } from "./lifecycle/signals.js";
 import type { TenantId } from "./domain/tenant.js";
 import { closeHitlQueueBackend } from "./hitl/queue-backend.js";
+import { readRedisTarget } from "./adapters/redis-connectivity.js";
 import { startObservability, type ObservabilityRuntime, type ObservabilitySeams } from "./adapters/observability.js";
 
 export interface JsonLogSink {
@@ -67,13 +68,14 @@ export const redisUrlRedactions = (redisUrl: string): readonly string[] => {
 
 /**
  * The one boot warning for a `REDIS_URL` that reaches a network Redis without a
- * password (#69; posture in `domain/redis-credential-posture.ts`). Called by the
+ * password (#69; rule in `domain/redis-credential-posture.ts`). Called by the
  * two processes that own the URL: the single-tenant host and the supervisor. A
  * worker's URL is the supervisor's, with a scoped ACL credential bound over it
  * when isolation is on, so the supervisor's line already covers it.
  */
-export const warnIfRedisUnauthenticated = (logger: LogPort, redisUrl: string): void => {
-  const warning = redisCredentialWarning(redisCredentialPosture(redisUrl));
+export const warnIfRedisUnauthenticated = async (logger: LogPort, redisUrl: string): Promise<void> => {
+  const target = await readRedisTarget(redisUrl);
+  const warning = target && redisCredentialWarning(target);
   if (warning !== undefined) logger.warn(warning);
 };
 

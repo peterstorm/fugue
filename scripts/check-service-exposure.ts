@@ -44,11 +44,10 @@ const ALL_INTERFACES = "all interfaces";
  * 127.0.0.0/8 and `::1`: the addresses only this machine can reach. Bind
  * addresses are literal IPs (docker, podman and redis-server take a bare IPv6
  * and no names), so only the numeric loopbacks count here and `localhost` is
- * reported as exposed. The host's `REDIS_URL` posture
- * (`redis-credential-posture.ts`) reads URL hostnames, where the driver
- * resolves `localhost` and IPv6 is bracketed, so it also accepts `localhost`
- * and `[::1]`. A test runs both over one address table to keep the numeric
- * rule the same.
+ * reported as exposed. The host's own `isLoopbackHost`
+ * (`redis-credential-posture.ts`) judges a host to dial, so it also accepts
+ * `localhost`. A test runs both over one address table to keep the numeric rule
+ * the same.
  */
 export const isLoopbackAddress = (address: string): boolean =>
   address === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(address);
