@@ -11,6 +11,7 @@ import { DAG_INPUT } from "../../types/ids.js";
 import { describe, it, expect, afterEach } from "bun:test";
 import Redis from "ioredis";
 import type { Job } from "bullmq";
+import type { QueueBackend } from "../../queue/types.js";
 import type { JobLike, KernelCheckpoint } from "../../state-machine/types.js";
 import type { Machine } from "../../state-machine/types.js";
 import { replayEvents, replayEventsUntil, replayEventSlice } from "../../state-machine/replay.js";
@@ -1021,10 +1022,20 @@ describe("createBullMQBackend — Redis connection parsing", () => {
   });
 });
 
-describe("createQueue / createWorker — RangeError guards (pure, no Redis needed)", () => {
-  // These tests use a dummy connection and never actually connect to Redis.
-  // They assert RangeError is thrown synchronously before any I/O.
-  const dummyConn = { host: "127.0.0.1", port: 16379 };
+describe("createQueue / createWorker — RangeError guards", () => {
+  // Nothing listens on this port. A backend dials it as soon as it is created and
+  // retries until closed, logging each failure; one left open writes to
+  // `console.error` during whichever test file runs next.
+  const opened: QueueBackend[] = [];
+  const openDeadPortBackend = (): QueueBackend => {
+    const backend = createBullMQBackend({ host: "127.0.0.1", port: 16379 });
+    opened.push(backend);
+    return backend;
+  };
+
+  afterEach(async () => {
+    await Promise.all(opened.splice(0).map((backend) => backend.close()));
+  });
 
   // One table, one gate. Twelve near-identical blocks differing only in the
   // injected number made it easy to add a case to one function and forget the
@@ -1040,21 +1051,30 @@ describe("createQueue / createWorker — RangeError guards (pure, no Redis neede
   ] as const;
 
   it.each(rejected)("createQueue throws RangeError for a %s defaultAttempts", (_label, value) => {
-    const backend = createBullMQBackend(dummyConn);
+    const backend = openDeadPortBackend();
     expect(() => backend.createQueue("q", { defaultAttempts: value })).toThrow(RangeError);
   });
 
   it.each(rejected)("createWorker throws RangeError for a %s concurrency", (_label, value) => {
-    const backend = createBullMQBackend(dummyConn);
+    const backend = openDeadPortBackend();
     expect(() =>
       backend.createWorker("q", async () => {}, { concurrency: value }),
     ).toThrow(RangeError);
   });
 
-  it("admits the smallest honest value on both gates", () => {
-    const backend = createBullMQBackend(dummyConn);
+  it("createQueue admits the smallest honest defaultAttempts", () => {
+    const backend = openDeadPortBackend();
     expect(() => backend.createQueue("q", { defaultAttempts: 1 })).not.toThrow();
-    expect(() => backend.createWorker("q", async () => {}, { concurrency: 1 })).not.toThrow();
+  });
+
+  // Needs Redis: a BullMQ 6 worker that has never connected does not finish closing.
+  redisIt("createWorker admits the smallest honest concurrency", async () => {
+    const backend = createBullMQBackend(REDIS_URL!);
+    try {
+      expect(() => backend.createWorker(`${RUN_ID}-gate`, async () => {}, { concurrency: 1 })).not.toThrow();
+    } finally {
+      await backend.close();
+    }
   });
 
   // Regression (round-12 A1): the Queue's INTERNAL connection (a separate
@@ -1076,7 +1096,7 @@ describe("createQueue / createWorker — RangeError guards (pure, no Redis neede
       },
     });
     try {
-      const backend = createBullMQBackend(dummyConn);
+      const backend = openDeadPortBackend();
       backend.createQueue("a1-pin-queue");
       // ECONNREFUSED on localhost arrives within milliseconds; poll generously
       // so the pin is deterministic regardless of retry backoff timing.
@@ -1103,7 +1123,7 @@ describe("createQueue / createWorker — RangeError guards (pure, no Redis neede
       },
     });
     try {
-      const backend = createBullMQBackend(dummyConn);
+      const backend = openDeadPortBackend();
       backend.createQueue("throwing-logger-queue");
       await waitFor(() => errorCalls > 0, { timeoutMs: 10_000, intervalMs: 25 });
       expect(errorCalls).toBeGreaterThan(0);
