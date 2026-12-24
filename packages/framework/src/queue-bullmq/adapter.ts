@@ -212,7 +212,7 @@ const openWorker = <S, C>(
   const close = closeOnce(() =>
     closeWorker(worker, {
       queueName: name,
-      isRedisConnected: answeringRedis(state.redis),
+      probeRedis: answeringRedis(state.redis),
       runningJobs: () => runningJobs,
       checks: CLOSE_CHECKS,
     }));
@@ -292,7 +292,7 @@ const closeBackend = async (state: BullBackendState): Promise<void> => {
   const workerResults = await Promise.allSettled([...state.workerClosers].map((close) => close()));
   errors.push(...closeFailures("Worker close", workerResults));
 
-  // Each has its own connection, so they are given up on together, not in turn.
+  // Every queue and the shared client has its own connection: close them together, so give-up times do not add up.
   const [queueResults, quitResults] = await Promise.all([
     Promise.allSettled([...state.queueClosers].map((close) => close())),
     Promise.allSettled([quitSharedRedis(state.redis)]),

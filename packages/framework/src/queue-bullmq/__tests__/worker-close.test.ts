@@ -96,7 +96,7 @@ const fakeWorker = (closing: Promise<void>) => {
 
 const opts = (over: Partial<WorkerCloseOpts> = {}): WorkerCloseOpts => ({
   queueName: "q",
-  isRedisConnected: () => true,
+  probeRedis: () => true,
   runningJobs: () => 0,
   checks: CHECKS,
   ...over,
@@ -114,7 +114,7 @@ describe("closeWorker", () => {
     const worker = fakeWorker(Promise.resolve());
     const start = performance.now();
     await closeWorker(worker, opts({
-      isRedisConnected: () => performance.now() - start > 10,
+      probeRedis: () => performance.now() - start > 10,
       checks: { ...CHECKS, everyMs: 10 },
     }));
     expect(worker.forced).toEqual([undefined]);
@@ -123,13 +123,13 @@ describe("closeWorker", () => {
   it("asks once whether Redis is there before letting jobs finish", async () => {
     const worker = fakeWorker(Promise.resolve());
     let looks = 0;
-    await closeWorker(worker, opts({ isRedisConnected: () => ++looks === 1 }));
+    await closeWorker(worker, opts({ probeRedis: () => ++looks === 1 }));
     expect({ looks, forced: worker.forced }).toEqual({ looks: 1, forced: [undefined] });
   });
 
   it("forces the close when Redis stays away, and says how many jobs were running", async () => {
     const worker = fakeWorker(Promise.resolve());
-    await closeWorker(worker, opts({ isRedisConnected: () => false, runningJobs: () => 2 }));
+    await closeWorker(worker, opts({ probeRedis: () => false, runningJobs: () => 2 }));
     expect(worker.forced).toEqual([true]);
     expect(warnings).toEqual([expect.stringMatching(/queue "q" without Redis.*: 2$/)]);
   });
@@ -140,7 +140,7 @@ describe("closeWorker", () => {
   ])("disconnects and rejects a stalled close when $when", async ({ jobs, connectedLooks }) => {
     const worker = fakeWorker(never);
     let looks = 0;
-    const stalled = closeWorker(worker, opts({ isRedisConnected: () => ++looks <= connectedLooks, runningJobs: () => jobs }));
+    const stalled = closeWorker(worker, opts({ probeRedis: () => ++looks <= connectedLooks, runningJobs: () => jobs }));
     await expect(stalled).rejects.toThrow(`(running jobs: ${jobs}) did not finish closing`);
     expect(worker.disconnects).toBe(1);
   });
@@ -229,6 +229,19 @@ describe.concurrent("giving up on a real backend", () => {
     // The queue and the shared connection are given up on together.
     expect(await elapsed(() => backend.close().catch(() => {}))).toBeLessThan(GIVE_UP_MS * 1.5);
   }, 20_000);
+
+  redisIt("does not report a shared connection that closes while it is quitting", async () => {
+    const proxy = await redisBehindProxy(REDIS_URL!);
+    const backend = createBullMQBackend(proxy.url);
+    const queue = backend.createQueue(`close-${crypto.randomUUID()}`);
+    await queue.enqueue("j", { state: {}, context: {} });
+    await queue.close();
+    proxy.silence();
+    const closing = backend.close();
+    await Bun.sleep(100);
+    proxy.cut();
+    await expect(closing).resolves.toBeUndefined();
+  }, 10_000);
 
   redisIt("gives up on every connection when Redis stops answering", async () => {
     const proxy = await redisBehindProxy(REDIS_URL!);

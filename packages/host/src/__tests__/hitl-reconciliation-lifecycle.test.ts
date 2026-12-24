@@ -178,10 +178,10 @@ describe("createHost — HITL reconciliation lifecycle", () => {
     await wait(50);
   });
 
-  it("shuts down when a sweep never finishes, and reports it", async () => {
+  /** A booted host whose second sweep is held open until `release`. */
+  const hostInSweep = async (events: string[]) => {
     socketPath = join(tmpdir(), `fugue-hitl-reconcile-stuck-${crypto.randomUUID()}.sock`);
     const base = fakeRedis();
-    const events: string[] = [];
     let activeReads = 0;
     const stuck = Promise.withResolvers<void>();
     const redis = {
@@ -202,16 +202,31 @@ describe("createHost — HITL reconciliation lifecycle", () => {
       bind: { unix: socketPath },
       queueBackend: lifecycleQueue(events),
     });
-    expect(booted.ok).toBe(true);
-    if (!booted.ok) return;
+    if (!booted.ok) throw new Error(booted.error.message);
     while (activeReads < 2) await wait(20);
+    return { shutdown: () => booted.value.shutdown(), release: () => { stuck.resolve(); } };
+  };
 
-    const failure = await booted.value.shutdown().then(() => undefined, (error: unknown) => error);
+  it("waits for a sweep that finishes in time before closing the worker", async () => {
+    const events: string[] = [];
+    const { shutdown, release } = await hostInSweep(events);
+    const stopping = shutdown();
+    await wait(1_500);
+    expect(events).not.toContain("worker-closed");
+    release();
+    await expect(stopping).resolves.toBeUndefined();
+    expect(events).toContain("worker-closed");
+  }, 15_000);
+
+  it("shuts down when a sweep never finishes, and reports it", async () => {
+    const events: string[] = [];
+    const { shutdown, release } = await hostInSweep(events);
+    const failure = await shutdown().then(() => undefined, (error: unknown) => error);
     expect((failure as AggregateError).errors.map(String)).toEqual([
       expect.stringContaining("Failed to settle HITL reconciliation during shutdown: the sweep did not finish"),
     ]);
     expect(events).toContain("worker-closed");
-    stuck.resolve();
+    release();
   }, 15_000);
 
   it("continues all teardown when the HTTP listener stop throws", async () => {

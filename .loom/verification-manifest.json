@@ -197,6 +197,40 @@
       "report": {
         "kind": "not-required"
       }
+    },
+    {
+      "id": "project:redis-silence-queue",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "test",
+        "packages/framework/src/queue-bullmq/__tests__/silence.test.ts",
+        "--reporter=junit",
+        "--reporter-outfile=.loom/completion-reports/redis-silence-queue.junit.xml"
+      ],
+      "cwd": ".",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/redis-silence-queue.junit.xml"
+      }
+    },
+    {
+      "id": "project:redis-silence-host",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "test",
+        "packages/host/src/adapters/__tests__/redis-silence.test.ts",
+        "--reporter=junit",
+        "--reporter-outfile=.loom/completion-reports/redis-silence-host.junit.xml"
+      ],
+      "cwd": ".",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/redis-silence-host.junit.xml"
+      }
     }
   ],
   "acceptanceRunner": {

@@ -105,9 +105,10 @@ interface IoredisConnection {
   readonly watchGuarded: WatchGuarded;
 }
 
-export const redisCallOf = (redisFailure: RedisFailure): RedisCall =>
+export const redisCallOf = (client: ConnectableRedis, redisFailure: RedisFailure): RedisCall =>
   async (describe, run) => {
     try {
+      await ensureConnected(client);
       return ok(await run());
     } catch (error) {
       return err(redisFailure(describe(), error));
@@ -134,16 +135,15 @@ const createTransactionQueue = () => {
 };
 
 /**
- * WATCH state is per-connection, so a failed UNWATCH cleanup poisons the
- * connection: every later guarded call fails fast with the recorded diagnostic.
+ * WATCH state is per-connection, so a failed UNWATCH replaces the connection:
+ * the new one watches nothing, and later guarded calls work again.
  */
 const createWatchGate = (client: IoRedis, redisFailure: RedisFailure): WatchGuarded => {
   const serializeTransaction = createTransactionQueue();
-  let poisonedWatchFailure: HostError | null = null;
   return (operation, round) =>
     serializeTransaction(async () => {
-      if (poisonedWatchFailure !== null) return err(poisonedWatchFailure);
       try {
+        await ensureConnected(client);
         for (let attempt = 0; attempt < WATCHED_EXEC_ROUNDS; attempt++) {
           const outcome = await round();
           if (outcome.kind === "settled") return outcome.result;
@@ -153,11 +153,12 @@ const createWatchGate = (client: IoRedis, redisFailure: RedisFailure): WatchGuar
         try {
           await client.unwatch();
         } catch (cleanupError) {
-          poisonedWatchFailure = redisFailure(
-            `${operation}; primary failure: ${safeErrorMessage(error)}; UNWATCH cleanup failure: ${safeErrorMessage(cleanupError)}; optimistic transactions disabled on this connection`,
+          // Not ready: the watching connection is already gone, and a redial must not be cut short.
+          if (client.status === "ready") client.disconnect(true);
+          return err(redisFailure(
+            `${operation}; primary failure: ${safeErrorMessage(error)}; UNWATCH cleanup failure`,
             cleanupError,
-          );
-          return err(poisonedWatchFailure);
+          ));
         }
         return err(redisFailure(operation, error));
       }
@@ -410,8 +411,8 @@ const spendCommandsOf = (
 ): Required<Pick<RedisPort, "appendSpend" | "commitCheckpointAndRetainSpend">> => ({
   appendSpend: (append) =>
     watchGuarded(`MULTI SPEND-APPEND ${append.key}`, appendSpendOn(client, append)),
-  // Through the WATCH gate though it never watches: a poisoned connection is
-  // unreliable for every transaction, not only WATCH-issuing ones.
+  // Through the WATCH gate though it never watches: its EXEC would clear the
+  // WATCH of a transaction in progress on this connection.
   commitCheckpointAndRetainSpend: (commit) => {
     const operation = "Redis checkpoint/spend retention";
     const commitBoth = async (): Promise<string | null> => {
@@ -438,7 +439,7 @@ export const createIoredisRedisPort = (
 ): RedisPort => {
   const connection: IoredisConnection = {
     client,
-    redisCall: redisCallOf(redisFailure),
+    redisCall: redisCallOf(client, redisFailure),
     watchGuarded: createWatchGate(client, redisFailure),
   };
   return {
@@ -481,15 +482,23 @@ export const attachRedisErrorListener = (
   });
 };
 
+type ConnectableRedis = Pick<IoRedis, "status" | "connect">;
+
+/** Long enough for an ordinary reconnect, short enough to fail a request promptly. */
+const RECONNECT_WAIT_MS = 1_000;
+const RECONNECT_POLL_MS = 20;
+
 /**
- * The lazy-connect guard. Conditional because `connect()` on an
- * already-connected client rejects, which would flap the host into
- * `degraded:redis-disconnected` on every probe after the first.
+ * Dial a client that never connected, or give a reconnecting one a moment.
+ * `connect()` only on the former: on a connected client it rejects, which would
+ * flap the host into `degraded:redis-disconnected` on every probe after the first.
  */
-export const ensureConnected = async (
-  client: Pick<IoRedis, "status" | "connect">,
-): Promise<void> => {
-  if (client.status === "wait") await client.connect();
+export const ensureConnected = async (client: ConnectableRedis): Promise<void> => {
+  if (client.status === "wait") return client.connect();
+  for (let waited = 0; client.status !== "ready"; waited += RECONNECT_POLL_MS) {
+    if (client.status === "end" || waited >= RECONNECT_WAIT_MS) throw new Error("Redis is not connected");
+    await new Promise((resolve) => setTimeout(resolve, RECONNECT_POLL_MS));
+  }
 };
 
 /** The one `import("ioredis")`, dynamic so an injected factory never loads the driver. */
@@ -506,15 +515,34 @@ export const defaultIoredisFactory = async (): Promise<RedisClientFactory> => {
 export const REDIS_COMMAND_TIMEOUT_MS = 5_000;
 
 /**
- * QUIT, or drop the connection when Redis does not answer it, which is still
- * reported. A connection that turns out to be closed already is not a failure.
+ * A command reported as failed must not run after a reconnect: an additive write
+ * would double, and a claim would be held by nobody. So nothing unanswered is
+ * resent, and nothing waits inside ioredis, whose queue sends a command even
+ * after it timed out; `ensureConnected` waits before the command is issued.
  */
-export const quitOrDrop = async (client: Pick<IoRedis, "quit" | "disconnect">): Promise<void> => {
+export const REDIS_COMMAND_OPTIONS = {
+  maxRetriesPerRequest: 3,
+  commandTimeout: REDIS_COMMAND_TIMEOUT_MS,
+  autoResendUnfulfilledCommands: false,
+  enableOfflineQueue: false,
+  lazyConnect: true,
+} as const satisfies RedisOptions;
+
+/** ioredis has no error class for it; `redis-silence.test.ts` holds the text to the real driver. */
+const isCommandTimeout = (error: unknown): boolean =>
+  error instanceof Error && error.message === "Command timed out";
+
+/**
+ * QUIT a connected client, or drop the connection when Redis does not answer,
+ * which is still reported. A connection already gone is not a failure.
+ */
+export const quitOrDrop = async (client: Pick<IoRedis, "status" | "quit" | "disconnect">): Promise<void> => {
+  if (client.status !== "ready") return client.disconnect();
   try {
     await client.quit();
   } catch (error) {
     client.disconnect();
-    if (!(error instanceof Error && error.message === "Connection is closed.")) throw error;
+    if (isCommandTimeout(error)) throw error;
   }
 };
 
@@ -547,7 +575,7 @@ export const pingPortOf = (
       await client.ping();
       return ok(undefined);
     } catch (error) {
-      if (error instanceof Error && error.message === "Command timed out") client.disconnect(true);
+      if (isCommandTimeout(error)) client.disconnect(true);
       return err(failure(error));
     }
   },
@@ -571,11 +599,7 @@ export const createRedisConnectivity = async (
       ? redisUrl
       : bindRedisAclCredential(redisUrl, aclCredential);
     const client = makeClient(clientUrl, {
-      maxRetriesPerRequest: 3,
-      commandTimeout: REDIS_COMMAND_TIMEOUT_MS,
-      // Additive MULTI/EXEC acknowledgement is ambiguous: replay can double spend.
-      autoResendUnfulfilledCommands: false,
-      lazyConnect: true,
+      ...REDIS_COMMAND_OPTIONS,
       // The scoped ACL deliberately denies INFO; do not ask ioredis to use it as
       // a readiness probe. The host's explicit PING remains the startup gate.
       ...(aclCredential === undefined ? {} : { enableReadyCheck: false }),

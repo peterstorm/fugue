@@ -58,6 +58,7 @@ const scriptedClient = (): ScriptedClient => {
     return chain;
   };
   const client = {
+    status: "ready",
     watch: async () => { rounds += 1; return "OK"; },
     unwatch: async () => { unwatches += 1; return "OK"; },
     get: async () => (changedGuard !== undefined && rounds >= changedGuard.round ? changedGuard.value : GUARD_VALUE),

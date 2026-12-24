@@ -19,7 +19,7 @@ import {
   ensureConnected,
   pingPortOf,
   quitOrDrop,
-  REDIS_COMMAND_TIMEOUT_MS,
+  REDIS_COMMAND_OPTIONS,
   redisCallOf,
 } from "./redis-connectivity.js";
 import type { RedisClientFactory } from "./redis-connectivity.js";
@@ -42,13 +42,13 @@ export interface RedisBundle {
 type RedisFailure = (operation: string, error: unknown) => HostError;
 
 const pubSubPortOf = (client: IoRedis, subClient: IoRedis, redisFailure: RedisFailure): RedisPubSubPort => {
-  const redisCall = redisCallOf(redisFailure);
+  const publishing = redisCallOf(client, redisFailure);
+  const subscribing = redisCallOf(subClient, redisFailure);
   return {
     publish: (channel, message) =>
-      redisCall(() => `PUBLISH ${channel}`, async () => { await client.publish(channel, message); }),
+      publishing(() => `PUBLISH ${channel}`, async () => { await client.publish(channel, message); }),
     subscribe: (channel, handler) =>
-      redisCall(() => `SUBSCRIBE ${channel}`, async () => {
-        await ensureConnected(subClient);
+      subscribing(() => `SUBSCRIBE ${channel}`, async () => {
         // Named so unsubscribe detaches exactly this listener from the shared
         // connection; otherwise each cycle leaks one and a resubscribe double-delivers.
         const onMessage = (receivedChannel: string, message: string): void => {
@@ -105,15 +105,11 @@ export const createRedisBundle = async (
 ): Promise<Result<RedisBundle, HostError>> => {
   try {
     const makeClient = createClient ?? (await defaultIoredisFactory());
-    const clientOptions = {
-      maxRetriesPerRequest: 3,
-      commandTimeout: REDIS_COMMAND_TIMEOUT_MS,
-      // A command already reported as failed must not run after a reconnect.
-      autoResendUnfulfilledCommands: false,
-      lazyConnect: true,
-    } as const;
-    const client = makeClient(redisUrl, clientOptions);
-    const subClient = makeClient(redisUrl, clientOptions);
+    const client = makeClient(redisUrl, REDIS_COMMAND_OPTIONS);
+    // No command timeout: ioredis resubscribes by itself after a reconnect and
+    // leaves a timeout there unhandled, which ends this process. Nothing
+    // subscribes today (ADR-0064); a subscriber also needs its own liveness ping.
+    const subClient = makeClient(redisUrl, { maxRetriesPerRequest: 3, lazyConnect: true });
     // Before either can dial: this process has no uncaughtException handler,
     // and an unlistened connection reset would take every tenant worker down.
     attachRedisErrorListener(client, logger, { client: "command" });
@@ -122,15 +118,7 @@ export const createRedisBundle = async (
     const redisFailure = (operation: string, error: unknown): HostError =>
       redisOperationFailure(operation, error, redisRedactions);
 
-    const commandPing = pingPortOf(client, (error) => redisFailure("PING", error));
-    const subscriberPing = pingPortOf(subClient, (error) => redisFailure("PING subscriber", error));
-    // A subscriber only listens, so without a ping it would never notice a dead connection.
-    const connectivity: RedisConnectivityPort = {
-      ping: async () => {
-        const command = await commandPing.ping();
-        return command.ok && subClient.status === "ready" ? subscriberPing.ping() : command;
-      },
-    };
+    const connectivity: RedisConnectivityPort = pingPortOf(client, (error) => redisFailure("PING", error));
     const redis = createIoredisRedisPort(client, redisFailure);
 
     return ok({

@@ -233,6 +233,16 @@ describe("closeInfrastructure", () => {
     expect(shutdowns).toBe(1);
     expect(logged).toEqual(["Failed to close HITL queue backend"]);
   });
+
+  it("reports both when telemetry and Redis fail", async () => {
+    const failures = [new Error("exporter gone"), new Error("Command timed out")];
+    const failure = await closeInfrastructure({
+      queueBackend: undefined,
+      observability: { shutdown: async () => { throw failures[0]; } },
+      redis: { disconnect: async () => { throw failures[1]; } },
+    }, logger).then(() => undefined, (error: unknown) => error);
+    expect((failure as AggregateError).errors).toEqual(failures);
+  });
 });
 
 describe("the boot's Redis credential warning (#69)", () => {

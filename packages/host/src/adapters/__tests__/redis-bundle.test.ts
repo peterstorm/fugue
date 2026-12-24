@@ -16,7 +16,7 @@ import { describe, it, expect } from "bun:test";
 import { isOk, isErr } from "@fuguejs/framework";
 import type { Redis as IoRedis } from "ioredis";
 import { createRedisBundle } from "../redis-bundle.js";
-import { REDIS_COMMAND_TIMEOUT_MS } from "../redis-connectivity.js";
+import { REDIS_COMMAND_OPTIONS } from "../redis-connectivity.js";
 import type { RedisClientFactory } from "../redis-connectivity.js";
 import type { LogPort } from "../../ports.js";
 
@@ -186,15 +186,13 @@ describe("createRedisBundle — connection-error listeners", () => {
 // ── Client construction ──────────────────────────────────────────────────────
 
 describe("createRedisBundle — client construction", () => {
-  it("builds both clients lazily, with bounded retries and a time limit per command", async () => {
+  it("builds both clients lazily; only commands get a time limit and are never sent late", async () => {
     const { options } = await wire(new FakeClient(), new FakeClient());
-    expect(options).toHaveLength(2);
-    for (const opts of options) {
-      expect(opts.lazyConnect).toBe(true);
-      expect(opts.maxRetriesPerRequest).toBe(3);
-      expect(opts.autoResendUnfulfilledCommands).toBe(false);
-      expect(opts.commandTimeout).toBe(REDIS_COMMAND_TIMEOUT_MS);
-    }
+    expect(options).toEqual([
+      REDIS_COMMAND_OPTIONS,
+      // ioredis leaves a timed-out automatic resubscribe unhandled, which would end the process.
+      { maxRetriesPerRequest: 3, lazyConnect: true },
+    ]);
   });
 
   it("a factory that throws yields Err with the URL credential redacted", async () => {
@@ -237,26 +235,12 @@ describe("createRedisBundle — connect guard", () => {
 describe("createRedisBundle — liveness ping", () => {
   const reconnects = (client: FakeClient) => client.calls.filter((c) => c.m === "disconnect").map((c) => c.args);
 
-  it("covers the subscriber only once it is connected", async () => {
-    const sub = new FakeClient();
-    const { bundle } = await wire(new FakeClient(), sub);
-    await bundle.connectivity.ping();
-    expect({ calls: sub.calls, dials: sub.connectCalls }).toEqual({ calls: [], dials: 0 });
-    await bundle.pubsub.subscribe("events", () => {});
-    expect(isOk(await bundle.connectivity.ping())).toBe(true);
-    expect(sub.calls.map((c) => c.m)).toEqual(["subscribe", "ping"]);
-  });
-
-  it("replaces only the connection that timed out, and reports it", async () => {
+  it("replaces the connection when it times out, and reports it", async () => {
     const command = new FakeClient();
-    const sub = new FakeClient();
-    const { bundle } = await wire(command, sub);
-    await bundle.pubsub.subscribe("events", () => {});
-    sub.pingFailure = "Command timed out";
-    const result = await bundle.connectivity.ping();
-    expect(isErr(result) && JSON.stringify(result.error)).toContain("PING subscriber");
-    expect(reconnects(sub)).toEqual([[true]]);
-    expect(reconnects(command)).toEqual([]);
+    command.pingFailure = "Command timed out";
+    const { bundle } = await wire(command, new FakeClient());
+    expect(isErr(await bundle.connectivity.ping())).toBe(true);
+    expect(reconnects(command)).toEqual([[true]]);
   });
 
   it("keeps a connection whose Redis answers with an error", async () => {
@@ -423,6 +407,7 @@ describe("createRedisBundle — disconnect", () => {
   it("quits BOTH clients, so a restart loop cannot leak a connection per attempt", async () => {
     const command = new FakeClient();
     const sub = new FakeClient();
+    command.status = sub.status = "ready";
     const { bundle } = await wire(command, sub);
 
     await bundle.disconnect();
@@ -433,6 +418,7 @@ describe("createRedisBundle — disconnect", () => {
   it("drops each client that does not answer QUIT, and names both", async () => {
     const command = new FakeClient();
     const sub = new FakeClient();
+    command.status = sub.status = "ready";
     command.quitFails = sub.quitFails = true;
     const { bundle } = await wire(command, sub);
 

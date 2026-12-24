@@ -9,12 +9,12 @@ import type { RedisOptions } from "ioredis";
 
 export interface SilenceChecks {
   readonly everyMs: number;
-  /** Checks in a row with an unanswered write before the connection is dropped. */
+  /** Checks in a row that find a write unanswered. The first may come right after the write. */
   readonly maxUnanswered: number;
 }
 
-/** 15 s. An idle BullMQ worker's blocking read may rightly take 10 s to be answered. */
-export const SILENCE_CHECKS: SilenceChecks = { everyMs: 5_000, maxUnanswered: 3 };
+/** Drops after 15 to 20 s. A BullMQ worker's blocking read may rightly take 10 s to be answered. */
+export const SILENCE_CHECKS: SilenceChecks = { everyMs: 5_000, maxUnanswered: 4 };
 
 /**
  * Destroy `socket` when it was written to and nothing has come back; ioredis then
@@ -35,7 +35,7 @@ export const dropWhenSilent = (
     unanswered = socket.bytesWritten > writtenWhenAnswered ? unanswered + 1 : 0;
     if (unanswered < checks.maxUnanswered) return;
     clearInterval(timer);
-    socket.destroy(new Error(`Redis did not answer for ${checks.everyMs * checks.maxUnanswered} ms; reconnecting`));
+    socket.destroy(new Error(`Redis did not answer for ${checks.everyMs * (checks.maxUnanswered - 1)} ms or more; reconnecting`));
   }, checks.everyMs);
   timer.unref();
   socket.once("close", () => clearInterval(timer));
@@ -59,8 +59,9 @@ export const silenceDetecting = (checks: SilenceChecks): NonNullable<RedisOption
 
     async connect(): Promise<Socket> {
       this.connecting = true;
-      const { host = "localhost", port = 6379, tls } = this.#options;
-      const socket = tls === undefined ? connectTcp({ host, port }) : connectTls({ host, port, ...tls });
+      const { host = "localhost", port = 6379, family, path, tls } = this.#options;
+      const target = path ? { path } : { host, port, family };
+      const socket = tls === undefined ? connectTcp(target) : connectTls({ ...target, ...tls });
       this.stream = socket;
       socket.once("error", (error) => { this.firstError = error; });
       dropWhenSilent(socket, checks);

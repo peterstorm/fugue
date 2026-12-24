@@ -1,6 +1,9 @@
 import { EventEmitter } from "node:events";
+import { createServer } from "node:net";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "bun:test";
 import Redis from "ioredis";
+import type { RedisOptions } from "ioredis";
 import { __resetFrameworkLogger, setFrameworkLogger } from "../../logger.js";
 import { createBullMQBackend } from "../adapter.js";
 import { dropWhenSilent, SILENCE_CHECKS, silenceDetecting } from "../silence.js";
@@ -36,7 +39,7 @@ describe("dropWhenSilent", () => {
     const socket = watched();
     socket.bytesWritten = 10;
     await Bun.sleep(100);
-    expect(socket.destroyed).toEqual(["Redis did not answer for 30 ms; reconnecting"]);
+    expect(socket.destroyed).toEqual(["Redis did not answer for 20 ms or more; reconnecting"]);
   });
 
   it("starts counting again after every answer", async () => {
@@ -49,12 +52,46 @@ describe("dropWhenSilent", () => {
     expect(socket.destroyed).toEqual([]);
   });
 
+  it("leaves a BullMQ blocking read its ten seconds, whenever it was written", () => {
+    // The first check can come right after the write, so it gives no time.
+    expect(SILENCE_CHECKS.everyMs * (SILENCE_CHECKS.maxUnanswered - 1)).toBeGreaterThan(10_000);
+  });
+
   it("stops checking a closed connection", async () => {
     const socket = watched();
     socket.bytesWritten = 10;
     socket.emit("close");
     await Bun.sleep(60);
     expect(socket.destroyed).toEqual([]);
+  });
+});
+
+describe("silenceDetecting", () => {
+  /** The first byte of each connection to a server that never answers. */
+  const firstBytes = async (options: RedisOptions, dials: number): Promise<readonly (number | undefined)[]> => {
+    const bytes: (number | undefined)[] = [];
+    const enough = Promise.withResolvers<void>();
+    const server = createServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", (data) => { bytes.push(Buffer.from(data as Buffer)[0]); if (bytes.length === dials) enough.resolve(); });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const redis = new Redis({ host: "127.0.0.1", port, ...options, Connector: silenceDetecting(CHECKS) });
+    redis.on("error", () => {});
+    await enough.promise;
+    redis.disconnect();
+    server.close();
+    return bytes;
+  };
+
+  it("dials again when a connection goes unanswered", async () => {
+    const array = "*".charCodeAt(0);
+    expect(await firstBytes({}, 2)).toEqual([array, array]);
+  });
+
+  it("dials with TLS when asked", async () => {
+    expect(await firstBytes({ tls: {} }, 1)).toEqual([0x16]);
   });
 });
 
@@ -96,7 +133,7 @@ describe("after a failover that leaves the old connections open", () => {
       while (done < 2) await Bun.sleep(20);
       expect(done).toBe(2);
     } finally {
-      // The shared connection was not used since the failover, so its QUIT is the first to go unanswered.
+      // Nothing used the shared connection since the failover, so it is not yet known to be dead.
       await expect(backend.close()).rejects.toThrow("1 partial failure");
       __resetFrameworkLogger();
     }
