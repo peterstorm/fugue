@@ -16,6 +16,7 @@ import type {
 } from "../queue/types.js";
 import { adaptBullMQJob } from "./job.js";
 import { queueHandleOver } from "./queue-handle.js";
+import { closeWorker, WORKER_CLOSE_CHECKS } from "./worker-close.js";
 import { logFrameworkWithoutThrowing } from "../logger.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 
@@ -85,7 +86,8 @@ interface BullBackendState {
   readonly bullConnection: ConnectionOptions;
   readonly eventLogOpts: EventLogOpts | undefined;
   readonly queues: Set<AnyQueue>;
-  readonly workers: Set<AnyWorker>;
+  /** Closes one worker; every call for the same worker shares one close. */
+  readonly workerClosers: Set<() => Promise<void>>;
   closed: boolean;
 }
 
@@ -157,6 +159,48 @@ const dispatchWorkerFailures = (
   });
 };
 
+const closeOnce = (close: () => Promise<void>): (() => Promise<void>) => {
+  let closing: Promise<void> | undefined;
+  return () => (closing ??= close());
+};
+
+/** Start a tracked worker; `close` lets its running jobs finish when Redis is there. */
+const openWorker = <S, C>(
+  state: BullBackendState,
+  name: string,
+  process: (job: JobLike<S, unknown, C>) => Promise<void>,
+  concurrency: number,
+): { readonly worker: AnyWorker; readonly close: () => Promise<void> } => {
+  let runningJobs = 0;
+  const worker: AnyWorker = new Worker<{ state: S; context: C }>(
+    name,
+    async (bullJob) => {
+      runningJobs += 1;
+      try {
+        await process(adaptBullMQJob(bullJob, state.redis, name, state.eventLogOpts));
+      } finally {
+        runningJobs -= 1;
+      }
+    },
+    { connection: state.bullConnection, concurrency },
+  );
+
+  // Without a listener, an internal worker error would crash the process.
+  worker.on("error", (err) => {
+    logErrorWithoutThrowing("[BullMQ] Worker internal error:", err);
+  });
+
+  const close = closeOnce(() =>
+    closeWorker(worker, {
+      queueName: name,
+      isRedisConnected: () => state.redis.status === "ready",
+      runningJobs: () => runningJobs,
+      ...WORKER_CLOSE_CHECKS,
+    }));
+  state.workerClosers.add(close);
+  return { worker, close };
+};
+
 const createWorkerOn = <S, C>(
   state: BullBackendState,
   name: string,
@@ -165,23 +209,7 @@ const createWorkerOn = <S, C>(
 ): WorkerHandle => {
   assertPositiveInteger("concurrency", opts?.concurrency);
 
-  const worker = new Worker<{ state: S; context: C }>(
-    name,
-    async (bullJob) => {
-      const jobLike = adaptBullMQJob(bullJob, state.redis, name, state.eventLogOpts);
-      await process(jobLike);
-    },
-    {
-      connection: state.bullConnection,
-      concurrency: opts?.concurrency ?? 1,
-    },
-  );
-  state.workers.add(worker);
-
-  // Without a listener, an internal worker error would crash the process.
-  worker.on("error", (err) => {
-    logErrorWithoutThrowing("[BullMQ] Worker internal error:", err);
-  });
+  const { worker, close } = openWorker(state, name, process, opts?.concurrency ?? 1);
 
   const failedHandlers: FailedHandler[] = [];
   const exhaustedHandlers: ExhaustedHandler[] = [];
@@ -200,9 +228,7 @@ const createWorkerOn = <S, C>(
       worker.on("error", handler);
     },
 
-    async close(): Promise<void> {
-      await worker.close();
-    },
+    close,
   };
 };
 
@@ -226,9 +252,9 @@ const closeBackend = async (state: BullBackendState): Promise<void> => {
   const errors: Error[] = [];
 
   // Close workers first so in-flight jobs settle before queues go away.
-  const workerResults = await Promise.allSettled([...state.workers].map((w) => w.close()));
+  const workerResults = await Promise.allSettled([...state.workerClosers].map((close) => close()));
   errors.push(...closeFailures("Worker", workerResults));
-  state.workers.clear();
+  state.workerClosers.clear();
 
   const queueResults = await Promise.allSettled([...state.queues].map((q) => q.close()));
   errors.push(...closeFailures("Queue", queueResults));
@@ -282,7 +308,7 @@ export function createBullMQBackend(
     bullConnection: redisConnection,
     eventLogOpts,
     queues: new Set(),
-    workers: new Set(),
+    workerClosers: new Set(),
     closed: false,
   };
 

@@ -9,6 +9,14 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- A queue worker closed while Redis is unreachable no longer waits for Redis to
+  come back, which kept a host with approvals enabled from shutting down. A job
+  that was running is delivered again. When Redis is there, running jobs still
+  finish first; when it is lost during the close, `close()` rejects after about
+  five seconds.
+
 ## [0.9.0] — 2026-12-24
 
 ### Changed

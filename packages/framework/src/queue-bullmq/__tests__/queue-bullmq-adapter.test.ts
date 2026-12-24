@@ -1062,19 +1062,10 @@ describe("createQueue / createWorker — RangeError guards", () => {
     ).toThrow(RangeError);
   });
 
-  it("createQueue admits the smallest honest defaultAttempts", () => {
+  it("admits the smallest honest value on both gates", () => {
     const backend = openDeadPortBackend();
     expect(() => backend.createQueue("q", { defaultAttempts: 1 })).not.toThrow();
-  });
-
-  // Needs Redis: a BullMQ 6 worker that has never connected does not finish closing.
-  redisIt("createWorker admits the smallest honest concurrency", async () => {
-    const backend = createBullMQBackend(REDIS_URL!);
-    try {
-      expect(() => backend.createWorker(`${RUN_ID}-gate`, async () => {}, { concurrency: 1 })).not.toThrow();
-    } finally {
-      await backend.close();
-    }
+    expect(() => backend.createWorker("q", async () => {}, { concurrency: 1 })).not.toThrow();
   });
 
   // Regression (round-12 A1): the Queue's INTERNAL connection (a separate
