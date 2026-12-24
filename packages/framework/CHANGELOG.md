@@ -11,8 +11,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ### Fixed
 
-- A project that uses BullMQ 6 with ioredis 5.11 type-checks again. Fugue ships its
-  source, and its BullMQ adapter did not compile there. Running code was not affected.
+- A project that uses ioredis 5.11 type-checks again, with BullMQ 5 or 6. Fugue ships
+  its source, and its BullMQ adapter did not compile there. Running code was not affected.
 - The boot warning about a Redis without a password now asks the driver what it
   will dial. It missed `//host:port` and some repeated `password` parameters.
 
