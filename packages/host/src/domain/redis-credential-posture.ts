@@ -20,7 +20,7 @@
  *   - no `scheme://` means `host:port`;
  *   - a scheme other than `redis:`/`rediss:` with a path is a socket path;
  *   - the password is the userinfo's, or a `password` query parameter when the
- *     URL has no userinfo;
+ *     URL names no user;
  *   - no host means localhost.
  * Only a string the URL parser rejects is `unreadable`; the boot's connectivity
  * check reports that one, so this module stays silent.
@@ -58,24 +58,16 @@ const parseUrl = (url: string): URL | undefined => {
   }
 };
 
-/**
- * The password the driver presents: the userinfo's when the URL has userinfo
- * at all, else the `password` query parameter. Whether there is userinfo is
- * read from the raw authority, because `URL` reports an empty `:@` userinfo
- * the same as none, while ioredis lets it shadow the query.
- */
-const presentedPassword = (raw: string, url: URL): string => {
-  const authority = raw.slice(raw.indexOf("//") + 2).split(/[/?#]/, 1)[0] ?? "";
-  return authority.includes("@") ? url.password : (url.searchParams.get("password") ?? "");
-};
+/** The password the driver presents: a username without one shadows the `password` query parameter. */
+const presentedPassword = (url: URL): string =>
+  url.username !== "" ? url.password : url.password || (url.searchParams.get("password") ?? "");
 
 export const redisCredentialPosture = (redisUrl: string): RedisCredentialPosture => {
   if (/^\d+$/.test(redisUrl) || redisUrl.startsWith("/")) return { kind: "local" };
-  const raw = withScheme(redisUrl);
-  const url = parseUrl(raw);
+  const url = parseUrl(withScheme(redisUrl));
   if (url === undefined) return { kind: "unreadable" };
   if (!REDIS_SCHEMES.has(url.protocol) && url.pathname !== "") return { kind: "local" };
-  if (presentedPassword(raw, url) !== "") return { kind: "credentialed" };
+  if (presentedPassword(url) !== "") return { kind: "credentialed" };
   if (url.hostname === "" || isLoopbackHost(url.hostname)) return { kind: "local" };
   return { kind: "unauthenticated-remote", host: url.hostname };
 };

@@ -24,8 +24,14 @@ import { safeErrorMessage } from "../types/safe-error.js";
 /** Redis connection inputs accepted by the BullMQ infrastructure adapter. */
 type ConnectionInput = string | { readonly host: string; readonly port: number };
 
+/**
+ * Only what a connection input can hold. BullMQ and ioredis type some of the
+ * other options differently, and consumers compile this source with their versions.
+ */
+type ParsedConnection = Pick<RedisOptions, "host" | "port" | "username" | "password" | "db" | "tls">;
+
 /** Parse a Redis URL, keeping credentials, database and TLS. */
-export const __parseConnection = (connection: ConnectionInput): RedisOptions => {
+export const __parseConnection = (connection: ConnectionInput): ParsedConnection => {
   if (typeof connection !== "string") return connection;
 
   const url = new URL(connection);

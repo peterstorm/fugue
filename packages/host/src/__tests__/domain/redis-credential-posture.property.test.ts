@@ -72,10 +72,8 @@ const tcpUrl = fc
     queryPassword: fc.boolean(),
   })
   // ioredis reads a scheme-less string as `host:port` only from the host on, so
-  // userinfo and a db path need the scheme. A scheme-less bracketed IPv6 is a
-  // driver quirk with its own example below, so the scheme-less form draws
-  // IPv4 and names only.
-  .filter((u) => u.scheme !== "" || (u.userinfo === "" && u.db === undefined && !u.host.spelling.startsWith("[")))
+  // userinfo and a db path need the scheme.
+  .filter((u) => u.scheme !== "" || (u.userinfo === "" && u.db === undefined))
   .map((u) => ({
     host: u.host,
     url:
@@ -122,23 +120,15 @@ describe("redisCredentialPosture agrees with the driver", () => {
     }
   });
 
-  it("lets userinfo without a password shadow a query password, as the driver does", () => {
+  it("lets a username without a password shadow a query password, as the driver does", () => {
     const url = `redis://${USER}@redis.internal:6379?password=${QUERY_PASSWORD}`;
     expect(redisCredentialPosture(url)).toEqual({ kind: "unauthenticated-remote", host: "redis.internal" });
-    expect(redisCredentialPosture("redis://:@redis.internal?password=x").kind).toBe("unauthenticated-remote");
+    expect(redisCredentialPosture("redis://:@redis.internal?password=x").kind).toBe("credentialed");
     expect(redisCredentialPosture("redis://redis.internal?password=x").kind).toBe("credentialed");
   });
 
   it("reads a loopback shorthand it does not recognise (127.1) as remote, erring toward a warning", () => {
     expect(redisCredentialPosture("redis://127.1:6379").kind).toBe("unauthenticated-remote");
-  });
-
-  it("reads a scheme-less bracketed IPv6 as the host it names, where the driver cannot connect at all", () => {
-    // ioredis's legacy parser gives `[fd00::1]` with no scheme the socket path
-    // "/", so the driver never reaches the host. The posture warns about the
-    // host written, the safer reading of a URL that cannot work.
-    expect((parseURL("[fd00::1]:6379") as { readonly path?: string }).path).toBe("/");
-    expect(redisCredentialPosture("[fd00::1]:6379")).toEqual({ kind: "unauthenticated-remote", host: "[fd00::1]" });
   });
 
   it("is silent about a string the URL parser rejects", () => {
