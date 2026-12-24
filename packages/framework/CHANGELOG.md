@@ -9,6 +9,16 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- Closing the BullMQ backend no longer waits forever when Redis is gone, which kept
+  a host with approvals enabled from shutting down.
+  While Redis is there, running jobs still finish first. When it does not come
+  back within a second, the worker closes without them, and BullMQ's stalled-job
+  check delivers them again, or fails a job that had already stalled once. A
+  close that still cannot finish rejects after about five seconds with nothing
+  left to wait for, and drops its connections.
+
 ## [0.9.0] — 2026-12-24
 
 ### Changed

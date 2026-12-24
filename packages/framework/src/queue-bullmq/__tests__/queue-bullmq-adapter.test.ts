@@ -1067,7 +1067,7 @@ describe("createQueue / createWorker — RangeError guards", () => {
     expect(() => backend.createQueue("q", { defaultAttempts: 1 })).not.toThrow();
   });
 
-  // Needs Redis: a BullMQ 6 worker that has never connected does not finish closing.
+  // Needs Redis: BullMQ 5 leaves an unhandled rejection when it closes a worker that never connected.
   redisIt("createWorker admits the smallest honest concurrency", async () => {
     const backend = createBullMQBackend(REDIS_URL!);
     try {
