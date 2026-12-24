@@ -152,6 +152,7 @@ NFR-021. Transport-agnostic cron scheduler (the BullMQ-or-other binding is the c
 - `TaskConfig`, `TaskRegistry`, `RegistryDiff`, `CatchUpDecision` — scheduler types.
 - `decideCatchUp` — pure decision helper for missed cron fires.
 - `CronScheduler`, `CronSchedulerOpts`, `createCronScheduler` — scheduler factory. Exponential backoff on consecutive failures.
+- A cron expression is read in the process's time zone. `H` stands for a time chosen from the task's id, the same in every process (ADR-0125).
 
 Internals (`hasCycle`, `diffRegistry`) are not re-exported.
 

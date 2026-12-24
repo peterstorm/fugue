@@ -2,8 +2,9 @@
 // Uses injected `now` clock + real short-delay timers for timer-based tests.
 
 import { describe, it, expect } from "bun:test";
-import { computeBackoffMs, createCronScheduler } from "../scheduler/scheduler.js";
-import { markerFiredKey } from "../scheduler/scheduler.js";
+import { computeBackoffMs } from "../scheduler/fire-chain.js";
+import { markerFiredKey } from "../scheduler/markers.js";
+import { createCronScheduler } from "../scheduler/scheduler.js";
 import { __resetFrameworkLogger, setFrameworkLogger } from "../logger.js";
 import type { TaskConfig, TaskRegistry } from "../scheduler/types.js";
 import type { MarkerStore } from "../queue/types.js";
@@ -674,15 +675,158 @@ const recordTimerDelays = (): { readonly delays: number[]; readonly restore: () 
   return { delays, restore: () => { globalThis.setTimeout = original; } };
 };
 
+/**
+ * A clock and `setTimeout` that move together, only when told to: `wake` runs
+ * the oldest live timer, with the clock some milliseconds off the time it asked for.
+ */
+const manualTime = (start: Date) => {
+  let clock = start;
+  let nextHandle = 1;
+  const live = new Map<number, { readonly fn: () => void; readonly ms: number }>();
+  const originalSet = globalThis.setTimeout;
+  const originalClear = globalThis.clearTimeout;
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    live.set(nextHandle, { fn, ms: ms ?? 0 });
+    return nextHandle++;
+  }) as unknown as typeof setTimeout;
+  globalThis.clearTimeout = ((handle: number) => { live.delete(handle); }) as unknown as typeof clearTimeout;
+  return {
+    now: () => clock,
+    delays: () => [...live.values()].map((timer) => timer.ms),
+    wake: async (skewMs = 0) => {
+      const [handle, timer] = [...live][0] ?? [];
+      if (handle === undefined || timer === undefined) throw new Error("no live timer");
+      live.delete(handle);
+      clock = new Date(clock.getTime() + timer.ms + skewMs);
+      timer.fn();
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    },
+    restore: () => {
+      globalThis.setTimeout = originalSet;
+      globalThis.clearTimeout = originalClear;
+    },
+  };
+};
+
+const ONE_TIMER_MS = 2 ** 31 - 1;
+
+/** Run `body` with a scheduler on manual time, starting at noon on 2 December 2026. */
+const onManualTime = async (
+  body: (t: ReturnType<typeof manualTime>, s: ReturnType<typeof createCronScheduler>, firedAt: Date[]) => Promise<void>,
+): Promise<void> => {
+  const time = manualTime(new Date(2026, 11, 2, 12, 0, 0));
+  const firedAt: Date[] = [];
+  const scheduler = createCronScheduler(makeMarkerStore(), {
+    now: time.now,
+    enqueue: async (_task, at) => { firedAt.push(at); },
+  });
+  try {
+    await body(time, scheduler, firedAt);
+  } finally {
+    time.restore();
+    await scheduler.stop();
+  }
+};
+
+// Two months and a day away: more than two full timers.
+const FAR = { id: "A", cron: "0 5 3 2 *" };
+const FAR_FIRE = new Date(2027, 1, 3, 5, 0, 0);
+
+describe("createCronScheduler — a fire further away than one timer can wait", () => {
+  it("waits in steps a timer can hold, and fires only at the cron time", () =>
+    onManualTime(async (time, scheduler, firedAt) => {
+      scheduler.reconcile(makeRegistry([FAR]));
+      for (const step of [1, 2]) {
+        expect([step, time.delays()]).toEqual([step, [ONE_TIMER_MS]]);
+        await time.wake();
+        expect(firedAt).toEqual([]);
+      }
+      await time.wake();
+      expect(firedAt).toEqual([FAR_FIRE]);
+    }));
+
+  it("reads the clock at each step, so time lost in a suspend does not delay the fire", () =>
+    onManualTime(async (time, scheduler, firedAt) => {
+      scheduler.reconcile(makeRegistry([FAR]));
+      await time.wake(3 * 86_400_000);
+      await time.wake();
+      await time.wake();
+      expect(firedAt).toEqual([FAR_FIRE]);
+    }));
+
+  it("removing or stopping a task partway leaves no timer", () =>
+    onManualTime(async (time, scheduler) => {
+      scheduler.reconcile(makeRegistry([FAR]));
+      await time.wake();
+      scheduler.reconcile(new Map());
+      expect(time.delays()).toEqual([]);
+
+      scheduler.reconcile(makeRegistry([FAR]));
+      await time.wake();
+      await scheduler.stop();
+      expect(time.delays()).toEqual([]);
+    }));
+
+  it("changing a task partway replaces its timer", () =>
+    onManualTime(async (time, scheduler) => {
+      scheduler.reconcile(makeRegistry([FAR]));
+      await time.wake();
+      scheduler.reconcile(makeRegistry([{ id: "A", cron: "* * * * *" }]));
+      expect(time.delays()).toHaveLength(1);
+      expect(time.delays()[0]).toBeLessThanOrEqual(60_000);
+    }));
+});
+
+describe("createCronScheduler — re-arming", () => {
+  it("a timer that wakes just before the due time does not fire that time twice", () =>
+    onManualTime(async (time, scheduler, firedAt) => {
+      scheduler.reconcile(makeRegistry([{ id: "A", cron: "0 13 * * *" }]));
+      await time.wake(-5);
+      expect(firedAt).toHaveLength(1);
+      expect(time.delays()).toEqual([86_400_000 + 5]);
+    }));
+
+  it("stopping while a fire is under way leaves no timer", async () => {
+    const time = manualTime(new Date(2026, 11, 2, 12, 0, 0));
+    let finishEnqueue: () => void = () => {};
+    const scheduler = createCronScheduler(makeMarkerStore(), {
+      now: time.now,
+      enqueue: () => new Promise<void>((resolve) => { finishEnqueue = resolve; }),
+    });
+    try {
+      scheduler.reconcile(makeRegistry([{ id: "A" }]));
+      await time.wake();
+      const stopped = scheduler.stop();
+      finishEnqueue();
+      await stopped;
+      expect(time.delays()).toEqual([]);
+    } finally {
+      time.restore();
+    }
+  });
+
+  it("a cron that never fires is logged with its task and does not stop the others", async () => {
+    const { errors } = captureFrameworkLog();
+    try {
+      await onManualTime(async (time, scheduler) => {
+        scheduler.reconcile(makeRegistry([{ id: "twice", cron: "0 0 1,1 * *" }, { id: "good", cron: "0 13 * * *" }]));
+        expect(time.delays()).toEqual([3_600_000]);
+      });
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain('"twice" will NOT be armed');
+    } finally {
+      __resetFrameworkLogger();
+    }
+  });
+});
+
 describe("createCronScheduler — failure backoff", () => {
   it("a clock that throws on the fire tick is logged and re-armed at the first backoff delay", async () => {
     const { warnings, errors } = captureFrameworkLog();
     const firstArm = makeNowSupplierForDelay(30);
-    let nowCalls = 0;
-    // Call 1 arms the first fire; call 2 is the fire tick inside onTimerFire.
+    let clockWorks = true;
     const now = (): Date => {
-      nowCalls += 1;
-      if (nowCalls === 2) throw new Error("clock exploded");
+      if (!clockWorks) throw new Error("clock exploded");
       return firstArm();
     };
     let enqueued = 0;
@@ -694,9 +838,10 @@ describe("createCronScheduler — failure backoff", () => {
 
     try {
       scheduler.reconcile(makeRegistry([{ id: "A" }]));
+      clockWorks = false;
       await wait(80);
 
-      expect(errors.some((e) => e.includes("onTimerFire threw synchronously") && e.includes('"A"'))).toBe(true);
+      expect(errors.some((e) => e.includes("timer callback failed") && e.includes('"A"'))).toBe(true);
       expect(enqueued).toBe(0);
       expect(warnings).toContainEqual(
         `[CronScheduler] backing off task "A" by ${computeBackoffMs(1)}ms (consecutive failures: 1)`,

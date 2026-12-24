@@ -5,14 +5,15 @@
 // without an atomic guard the dependent would be enqueued twice.
 //
 // The scheduler relies on the *enqueue is idempotent (per contract)* invariant
-// documented in scheduler.ts:286-287. This test reveals whether the in-band
+// documented in `CronSchedulerOpts`. This test reveals whether the in-band
 // dedup at the marker layer is sufficient — if it is, the dependent is
 // enqueued exactly once; if it isn't, we observe two enqueues and the test
 // captures the gap. (The plan §6.6 explicitly allows this to reveal a missing
 // guard.)
 
 import { describe, it, expect } from "bun:test";
-import { createCronScheduler, markerFiredKey, markerCompletedKey } from "../scheduler/scheduler.js";
+import { markerCompletedKey, markerFiredKey } from "../scheduler/markers.js";
+import { createCronScheduler } from "../scheduler/scheduler.js";
 import type { MarkerStore } from "../queue/types.js";
 import type { TaskConfig, TaskRegistry } from "../scheduler/types.js";
 
@@ -109,7 +110,7 @@ describe("§6.6 — Concurrent resolveDependents for the same upstream task", ()
       },
     };
 
-    // Production `enqueue` is documented as idempotent (scheduler.ts:280) —
+    // Production `enqueue` is documented as idempotent (`CronSchedulerOpts`) —
     // BullMQ's `jobId` dedup folds repeated enqueues into a single job. The
     // test mirrors that contract so we exercise what production does, not a
     // weaker no-dedup substitute. A jobId-keyed Set is the in-memory analogue.
@@ -154,7 +155,7 @@ describe("§6.6 — Concurrent resolveDependents for the same upstream task", ()
 
     // The dedup: only one *effective* enqueue regardless of the race. The
     // guard is the documented `enqueue is idempotent` contract at the queue
-    // layer (BullMQ's jobId-keyed dedup; scheduler.ts:280). The instrumented
+    // layer (BullMQ's jobId-keyed dedup; `CronSchedulerOpts`). The instrumented
     // operations log shows TWO `enqueue:dependent` calls were made — i.e. the
     // scheduler doesn't (yet) prevent the double-call. The idempotency
     // contract folds them into one effective job. If the scheduler ever
@@ -273,7 +274,7 @@ describe("§6.6 — Concurrent resolveDependents for the same upstream task", ()
     // Race witnessed deterministically: every read precedes the first write.
     expect(lastExistsIdx).toBeLessThan(firstSetIdx);
 
-    // The idempotency contract (BullMQ jobId dedup; scheduler.ts:285) folds
+    // The idempotency contract (BullMQ jobId dedup; `CronSchedulerOpts`) folds
     // the racing enqueues into a single effective job, regardless of how
     // many resolveDependents callers fired in parallel.
     const dependentEnqueues = enqueueCalls.filter((c) => c.taskId === "dependent");

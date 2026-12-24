@@ -12,7 +12,7 @@ import {
   BACKOFF_BASE_MS,
   BACKOFF_CAP_MS,
   computeBackoffMs,
-} from "../scheduler/scheduler.js";
+} from "../scheduler/fire-chain.js";
 
 describe("computeBackoffMs", () => {
   it("returns BACKOFF_BASE_MS on the first failure (n=1)", () => {
