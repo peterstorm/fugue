@@ -95,6 +95,11 @@ export interface WorkerHandle {
   ): void;
   /** Called on unhandled worker-level errors. */
   onError(handler: (err: Error) => void): void;
+  /**
+   * Stop taking jobs. BullMQ: running jobs finish first while Redis is there; without
+   * Redis they are left to run again, and a close that cannot finish rejects. In memory:
+   * running jobs are not waited for. Every call after the first shares its outcome.
+   */
   close(): Promise<void>;
 }
 

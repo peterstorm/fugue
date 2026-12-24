@@ -16,7 +16,7 @@ import type {
 } from "../queue/types.js";
 import { adaptBullMQJob } from "./job.js";
 import { queueHandleOver } from "./queue-handle.js";
-import { closeWorker, WORKER_CLOSE_CHECKS } from "./worker-close.js";
+import { CLOSE_CHECKS, closeOrDrop, closeWorker } from "./worker-close.js";
 import { logFrameworkWithoutThrowing } from "../logger.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 
@@ -78,6 +78,8 @@ const assertPositiveInteger = (field: string, value: number | undefined): void =
 type AnyQueue = Queue<any, any, string>;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyWorker = Worker<any>;
+/** Events only, so nothing closes a worker past `closeWorker`. */
+type WorkerEvents = Pick<AnyWorker, "on" | "emit">;
 
 /** Shared connection plus every queue/worker, so `close()` can wait on all of them. */
 interface BullBackendState {
@@ -85,8 +87,8 @@ interface BullBackendState {
   readonly redis: Redis;
   readonly bullConnection: ConnectionOptions;
   readonly eventLogOpts: EventLogOpts | undefined;
-  readonly queues: Set<AnyQueue>;
-  /** Closes one worker; every call for the same worker shares one close. */
+  /** One closer per queue and per worker; every call for the same object shares one close. */
+  readonly queueClosers: Set<() => Promise<void>>;
   readonly workerClosers: Set<() => Promise<void>>;
   closed: boolean;
 }
@@ -94,7 +96,16 @@ interface BullBackendState {
 type FailedHandler = (id: string, err: unknown, attempts: number, max: number) => Promise<void> | void;
 type ExhaustedHandler = (id: string, err: unknown, attempts: number) => Promise<void> | void;
 
-const openQueue = (state: BullBackendState, name: string, opts: QueueOpts | undefined): AnyQueue => {
+const closeOnce = (close: () => Promise<void>): (() => Promise<void>) => {
+  let closing: Promise<void> | undefined;
+  return () => (closing ??= close());
+};
+
+const openQueue = (
+  state: BullBackendState,
+  name: string,
+  opts: QueueOpts | undefined,
+): { readonly queue: AnyQueue; readonly close: () => Promise<void> } => {
   const queue: AnyQueue = new Queue(name, {
     connection: state.bullConnection,
     defaultJobOptions:
@@ -108,20 +119,32 @@ const openQueue = (state: BullBackendState, name: string, opts: QueueOpts | unde
   queue.on("error", (err) => {
     logErrorWithoutThrowing(`[BullMQ] Queue "${name}" error:`, err);
   });
-  state.queues.add(queue);
-  return queue;
+
+  const close = closeOnce(() =>
+    closeOrDrop(
+      {
+        describe: () => `Queue "${name}"`,
+        close: () => queue.close(),
+        drop: () => void queue.disconnect().catch(() => {}),
+      },
+      () => false,
+      CLOSE_CHECKS,
+    ));
+  state.queueClosers.add(close);
+  return { queue, close };
 };
 
 /** A producer's handle over a new queue the backend tracks for `close()`. */
 const createQueueOn = <S, C>(state: BullBackendState, name: string, opts?: QueueOpts): QueueHandle<S, C> => {
   assertPositiveInteger("defaultAttempts", opts?.defaultAttempts);
-  return queueHandleOver<S, C>(openQueue(state, name, opts), name);
+  const { queue, close } = openQueue(state, name, opts);
+  return { ...queueHandleOver<S, C>(queue, name), close };
 };
 
 // One "failed" listener dispatching to the handler lists, read at failure
 // time so handlers registered after start still fire.
 const dispatchWorkerFailures = (
-  worker: AnyWorker,
+  worker: WorkerEvents,
   name: string,
   failedHandlers: readonly FailedHandler[],
   exhaustedHandlers: readonly ExhaustedHandler[],
@@ -159,18 +182,13 @@ const dispatchWorkerFailures = (
   });
 };
 
-const closeOnce = (close: () => Promise<void>): (() => Promise<void>) => {
-  let closing: Promise<void> | undefined;
-  return () => (closing ??= close());
-};
-
 /** Start a tracked worker; `close` lets its running jobs finish when Redis is there. */
 const openWorker = <S, C>(
   state: BullBackendState,
   name: string,
   process: (job: JobLike<S, unknown, C>) => Promise<void>,
   concurrency: number,
-): { readonly worker: AnyWorker; readonly close: () => Promise<void> } => {
+): { readonly worker: WorkerEvents; readonly close: () => Promise<void> } => {
   let runningJobs = 0;
   const worker: AnyWorker = new Worker<{ state: S; context: C }>(
     name,
@@ -195,7 +213,7 @@ const openWorker = <S, C>(
       queueName: name,
       isRedisConnected: () => state.redis.status === "ready",
       runningJobs: () => runningJobs,
-      ...WORKER_CLOSE_CHECKS,
+      checks: CLOSE_CHECKS,
     }));
   state.workerClosers.add(close);
   return { worker, close };
@@ -251,18 +269,23 @@ const closeBackend = async (state: BullBackendState): Promise<void> => {
   // Partial failures surface as one AggregateError, so a half-failed shutdown is visible.
   const errors: Error[] = [];
 
-  // Close workers first so in-flight jobs settle before queues go away.
+  // Workers first: while Redis is there, running jobs settle before queues go away.
   const workerResults = await Promise.allSettled([...state.workerClosers].map((close) => close()));
   errors.push(...closeFailures("Worker", workerResults));
-  state.workerClosers.clear();
 
-  const queueResults = await Promise.allSettled([...state.queues].map((q) => q.close()));
+  const queueResults = await Promise.allSettled([...state.queueClosers].map((close) => close()));
   errors.push(...closeFailures("Queue", queueResults));
-  state.queues.clear();
 
   // quit() flushes pending commands, then closes; skipped once the client has ended.
   try {
-    if (state.redis.status !== "end") await state.redis.quit();
+    if (state.redis.status !== "end") {
+      const { redis } = state;
+      await closeOrDrop(
+        { describe: () => "Shared Redis connection", close: () => redis.quit(), drop: () => redis.disconnect() },
+        () => false,
+        CLOSE_CHECKS,
+      );
+    }
   } catch (e) {
     errors.push(
       new Error(`Redis quit failed: ${e instanceof Error ? e.message : String(e)}`, {
@@ -307,7 +330,7 @@ export function createBullMQBackend(
     redis,
     bullConnection: redisConnection,
     eventLogOpts,
-    queues: new Set(),
+    queueClosers: new Set(),
     workerClosers: new Set(),
     closed: false,
   };
