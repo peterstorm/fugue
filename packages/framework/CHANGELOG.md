@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-24
+
 ### Changed
 
 - `cron-parser` 5.10.7, which fixes GHSA-r9w7-75q6-r884. These
