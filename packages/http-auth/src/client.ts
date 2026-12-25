@@ -97,8 +97,8 @@ type SendOutcome<T> =
 
 export interface AuthedClientConfig {
   readonly baseUrl: string;
-  readonly defaultHeaders?: Readonly<Record<string, string>>;
-  readonly timeoutMs?: number;
+  readonly defaultHeaders?: Readonly<Record<string, string>> | undefined;
+  readonly timeoutMs?: number | undefined;
 }
 
 interface AuthedClientDeps {
@@ -110,7 +110,7 @@ interface AuthedClientDeps {
 /** `body === undefined` means a body-less request. */
 interface RequestBody {
   readonly body: unknown | undefined;
-  readonly contentType?: string;
+  readonly contentType?: string | undefined;
 }
 
 const NO_BODY: RequestBody = { body: undefined };
@@ -188,8 +188,8 @@ const sendOnce = async <T>(
     const response = await deps.fetch(fullUrl, {
       method,
       headers,
-      body: serializedBody.value,
-      signal: controller?.signal,
+      ...(serializedBody.value !== undefined ? { body: serializedBody.value } : {}),
+      ...(controller !== undefined ? { signal: controller.signal } : {}),
     });
 
     if (response.status === 401) {

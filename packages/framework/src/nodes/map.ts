@@ -40,12 +40,12 @@ interface MapExecutionConfig<I, ChildOut, WidthField extends string> {
    * positive safe integer, default 1, capped by the host's
    * FAN_CHILD_CONCURRENCY_MAX. Invalid values are rejected at definition (AS-029).
    */
-  readonly childConcurrency?: number;
+  readonly childConcurrency?: number | undefined;
   /**
    * Per-child cost estimator (FR-046): largest-seen (default), p50, p90 or p95.
    * Invalid values are rejected at definition (AS-051).
    */
-  readonly estimator?: FanEstimator;
+  readonly estimator?: FanEstimator | undefined;
   /** A child DAG without nested maps, human gates or freshness extractors. */
   readonly child: DagDef;
   /** Adapts each fresh child DAG result or pre-adaptation fan completion before reduction. */

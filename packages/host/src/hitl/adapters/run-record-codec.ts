@@ -76,8 +76,8 @@ const parkedAt = { kind: z.literal("awaiting-reauthorization"), nodeId: NodeIdSc
  * stored with a `claims` key is corrupt.
  */
 const AwaitingReauthorizationSchema = z.discriminatedUnion("reason", [
-  z.object({ ...parkedAt, reason: z.literal("refused"), claims: claimsChallengeSchema.optional() }),
-  z.object({ ...parkedAt, reason: z.enum(CUSTODY_REAUTHORIZATION_REASONS), claims: z.never().optional() }),
+  z.object({ ...parkedAt, reason: z.literal("refused"), claims: claimsChallengeSchema.exactOptional() }),
+  z.object({ ...parkedAt, reason: z.enum(CUSTODY_REAUTHORIZATION_REASONS), claims: z.never().exactOptional() }),
 ]);
 
 /** LC-2's statuses as persisted (`run-status.ts`); an unknown kind or reason is corrupt. */

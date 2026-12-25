@@ -704,7 +704,7 @@ type UserTokenRequest<K extends CredentialKind> = {
   readonly signer: JwtSigner;
   readonly ledger: CredentialLedger;
   readonly kind: K;
-  readonly claims?: JwtClaims;
+  readonly claims?: JwtClaims | undefined;
 };
 
 /**

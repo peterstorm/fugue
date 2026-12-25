@@ -25,7 +25,7 @@ const unread: DiagnosticLogger = {};
 const recordingFetch = (
   script: { status: number; body: string } | (() => never),
 ) => {
-  const calls: { url: string; method: string; headers: Record<string, string>; body?: string }[] = [];
+  const calls: { url: string; method: string; headers: Record<string, string>; body?: string | undefined }[] = [];
   const fetchImpl: GraphFetchLike = async (url, init) => {
     calls.push({ url, method: init.method, headers: init.headers, body: init.body });
     if (typeof script === "function") return script();

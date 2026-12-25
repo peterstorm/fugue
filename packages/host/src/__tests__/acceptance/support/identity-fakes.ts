@@ -995,12 +995,12 @@ export type IdentityDeployment = {
     readonly blueprints?: Readonly<Record<string, string>>;
     /** Agent client id → its Entra identity (application) id (ENTRA_AGENT_IDENTITIES). */
     readonly agentIdentities: Readonly<Record<string, string>>;
-  };
+  } | undefined;
   /** The delegation leg's keys; each one left undefined stays unset. */
   readonly delegation?: {
     readonly custodyKeys?: "generated";
-    readonly clients?: readonly string[];
-    readonly scope?: string;
+    readonly clients?: readonly string[] | undefined;
+    readonly scope?: string | undefined;
   };
 };
 

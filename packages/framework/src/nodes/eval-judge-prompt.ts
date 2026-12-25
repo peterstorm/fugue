@@ -37,7 +37,7 @@ export const resolveRubric = (
   opts: {
     readonly criteria: readonly string[];
     readonly threshold: number;
-    readonly rubric?: EvalJudgeRubric;
+    readonly rubric?: EvalJudgeRubric | undefined;
   },
   promptsGet: ((name: string) => string | null) | null,
 ): string => {

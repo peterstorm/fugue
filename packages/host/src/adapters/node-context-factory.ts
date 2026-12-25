@@ -539,9 +539,9 @@ export interface CreateNodeContextOptions {
    * HITL / run-lock stores. Omitted (single-tenant `main.ts`, tests), the tenant
    * derives from `dag.team`.
    */
-  readonly routedTenant?: TenantId;
+  readonly routedTenant?: TenantId | undefined;
   /** Retention of authoritative resumable state (for example HITL run TTL). */
-  readonly resumableRunTtlSec?: number;
+  readonly resumableRunTtlSec?: number | undefined;
 }
 
 /**

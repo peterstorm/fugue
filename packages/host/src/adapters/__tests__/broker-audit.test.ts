@@ -138,7 +138,7 @@ const federationWithAzp: FederationAuditFields = { ...agentRunFields, azp: "fugu
 void [agentWithInitiator, userWithoutInitiator, federationWithScope, federationWithPath, federationWithAzp];
 
 const collectLogs = () => {
-  const logs: { level: string; msg: string; data?: Record<string, unknown> }[] = [];
+  const logs: { level: string; msg: string; data?: Record<string, unknown> | undefined }[] = [];
   const logger: LogPort = {
     info: (msg, data) => logs.push({ level: "info", msg, data }),
     warn: (msg, data) => logs.push({ level: "warn", msg, data }),
@@ -375,7 +375,7 @@ describe("createBrokerAudit — emits over tracer + logger spine", () => {
   });
 
   it("refusal() resolves and falls back to the error sink when the warn logger throws", async () => {
-    const errors: { msg: string; data?: Record<string, unknown> }[] = [];
+    const errors: { msg: string; data?: Record<string, unknown> | undefined }[] = [];
     const throwingLogger: LogPort = {
       info: () => {},
       warn: () => {

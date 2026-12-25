@@ -44,7 +44,7 @@ interface RunTelemetry {
 export const beginRunTelemetry = (
   nodeCtx: NodeContext,
   dag: DagDef,
-  opts: { readonly now?: () => number },
+  opts: { readonly now?: (() => number) | undefined },
 ): RunTelemetry => {
   const nowFn = opts.now ?? Date.now;
   const runStart = nowFn();

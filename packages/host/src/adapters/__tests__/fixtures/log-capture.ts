@@ -3,7 +3,7 @@ import type { LogPort } from "../../../ports.js";
 export interface CapturedLog {
   readonly level: "info" | "warn" | "error";
   readonly msg: string;
-  readonly data?: Record<string, unknown>;
+  readonly data?: Record<string, unknown> | undefined;
 }
 
 /** Plain LogPort fake that retains typed records for behavioral assertions. */

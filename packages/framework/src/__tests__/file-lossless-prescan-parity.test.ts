@@ -59,7 +59,7 @@ const HOSTILE: Readonly<Record<string, (o: Record<string, unknown>) => unknown>>
   nonEnumerable: (o) => define({ ...o }, "hidden", { value: 1, enumerable: false }),
   getter: (o) => define({ ...o }, "g", { get: () => 1, enumerable: true }),
   setterOnly: (o) => define({ ...o }, "s", { set: () => undefined, enumerable: true }),
-  bareAccessor: (o) => define({ ...o }, "b", { get: undefined, enumerable: true }),
+  bareAccessor: (o) => define({ ...o }, "b", { get: undefined, enumerable: true } as unknown as PropertyDescriptor),
   toJSONMethod: (o) => ({ ...o, toJSON: () => 1 }),
   toJSONAccessor: (o) => define({ ...o }, "toJSON", { get: () => 1, enumerable: true }),
   nullProto: (o) => Object.assign(Object.create(null) as object, o),

@@ -32,7 +32,7 @@
 
 import type { CapabilityHandle, FrameworkError, Result } from "@fuguejs/framework";
 import { encodePathSegments } from "./path-encoding.js";
-import { buildSignal } from "./request-signal.js";
+import { signalField } from "./request-signal.js";
 import { err, frameworkError, nodeId, ok, safeErrorMessage } from "@fuguejs/framework";
 import type { DocumentSource, FileRef, ReadOpts } from "@fuguejs/document-source";
 import {
@@ -159,7 +159,7 @@ export const createPathResolvingMsGraphAdapter = (
         headers: { Authorization: `Bearer ${token.value}`, Accept: "application/json" },
         // DAG readers pass no caller signal, so without this timeout a hung
         // Graph endpoint would hang the source node forever.
-        signal: buildSignal(capturedOpts, requestTimeoutMs),
+        ...signalField(capturedOpts, requestTimeoutMs),
         redirect: "follow",
       });
     } catch (e) {

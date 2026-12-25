@@ -23,9 +23,9 @@ type CapabilityHandleBase<K extends Capability> = {
    * composed facades before injection.
    */
   readonly client: CapabilityRegistry[K];
-  readonly connect?: () => Promise<void>;
-  readonly close?: () => Promise<void>;
-  readonly healthCheck?: () => Promise<Result<void, string>>;
+  readonly connect?: (() => Promise<void>) | undefined;
+  readonly close?: (() => Promise<void>) | undefined;
+  readonly healthCheck?: (() => Promise<Result<void, string>>) | undefined;
   /** Handle-backed capabilities that must connect before this one. */
   readonly dependsOn?: readonly Capability[];
 };

@@ -428,7 +428,7 @@ describe("createSupervisor — shutdown answers the open requests first", () => 
   /** A supervisor on a real port whose worker answers only when the test says so. */
   const withWaitingCaller = async (drainTimeoutMs: number) => {
     const events: string[] = [];
-    const warnings: { msg: string; data?: Record<string, unknown> }[] = [];
+    const warnings: { msg: string; data?: Record<string, unknown> | undefined }[] = [];
     const answer = Promise.withResolvers<Response>();
     const reached = Promise.withResolvers<void>();
     const sup = await createSupervisor(buildDeps({
@@ -613,7 +613,7 @@ describe("createSupervisor — every answer carries Cache-Control: no-store (#59
   );
 
   it("a throw is answered as a generic 500 and its detail goes only to the operator log", async () => {
-    const logged: { msg: string; data?: Record<string, unknown> }[] = [];
+    const logged: { msg: string; data?: Record<string, unknown> | undefined }[] = [];
     const logger: LogPort = { ...silentLog, error: (msg, data) => { logged.push({ msg, data }); } };
     const res = await answer(
       { logger, lifecycle: live, transport: async () => { throw new Error("socket /run/fugue/acme.sock vanished"); } },
@@ -627,7 +627,7 @@ describe("createSupervisor — every answer carries Cache-Control: no-store (#59
   });
 
   it("a worker outage answers the generic 503 through discloseHostError, its detail logged, Retry-After kept", async () => {
-    const logged: { msg: string; data?: Record<string, unknown> }[] = [];
+    const logged: { msg: string; data?: Record<string, unknown> | undefined }[] = [];
     const logger: LogPort = { ...silentLog, error: (msg, data) => { logged.push({ msg, data }); } };
     const res = await answer({ logger, lifecycle: lifecycleDown }, run());
     expect(res.status).toBe(503);

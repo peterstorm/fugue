@@ -78,7 +78,7 @@ describe("ceilingsRaised — laws (FR-017)", () => {
     tokens: fc.option(fc.nat(1_000_000), { nil: undefined }),
     calls: fc.option(fc.nat(1_000), { nil: undefined }),
   }).filter((l) => KINDS.some((k) => l[k] !== undefined));
-  const toCeilings = (l: Partial<Record<CeilingKind, number>>): Ceiling[] =>
+  const toCeilings = (l: { readonly [K in CeilingKind]?: number | undefined }): Ceiling[] =>
     KINDS.flatMap((k) => (l[k] === undefined ? [] : [ceiling(k, l[k])]));
 
   it("is false for any current budget pointwise ≤ the seeded ceilings on every seeded axis", () => {

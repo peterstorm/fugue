@@ -30,7 +30,7 @@ describe("queueHandleOver — BullMQ gets only the options the caller set", () =
 
   it("leaves out an option that holds undefined", async () => {
     // A caller may compile without exactOptionalPropertyTypes and forward one.
-    const forwarded = { priority: undefined, delayMs: undefined, attempts: undefined, jobId: undefined } as EnqueueOpts;
+    const forwarded = { priority: undefined, delayMs: undefined, attempts: undefined, jobId: undefined } as unknown as EnqueueOpts;
     expect(await optionsHandedOver(forwarded)).toStrictEqual({});
   });
 });

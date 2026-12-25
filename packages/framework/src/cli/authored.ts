@@ -107,7 +107,7 @@ export type FieldType =
 export interface FieldSpec {
   readonly name: string;
   readonly type: FieldType;
-  readonly description?: string;
+  readonly description?: string | undefined;
 }
 
 export interface SchemaSpec {

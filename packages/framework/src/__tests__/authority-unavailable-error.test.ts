@@ -190,6 +190,15 @@ describe("authority-unavailable: persisted wire schema", () => {
     );
   });
 
+  it("a refusal with an own `claims: undefined` is not canonical: it is no FrameworkError as it stands, and recovery drops the key", () => {
+    const refusal = { kind: "authority-unavailable", scope: "s", agentClientId: "a" };
+    const own: unknown = { ...refusal, cause: { kind: "reauthorization-required", reason: "refused", claims: undefined } };
+    expect(isFrameworkError(own)).toBe(false);
+    const recovered = asFrameworkError(own);
+    expect(recovered?.kind === "authority-unavailable" && Object.hasOwn(recovered.cause, "claims")).toBe(false);
+    expect<unknown>(recovered).toEqual({ ...refusal, cause: { kind: "reauthorization-required", reason: "refused" } });
+  });
+
   it("a federation rejection with an own `aadsts: undefined` is not canonical: it is no FrameworkError as it stands, and recovery drops the key (#73)", () => {
     const own: unknown = {
       kind: "authority-unavailable",

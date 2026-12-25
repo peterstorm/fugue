@@ -70,7 +70,7 @@ export type LintError =
   | {
       readonly kind: "import-failed";
       readonly message: string;
-      readonly stack?: string;
+      readonly stack?: string | undefined;
     }
   | {
       readonly kind: "no-default-export";

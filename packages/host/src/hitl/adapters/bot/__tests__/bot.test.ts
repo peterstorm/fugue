@@ -285,7 +285,7 @@ const requestsOf = (hitl: HitlRunService): readonly ApprovalRequest[] =>
   (hitl.recordApproval as ReturnType<typeof mock>).mock.calls.map((call) => call[1] as ApprovalRequest);
 
 /** A warning the handler logged. */
-type Warning = { readonly message: string; readonly data?: Readonly<Record<string, unknown>> };
+type Warning = { readonly message: string; readonly data?: Readonly<Record<string, unknown>> | undefined };
 
 /** A logger that records every warning, and the warnings it recorded, in order. */
 const warningLogger = (): { readonly logger: LogPort; readonly warnings: readonly Warning[] } => {
@@ -624,7 +624,7 @@ describe("bot messages handler", () => {
   });
 
   it("answers 'Failed to record the decision' when the service fails — a run it could not load included — and logs the run and error kind", async () => {
-    const errors: { readonly message: string; readonly data?: Readonly<Record<string, unknown>> }[] = [];
+    const errors: { readonly message: string; readonly data?: Readonly<Record<string, unknown>> | undefined }[] = [];
     const logger: LogPort = { info: () => {}, warn: () => {}, error: (message, data) => { errors.push({ message, data }); } };
     for (const operation of ["SET NX", "GET run"]) {
       const hitl: HitlRunService = { ...fakeHitl(), recordApproval: async () => err({ kind: "redis-unavailable", operation }) };

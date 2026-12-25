@@ -21,10 +21,10 @@ export interface LlmPipelineConfig<O> {
   readonly prompts: { readonly system: string; readonly user: string };
   /** The caller's key; the pipeline adds the behaviour (`responseCacheKey`). */
   readonly cacheKey: string;
-  readonly disableValidationRetry?: boolean;
-  readonly promptName?: string;
+  readonly disableValidationRetry?: boolean | undefined;
+  readonly promptName?: string | undefined;
   /** The declared prompt-cache policy, stamped on the span and checked for inertness. */
-  readonly cache?: ConversationCachePolicy;
+  readonly cache?: ConversationCachePolicy | undefined;
 }
 
 /**

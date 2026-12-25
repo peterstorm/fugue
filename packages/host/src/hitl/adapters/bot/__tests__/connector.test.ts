@@ -14,7 +14,7 @@ const resp = (status: number, body: unknown): Resp => ({ ok: status >= 200 && st
 
 /** Install a fake global fetch that routes by URL; returns the recorded calls. */
 const installFetch = (handler: (url: string, init?: RequestInit) => Resp) => {
-  const calls: { url: string; init?: RequestInit }[] = [];
+  const calls: { url: string; init?: RequestInit | undefined }[] = [];
   // @ts-expect-error — override global fetch for the test
   globalThis.fetch = async (url: string, init?: RequestInit) => {
     calls.push({ url: String(url), init });

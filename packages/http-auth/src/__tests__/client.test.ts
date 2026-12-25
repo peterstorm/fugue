@@ -32,7 +32,7 @@ interface CapturedRequest {
   readonly url: string;
   readonly method: string;
   readonly headers: Record<string, string>;
-  readonly body?: string;
+  readonly body?: string | undefined;
 }
 
 const jsonResponse = (status: number, payload: unknown): FetchResponseLike => ({

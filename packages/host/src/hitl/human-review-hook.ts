@@ -37,7 +37,7 @@ interface OnHumanReviewDeps {
   readonly executesAs: ActingPrincipal;
   /** The job records a delivered decision as the run's `ApprovalRecord`. */
   readonly delivered: Pick<DeliveredDecisions, "deliver">;
-  readonly logger?: LogPort;
+  readonly logger?: LogPort | undefined;
 }
 
 /** Log a hook failure (a broken logger cannot replace the throw), then throw it into the kernel's retry path. */
@@ -151,7 +151,7 @@ export const makeOnHumanReview = (deps: OnHumanReviewDeps) =>
 interface OnDecisionConsumedDeps {
   readonly decisions: DecisionStorePort;
   readonly runId: RunId;
-  readonly logger?: LogPort;
+  readonly logger?: LogPort | undefined;
 }
 
 /**

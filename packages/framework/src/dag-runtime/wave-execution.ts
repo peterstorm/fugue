@@ -78,15 +78,15 @@ export interface WaveConfig {
   readonly nodeMap: Map<NodeId, DagDef["nodes"][number]>;
   readonly executionScope: ExecutionScope;
   readonly nodeCtx: ValidatedNodeContext;
-  readonly resumeCheckpoint?: Map<string, unknown>;
+  readonly resumeCheckpoint?: Map<string, unknown> | undefined;
   readonly nowFn: () => number;
   readonly freshnessIndex: FreshnessIndex;
-  readonly minting?: MintingAuthority;
+  readonly minting?: MintingAuthority | undefined;
   /**
    * The park predicate (AD-13) in its `FrameworkError` form: the wave needs only
    * the verdict; the parked terminal re-narrows to the caller's `P`. Absent ⇒ nothing parks.
    */
-  readonly parkOn?: ParkOn<FrameworkError>;
+  readonly parkOn?: ParkOn<FrameworkError> | undefined;
 }
 
 interface WaveResult {

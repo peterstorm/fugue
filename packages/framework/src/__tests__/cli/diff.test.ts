@@ -28,7 +28,7 @@ import { D, R } from "../_id-helpers.js";
 import { runBin } from "./_run-bin.js";
 import { letters, type LettersVersion } from "./fixtures/letters.js";
 
-type Version = LettersVersion & { readonly prompt?: string };
+type Version = LettersVersion & { readonly prompt?: string | undefined };
 
 /** The version `fugue snapshot` saves for a DAG file. */
 const readVersionOf = async (path: string): Promise<DagVersion> => {

@@ -27,7 +27,7 @@ export type CircuitPort = {
 export type CircuitConfig = {
   readonly threshold: number;
   readonly windowMs: number;
-  readonly cooldownMs?: number;
+  readonly cooldownMs?: number | undefined;
 };
 
 /** Matches the defaults in HostConfigSchema. */

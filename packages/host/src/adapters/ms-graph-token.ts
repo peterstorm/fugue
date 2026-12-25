@@ -28,10 +28,10 @@ export interface MsGraphTokenProviderConfig {
   readonly clientId: string;
   readonly clientSecret: string;
   /** Override for sovereign clouds / tests. */
-  readonly tokenUrl?: string;
+  readonly tokenUrl?: string | undefined;
   /** A sovereign-cloud host entry derives the matching `<origin>/.default`. */
-  readonly scope?: string;
-  readonly requestTimeoutMs?: number;
+  readonly scope?: string | undefined;
+  readonly requestTimeoutMs?: number | undefined;
   readonly refreshLeadMs?: number;
   readonly fetchImpl?: TokenFetch;
   readonly now?: () => number;

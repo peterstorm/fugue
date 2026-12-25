@@ -152,7 +152,7 @@ describe("redis tenant registry — pub/sub emission (AD-5)", () => {
   for (const mode of ["throw", "reject"] as const) {
     it(`isolates and logs a handler ${mode} without breaking later events`, async () => {
       const fake = createInMemoryRedisFake();
-      const errors: Array<{ readonly message: string; readonly data?: Record<string, unknown> }> = [];
+      const errors: Array<{ readonly message: string; readonly data?: Record<string, unknown> | undefined }> = [];
       let calls = 0;
       const logger = {
         info: () => {},

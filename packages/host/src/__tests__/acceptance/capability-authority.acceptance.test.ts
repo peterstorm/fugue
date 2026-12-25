@@ -1152,7 +1152,7 @@ for (const model of MODELS) {
           });
           const [record] = custodyAtRest(w, run.runId);
           expect(JSON.parse(record?.value ?? "null")).toEqual({ kind: "revoked", reason: "refused" });
-          w.respond.entra = undefined;
+          delete w.respond.entra;
           for (const [node, capability] of [
             ["read-crm", DYNAMICS_READ],
             ["read-site-again", SITES_READ],
@@ -1524,7 +1524,7 @@ for (const model of MODELS) {
             expect(w.calls[row.hop]).toHaveLength(1);
             if (row.hop === "realm") expect(w.calls.entra).toHaveLength(0);
             else expect(w.calls.realm).toHaveLength(1);
-            w.respond[row.hop] = undefined;
+            delete w.respond[row.hop];
             const before = egressOf(w);
             expectHandle(await run.mint("send-again", [MAIL_SEND]));
             expect(egressSince(w, before)).toEqual({ realm: 1, entra: ENTRA_STEPS[model], graph: 0 });
@@ -1803,7 +1803,7 @@ for (const model of MODELS) {
         await inRun(w, { dag: "mailApp", identity: TEAM_IDENTITY }, async (run) => {
           expectFailure(await run.mint("send", [MAIL_SEND]));
         });
-        w.respond.entra = undefined;
+        delete w.respond.entra;
         await inRun(w, { dag: "mailDelegated", identity: userIdentity(USER), delegatedFor: USER }, async (run) => {
           refuseRefresh(w, { code: 700082, description: "AADSTS700082: The refresh token has expired:" });
           expectFailure(await run.mint("read-site", [SITES_READ]));

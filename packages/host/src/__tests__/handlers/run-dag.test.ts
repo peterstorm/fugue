@@ -171,7 +171,7 @@ const frozenClockDeps = (overrides?: Partial<RunDagDeps>): RunDagDeps =>
 interface LoggedLine {
   readonly level: "info" | "warn" | "error";
   readonly message: string;
-  readonly data?: Record<string, unknown>;
+  readonly data?: Record<string, unknown> | undefined;
 }
 
 /**

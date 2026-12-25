@@ -219,13 +219,13 @@ export interface DagDefInput<Nodes extends NodesRecord = NodesRecord> {
   readonly nodes: Nodes & ConsistentNodes<Nodes>;
   readonly edges: readonly EdgeDefInput<keyof Nodes & string, OutputsByNodeId<Nodes>>[];
   /** Explicit output node. If omitted, falls back to the last active node walking back through waves. */
-  readonly outputNodeId?: keyof Nodes & string;
+  readonly outputNodeId?: keyof Nodes & string | undefined;
   /** Eval-judge nodes — run after output node completes, mark trace ERROR on failure. */
-  readonly evalJudges?: readonly EvalJudgeNodeDef[];
+  readonly evalJudges?: readonly EvalJudgeNodeDef[] | undefined;
   /** Per-node retry limits — overrides `defaultRetryLimit` for a specific node. */
-  readonly retryLimits?: { readonly [K in keyof Nodes]?: number };
+  readonly retryLimits?: { readonly [K in keyof Nodes]?: number } | undefined;
   /** Retry limit for nodes without a `retryLimits` entry. Defaults to `0` (no retries). */
-  readonly defaultRetryLimit?: number;
+  readonly defaultRetryLimit?: number | undefined;
 }
 
 // DagDef: a validated DagDefInput in array shape, branded so only

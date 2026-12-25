@@ -117,7 +117,7 @@ export const snapshotOwnDataObject = (
     }
     Object.defineProperty(snapshot, key, {
       value: descriptor.value,
-      enumerable: descriptor.enumerable,
+      enumerable: descriptor.enumerable === true,
       configurable: false,
       writable: false,
     });

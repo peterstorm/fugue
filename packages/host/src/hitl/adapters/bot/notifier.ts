@@ -41,7 +41,7 @@ export const buildRunMessage = (n: RunNotification, page?: ReviewPageLink): unkn
 export const createBotFrameworkNotifier = (deps: {
   readonly connector: BotConnectorPort;
   readonly conversations: ConversationStorePort;
-  readonly reviewPage?: ReviewPageLink;
+  readonly reviewPage?: ReviewPageLink | undefined;
 }): HumanReviewNotifierPort => ({
   async notify(notification): Promise<Result<void, HostError>> {
     // The preview renderer is total, but any residual build throw maps to

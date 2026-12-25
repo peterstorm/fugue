@@ -302,12 +302,22 @@ export const createRunQueue = (deps: RunQueueDeps): RunQueueHandle => {
   const startWorker = (
     processRun: ProcessRunFn,
     opts?: { concurrency?: number },
-  ): WorkerHandle =>
-    backend.createWorker<RunId, { readonly tenant: TenantId }>(
+  ): WorkerHandle => {
+    const worker = backend.createWorker<RunId, { readonly tenant: TenantId }>(
       name,
       (job) => processWakeup(ctx, job.data, processRun),
       { concurrency: opts?.concurrency ?? 4 },
     );
+    // Reconciliation wakes an unfinished run again, so this is a trail for the operator.
+    worker.onExhausted((jobId, error, attempts) => {
+      logWithoutThrowing(logger, "error", "hitl: wakeup gave up after its last attempt", {
+        jobId,
+        attempts,
+        error: safeErrorMessage(error),
+      });
+    });
+    return worker;
+  };
 
   return { queue, startWorker };
 };

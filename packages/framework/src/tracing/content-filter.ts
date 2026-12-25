@@ -45,5 +45,5 @@ export const composeFilters = (...filters: ContentFilter[]): ContentFilter =>
 
 /** The effective content filter, or `null` when content should be fully redacted. */
 export const resolveContentFilter = (opts: {
-  contentFilter?: ContentFilter | null;
+  contentFilter?: ContentFilter | null | undefined;
 }): ContentFilter | null => opts.contentFilter ?? null;

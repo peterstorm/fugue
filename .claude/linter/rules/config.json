@@ -1168,7 +1168,6 @@
           "IsArray",
           "strictNullChecks",
           "strictFunctionTypes",
-          "exactOptionalPropertyTypes",
           "toEqual",
           "toBe",
           "toContain",

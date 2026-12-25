@@ -87,13 +87,13 @@ export interface RecordedEvent<E> {
 // FR-012: beforeExecute hook — returning false aborts the run
 // FR-006: classifyError + errorEventOf for typed error wrapping
 export interface KernelRunOpts<S, E, C> {
-  beforeExecute?: (state: S, context: C) => boolean;
-  classifyError?: (error: unknown) => { retriable: boolean; message: string };
-  onTrace?: (t: TraceEvent<S, E>) => void;
+  beforeExecute?: ((state: S, context: C) => boolean) | undefined;
+  classifyError?: ((error: unknown) => { retriable: boolean; message: string }) | undefined;
+  onTrace?: ((t: TraceEvent<S, E>) => void) | undefined;
   /** Adapter from classified error to typed event E — REQUIRED for FR-006 wrapping */
   errorEventOf: (classified: { retriable: boolean; message: string }) => E;
   /** Clock for `TraceEvent.durationMs`; defaults to `Date.now`. */
-  now?: () => number;
+  now?: (() => number) | undefined;
   /**
    * Deterministic per-transition dedup key: `ordinal` is the prior
    * checkpoint's `transitions`, `prevStateKey` the prior state's key. Injected
@@ -112,7 +112,7 @@ export interface KernelRunOpts<S, E, C> {
    * re-reads it on resume (ADR-0060). A throw propagates (the shell may need to
    * fail closed). Not called for terminal-failed transitions (FR-005).
    */
-  onCommitted?: (args: { prevState: S; event: E; state: S; context: C }) => void | Promise<void>;
+  onCommitted?: ((args: { prevState: S; event: E; state: S; context: C }) => void | Promise<void>) | undefined;
 }
 
 // AD-4: Post-transition trace event with FROM + TO state. Abort traces

@@ -4,8 +4,8 @@ import type { LogPort } from "../ports.js";
 
 export interface HitlQueueConfig {
   readonly REDIS_URL: string;
-  readonly TEAMS_WEBHOOK_URL?: string;
-  readonly BOT_APP_ID?: string;
+  readonly TEAMS_WEBHOOK_URL?: string | undefined;
+  readonly BOT_APP_ID?: string | undefined;
 }
 
 type BullMqFactory = (redisUrl: string) => QueueBackend;

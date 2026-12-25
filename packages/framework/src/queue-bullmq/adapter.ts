@@ -115,10 +115,7 @@ const openQueue = (
 ): { readonly queue: AnyQueue; readonly close: () => Promise<void> } => {
   const queue: AnyQueue = new Queue(name, {
     connection: state.bullConnection,
-    defaultJobOptions:
-      opts?.defaultAttempts !== undefined
-        ? { attempts: opts.defaultAttempts }
-        : undefined,
+    ...(opts?.defaultAttempts !== undefined ? { defaultJobOptions: { attempts: opts.defaultAttempts } } : {}),
   });
 
   // BullMQ re-emits its internal connection's failures as "error" on the Queue;

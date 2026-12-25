@@ -46,7 +46,7 @@ describe("HITL queue backend wiring", () => {
   });
 
   it("logs and contains close failure", async () => {
-    const errors: Array<{ readonly message: string; readonly data?: Record<string, unknown> }> = [];
+    const errors: Array<{ readonly message: string; readonly data?: Record<string, unknown> | undefined }> = [];
     await expect(closeHitlQueueBackend(
       fakeBackend(async () => { throw new Error("redis close failed"); }),
       { error: (message, data) => { errors.push({ message, data }); } },

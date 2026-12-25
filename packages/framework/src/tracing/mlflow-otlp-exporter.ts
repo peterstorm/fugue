@@ -337,7 +337,7 @@ export class MlflowOtlpExporter implements SpanExporter {
         if (!inner) {
           // Permanent failure: surface to the SDK so it stops retrying.
           this.droppedSpanCount += spans.length;
-          resultCallback({ code: 1, error: this.failedPermanently ?? undefined });
+          resultCallback({ code: 1, ...(this.failedPermanently ? { error: this.failedPermanently } : {}) });
           return;
         }
         inner.export(wrapped, (result) => {

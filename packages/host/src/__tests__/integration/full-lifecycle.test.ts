@@ -808,7 +808,7 @@ describe("Full Host Lifecycle", () => {
       let infraClosed = false;
 
       const result = await createHost({
-        config: testConfig({ PORT: blocker.port }),
+        config: testConfig({ PORT: blocker.port! }),
         git: createFakeGitPort(),
         loader: createFakeModuleLoader([]),
         redis: port,
@@ -840,7 +840,7 @@ describe("Full Host Lifecycle", () => {
       const { port, redis } = createFakeRedis();
 
       const result = await createHost({
-        config: testConfig({ PORT: blocker.port }),
+        config: testConfig({ PORT: blocker.port! }),
         git: createFakeGitPort(),
         loader: createFakeModuleLoader([]),
         redis: port,

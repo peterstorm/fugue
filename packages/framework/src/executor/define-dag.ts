@@ -68,10 +68,10 @@ export const defineDagFromArray = (input: {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- variance leak intentional
   readonly nodes: readonly DagNodeDef<any, any, any, readonly Capability[]>[];
   readonly edges: readonly EdgeDefRawInput[];
-  readonly outputNodeId?: string;
-  readonly evalJudges?: readonly EvalJudgeNodeDef[];
-  readonly retryLimits?: Readonly<Record<string, number>>;
-  readonly defaultRetryLimit?: number;
+  readonly outputNodeId?: string | undefined;
+  readonly evalJudges?: readonly EvalJudgeNodeDef[] | undefined;
+  readonly retryLimits?: Readonly<Record<string, number>> | undefined;
+  readonly defaultRetryLimit?: number | undefined;
   /** Stamped by shape helpers (defineLinearDag, …); absent for raw array use. */
   readonly provenance?: DagDef["provenance"];
 }): DagDef => {

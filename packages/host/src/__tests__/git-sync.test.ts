@@ -11,7 +11,7 @@ import { hostErrorMessage } from "./fixtures/host-error-message.js";
 // ── Fake GitPort for Unit Tests ────────────────────────────────────────────
 
 interface FakeGitState {
-  cloneCalls: Array<{ url: string; target: string; opts?: { branch?: string; depth?: number } }>;
+  cloneCalls: Array<{ url: string; target: string; opts?: { branch?: string; depth?: number } | undefined }>;
   pullCalls: string[];
   shaCalls: string[];
   diffCalls: Array<{ repoPath: string; fromSha: string; toSha: string }>;

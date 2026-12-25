@@ -57,7 +57,7 @@ interface HumanReviewHookCall {
   readonly nodeId: NodeId;
   readonly output: unknown;
   readonly prompt: NonEmptyString;
-  readonly hooks: { onHumanReview?: OnHumanReviewHook } | undefined;
+  readonly hooks: { onHumanReview?: OnHumanReviewHook | undefined } | undefined;
   readonly nodeMap: Map<NodeId, DagDef["nodes"][number]>;
   readonly nodeCtx: NodeContext;
   readonly dagId: DagId;
@@ -181,11 +181,11 @@ export const buildDagExecutor = (
   nodeCtx: ValidatedNodeContext,
   executionScope: ExecutionScope,
   hooks?: {
-    onHumanReview?: OnHumanReviewHook;
+    onHumanReview?: OnHumanReviewHook | undefined;
     /** Called once per wave with the per-node outcomes; the caller folds them into run-level meta. */
     recordOutcomes?: (outcomes: readonly NodeSpanOutcome[]) => void;
     /** Crash-resume checkpoint: listed nodes are skipped after their output re-validates. */
-    resumeCheckpoint?: Map<string, unknown>;
+    resumeCheckpoint?: Map<string, unknown> | undefined;
     /** RNG for retry-backoff jitter; defaults to `Math.random`. */
     random?: () => number;
     /** Clock for observer-event timestamps; defaults to `Date.now`. */
@@ -193,9 +193,9 @@ export const buildDagExecutor = (
     /** Defaults to a private in-memory index per executor. */
     freshnessIndex?: FreshnessIndex;
     /** When wired, each node's `requires` are minted at dispatch and merged over `nodeCtx`. */
-    minting?: MintingAuthority;
+    minting?: MintingAuthority | undefined;
     /** The run's park predicate (AD-13), consulted on a wave's non-retriable failures only. */
-    parkOn?: ParkOn<FrameworkError>;
+    parkOn?: ParkOn<FrameworkError> | undefined;
   },
 ): Executor<DagPhase, DagEvent, DagMachineContext> => {
   const env: ExecutorEnv = {
@@ -220,7 +220,7 @@ export const buildDagExecutor = (
 
 /** What one executor closes over. The DAG, node map, context and clock live only on `waveConfig`. */
 interface ExecutorEnv {
-  readonly hooks: { onHumanReview?: OnHumanReviewHook } | undefined;
+  readonly hooks: { onHumanReview?: OnHumanReviewHook | undefined } | undefined;
   readonly recordOutcomes: ((outcomes: readonly NodeSpanOutcome[]) => void) | undefined;
   readonly random: () => number;
   readonly waveConfig: WaveConfig;

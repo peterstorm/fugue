@@ -62,7 +62,7 @@ export type MeteredLlmOperation = "sendStructured" | "sendWithTools";
 interface MeteredRequestBase {
   readonly nodeId: NodeId;
   readonly model: string;
-  readonly cache?: SingleShotCachePolicy | ConversationCachePolicy;
+  readonly cache?: SingleShotCachePolicy | ConversationCachePolicy | undefined;
 }
 
 export interface MeteredRequest<O> extends MeteredRequestBase {

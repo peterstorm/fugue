@@ -17,10 +17,10 @@ import { ceilings, usdToMicros } from "@fuguejs/framework";
  * write 1.25-2.0x); `calls` cheaply catches a tool loop stuck retrying.
  */
 export interface LlmBudgetConfig {
-  readonly tokens?: number;
+  readonly tokens?: number | undefined;
   /** Whole US dollars as a decimal (e.g. `2.50`); stored internally as integer micro-USD. */
-  readonly usd?: number;
-  readonly calls?: number;
+  readonly usd?: number | undefined;
+  readonly calls?: number | undefined;
 }
 
 /**
@@ -44,8 +44,8 @@ export const LlmBudgetConfigSchema = z
  */
 export interface LlmBudgetDeclaration {
   /** Legacy scalar (FR-101), sugar for `llmBudget: { tokens: N }`; same enforcement path. */
-  readonly llmBudgetTokens?: number;
-  readonly llmBudget?: LlmBudgetConfig;
+  readonly llmBudgetTokens?: number | undefined;
+  readonly llmBudget?: LlmBudgetConfig | undefined;
 }
 
 /**

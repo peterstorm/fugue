@@ -47,7 +47,7 @@ const noopLogger: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
 interface CapturedLog {
   readonly level: "info" | "warn" | "error";
   readonly msg: string;
-  readonly data?: Record<string, unknown>;
+  readonly data?: Record<string, unknown> | undefined;
 }
 
 const capturingLogger = (): { logger: LogPort; logs: CapturedLog[] } => {

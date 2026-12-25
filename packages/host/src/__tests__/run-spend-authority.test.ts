@@ -526,7 +526,7 @@ describe("RunSpendAuthority", () => {
   });
 
   it("logs reservation underflow and retains state without granting more headroom", () => {
-    const logs: { readonly msg: string; readonly data?: Record<string, unknown> }[] = [];
+    const logs: { readonly msg: string; readonly data?: Record<string, unknown> | undefined }[] = [];
     const capturingLogger: LogPort = {
       info: () => {},
       warn: () => {},

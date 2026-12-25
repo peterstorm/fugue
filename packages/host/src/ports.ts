@@ -38,9 +38,9 @@ export type LoadResult = {
   /** Templates from the sibling prompts/ directory (empty if none). */
   readonly prompts: ReadonlyMap<string, string>;
   /** From a sibling fugue.yaml; overrides the path-derived team. */
-  readonly team?: string;
+  readonly team?: string | undefined;
   /** From a sibling fugue.yaml; surfaced as DAG metadata. */
-  readonly owner?: string;
+  readonly owner?: string | undefined;
 }
 
 export type LoadError = {

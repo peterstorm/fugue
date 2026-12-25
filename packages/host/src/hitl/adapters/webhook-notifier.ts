@@ -26,7 +26,7 @@ interface WebhookNotifierConfig {
   /** Base URL of the host, e.g. `https://fugue.example.com`; a review card links to `<approvalBaseUrl>/runs/<runId>/review`, a re-authorization notice to `<approvalBaseUrl>/runs/<runId>`. */
   readonly approvalBaseUrl: string;
   /** When present, a review card links there instead. */
-  readonly reviewPage?: ReviewPageLink;
+  readonly reviewPage?: ReviewPageLink | undefined;
 }
 
 /** The Teams `attachments`-envelope card: the shared notification content plus one link, to what is under review or to the parked run. */

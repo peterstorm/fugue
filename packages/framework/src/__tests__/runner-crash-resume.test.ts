@@ -35,14 +35,14 @@ describe("runStateMachine — appendEvent dedup across simulated crash", () => {
    * the test can interrupt between `appendEvent` and `updateData`.
    */
   type CrashingJob = JobLike<S, unknown, C> & {
-    events: Array<{ event: unknown; dedupKey?: string }>;
+    events: Array<{ event: unknown; dedupKey?: string | undefined }>;
     snapshot: KernelCheckpoint<S, C>;
     simulateCrashAfterAppend: boolean;
   };
 
   function createCrashingJob(initial: { state: S; context: C }): CrashingJob {
     let lastDedupKey: string | undefined;
-    const events: Array<{ event: unknown; dedupKey?: string }> = [];
+    const events: Array<{ event: unknown; dedupKey?: string | undefined }> = [];
     let snapshot: KernelCheckpoint<S, C> = { ...initial, transitions: GENESIS_TRANSITIONS };
     const handle: CrashingJob = {
       events,
