@@ -19,7 +19,7 @@ import type { SupervisorDeps, AuthDeps, AdmissionPort } from "../../supervisor/s
 import type { AdminTenantsDeps } from "../../http/handlers/admin/tenants.js";
 import type { WorkerLifecyclePort } from "../../supervisor/lifecycle/spawn-port.js";
 import { fakeWorkerLifecycle } from "../fixtures/worker-lifecycle-fake.js";
-import { markTenant, tenantId } from "../../domain/tenant.js";
+import { markTenant } from "../../domain/tenant.js";
 import type { Tenant, TenantId, TenantRegistryView } from "../../domain/tenant.js";
 import type { AdmissionDecision } from "../../supervisor/routing.js";
 import type { HostConfig } from "../../domain/config.js";
@@ -29,16 +29,12 @@ import { createRedisTenantRegistry, createInMemoryRedisFake } from "../../superv
 import { createFakeAuditSink } from "../../supervisor/audit/audit-sink-log-redis.js";
 import type { FakeAuditSink } from "../../supervisor/audit/audit-sink-log-redis.js";
 import type { RedisTenantRegistry } from "../../supervisor/registry/redis-registry-adapter.js";
+import { markTeam } from "../../domain/auth.js";
+import { tid } from "../fixtures/tenant-id.js";
 
 const ADMIN_TOKEN = "admin-secret";
 const KEY = "internal-hmac-not-a-secret";
 const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
-
-const tid = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`bad id ${s}`);
-  return r.value;
-};
 
 const fakeTokenStore: TokenStorePort = {
   resolve: async () => ok(null),
@@ -51,7 +47,7 @@ const registryViewOf = (tenants: readonly Tenant[]): TenantRegistryView => ({
   tenantForTeam: (team) => tenants.find((t) => t.team === team),
 });
 
-const admissionAlways = (decision: AdmissionDecision): AdmissionPort => ({ admit: () => decision });
+const admissionAlways = (decision: AdmissionDecision): AdmissionPort => ({ admit: () => ({ decision, release: () => {} }) });
 
 // A lifecycle that records every ensureWorker — used to PROVE an admin request is
 // never routed/proxied as a tenant (ensureWorker must NOT be called for it).
@@ -88,7 +84,7 @@ const validBody = (id: string) => ({
 });
 
 interface Built {
-  readonly supervisor: Awaited<ReturnType<typeof createSupervisor>>;
+  readonly supervisor: Extract<Awaited<ReturnType<typeof createSupervisor>>, { readonly ok: true }>["value"];
   readonly registry: RedisTenantRegistry;
   readonly audit: FakeAuditSink;
   readonly lifecycle: RecordingLifecycle;
@@ -113,7 +109,7 @@ const build = async (): Promise<Built> => {
     config: baseConfig,
     redis: aliveRedis,
     auth,
-    registryView: registryViewOf([markTenant(tid("acme"), "acme-team")]),
+    registryView: registryViewOf([markTenant(tid("acme"), markTeam("acme-team"))]),
     admission: admissionAlways({ kind: "admitted" }),
     lifecycle,
     adminTenants,
@@ -122,7 +118,7 @@ const build = async (): Promise<Built> => {
   };
   const supervisor = await createSupervisor(deps);
   if (!supervisor.ok) throw new Error("supervisor failed to start");
-  return { supervisor, registry, audit, lifecycle };
+  return { supervisor: supervisor.value, registry, audit, lifecycle };
 };
 
 const adminReq = (method: string, path: string, opts: { token?: string; body?: unknown } = {}): Request => {
@@ -138,30 +134,30 @@ const adminReq = (method: string, path: string, opts: { token?: string; body?: u
 describe("supervisor dispatch → admin-tenants (C1, FR-025)", () => {
   it("routes an admin-token POST /admin/tenants/:id to the admin handler — the mutation lands", async () => {
     const b = await build();
-    const res = await b.supervisor.value!.handle(adminReq("POST", "/admin/tenants/zeta", { token: ADMIN_TOKEN, body: validBody("zeta") }));
+    const res = await b.supervisor.handle(adminReq("POST", "/admin/tenants/zeta", { token: ADMIN_TOKEN, body: validBody("zeta") }));
     expect(res.status).toBe(200);
     expect(b.registry.snapshot().entries.size).toBe(1);
     expect(b.registry.snapshot().entries.has(tid("zeta"))).toBe(true);
     // It was NOT proxied as a tenant — ensureWorker was never consulted.
     expect(b.lifecycle.ensured).toHaveLength(0);
-    await b.supervisor.value!.shutdown();
+    await b.supervisor.shutdown();
   });
 
   it("refuses a NON-admin (unknown) token at /admin/tenants — 401, never proxied", async () => {
     const b = await build();
-    const res = await b.supervisor.value!.handle(adminReq("POST", "/admin/tenants/zeta", { token: "not-admin", body: validBody("zeta") }));
+    const res = await b.supervisor.handle(adminReq("POST", "/admin/tenants/zeta", { token: "not-admin", body: validBody("zeta") }));
     expect(res.status).toBe(401);
     expect(b.registry.snapshot().entries.size).toBe(0);
     expect(b.lifecycle.ensured).toHaveLength(0);
-    await b.supervisor.value!.shutdown();
+    await b.supervisor.shutdown();
   });
 
   it("refuses an unauthenticated /admin/tenants request — 401, never proxied", async () => {
     const b = await build();
-    const res = await b.supervisor.value!.handle(adminReq("DELETE", "/admin/tenants/zeta"));
+    const res = await b.supervisor.handle(adminReq("DELETE", "/admin/tenants/zeta"));
     expect(res.status).toBe(401);
     expect(b.lifecycle.ensured).toHaveLength(0);
-    await b.supervisor.value!.shutdown();
+    await b.supervisor.shutdown();
   });
 
   it("audits an INVALID tenant id as a refusal carrying the raw attempted segment", async () => {
@@ -169,7 +165,7 @@ describe("supervisor dispatch → admin-tenants (C1, FR-025)", () => {
     // Admin token (passes authz) but a shape-invalid id (`:` is forbidden by
     // TENANT_ID_REGEX) — the id never parses to a TenantId, yet the refusal must
     // still be recorded verbatim in the trail via RawAttemptedTenantId.
-    const res = await b.supervisor.value!.handle(
+    const res = await b.supervisor.handle(
       adminReq("POST", "/admin/tenants/bad:tenant", { token: ADMIN_TOKEN, body: validBody("bad:tenant") }),
     );
     expect(res.status).not.toBe(200);
@@ -180,13 +176,13 @@ describe("supervisor dispatch → admin-tenants (C1, FR-025)", () => {
     expect(refusal!.timestamp).toBe(1_000); // stamped from the injected clock
     // Nothing was registered.
     expect(b.registry.snapshot().entries.size).toBe(0);
-    await b.supervisor.value!.shutdown();
+    await b.supervisor.shutdown();
   });
 
   it("a non-admin-tenants path falls through to the normal proxy path", async () => {
     const b = await build();
     // A team-shaped path with an admin token resolves a tenant and proxies.
-    const res = await b.supervisor.value!.handle(
+    const res = await b.supervisor.handle(
       new Request("http://supervisor/dags/foo/run", { method: "POST", headers: { Authorization: `Bearer ${ADMIN_TOKEN}` } }),
     );
     // Admin identity resolves to no tenant → 404 (tenant-unknown) at the proxy path —
@@ -194,6 +190,6 @@ describe("supervisor dispatch → admin-tenants (C1, FR-025)", () => {
     // the admin handler and the admin handler did not mutate.
     expect(res.status).toBe(404);
     expect(b.registry.snapshot().entries.size).toBe(0);
-    await b.supervisor.value!.shutdown();
+    await b.supervisor.shutdown();
   });
 });

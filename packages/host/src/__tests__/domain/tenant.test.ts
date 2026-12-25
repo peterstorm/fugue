@@ -29,6 +29,7 @@ import {
 } from "../../domain/tenant.js";
 import { type AuthIdentity } from "../../domain/auth.js";
 import { initiatorOf } from "../fixtures/delegation-fixtures.js";
+import { markTeam } from "../../domain/auth.js";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -39,10 +40,10 @@ const registryOf = (entries: Record<string, Tenant>): TenantRegistryView => ({
 });
 
 const mkTenant = (id: string, team: string): Tenant =>
-  markTenant(id as unknown as TenantId, team);
+  markTenant(id as unknown as TenantId, markTeam(team));
 
 const adminIdentity: AuthIdentity = { kind: "admin" };
-const teamIdentity = (team: string): AuthIdentity => ({ kind: "team", team, label: "ci" });
+const teamIdentity = (team: string): AuthIdentity => ({ kind: "team", team: markTeam(team), label: "ci" });
 /** The user's realm subject and Entra principal, built through their parsers. */
 const USER = initiatorOf("user-1", "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f", "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9");
 const userIdentity = (allowed: readonly string[]): AuthIdentity => ({
@@ -162,9 +163,9 @@ describe("reserved tenant ids (control-plane namespace collision)", () => {
     // Simulates a producer that bypassed tenantId() with a cast. A `tenants`
     // principal would get the ACL pattern `~fugue:tenants:*`, overlapping every
     // other tenant's `fugue:tenants:<id>` config record, so markTenant must refuse.
-    expect(() => markTenant("tenants" as unknown as TenantId, "tenants")).toThrow();
+    expect(() => markTenant("tenants" as unknown as TenantId, markTeam("tenants"))).toThrow();
     try {
-      markTenant("supervisor" as unknown as TenantId, "supervisor");
+      markTenant("supervisor" as unknown as TenantId, markTeam("supervisor"));
       throw new Error("expected markTenant to throw");
     } catch (e) {
       expect((e as { kind?: string }).kind).toBe("internal-invariant-violated");
@@ -176,19 +177,19 @@ describe("reserved tenant ids (control-plane namespace collision)", () => {
 
 describe("markTenant", () => {
   it("brands a well-formed (id, team) pair", () => {
-    const t = markTenant("acme" as TenantId, "acme");
+    const t = markTenant("acme" as TenantId, markTeam("acme"));
     expect(t.id).toBe("acme" as TenantId);
-    expect(t.team).toBe("acme");
+    expect<string>(t.team).toBe("acme");
   });
 
   it("THROWS on a regex-violating (cast) id — closes the fail-open gate for the T3 registry", () => {
     // Simulates a producer that bypassed tenantId()'s smart constructor with a
     // cast. A `:` would let the id widen its own fugue:<tenant>:* ACL namespace,
     // so markTenant must refuse to mint the principal.
-    expect(() => markTenant("acme:evil" as unknown as TenantId, "acme")).toThrow();
+    expect(() => markTenant("acme:evil" as unknown as TenantId, markTeam("acme"))).toThrow();
     // The thrown value is the internal-invariant HostError (greppable kind).
     try {
-      markTenant("acme*" as unknown as TenantId, "acme");
+      markTenant("acme*" as unknown as TenantId, markTeam("acme"));
       throw new Error("expected markTenant to throw");
     } catch (e) {
       expect((e as { kind?: string }).kind).toBe("internal-invariant-violated");
@@ -206,9 +207,9 @@ describe("markTenant", () => {
         (s) => {
           const valid = TENANT_ID_REGEX.test(s) && !isReservedTenantId(s);
           if (valid) {
-            expect(() => markTenant(s as TenantId, "team")).not.toThrow();
+            expect(() => markTenant(s as TenantId, markTeam("team"))).not.toThrow();
           } else {
-            expect(() => markTenant(s as unknown as TenantId, "team")).toThrow();
+            expect(() => markTenant(s as unknown as TenantId, markTeam("team"))).toThrow();
           }
         },
       ),
@@ -227,7 +228,7 @@ describe("resolveTenant", () => {
     expect(isOk(r)).toBe(true);
     if (isOk(r)) {
       expect(r.value.id).toBe("acme" as TenantId);
-      expect(r.value.team).toBe("acme");
+      expect<string>(r.value.team).toBe("acme");
     }
   });
 
@@ -285,7 +286,7 @@ describe("resolveTenant", () => {
             // Success ⇒ the queried team was registered AND the principal's
             // team is exactly that team (never another tenant's).
             expect(teams.includes(queried)).toBe(true);
-            expect(r.value.team).toBe(queried);
+            expect<string>(r.value.team).toBe(queried);
             expect(r.value.id).toBe(queried as TenantId);
           } else {
             // Failure ⇒ the queried team was NOT registered, and the error

@@ -45,7 +45,7 @@ const sha = gitSha("a".repeat(40));
 
 const makeRegisteredDag = (id: string, hitl: boolean, team = "test-team"): RegisteredDag => ({
   id: dagId(id),
-  team,
+  team: markTeam(team),
   route: `/dags/${id}/run`,
   dag: {
     id: dagId(id),
@@ -53,7 +53,7 @@ const makeRegisteredDag = (id: string, hitl: boolean, team = "test-team"): Regis
     edges: [],
   } as unknown as RegisteredDag["dag"],
   inputSchema: z.unknown(),
-  config: { timeout: 5000, maxConcurrency: 10 },
+  config: { timeout: 5000, maxConcurrency: 10, cacheTtlMs: 60_000, checkpointTtlMs: 60_000 },
   meta: { description: "test", version: "1.0" },
   loadedAt: Date.now(),
   sha,
@@ -108,7 +108,7 @@ const record = (overrides: Partial<RunMetadata> = {}): RunMetadata => ({
   createdAtMs: AT,
   updatedAtMs: AT,
   ...overrides,
-});
+}) as RunMetadata;
 
 /** The audience the owner names for every agent here: what an open re-authorization window tells its initiator to request. */
 const AUDIENCE = entraClientOf("7a7a7a7a-0000-4000-8000-00000000007a");
@@ -560,7 +560,7 @@ describe("POST /runs/:runId/approve", () => {
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve" });
     expect(res.status).toBe(200);
     expect((await res.json()).data).toEqual({ runId: "run-1", status: "resuming", outcome: "accepted", executesAs: EXECUTES_AS });
-    expect(hitl.attempts).toEqual([
+    expect<unknown>(hitl.attempts).toEqual([
       { kind: "decide", gate: { kind: "current" }, action: { kind: "approve" }, channel: "http", approver: { kind: "admin" } },
     ]);
   });
@@ -658,7 +658,7 @@ describe("POST /runs/:runId/approve", () => {
       "/runs/run-1/approve",
       { decision: "approve", actor: "forged-admin" },
     );
-    expect(hitl.attempts).toEqual([
+    expect<unknown>(hitl.attempts).toEqual([
       { kind: "decide", gate: { kind: "current" }, action: { kind: "approve" }, channel: "http", approver: { kind: "team", team: markTeam("test-team") } },
     ]);
   });

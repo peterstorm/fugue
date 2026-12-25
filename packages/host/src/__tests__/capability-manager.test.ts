@@ -31,6 +31,8 @@ import {
   extractClients,
   runScopedLlmFacade,
 } from "../domain/capability-manager.js";
+import { hostErrorMessage } from "./fixtures/host-error-message.js";
+import type { HostError } from "../domain/host-error.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -43,7 +45,13 @@ const makeHandle = (
   name: name as Capability,
   client: { __name: name },
   ...overrides,
-});
+}) as unknown as CapabilityHandle;
+
+/** The context of an invariant violation. Fails the test on any other error. */
+const invariantContext = (error: HostError): Record<string, unknown> => {
+  if (error.kind !== "internal-invariant-violated") throw new Error(`unexpected error: ${error.kind}`);
+  return error.context;
+};
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -56,7 +64,7 @@ describe("capability-manager", () => {
       const result = topoSortHandles(handles);
       expect(isOk(result)).toBe(true);
       if (result.ok) {
-        expect(result.value.map((h) => h.name)).toEqual(["a", "b", "c"]);
+        expect<unknown>(result.value.map((h) => h.name)).toEqual(["a", "b", "c"]);
       }
     });
 
@@ -100,7 +108,7 @@ describe("capability-manager", () => {
       expect(isErr(result)).toBe(true);
       if (!result.ok) {
         expect(result.error.kind).toBe("internal-invariant-violated");
-        expect(result.error.message).toContain("cycle");
+        expect(hostErrorMessage(result.error)).toContain("cycle");
       }
     });
 
@@ -110,8 +118,8 @@ describe("capability-manager", () => {
       expect(isErr(result)).toBe(true);
       if (!result.ok) {
         expect(result.error.kind).toBe("internal-invariant-violated");
-        expect(result.error.message).toContain("'cache' depends on 'db'");
-        expect(result.error.context).toEqual({ capability: "cache", missingDependency: "db" });
+        expect(hostErrorMessage(result.error)).toContain("'cache' depends on 'db'");
+        expect(invariantContext(result.error)).toEqual({ capability: "cache", missingDependency: "db" });
       }
     });
 
@@ -121,7 +129,7 @@ describe("capability-manager", () => {
       expect(isErr(result)).toBe(true);
       if (!result.ok) {
         expect(result.error.kind).toBe("internal-invariant-violated");
-        expect(result.error.message).toContain("Duplicate capability handle for 'db'");
+        expect(hostErrorMessage(result.error)).toContain("Duplicate capability handle for 'db'");
       }
     });
 
@@ -131,8 +139,8 @@ describe("capability-manager", () => {
       expect(isErr(result)).toBe(true);
       if (!result.ok) {
         expect(result.error.kind).toBe("internal-invariant-violated");
-        expect(result.error.message).toContain("'db' has a null client");
-        expect(result.error.context).toEqual({ capability: "db" });
+        expect(hostErrorMessage(result.error)).toContain("'db' has a null client");
+        expect(invariantContext(result.error)).toEqual({ capability: "db" });
       }
     });
 
@@ -142,7 +150,7 @@ describe("capability-manager", () => {
       expect(isErr(result)).toBe(true);
       if (!result.ok) {
         expect(result.error.kind).toBe("internal-invariant-violated");
-        expect(result.error.message).toContain("null client");
+        expect(hostErrorMessage(result.error)).toContain("null client");
       }
     });
 
@@ -210,10 +218,10 @@ describe("capability-manager", () => {
       expect(isErr(result)).toBe(true);
       expect(order).toEqual(["a"]); // "c" never reached
       if (!result.ok) {
-        expect(result.error.error.message).toContain("boom");
-        expect(result.error.error.message).toContain("b");
+        expect(hostErrorMessage(result.error.error)).toContain("boom");
+        expect(hostErrorMessage(result.error.error)).toContain("b");
         // The connected prefix is what the caller must close on aborted boot.
-        expect(result.error.connected.map((h) => h.name)).toEqual(["a"]);
+        expect<unknown>(result.error.connected.map((h) => h.name)).toEqual(["a"]);
       }
     });
 
@@ -240,7 +248,7 @@ describe("capability-manager", () => {
       // that), so connectAll must close it directly or its pool leaks.
       expect(failingClosed).toBe(true);
       if (!result.ok) {
-        expect(result.error.connected.map((h) => h.name)).toEqual(["a"]);
+        expect<unknown>(result.error.connected.map((h) => h.name)).toEqual(["a"]);
       }
     });
 
@@ -269,7 +277,7 @@ describe("capability-manager", () => {
         line.includes("failed to connect") &&
         line.includes("logger transport down")
       )).toBe(true);
-      if (!result.ok) expect(result.error.error.message).toContain("connect-boom");
+      if (!result.ok) expect(hostErrorMessage(result.error.error)).toContain("connect-boom");
     });
 
     it("keeps the connect Result authoritative when logger and stderr fallback both throw", async () => {
@@ -286,7 +294,7 @@ describe("capability-manager", () => {
 
       expect(result.ok).toBe(false);
       expect(closed).toBe(true);
-      if (!result.ok) expect(result.error.error.message).toContain("connect-boom");
+      if (!result.ok) expect(hostErrorMessage(result.error.error)).toContain("connect-boom");
     });
 
     it("hostile thrown values cannot bypass failing-handle cleanup or reject the Result seam", async () => {
@@ -326,7 +334,7 @@ describe("capability-manager", () => {
       if (!result.ok) {
         // The surfaced primary is still the connect failure, while cleanup
         // evidence remains structured for the host's boot-abort aggregate.
-        expect(result.error.error.message).toContain("connect-boom");
+        expect(hostErrorMessage(result.error.error)).toContain("connect-boom");
         expect(result.error.cleanupFailures).toEqual([
           { name: "b", error: "close-boom" },
         ]);
@@ -476,7 +484,7 @@ describe("capability-manager", () => {
         makeHandle("b", { client: clientB as never }),
       ];
       const result = extractClients(handles);
-      expect(result).toEqual({ a: clientA, b: clientB });
+      expect<unknown>(result).toEqual({ a: clientA, b: clientB });
     });
 
     it("empty handles → empty record", () => {
@@ -514,7 +522,7 @@ describe("capability-manager", () => {
     it("interprets augmented aliases through the metered surface only", async () => {
       let bootCalls = 0;
       let meteredCalls = 0;
-      const result = ok({ output: {}, tokensIn: 0, tokensOut: 0, cacheWriteTokens: 0, cacheReadTokens: 0, rawText: "" });
+      const result = ok({ output: {} as never, tokensIn: 0, tokensOut: 0, cacheWriteTokens: 0, cacheReadTokens: 0, rawText: "" });
       const boot: ComposedLlm = {
         sendStructured: async () => { bootCalls += 1; return result; },
         sendWithTools: async () => { bootCalls += 1; return result; },

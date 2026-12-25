@@ -45,6 +45,7 @@ import {
 } from "../adapters/run-spend-authority.js";
 import { createInMemorySpendLedger } from "../adapters/spend-ledger-memory.js";
 import { collectLogs } from "../adapters/__tests__/fixtures/log-capture.js";
+import { llmModelId } from "@fuguejs/framework";
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -80,7 +81,7 @@ const cumulativeCalls = (data?: Record<string, unknown>): number | undefined =>
  */
 const fakeInner = (tokensIn: number, tokensOut: number) => {
   const calls: { op: string; nodeId: NodeId }[] = [];
-  const respond = <O>(req: { nodeId: NodeId }, output: O): Result<LlmResponse<O>, FrameworkError> =>
+  const respond = <O>(_req: { nodeId: NodeId }, output: O): Result<LlmResponse<O>, FrameworkError> =>
     ok({ output, ...tokensOnly(tokensIn, tokensOut), rawText: "" });
   const inner: LlmClient = {
     sendStructured: async <O>(req: LlmRequest<O>) => {
@@ -340,10 +341,10 @@ describe("metered-llm: request boundary snapshots", () => {
   it("passes a valid non-empty frozen tool snapshot to the provider and settles", async () => {
     let received: SendWithToolsRequest<unknown> | undefined;
     const inner: LlmClient = {
-      sendStructured: async () => ok({ output: null, rawText: "", ...tokensOnly(1, 0) }),
+      sendStructured: async () => ok({ output: null as never, rawText: "", ...tokensOnly(1, 0) }),
       sendWithTools: async (request) => {
         received = request;
-        return ok({ output: null, rawText: "", ...tokensOnly(1, 0) });
+        return ok({ output: null as never, rawText: "", ...tokensOnly(1, 0) });
       },
     };
     const metered = createMeteredLlm(inner, { logger: collectLogs().logger });
@@ -371,10 +372,10 @@ describe("metered-llm: request boundary snapshots", () => {
     const inner: LlmClient = {
       sendStructured: async (request) => {
         received = request;
-        return ok({ output: null, rawText: "", ...tokensOnly(1, 0) });
+        return ok({ output: null as never, rawText: "", ...tokensOnly(1, 0) });
       },
-      sendWithTools: async (request) =>
-        ok({ output: null, rawText: "", ...tokensOnly(1, 0) }),
+      sendWithTools: async () =>
+        ok({ output: null as never, rawText: "", ...tokensOnly(1, 0) }),
     };
     const metered = createMeteredLlm(inner, { logger: collectLogs().logger });
     const source = pricedReq(nodeA, { kind: "static-prefix", ttl: "1h" });
@@ -591,9 +592,9 @@ describe("metered-llm: failed calls still burn budget (CRITICAL-1 / FR-001)", ()
             };
     return {
       sendStructured: async (req) =>
-        err(makeErr(req.nodeId)) as Result<LlmResponse<unknown>, FrameworkError>,
+        err(makeErr(req.nodeId)),
       sendWithTools: async (req) =>
-        err(makeErr(req.nodeId)) as Result<LlmResponse<unknown>, FrameworkError>,
+        err(makeErr(req.nodeId)),
     };
   };
 
@@ -1031,7 +1032,7 @@ describe("metered-llm: prompt-cache split on log lines", () => {
           message: "iteration limit",
           retriability: "non-retriable",
           usage: cachedUsage,
-        }) as Result<LlmResponse<unknown>, FrameworkError>,
+        }),
       sendWithTools: async (req) =>
         err({
           kind: "node-crash",
@@ -1039,7 +1040,7 @@ describe("metered-llm: prompt-cache split on log lines", () => {
           message: "iteration limit",
           retriability: "non-retriable",
           usage: cachedUsage,
-        }) as Result<LlmResponse<unknown>, FrameworkError>,
+        }),
     };
     const { logger, logs } = collectLogs();
     const metered = createMeteredLlm(failing, { logger });
@@ -1079,7 +1080,7 @@ const usdBudget = (dollars: number): Ceilings => {
 describe("metered-llm: composition owns fixed pricing identity", () => {
   it("retains the composed model when the caller mutates its original policy object", async () => {
     const { inner, calls } = fakeInner(1, 0);
-    const fixedPricing = { kind: "fixed" as const, model: PRICED_MODEL };
+    const fixedPricing = { kind: "fixed" as const, model: llmModelId(PRICED_MODEL) };
     const metered = createMeteredLlmClient(
       inner,
       "llm",
@@ -1087,7 +1088,7 @@ describe("metered-llm: composition owns fixed pricing identity", () => {
       fixedPricing,
     );
 
-    fixedPricing.model = "gpt-4o-mini";
+    fixedPricing.model = llmModelId("gpt-4o-mini");
     const conflicting = await metered.sendStructured({
       ...pricedReq(nodeA),
       model: fixedPricing.model,

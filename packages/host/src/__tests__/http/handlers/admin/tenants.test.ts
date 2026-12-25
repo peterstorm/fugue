@@ -19,7 +19,6 @@ import { redisUnavailable } from "../../../../domain/host-error.js";
 import { handleAdminTenants } from "../../../../http/handlers/admin/tenants.js";
 import type { AdminTenantsDeps } from "../../../../http/handlers/admin/tenants.js";
 import type { AuthDeps } from "../../../../supervisor/supervisor.js";
-import { tenantId } from "../../../../domain/tenant.js";
 import type { TenantId } from "../../../../domain/tenant.js";
 import { createRedisTenantRegistry, createInMemoryRedisFake } from "../../../../supervisor/registry/redis-registry-adapter.js";
 import type { RedisTenantRegistry } from "../../../../supervisor/registry/redis-registry-adapter.js";
@@ -29,15 +28,10 @@ import type { WorkerLifecyclePort } from "../../../../supervisor/lifecycle/spawn
 import { fakeWorkerLifecycle } from "../../../fixtures/worker-lifecycle-fake.js";
 import type { TokenStorePort, LogPort } from "../../../../ports.js";
 import { resolvingTokenStore, teamToken } from "../../../fixtures/team-token.js";
+import { tid } from "../../../fixtures/tenant-id.js";
 
 const ADMIN_TOKEN = "admin-secret-token";
 const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
-
-const tid = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`bad id ${s}`);
-  return r.value;
-};
 
 // ── Fakes ──────────────────────────────────────────────────────────────────────
 
@@ -433,7 +427,7 @@ describe("team is canonicalized to lowercase so deregister revoke can't silently
     const reg = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body }));
     expect(reg!.status).toBe(200);
     // The registry holds the CANONICAL team, not the verbatim mixed-case input.
-    expect(h.registry.snapshot().entries.get(tid("acme"))?.team).toBe("foo-bar");
+    expect<string | undefined>(h.registry.snapshot().entries.get(tid("acme"))?.team).toBe("foo-bar");
 
     // Deregister → the token revoke must target the SAME lowercase key the token
     // store is keyed under; otherwise the revoke is an idempotent no-op (silent skip).

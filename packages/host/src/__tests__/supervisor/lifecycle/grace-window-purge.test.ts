@@ -23,7 +23,7 @@ import type {
   TenantPurgeLease,
 } from "../../../supervisor/registry/redis-registry-adapter.js";
 import { redisUnavailable } from "../../../domain/host-error.js";
-import { tenantId, markSecretsRef } from "../../../domain/tenant.js";
+import { markSecretsRef } from "../../../domain/tenant.js";
 import type { TenantId } from "../../../domain/tenant.js";
 import { tenantConfig, registryOf } from "../../../supervisor/registry/tenant-registry.js";
 import type { ActiveTenantConfig, DeregisteredTenantConfig, TenantConfig, TenantRegistry } from "../../../supervisor/registry/tenant-registry.js";
@@ -35,17 +35,13 @@ import {
   runGracePurgeSweep,
 } from "../../../supervisor/lifecycle/grace-window-purge.js";
 import type { GracePurgeDeps } from "../../../supervisor/lifecycle/grace-window-purge.js";
-
-const tid = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`bad id ${s}`);
-  return r.value;
-};
+import { markTeam } from "../../../domain/auth.js";
+import { tid } from "../../fixtures/tenant-id.js";
 
 const makeActive = (id: string): ActiveTenantConfig => {
   const r = tenantConfig({
     id: tid(id),
-    team: `${id}-team`,
+    team: markTeam(`${id}-team`),
     keycloakClientMapping: { realm: "fugue", clientId: `${id}-c`, agentClientIdsByDag: {} },
     fsRoot: `/srv/${id}`,
     dagsRoot: `/dags/${id}`,

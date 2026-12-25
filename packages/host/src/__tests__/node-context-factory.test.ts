@@ -45,6 +45,9 @@ import { createFileSpendLedger } from "../adapters/spend-ledger-file.js";
 import { applyRedisSpendAppend } from "./fixtures/redis-spend-fake.js";
 import { collectLogs } from "../adapters/__tests__/fixtures/log-capture.js";
 import { mkTenant } from "./fixtures/host-boot-fakes.js";
+import { markTeam } from "../domain/auth.js";
+import type { Checkpointer, TypedNodeContext } from "@fuguejs/framework";
+import type { RedisCheckpointSpendCommit } from "../ports.js";
 
 /** The realm Entra principal a user's run names its initiator by (FR-020); attribution only. */
 const USER_ENTRA: EntraPrincipal = {
@@ -81,14 +84,15 @@ const memoryLedgerMetadata = Object.freeze({
 
 const makeDag = (overrides?: Partial<RegisteredDag["config"]>): RegisteredDag => ({
   id: testDagId,
-  team: "eng",
+  team: markTeam("eng"),
   route: "/dags/test-dag/run",
   dag: { id: "test-dag", nodes: [], edges: [] } as any,
   inputSchema: z.any(),
   config: {
-    route: "/dags/test-dag/run",
     timeout: 30_000,
     maxConcurrency: 10,
+    cacheTtlMs: 60_000,
+    checkpointTtlMs: 60_000,
     ...overrides,
   },
   meta: { description: "test", version: "1.0.0" },
@@ -125,10 +129,6 @@ const createMockRedis = (store: Map<string, string> = new Map()): {
       store.delete(key);
       return ok(1);
     },
-    keys: async (pattern) => {
-      const prefix = pattern.replace(/\*$/, "");
-      return ok([...store.keys()].filter(k => k.startsWith(prefix)));
-    },
     scan: async (pattern, _cursor = "0") => {
       const prefix = pattern.replace(/\*$/, "");
       return ok({ cursor: "0", keys: [...store.keys()].filter(k => k.startsWith(prefix)) });
@@ -138,6 +138,7 @@ const createMockRedis = (store: Map<string, string> = new Map()): {
       store.set(key, value);
       return ok(true);
     },
+    compareAndDelete: async (key, expected) => ok(store.get(key) === expected && store.delete(key)),
     sAdd: async () => ok(1),
     sRem: async () => ok(1),
     sMembers: async () => ok([]),
@@ -160,7 +161,7 @@ const failingRedis = (): RedisPort => ({
   get: async () => err({ kind: "redis-unavailable", operation: "get" } as HostError),
   set: async () => err({ kind: "redis-unavailable", operation: "set" } as HostError),
   del: async () => err({ kind: "redis-unavailable", operation: "del" } as HostError),
-  keys: async () => err({ kind: "redis-unavailable", operation: "keys" } as HostError),
+  compareAndDelete: async () => err({ kind: "redis-unavailable", operation: "compare-and-delete" } as HostError),
   scan: async () => err({ kind: "redis-unavailable", operation: "scan" } as HostError),
   setNx: async () => err({ kind: "redis-unavailable", operation: "setnx" } as HostError),
   sAdd: async () => err({ kind: "redis-unavailable", operation: "sadd" } as HostError),
@@ -201,6 +202,10 @@ type TestContextOptions = {
 };
 
 /** Defaults the run identity and wiring; focused cases vary only their seam. */
+/** The `checkpointer` a node that requires it reads off the context, absent when it is not wired. */
+const checkpointerOf = (ctx: NodeContext): Checkpointer | null | undefined =>
+  (ctx as TypedNodeContext<["checkpointer"]>).checkpointer;
+
 const createTestContext = (opts: TestContextOptions = {}) =>
   createNodeContextForDag(
     opts.shared ?? baseSharedInfra(),
@@ -244,13 +249,6 @@ const structuredReq = (): LlmRequest<unknown> => ({
 const pricedReq = (): LlmRequest<unknown> => ({ ...structuredReq(), model: "gpt-4o" });
 
 describe("resolveTtl", () => {
-  it("returns undefined for both when no TTL configured", () => {
-    const dag = makeDag();
-    const ttl = resolveTtl(dag);
-    expect(ttl.cacheTtlSec).toBeUndefined();
-    expect(ttl.checkpointTtlSec).toBeUndefined();
-  });
-
   it("converts cacheTtlMs to seconds using Math.ceil", () => {
     const dag = makeDag({ cacheTtlMs: 1500 });
     const ttl = resolveTtl(dag);
@@ -809,30 +807,31 @@ describe("createNodeContextForDag — built-in http capability", () => {
 
     // The presence check `ctx.checkpointer != null` is exactly what
     // `validateCapabilities` gates a `requires: ["checkpointer"]` node on.
-    expect(ctx.checkpointer ?? null).not.toBeNull();
-    expect(typeof ctx.checkpointer?.load).toBe("function");
-    expect(typeof ctx.checkpointer?.saveNode).toBe("function");
-    expect(typeof ctx.checkpointer?.setMeta).toBe("function");
+    expect(checkpointerOf(ctx) ?? null).not.toBeNull();
+    expect(typeof checkpointerOf(ctx)?.load).toBe("function");
+    expect(typeof checkpointerOf(ctx)?.saveNode).toBe("function");
+    expect(typeof checkpointerOf(ctx)?.setMeta).toBe("function");
   });
 
   it("round-trips one fan index through the wired checkpointer, under the tenant prefix", async () => {
     const { redis, calls } = createMockRedis();
     const shared = { ...baseSharedInfra([]), redis };
     const { ctx } = await createTestContext({ shared });
-    if (ctx.checkpointer === null) throw new Error("expected a wired checkpointer");
+    const checkpointer = checkpointerOf(ctx);
+    if (checkpointer == null) throw new Error("expected a wired checkpointer");
 
-    expect((await ctx.checkpointer.setMeta(testRunId, {
+    expect((await checkpointer.setMeta(testRunId, {
       dagId: testDagId,
       startedAt: new Date("2026-01-01T00:00:00.000Z"),
       nodeCount: 1,
     })).ok).toBe(true);
-    expect((await ctx.checkpointer.saveNode(
+    expect((await checkpointer.saveNode(
       testRunId,
       { nodeId: testNodeId, output: { v: 7 }, completedAt: new Date("2026-01-01T00:00:01.000Z") },
       { index: mapIndex(3) },
     )).ok).toBe(true);
 
-    const loaded = await ctx.checkpointer.load(testRunId);
+    const loaded = await checkpointer.load(testRunId);
     if (!loaded.ok || loaded.value === null) throw new Error("expected a loaded run state");
     expect(Object.values(loaded.value.nodes)[0]?.output).toEqual({ v: 7 });
     // Every key it reached for is tenant-scoped — the invariant a global
@@ -857,7 +856,7 @@ describe("createNodeContextForDag — built-in http capability", () => {
     // explicit null. `validateCapabilities` gates on `== null`, which is exactly
     // why it covers both — so the assertion is written the way the gate reads it
     // rather than pinning one of the two spellings.
-    expect(ctx.checkpointer ?? null).toBeNull();
+    expect(checkpointerOf(ctx) ?? null).toBeNull();
     expect(logs.some((l) =>
       l.level === "warn" && l.msg.includes("checkpointer capability unavailable"))).toBe(true);
   });
@@ -878,7 +877,7 @@ describe("createNodeContextForDag — fail-closed tenant derivation (AD-4 / US2 
     // A team with a `:` cannot be a TenantId (`:` is the key-segment delimiter);
     // interpolating it unchecked would forge a sibling namespace
     // (`fugue:evil:ns:...`). The factory must throw before any key is built.
-    const evilTeamDag: RegisteredDag = { ...makeDag(), team: "evil:ns" };
+    const evilTeamDag: RegisteredDag = { ...makeDag(), team: markTeam("evil:ns") };
     const promise = createNodeContextForDag(
       baseSharedInfra(),
       evilTeamDag,
@@ -920,6 +919,7 @@ describe("createNodeContextForDag — routed-tenant key namespacing (ADR-0067 / 
       { routedTenant: routed },
     );
 
+    if (ctx.cache === null) throw new Error("expected a wired cache");
     const writeResult = await ctx.cache.set("k", { v: 1 });
     expect(writeResult.ok).toBe(true);
 
@@ -956,6 +956,7 @@ describe("createNodeContextForDag — routed-tenant key namespacing (ADR-0067 / 
       UNBROKERED_AUTHORITY,
     );
 
+    if (ctx.cache === null) throw new Error("expected a wired cache");
     await ctx.cache.set("k", { v: 1 });
     expect([...store.keys()].some((key) => key.startsWith("fugue:eng:"))).toBe(true);
   });
@@ -1648,7 +1649,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
     const redis = {
       ...base,
       hGetAll: async (key: string) => ok(Object.fromEntries(hashes.get(key) ?? new Map())),
-      commitCheckpointAndRetainSpend: async (commit) => {
+      commitCheckpointAndRetainSpend: async (commit: RedisCheckpointSpendCommit) => {
         commits.push({
           checkpointKey: commit.checkpointKey,
           spendKey: commit.spendKey,
@@ -1676,6 +1677,23 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
     redis,
     logger,
   });
+
+  /** The spend-retaining commits of a run that makes one LLM call, then writes one checkpoint. */
+  const commitsAfterOneCall = async (checkpointTtlMs: number, options?: { readonly resumableRunTtlSec: number }) => {
+    const capable = capableRedis();
+    const { ctx } = await createNodeContextForDag(
+      sharedWithRedis(fakeLlm(10, 5).llm, capable.redis, collectLogs().logger),
+      makeDag({ checkpointTtlMs }),
+      testRunId,
+      new AbortController().signal,
+      UNBROKERED_AUTHORITY,
+      options,
+    );
+    if (ctx.llm === null || ctx.checkpointWriter == null) throw new Error("expected metered LLM and checkpoint writer");
+    expect((await ctx.llm.sendStructured(structuredReq())).ok).toBe(true);
+    await ctx.checkpointWriter.write(testRunId, testNodeId, { after: "llm" });
+    return capable.commits;
+  };
 
   it("DOWNGRADES loudly when the Redis adapter cannot back the ledger", async () => {
     // A durability downgrade is observable through exactly one asserted error log.
@@ -1789,7 +1807,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
       UNBROKERED_AUTHORITY,
       { resumableRunTtlSec: 60 },
     );
-    if (ctx.checkpointWriter === null || ctx.llm === null) throw new Error("expected wired writer and LLM");
+    if (ctx.checkpointWriter == null || ctx.llm === null) throw new Error("expected wired writer and LLM");
     expect((await ctx.llm.sendStructured(structuredReq())).ok).toBe(true);
     const priorSpend = structuredClone(capable.hashes);
     const priorAppends = [...capable.seen];
@@ -1815,25 +1833,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
   });
 
   it("retains spend for the resumable run TTL when it exceeds checkpoint TTL", async () => {
-    const { llm } = fakeLlm(10, 5);
-    const capable = capableRedis();
-    const shared = sharedWithRedis(llm, capable.redis, collectLogs().logger);
-    const { ctx } = await createNodeContextForDag(
-      shared,
-      makeDag({ checkpointTtlMs: 9_000 }),
-      testRunId,
-      new AbortController().signal,
-      UNBROKERED_AUTHORITY,
-      { resumableRunTtlSec: 60 },
-    );
-    if (ctx.llm === null || ctx.checkpointWriter === null) {
-      throw new Error("expected metered LLM and checkpoint writer");
-    }
-
-    expect((await ctx.llm.sendStructured(structuredReq())).ok).toBe(true);
-    await ctx.checkpointWriter.write(testRunId, testNodeId, { after: "llm" });
-
-    expect(capable.commits).toEqual([{
+    expect(await commitsAfterOneCall(9_000, { resumableRunTtlSec: 60 })).toEqual([{
       checkpointKey: buildCheckpointKey(testTenant, testDagId, testRunId, testNodeId),
       spendKey: `fugue:${testTenant}:${testDagId}:${testRunId}:$spend`,
       checkpointTtlSec: 9,
@@ -1847,25 +1847,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
   // expire before the checkpoint that resumes it, silently restarting budget
   // accounting from zero.
   it("floors spend retention at the checkpoint TTL when it exceeds the resumable run TTL", async () => {
-    const { llm } = fakeLlm(10, 5);
-    const capable = capableRedis();
-    const shared = sharedWithRedis(llm, capable.redis, collectLogs().logger);
-    const { ctx } = await createNodeContextForDag(
-      shared,
-      makeDag({ checkpointTtlMs: 90_000 }),
-      testRunId,
-      new AbortController().signal,
-      UNBROKERED_AUTHORITY,
-      { resumableRunTtlSec: 30 },
-    );
-    if (ctx.llm === null || ctx.checkpointWriter === null) {
-      throw new Error("expected metered LLM and checkpoint writer");
-    }
-
-    expect((await ctx.llm.sendStructured(structuredReq())).ok).toBe(true);
-    await ctx.checkpointWriter.write(testRunId, testNodeId, { after: "llm" });
-
-    expect(capable.commits).toEqual([{
+    expect(await commitsAfterOneCall(90_000, { resumableRunTtlSec: 30 })).toEqual([{
       checkpointKey: buildCheckpointKey(testTenant, testDagId, testRunId, testNodeId),
       spendKey: `fugue:${testTenant}:${testDagId}:${testRunId}:$spend`,
       checkpointTtlSec: 90,
@@ -1875,52 +1857,13 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
   });
 
   it("retains spend for the checkpoint TTL when no resumable run TTL is configured", async () => {
-    const { llm } = fakeLlm(10, 5);
-    const capable = capableRedis();
-    const shared = sharedWithRedis(llm, capable.redis, collectLogs().logger);
-    const { ctx } = await createNodeContextForDag(
-      shared,
-      makeDag({ checkpointTtlMs: 45_000 }),
-      testRunId,
-      new AbortController().signal,
-      UNBROKERED_AUTHORITY,
-      // resumableRunTtlSec omitted entirely — the `?? checkpointTtlSec` arm.
-    );
-    if (ctx.llm === null || ctx.checkpointWriter === null) {
-      throw new Error("expected metered LLM and checkpoint writer");
-    }
-
-    expect((await ctx.llm.sendStructured(structuredReq())).ok).toBe(true);
-    await ctx.checkpointWriter.write(testRunId, testNodeId, { after: "llm" });
-
-    expect(capable.commits).toEqual([{
+    // resumableRunTtlSec omitted entirely — the `?? checkpointTtlSec` arm.
+    expect(await commitsAfterOneCall(45_000)).toEqual([{
       checkpointKey: buildCheckpointKey(testTenant, testDagId, testRunId, testNodeId),
       spendKey: `fugue:${testTenant}:${testDagId}:${testRunId}:$spend`,
       checkpointTtlSec: 45,
       spendTtlSec: 45,
     }]);
-  });
-
-  it("writes checkpoints with a plain set, not the spend-retaining commit, when the DAG declares no checkpoint TTL", async () => {
-    const { llm } = fakeLlm(10, 5);
-    const capable = capableRedis();
-    const shared = sharedWithRedis(llm, capable.redis, collectLogs().logger);
-    const { ctx } = await createNodeContextForDag(
-      shared,
-      makeDag(),
-      testRunId,
-      new AbortController().signal,
-      UNBROKERED_AUTHORITY,
-      { resumableRunTtlSec: 60 },
-    );
-    if (ctx.checkpointWriter === null) throw new Error("expected checkpoint writer");
-
-    await ctx.checkpointWriter.write(testRunId, testNodeId, { output: "no-ttl" });
-
-    const checkpointKey = buildCheckpointKey(testTenant, testDagId, testRunId, testNodeId);
-    expect(capable.commits).toEqual([]);
-    expect(capable.calls).toContainEqual({ op: "set", key: checkpointKey });
-    expect(await capable.redis.get(checkpointKey)).toEqual(ok(JSON.stringify({ output: "no-ttl" })));
   });
 
   it("hydrates a resumed slice from the REDIS ledger, not from zero", async () => {
@@ -1977,7 +1920,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
       new AbortController().signal, UNBROKERED_AUTHORITY,
       { resumableRunTtlSec: 60 },
     );
-    if (ctx.checkpointWriter === null) throw new Error("expected checkpoint writer");
+    if (ctx.checkpointWriter == null) throw new Error("expected checkpoint writer");
 
     await expect(ctx.checkpointWriter.write(testRunId, testNodeId, { after: "llm" }))
       .rejects.toThrow("Checkpoint persistence failed");
@@ -1999,7 +1942,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
       new AbortController().signal, UNBROKERED_AUTHORITY,
       { resumableRunTtlSec: 60 },
     );
-    if (ctx.checkpointWriter === null) throw new Error("expected checkpoint writer");
+    if (ctx.checkpointWriter == null) throw new Error("expected checkpoint writer");
 
     await expect(ctx.checkpointWriter.write(testRunId, testNodeId, { after: "llm" }))
       .rejects.toThrow("Checkpoint persistence failed");

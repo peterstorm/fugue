@@ -51,10 +51,10 @@ import { createRedisSpendLedger, spendLedgerRedis } from "./spend-ledger-redis.j
 import { asCheckpointerRedisPort, createNamespacedCheckpointer } from "./redis-checkpointer.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 
-/** TTLs resolved solely from one DAG's fugue.yaml overrides. */
+/** One DAG's TTLs in seconds. Both always exist: the DAG factory fills an absent one from the host defaults. */
 interface ResolvedTtl {
-  readonly cacheTtlSec: number | undefined;
-  readonly checkpointTtlSec: number | undefined;
+  readonly cacheTtlSec: number;
+  readonly checkpointTtlSec: number;
 }
 
 import { buildCacheKey, buildCheckpointKey, buildSpendKey } from "../domain/cache-keys.js";
@@ -302,19 +302,14 @@ const namespacedCheckpointWrite = (
 };
 
 /**
- * Per-DAG TTL overrides, converted from config ms to Redis EX seconds.
+ * The DAG's TTLs (its own, else the host defaults), converted from config ms to Redis EX seconds.
  *
  * @satisfies FR-041
  */
-export const resolveTtl = (dag: RegisteredDag): ResolvedTtl => {
-  const cacheTtlMs = dag.config.cacheTtlMs;
-  const checkpointTtlMs = dag.config.checkpointTtlMs;
-
-  return {
-    cacheTtlSec: cacheTtlMs !== undefined ? Math.ceil(cacheTtlMs / 1000) : undefined,
-    checkpointTtlSec: checkpointTtlMs !== undefined ? Math.ceil(checkpointTtlMs / 1000) : undefined,
-  };
-};
+export const resolveTtl = (dag: RegisteredDag): ResolvedTtl => ({
+  cacheTtlSec: Math.ceil(dag.config.cacheTtlMs / 1000),
+  checkpointTtlSec: Math.ceil(dag.config.checkpointTtlMs / 1000),
+});
 
 const resolveTenantForDag = (
   dag: RegisteredDag,
@@ -389,8 +384,8 @@ type SpendLedgerSelectionArgs = {
 
 /**
  * The shared spend ledger, unless it is the redis fallback and the Redis port
- * can back a durable per-run ledger: then that ledger, plus (when the DAG has a
- * checkpoint TTL) the commit that writes a checkpoint and retains its spend together.
+ * can back a durable per-run ledger: then that ledger, plus the commit that
+ * writes a checkpoint and retains its spend together.
  */
 const selectSpendLedger = ({
   shared,
@@ -422,16 +417,8 @@ const selectSpendLedger = ({
     return { ledger: shared.spendLedger };
   }
   const checkpointTtlSec = ttl.checkpointTtlSec;
-  const spendTtlSec = checkpointTtlSec === undefined
-    ? undefined
-    : Math.max(checkpointTtlSec, resumableRunTtlSec ?? checkpointTtlSec);
-  const ledger = createRedisSpendLedger({
-    redis: ledgerRedis.value,
-    tenant,
-    dagId,
-    ...(spendTtlSec !== undefined ? { ttlSec: spendTtlSec } : {}),
-  });
-  if (checkpointTtlSec === undefined || spendTtlSec === undefined) return { ledger };
+  const spendTtlSec = Math.max(checkpointTtlSec, resumableRunTtlSec ?? checkpointTtlSec);
+  const ledger = createRedisSpendLedger({ redis: ledgerRedis.value, tenant, dagId, ttlSec: spendTtlSec });
   const spendKey = buildSpendKey(tenant, dagId, runId);
   const checkpointCommit: CheckpointCommit = (checkpointKey, checkpointValue) =>
     ledgerRedis.value.commitCheckpointAndRetainSpend({

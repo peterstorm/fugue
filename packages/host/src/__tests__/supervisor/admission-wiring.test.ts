@@ -21,13 +21,12 @@
 import { describe, it, expect } from "bun:test";
 import { createSupervisor } from "../../supervisor/supervisor.js";
 import type { AdmissionPort, AdmissionOutcome, AuthDeps, SupervisorDeps } from "../../supervisor/supervisor.js";
-import type { WorkerLifecyclePort, EnsuredWorker } from "../../supervisor/lifecycle/spawn-port.js";
+import type { WorkerLifecyclePort } from "../../supervisor/lifecycle/spawn-port.js";
 import { fakeWorkerLifecycle } from "../fixtures/worker-lifecycle-fake.js";
 import type { UdsTransport } from "../../supervisor/uds-proxy.js";
 import { ok } from "@fuguejs/framework";
 import { markTenant, tenantId } from "../../domain/tenant.js";
 import type { Tenant, TenantId, TenantRegistryView } from "../../domain/tenant.js";
-import type { HostError } from "../../domain/host-error.js";
 import type { HostConfig } from "../../domain/config.js";
 import type { LogPort, RedisConnectivityPort } from "../../ports.js";
 import {
@@ -41,6 +40,7 @@ import { createRedisTenantRegistry, createInMemoryRedisFake } from "../../superv
 import { tenantConfig } from "../../supervisor/registry/tenant-registry.js";
 import { markSecretsRef } from "../../domain/tenant.js";
 import { teamToken, tenantTokenStore } from "../fixtures/team-token.js";
+import { markTeam } from "../../domain/auth.js";
 
 const KEY = "internal-hmac-not-a-secret";
 const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
@@ -55,7 +55,7 @@ const baseConfig = {
 
 
 const lifecycleLiveByTenant = (sockOf: (t: TenantId) => string): WorkerLifecyclePort => fakeWorkerLifecycle({
-  ensureWorker: async (t) => ok<EnsuredWorker, HostError>({ udsPath: sockOf(t) }),
+  ensureWorker: async (t) => ok({ udsPath: sockOf(t) }),
   liveWorkerCount: () => 1,
 });
 
@@ -120,7 +120,7 @@ describe("admission wiring — REAL admitTenant enforces per-tenant ceiling (T9)
     const register = async (id: TenantId, team: string, maxRuns: number) => {
       const cfg = tenantConfig({
         id,
-        team,
+        team: markTeam(team),
         keycloakClientMapping: { realm: "r", clientId: "c", agentClientIdsByDag: {} },
         fsRoot: `/srv/${id}`,
         dagsRoot: `/dags/${id}`,
@@ -139,8 +139,8 @@ describe("admission wiring — REAL admitTenant enforces per-tenant ceiling (T9)
 
     const registryView: TenantRegistryView = {
       tenantForTeam: (team) =>
-        team === "acme-team" ? markTenant(acmeId, "acme-team")
-        : team === "beta-team" ? markTenant(betaId, "beta-team")
+        team === "acme-team" ? markTenant(acmeId, markTeam("acme-team"))
+        : team === "beta-team" ? markTenant(betaId, markTeam("beta-team"))
         : undefined,
     };
 

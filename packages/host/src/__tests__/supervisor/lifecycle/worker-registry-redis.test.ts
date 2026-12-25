@@ -13,8 +13,7 @@
 
 import { ok, err } from "@fuguejs/framework";
 import { describe, test, expect } from "bun:test";
-import { tenantId, markSecretsRef } from "../../../domain/tenant.js";
-import type { TenantId } from "../../../domain/tenant.js";
+import { markSecretsRef } from "../../../domain/tenant.js";
 import { redisUnavailable } from "../../../domain/host-error.js";
 import type { LogPort, RedisPort } from "../../../ports.js";
 import {
@@ -26,12 +25,7 @@ import {
 } from "../../../supervisor/lifecycle/worker-registry-redis.js";
 import { buildWorkerSpawn } from "../../../supervisor/lifecycle/bun-spawn-adapter.js";
 import type { WorkerSpawnSpec } from "../../../supervisor/lifecycle/spawn-port.js";
-
-const tid = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`bad tenant fixture ${s}`);
-  return r.value;
-};
+import { tid } from "../../fixtures/tenant-id.js";
 
 const rec = (
   tenant: string,
@@ -352,7 +346,7 @@ describe("worker-registry: reconcileReadopt (SC-006, FR-019/FR-020)", () => {
     expect(r.ok).toBe(true);
     if (r.ok) {
       expect(r.value.adopted).toEqual([]);
-      expect(r.value.pruned.sort()).toEqual([tid("acme"), tid("globex")].sort());
+      expect([...r.value.pruned].sort()).toEqual([tid("acme"), tid("globex")].sort());
     }
     // Dead entries are pruned from Redis (self-healing registry).
     expect(fake.store.has(`${WORKER_KEY_PREFIX}acme`)).toBe(false);
@@ -467,7 +461,7 @@ describe("buildWorkerSpawn: argv + env + heap cap (AD-9)", () => {
     expect(plan.env.WORKER_UDS_DIR).toBe("/custom/uds");
     // The worker reconstructs its socket from WORKER_UDS_DIR + tenant — it MUST
     // equal exactly the supervisor-chosen spec.udsPath (structural FR-004 match).
-    expect(workerSocketPath(plan.env.WORKER_UDS_DIR, "acme")).toBe("/custom/uds/acme.sock");
+    expect(workerSocketPath(plan.env.WORKER_UDS_DIR, tid("acme"))).toBe("/custom/uds/acme.sock");
   });
 
   test("WORKER_UDS_DIR override wins over a stale inherited value", () => {

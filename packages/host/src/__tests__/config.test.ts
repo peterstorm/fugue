@@ -2,10 +2,10 @@ import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
 import { DEFAULT_FAN_CONCURRENCY_CAP, fanConcurrencyCap } from "@fuguejs/framework";
 import type { FanConcurrencyCap } from "@fuguejs/framework";
-import { parseHostConfig, parseFugueYaml, HostConfigSchema, FugueYamlSchema } from "../domain/config.js";
-import type { HostConfig, FugueYaml } from "../domain/config.js";
+import { parseHostConfig, parseFugueYaml } from "../domain/config.js";
 import { MAX_DRAIN_TIMEOUT_MS } from "../domain/drain-budget.js";
 import type { AgentClientId } from "../domain/auth.js";
+import { hostErrorMessage } from "./fixtures/host-error-message.js";
 
 /** An AGENT_CLIENT_SCOPES key as the parsed config holds it: an agent client id. */
 const MAIL_AGENT = "fugue-agent-mail" as AgentClientId;
@@ -266,7 +266,7 @@ describe("HostConfigSchema", () => {
       const result = parseHostConfig(validEnv);
       expect(result.ok).toBe(true);
       if (!result.ok) return;
-      expect(result.value.FAN_CHILD_CONCURRENCY_MAX).toBe(8);
+      expect<number>(result.value.FAN_CHILD_CONCURRENCY_MAX).toBe(8);
     });
 
     it("is a setting distinct from the run-level concurrency limits (FR-035)", () => {
@@ -278,7 +278,7 @@ describe("HostConfigSchema", () => {
       expect(result.ok).toBe(true);
       if (!result.ok) return;
       // Overriding the run-level limits leaves the per-fan ceiling at its own default.
-      expect(result.value.FAN_CHILD_CONCURRENCY_MAX).toBe(8);
+      expect<number>(result.value.FAN_CHILD_CONCURRENCY_MAX).toBe(8);
       expect(result.value.MAX_GLOBAL_CONCURRENCY).toBe(3);
       expect(result.value.DEFAULT_DAG_CONCURRENCY).toBe(2);
     });
@@ -287,7 +287,7 @@ describe("HostConfigSchema", () => {
       const result = parseHostConfig({ ...validEnv, FAN_CHILD_CONCURRENCY_MAX: "1" });
       expect(result.ok).toBe(true);
       if (!result.ok) return;
-      expect(result.value.FAN_CHILD_CONCURRENCY_MAX).toBe(1);
+      expect<number>(result.value.FAN_CHILD_CONCURRENCY_MAX).toBe(1);
     });
 
     it("coerces a numeric string from the environment (z.coerce)", () => {
@@ -297,7 +297,7 @@ describe("HostConfigSchema", () => {
         const result = parseHostConfig({ ...validEnv, FAN_CHILD_CONCURRENCY_MAX: raw });
         expect(result.ok).toBe(true);
         if (!result.ok) return;
-        expect(result.value.FAN_CHILD_CONCURRENCY_MAX).toBe(value);
+        expect<number>(result.value.FAN_CHILD_CONCURRENCY_MAX).toBe(value);
       }
     });
 
@@ -356,7 +356,7 @@ describe("HostConfigSchema", () => {
         const result = parseHostConfig({ ...validEnv, FAN_CHILD_CONCURRENCY_MAX: raw });
         expect(result.ok).toBe(true);
         if (!result.ok) return;
-        expect(result.value.FAN_CHILD_CONCURRENCY_MAX).toBe(value);
+        expect<number>(result.value.FAN_CHILD_CONCURRENCY_MAX).toBe(value);
       }
     });
 
@@ -385,7 +385,7 @@ describe("HostConfigSchema", () => {
       const absent = parseHostConfig({ ...validEnv, FAN_CHILD_CONCURRENCY_MAX: undefined });
       expect(absent.ok).toBe(true);
       if (!absent.ok) return;
-      expect(absent.value.FAN_CHILD_CONCURRENCY_MAX).toBe(8);
+      expect<number>(absent.value.FAN_CHILD_CONCURRENCY_MAX).toBe(8);
       expect(parseHostConfig({ ...validEnv, FAN_CHILD_CONCURRENCY_MAX: "" }).ok).toBe(false);
     });
 
@@ -401,7 +401,7 @@ describe("HostConfigSchema", () => {
         const result = parseHostConfig({ ...validEnv, FAN_CHILD_CONCURRENCY_MAX: raw });
         expect(result.ok).toBe(true);
         if (!result.ok) return;
-        expect(result.value.FAN_CHILD_CONCURRENCY_MAX).toBe(value);
+        expect<number>(result.value.FAN_CHILD_CONCURRENCY_MAX).toBe(value);
       }
     });
 
@@ -447,7 +447,7 @@ describe("HostConfigSchema", () => {
     });
 
     it("host default equals the framework's fallback DEFAULT_FAN_CONCURRENCY_CAP (AS-025)", () => {
-      expect(DEFAULT_FAN_CONCURRENCY_CAP).toBe(8);
+      expect<number>(DEFAULT_FAN_CONCURRENCY_CAP).toBe(8);
       const result = parseHostConfig(validEnv);
       expect(result.ok).toBe(true);
       if (!result.ok) return;
@@ -468,7 +468,7 @@ describe("HostConfigSchema", () => {
       });
       expect(below.ok).toBe(true);
       if (!below.ok) return;
-      expect(below.value.FAN_CHILD_CONCURRENCY_MAX).toBe(2);
+      expect<number>(below.value.FAN_CHILD_CONCURRENCY_MAX).toBe(2);
       expect(below.value.MAX_GLOBAL_CONCURRENCY).toBe(50);
       expect(below.value.DEFAULT_DAG_CONCURRENCY).toBe(10);
 
@@ -480,7 +480,7 @@ describe("HostConfigSchema", () => {
       });
       expect(above.ok).toBe(true);
       if (!above.ok) return;
-      expect(above.value.FAN_CHILD_CONCURRENCY_MAX).toBe(3);
+      expect<number>(above.value.FAN_CHILD_CONCURRENCY_MAX).toBe(3);
       expect(above.value.MAX_GLOBAL_CONCURRENCY).toBe(1);
       expect(above.value.DEFAULT_DAG_CONCURRENCY).toBe(1);
     });
@@ -519,7 +519,7 @@ describe("HostConfigSchema", () => {
         const result = parseHostConfig({ ...validEnv, FAN_CHILD_CONCURRENCY_MAX: raw });
         expect(result.ok).toBe(true);
         if (!result.ok) return;
-        expect(result.value.FAN_CHILD_CONCURRENCY_MAX).toBe(value);
+        expect<number>(result.value.FAN_CHILD_CONCURRENCY_MAX).toBe(value);
       }
     });
 
@@ -638,7 +638,7 @@ describe("HostConfigSchema", () => {
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.value.AGENT_CLIENT_SCOPES[MAIL_AGENT]).toEqual(["msgraph:mail.send"]);
+    expect<unknown>(result.value.AGENT_CLIENT_SCOPES[MAIL_AGENT]).toEqual(["msgraph:mail.send"]);
   });
 
   it("freezes the parsed AGENT_CLIENT_SCOPES policy and every client's scope list, as ENTRA_AGENT_IDENTITIES is", () => {
@@ -691,7 +691,7 @@ describe("HostConfigSchema", () => {
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.value.AGENT_CLIENT_SCOPES).toEqual({
+    expect<unknown>(result.value.AGENT_CLIENT_SCOPES).toEqual({
       "fugue-agent-mail": ["msgraph:mail.send", "crm:contacts.read"],
       "fugue-agent-sites": ["msgraph:sites.read"],
     });
@@ -1014,11 +1014,11 @@ describe("HostConfigSchema", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.kind).toBe("config-invalid");
-    expect(result.error.message).toContain("AGENT_CLIENT_SCOPES");
-    expect(result.error.message).toContain("malformed scope name");
-    expect(result.error.message).toContain(`fugue-agent-mail → ${JSON.stringify(scope)}`);
+    expect(hostErrorMessage(result.error)).toContain("AGENT_CLIENT_SCOPES");
+    expect(hostErrorMessage(result.error)).toContain("malformed scope name");
+    expect(hostErrorMessage(result.error)).toContain(`fugue-agent-mail → ${JSON.stringify(scope)}`);
     // Only the offender is named, never a well-formed neighbour.
-    expect(result.error.message).not.toContain('"crm:contacts.read"');
+    expect(hostErrorMessage(result.error)).not.toContain('"crm:contacts.read"');
   });
 
   it("names every malformed AGENT_CLIENT_SCOPES name across agents, not the first", () => {
@@ -1028,9 +1028,9 @@ describe("HostConfigSchema", () => {
     });
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.error.message).toContain('agent-a → "mail.send"');
-    expect(result.error.message).toContain('agent-b → "CRM:x"');
-    expect(result.error.message).not.toContain('"crm:contacts.read"');
+    expect(hostErrorMessage(result.error)).toContain('agent-a → "mail.send"');
+    expect(hostErrorMessage(result.error)).toContain('agent-b → "CRM:x"');
+    expect(hostErrorMessage(result.error)).not.toContain('"crm:contacts.read"');
   });
 
   it("ACCEPTS well-formed AGENT_CLIENT_SCOPES names the code catalog lacks: the boot catalog, not config, decides membership", () => {

@@ -10,7 +10,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import { tenantId, markSecretsRef } from "../../../domain/tenant.js";
+import { markSecretsRef } from "../../../domain/tenant.js";
 import type { TenantId } from "../../../domain/tenant.js";
 import { tenantConfig } from "../../../supervisor/registry/tenant-registry.js";
 import type {
@@ -26,17 +26,13 @@ import {
   TENANT_KEY_PREFIX,
   TENANT_EVENTS_CHANNEL,
 } from "../../../supervisor/registry/redis-registry-adapter.js";
-
-const tid = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error("bad id");
-  return r.value;
-};
+import { markTeam } from "../../../domain/auth.js";
+import { tid } from "../../fixtures/tenant-id.js";
 
 const makeConfig = (id: string, overrides: Partial<TenantConfigBase> = {}): ActiveTenantConfig => {
   const r = tenantConfig({
     id: tid(id),
-    team: `${id}-team`,
+    team: markTeam(`${id}-team`),
     keycloakClientMapping: { realm: "fugue", clientId: `${id}-client`, agentClientIdsByDag: { "lead-desk": `${id}-agent` } },
     fsRoot: `/srv/${id}`,
     dagsRoot: `/dags/${id}`,
@@ -133,7 +129,7 @@ describe("redis tenant registry — pub/sub emission (AD-5)", () => {
   it("a subscriber observes published events through the bus", async () => {
     const fake = createInMemoryRedisFake();
     const observed: string[] = [];
-    const sub = await subscribeTenantEvents(fake.pubsub, (e) => observed.push(`${e.kind}:${e.tenant}`));
+    const sub = await subscribeTenantEvents(fake.pubsub, (e) => { observed.push(`${e.kind}:${e.tenant}`); });
     expect(sub.ok).toBe(true);
     const reg = createRedisTenantRegistry(fake.redis, fake.pubsub);
     await reg.register(makeConfig("acme"), 1000);
@@ -145,7 +141,7 @@ describe("redis tenant registry — pub/sub emission (AD-5)", () => {
   it("a malformed bus message is dropped, not thrown", async () => {
     const fake = createInMemoryRedisFake();
     const observed: string[] = [];
-    const sub = await subscribeTenantEvents(fake.pubsub, (e) => observed.push(e.tenant));
+    const sub = await subscribeTenantEvents(fake.pubsub, (e) => { observed.push(e.tenant); });
     expect(sub.ok).toBe(true);
     // Publish raw garbage directly on the channel.
     await fake.pubsub.publish(TENANT_EVENTS_CHANNEL, "not json");
@@ -171,6 +167,7 @@ describe("redis tenant registry — pub/sub emission (AD-5)", () => {
             if (mode === "throw") throw new Error("sync callback exploded");
             return Promise.reject(new Error("async callback exploded"));
           }
+          return undefined;
         },
         {},
         logger,
@@ -252,6 +249,7 @@ describe("redis tenant registry — fail-closed (FR-022 / FR-023)", () => {
       sAdd: async () => { throw new Error("x"); },
       sRem: async () => { throw new Error("x"); },
       sMembers: async () => { throw new Error("x"); },
+      compareAndDelete: async () => { throw new Error("x"); },
     };
     const fake = createInMemoryRedisFake();
     let dead = 0;
@@ -857,6 +855,7 @@ describe("redis tenant registry — hardDelete (grace-window purge, FR-030)", ()
       sAdd: seedFake.redis.sAdd,
       sRem: seedFake.redis.sRem,
       sMembers: seedFake.redis.sMembers,
+      compareAndDelete: seedFake.redis.compareAndDelete,
     };
     let dead = 0;
     // Re-hydrate a registry from the seeded store so the tenant is PRESENT in memory,
@@ -906,9 +905,9 @@ describe("redis tenant registry — hardDelete (grace-window purge, FR-030)", ()
       ok: false,
       error: { kind: "tenant-config-invalid", message: `tenant 'acme' is being purged; ${noun} must retry` },
     });
-    expect(await reg.register(makeConfig("acme"), 2000)).toEqual(refusal("registration"));
-    expect(await reg.deregister(tid("acme"), 2000)).toEqual(refusal("deregistration"));
-    expect(await reg.reconfigure(makeConfig("acme", { eagerPin: true }), 2000)).toEqual(refusal("reconfiguration"));
+    expect<unknown>(await reg.register(makeConfig("acme"), 2000)).toEqual(refusal("registration"));
+    expect<unknown>(await reg.deregister(tid("acme"), 2000)).toEqual(refusal("deregistration"));
+    expect<unknown>(await reg.reconfigure(makeConfig("acme", { eagerPin: true }), 2000)).toEqual(refusal("reconfiguration"));
 
     expect(fake.store).toEqual(storedBefore);
     expect(fake.published.length).toBe(publishedBefore);

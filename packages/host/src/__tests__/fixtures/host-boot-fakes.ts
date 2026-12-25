@@ -13,10 +13,7 @@
  */
 
 import { ok, err, noopTracer, noopObserver, gitSha } from "@fuguejs/framework";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { GitPort, ModuleLoaderPort, BulkLoadResult, SharedInfra, RedisPort } from "../../ports.js";
-import type { RedisConnectivityPort } from "../../lifecycle/startup.js";
+import type { GitPort, ModuleLoaderPort, BulkLoadResult, SharedInfra, RedisConnectivityPort, RedisPort } from "../../ports.js";
 import type { SyncLogger } from "../../sync/sync-loop.js";
 import type { HostConfig } from "../../domain/config.js";
 import { parseHostConfig } from "../../domain/config.js";

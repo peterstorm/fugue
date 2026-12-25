@@ -160,11 +160,11 @@ describe("INV-2 owner: authorityOf is the one source of a capability's mode", ()
           const cls = classifyCapability(catalog, name);
           expect(cls.kind).toBe("brokered");
           if (cls.kind !== "brokered") return;
-          expect(cls.scope.name).toBe(name);
+          expect<string>(cls.scope.name).toBe(name);
           expect(authorityOf(cls.scope)).toBe(entry.authority);
           expect(resourceOf(cls.scope)).toBe(entry.resource);
           const admitted = admittedCapabilityOf(cls.scope);
-          expect({ name: admitted.name, resource: admitted.resource }).toEqual({ name, resource: entry.resource });
+          expect<unknown>({ name: admitted.name, resource: admitted.resource }).toEqual({ name, resource: entry.resource });
           expect(Object.keys(admitted).sort()).toEqual(["name", "resource"]);
         }
       }),
@@ -179,7 +179,7 @@ describe("INV-2 owner: authorityOf is the one source of a capability's mode", ()
         const result = classifyCapabilities(catalog, requirementsOf(names));
         expect(result.ok).toBe(true);
         if (!result.ok) return;
-        expect(result.value.map((r) => r.scope.name)).toEqual(Object.keys(raw));
+        expect<unknown>(result.value.map((r) => r.scope.name)).toEqual(Object.keys(raw));
         expect(result.value.map((r) => r.nodeId)).toEqual(Object.keys(raw).map((_, i) => nodeId(`n${i}`)));
         expect(result.value.map((r) => authorityOf(r.scope))).toEqual(Object.values(raw).map((e) => e.authority));
       }),
@@ -299,7 +299,7 @@ describe("INV-2 owner: a parsed catalog's modes cannot be rewritten", () => {
         }
         expect(catalog.size).toBe(Object.keys(raw).length);
         for (const [key, entry] of Object.entries(raw)) {
-          expect(catalog.get(key)?.name).toBe(key);
+          expect<string | undefined>(catalog.get(key)?.name).toBe(key);
           expect(authorityOf(catalog.get(key)!)).toBe(entry.authority);
         }
       }),

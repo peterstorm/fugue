@@ -37,10 +37,10 @@ const ENTRA: EntraPrincipal = {
 // the allow-all AD-5 forbids). `canAccessDag`'s `user` branch delegates to a
 // `canRunDag` closure the middleware builds as `(t) => authorizeUserRun(user, t)`.
 const authorizeUserRun = (user: AuthenticatedUser, dagTeam: string): boolean =>
-  user.teams.includes(dagTeam);
+  user.teams.includes(markTeam(dagTeam));
 
 const userIdentity = (sub: string, teams: readonly string[]): AuthIdentity => {
-  const user = markAuthenticatedUser({ sub: subOf(sub), azp: "fugue-frontend", teams, entra: ENTRA });
+  const user = markAuthenticatedUser({ sub: subOf(sub), azp: "fugue-frontend", teams: teams.map(markTeam), entra: ENTRA });
   return { kind: "user", sub: subOf(sub), azp: "fugue-frontend", entra: ENTRA, canRunDag: (t) => authorizeUserRun(user, t) };
 };
 
@@ -55,19 +55,19 @@ import { createInMemoryTokenStore } from "../../adapters/token-store.js";
 describe("canAccessDag", () => {
   it("admin can access any team's DAGs", () => {
     const admin: AuthIdentity = { kind: "admin" };
-    expect(canAccessDag(admin, "team-a")).toBe(true);
-    expect(canAccessDag(admin, "team-b")).toBe(true);
-    expect(canAccessDag(admin, "anything")).toBe(true);
+    expect(canAccessDag(admin, markTeam("team-a"))).toBe(true);
+    expect(canAccessDag(admin, markTeam("team-b"))).toBe(true);
+    expect(canAccessDag(admin, markTeam("anything"))).toBe(true);
   });
 
   it("team identity can access own DAGs", () => {
-    const identity: AuthIdentity = { kind: "team", team: "team-a", label: "Team A" };
-    expect(canAccessDag(identity, "team-a")).toBe(true);
+    const identity: AuthIdentity = { kind: "team", team: markTeam("team-a"), label: "Team A" };
+    expect(canAccessDag(identity, markTeam("team-a"))).toBe(true);
   });
 
   it("team identity cannot access other team's DAGs", () => {
-    const identity: AuthIdentity = { kind: "team", team: "team-a", label: "Team A" };
-    expect(canAccessDag(identity, "team-b")).toBe(false);
+    const identity: AuthIdentity = { kind: "team", team: markTeam("team-a"), label: "Team A" };
+    expect(canAccessDag(identity, markTeam("team-b"))).toBe(false);
   });
 
   it("team comparison is exact (case-sensitive) — canonicalization is the PRODUCERS' job, not the comparator's", () => {
@@ -75,9 +75,9 @@ describe("canAccessDag", () => {
     // Non-canonical raw strings (passed directly here, not via `canonicalTeam`)
     // correctly do NOT match — the ingestion boundaries (`canonicalTeam`) are what
     // guarantee real producers feed canonical values in.
-    const identity: AuthIdentity = { kind: "team", team: "team-a", label: "Team A" };
-    expect(canAccessDag(identity, "Team-A")).toBe(false);
-    expect(canAccessDag(identity, "TEAM-A")).toBe(false);
+    const identity: AuthIdentity = { kind: "team", team: markTeam("team-a"), label: "Team A" };
+    expect(canAccessDag(identity, markTeam("Team-A"))).toBe(false);
+    expect(canAccessDag(identity, markTeam("TEAM-A"))).toBe(false);
   });
 
   // PINNING TESTS for the user-run authorization seam (review C7.1, revised by
@@ -87,9 +87,9 @@ describe("canAccessDag", () => {
   // a refactor can't silently widen OR narrow it with a green suite.
   it("a user identity delegates to its canRunDag policy — permissive policy clears every team", () => {
     const user: AuthIdentity = { kind: "user", sub: subOf("user-123"), azp: "fugue-frontend", entra: ENTRA, canRunDag: () => true };
-    expect(canAccessDag(user, "team-a")).toBe(true);
-    expect(canAccessDag(user, "team-b")).toBe(true);
-    expect(canAccessDag(user, "any-team")).toBe(true);
+    expect(canAccessDag(user, markTeam("team-a"))).toBe(true);
+    expect(canAccessDag(user, markTeam("team-b"))).toBe(true);
+    expect(canAccessDag(user, markTeam("any-team"))).toBe(true);
   });
 
   it("a user identity delegates to its canRunDag policy — team-scoped policy refuses other teams", () => {
@@ -104,8 +104,8 @@ describe("canAccessDag", () => {
         return dagTeam === "team-a";
       },
     };
-    expect(canAccessDag(user, "team-a")).toBe(true);
-    expect(canAccessDag(user, "team-b")).toBe(false);
+    expect(canAccessDag(user, markTeam("team-a"))).toBe(true);
+    expect(canAccessDag(user, markTeam("team-b"))).toBe(false);
     // The policy was consulted with the actual dagTeam, not bypassed.
     expect(teams).toEqual(["team-a", "team-b"]);
   });
@@ -117,7 +117,7 @@ describe("canAccessDag", () => {
     // handlers — the same `kind === "admin"` predicate the router's /admin/*
     // middleware applies as defense-in-depth) with a user identity.
     const user: AuthIdentity = { kind: "user", sub: subOf("u"), azp: "fugue-frontend", entra: ENTRA, canRunDag: () => true };
-    expect(canAccessDag(user, "team-a")).toBe(true); // run gate clears…
+    expect(canAccessDag(user, markTeam("team-a"))).toBe(true); // run gate clears…
 
     const app = new Hono<{ Variables: { authIdentity: AuthIdentity } }>();
     app.use("*", async (c, next) => {
@@ -144,20 +144,20 @@ describe("canAccessDag", () => {
   // it and delegates to that membership, the same predicate the HTTP path uses.
   it("a TeamsApprover delegates to its mapped membership — member clears, non-member refused", () => {
     const approver = teamsApprover(["team-a"]);
-    expect(canAccessDag(approver, "team-a")).toBe(true);
-    expect(canAccessDag(approver, "team-b")).toBe(false);
+    expect(canAccessDag(approver, markTeam("team-a"))).toBe(true);
+    expect(canAccessDag(approver, markTeam("team-b"))).toBe(false);
   });
 
   it("a TeamsApprover with no mapped team clears nothing (fail-closed)", () => {
     const approver = teamsApprover([]);
-    expect(canAccessDag(approver, "team-a")).toBe(false);
-    expect(canAccessDag(approver, "")).toBe(false);
+    expect(canAccessDag(approver, markTeam("team-a"))).toBe(false);
+    expect(canAccessDag(approver, markTeam(""))).toBe(false);
   });
 
   it("∀ approver, dagTeam: canAccessDag(approver, dagTeam) ⇔ dagTeam ∈ teams", () => {
     fc.assert(
       fc.property(fc.array(fc.string()), fc.string(), (teams, dagTeam) =>
-        canAccessDag(teamsApprover(teams), dagTeam) === teams.includes(dagTeam),
+        canAccessDag(teamsApprover(teams), markTeam(dagTeam)) === teams.includes(dagTeam),
       ),
       { numRuns: 500 },
     );
@@ -198,7 +198,7 @@ describe("canonicalizeTeamName / canonicalTeam", () => {
 // ── authorizeUserRun (FR-021/FR-022) — stateless team-membership check ───────
 describe("authorizeUserRun (user-run authorization policy)", () => {
   const user = (teams: readonly string[]): AuthenticatedUser =>
-    markAuthenticatedUser({ sub: "user-1", azp: "fugue-frontend", teams });
+    markAuthenticatedUser({ sub: subOf("user-1"), azp: "fugue-frontend", teams: teams.map(markTeam), entra: ENTRA });
 
   it("member → true", () => {
     expect(authorizeUserRun(user(["team-a", "team-b"]), "team-a")).toBe(true);
@@ -232,7 +232,7 @@ describe("SC-005 — non-member is denied (property)", () => {
         fc.string(),
         (teams, dagTeam) => {
           fc.pre(!teams.includes(dagTeam)); // precondition: user is NOT in the DAG's team
-          return canAccessDag(userIdentity("user-x", teams), dagTeam) === false;
+          return canAccessDag(userIdentity("user-x", teams), markTeam(dagTeam)) === false;
         },
       ),
       { numRuns: 1000 },
@@ -246,7 +246,7 @@ describe("SC-005 — non-member is denied (property)", () => {
         (teams) => {
           // Pick a member team so membership holds, and assert access is granted.
           const dagTeam = teams[0]!;
-          return canAccessDag(userIdentity("user-y", teams), dagTeam) === true;
+          return canAccessDag(userIdentity("user-y", teams), markTeam(dagTeam)) === true;
         },
       ),
       { numRuns: 1000 },
@@ -259,7 +259,7 @@ describe("SC-005 — non-member is denied (property)", () => {
   // regression that special-cased `""` (e.g. treating it as "any team") would
   // leave the property green-ish while this example caught it immediately.
   it("a teamless user is denied the empty-string dagTeam (boundary example)", () => {
-    expect(canAccessDag(userIdentity("u", []), "")).toBe(false);
+    expect(canAccessDag(userIdentity("u", []), markTeam(""))).toBe(false);
   });
 });
 

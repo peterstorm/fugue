@@ -164,7 +164,6 @@ describe("Circuit Breaker", () => {
 
   describe("forceReset", () => {
     test("always returns closed state regardless of current state", () => {
-      const open: CircuitState = { state: "open", openedAt: NOW, reason: { kind: "threshold-exceeded", threshold: 5, windowMs: 60_000 } };
       const result = forceReset(NOW + 5000);
       expect(result.state).toBe("closed");
       if (result.state !== "closed") return;

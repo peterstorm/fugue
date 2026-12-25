@@ -114,6 +114,7 @@ import {
   userDelegatedBound,
 } from "./fixtures/delegation-fixtures.js";
 import { SILENT_LOGGER, UNBROKERED_AUTHORITY } from "./fixtures/run-authority-fakes.js";
+import type { WorkerStatusUpdate } from "../hitl/run-status.js";
 
 // ── Generated establishments and re-authorizations ───────────────────────────
 
@@ -603,7 +604,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
         const established = unwrap(await establishDelegation(SILENT_LOGGER)(world.establishDeps, world.admitted, durationOfMs(e.windowMs)));
         const deadline = established.authority.delegation.runDeadlineMs;
         const run = await runStoreOver(world.now);
-        const parked: RunStatusUpdate = { kind: "awaiting-reauthorization", nodeId: nodeIdOf("read-sites"), capability: "msgraph:sites.read", reason };
+        const parked: WorkerStatusUpdate = { kind: "awaiting-reauthorization", nodeId: nodeIdOf("read-sites"), capability: "msgraph:sites.read", reason };
         const marked: RunStatusUpdate = { kind: "reauthorized", nodeId: nodeIdOf("read-sites") };
 
         unwrap(await run.store.setStatus(run.lease, { kind: "running" }));
@@ -626,7 +627,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
   test("a persisted awaiting status smuggling a deadline is read back without it: the deadline has no second home", async () => {
     const run = await runStoreOver(() => 1_900_000_000_000);
     unwrap(await run.store.setStatus(run.lease, { kind: "running" }));
-    const parked: RunStatusUpdate = { kind: "awaiting-reauthorization", nodeId: nodeIdOf("read-sites"), capability: "msgraph:sites.read", reason: "refused" };
+    const parked: WorkerStatusUpdate = { kind: "awaiting-reauthorization", nodeId: nodeIdOf("read-sites"), capability: "msgraph:sites.read", reason: "refused" };
     unwrap(await run.store.setStatus(run.lease, parked));
     const record = await run.recordAtRest();
     unwrap(await run.memory.redis.set(runKey, JSON.stringify({ ...record, status: { ...parked, runDeadlineMs: 9_999_999_999_999 } })));

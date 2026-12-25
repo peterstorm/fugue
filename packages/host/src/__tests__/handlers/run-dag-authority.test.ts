@@ -54,6 +54,7 @@ import { userIdentityOf } from "../../domain/__tests__/fixtures/user-identity.js
 import { admittedOf, lifecycleFake, UNBROKERED_AUTHORITY } from "../fixtures/run-authority-fakes.js";
 import { readyHostState, requestRun, runRouteApp } from "../fixtures/run-route.js";
 import { routeOf } from "../fixtures/run-route-seams.js";
+import { federationRejectedCause } from "@fuguejs/framework";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -364,7 +365,7 @@ describe("run-dag: one sync bracket per run", () => {
     const causes: readonly { readonly cause: AuthorityUnavailableCause; readonly status: number }[] = [
       { cause: { kind: "federation-grant-missing", grants: ["fugue-agent-federation"] }, status: 403 },
       { cause: { kind: "authority-unconfigured", missing: ["ENTRA_AGENT_SECRET"] }, status: 503 },
-      { cause: { kind: "federation-rejected", reason: "audience" }, status: 502 },
+      { cause: federationRejectedCause("audience"), status: 502 },
       { cause: { kind: "capability-not-admitted" }, status: 403 },
     ];
     for (const { cause, status } of causes) {

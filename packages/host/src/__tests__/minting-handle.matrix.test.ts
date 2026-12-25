@@ -96,6 +96,7 @@ import { delegatedPlanOf, delegationExchangeOf, partyLegOf, type DelegationParty
 import { accessFor, agentOf, entraClientOf, entraTenantOf, initiatorOf, required, userDelegatedBound } from "./fixtures/delegation-fixtures.js";
 import { admittedOf, lifecycleFake, SILENT_LOGGER, UNMETERED } from "./fixtures/run-authority-fakes.js";
 import { readyHostState, requestRun, runRouteApp } from "./fixtures/run-route.js";
+import { federationRejectedCause } from "@fuguejs/framework";
 
 // ── Generated runs ───────────────────────────────────────────────────────────
 
@@ -666,7 +667,7 @@ describe("INV-6 sibling row: the HITL executor mints each slice only through tha
             kind: "authority-unavailable",
             scope: "dynamics:accounts.read",
             agentClientId,
-            cause: parks ? { kind: "reauthorization-required", reason: "refused" } : { kind: "federation-rejected", reason: "audience" },
+            cause: parks ? { kind: "reauthorization-required", reason: "refused" } : federationRejectedCause("audience"),
           };
           const mints: SliceMint[] = [];
           const { lifecycle, handles } = ownerWith({

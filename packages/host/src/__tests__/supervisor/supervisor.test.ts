@@ -28,7 +28,7 @@ import type { HostState } from "../../domain/host-state.js";
 import { emptyRegistry } from "../../domain/registry.js";
 import { gitSha } from "@fuguejs/framework";
 import type { AuthDeps, AdmissionPort, SupervisorDeps } from "../../supervisor/supervisor.js";
-import type { WorkerLifecyclePort, EnsuredWorker } from "../../supervisor/lifecycle/spawn-port.js";
+import type { WorkerLifecyclePort } from "../../supervisor/lifecycle/spawn-port.js";
 import { fakeWorkerLifecycle } from "../fixtures/worker-lifecycle-fake.js";
 import { createSupervisor, createTerminationHandler } from "../../supervisor/supervisor.js";
 import { TENANT_HEADER_NAME } from "../../domain/tenant-header.js";
@@ -40,7 +40,6 @@ import { ok, err } from "@fuguejs/framework";
 import { markTenant, tenantId } from "../../domain/tenant.js";
 import type { Tenant, TenantId, TenantRegistryView } from "../../domain/tenant.js";
 import type { AdmissionDecision } from "../../supervisor/routing.js";
-import type { HostError } from "../../domain/host-error.js";
 import type { HostConfig } from "../../domain/config.js";
 import type { TokenStorePort, LogPort, RedisConnectivityPort } from "../../ports.js";
 import { formatHostError, httpStatusFor, retryAfterSeconds, tenantOverQuota, workerUnavailable } from "../../domain/host-error.js";
@@ -51,6 +50,7 @@ import { createRedisTenantRegistry, createInMemoryRedisFake } from "../../superv
 import { tenantConfig } from "../../supervisor/registry/tenant-registry.js";
 import { markSecretsRef } from "../../domain/tenant.js";
 import { resolvingTokenStore, teamToken } from "../fixtures/team-token.js";
+import { tid } from "../fixtures/tenant-id.js";
 
 const KEY = "internal-hmac-not-a-secret";
 
@@ -59,7 +59,7 @@ const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
 const makeTenant = (id: string, team = `${id}-team`): Tenant => {
   const r = tenantId(id);
   if (!r.ok) throw new Error(`bad id ${id}`);
-  return markTenant(r.value, team);
+  return markTenant(r.value, markTeam(team));
 };
 
 // ── Fakes ─────────────────────────────────────────────────────────────────────
@@ -93,7 +93,7 @@ const admissionAlwaysTracked = (
 };
 
 const lifecycleLive = (udsPath: string): WorkerLifecyclePort => fakeWorkerLifecycle({
-  ensureWorker: async () => ok<EnsuredWorker, HostError>({ udsPath }),
+  ensureWorker: async () => ok({ udsPath }),
   liveWorkerCount: () => 1,
 });
 
@@ -206,7 +206,7 @@ describe("authenticateIdentity — JWT user path (FR-306) + auth-infra failures"
       exp: 9_999_999_999,
       sub: "user-1",
       azp: "client-1",
-      teams: ["acme-team"],
+      teams: [markTeam("acme-team")],
       entra_oid: ENTRA_OID,
       entra_tid: ENTRA_TID,
       ...over,
@@ -262,9 +262,9 @@ describe("authenticateIdentity — JWT user path (FR-306) + auth-infra failures"
     const r = await authenticateIdentity(auth, `Bearer ${JWT}`);
     expect(r.ok).toBe(true);
     if (r.ok && r.value.kind === "user") {
-      expect(r.value.sub).toBe("user-1");
+      expect<string>(r.value.sub).toBe("user-1");
       expect(r.value.azp).toBe("client-1");
-      expect(r.value.entra).toEqual({ oid: ENTRA_OID, tid: ENTRA_TID });
+      expect<unknown>(r.value.entra).toEqual({ oid: ENTRA_OID, tid: ENTRA_TID });
     } else {
       throw new Error("expected user identity");
     }
@@ -696,7 +696,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
       expect(proxiedHeader).not.toBeNull();
       // The stamped header verifies under the canonical worker-side verifier as
       // bound to acme (proves supervisor↔worker agreement, no drift).
-      expect(verifyTenantHeader(KEY, "acme", proxiedHeader!)).toEqual({ kind: "ok" });
+      expect(verifyTenantHeader(KEY, tid("acme"), proxiedHeader!)).toEqual({ kind: "ok" });
     } finally {
       await sup.value.shutdown();
     }
@@ -1029,7 +1029,7 @@ describe("FR-022 — probe→registry degraded gate (real registry + in-memory R
     if (!acmeId.ok) throw new Error("bad id");
     const cfgR = tenantConfig({
       id: acmeId.value,
-      team: "acme-team",
+      team: markTeam("acme-team"),
       keycloakClientMapping: { realm: "r", clientId: "c", agentClientIdsByDag: {} },
       fsRoot: "/srv/acme",
       dagsRoot: "/dags/acme",
@@ -1041,7 +1041,7 @@ describe("FR-022 — probe→registry degraded gate (real registry + in-memory R
     await registry.register(cfgR.value, 0);
 
     const registryView: TenantRegistryView = {
-      tenantForTeam: (team) => team === "acme-team" ? markTenant(acmeId.value, "acme-team") : undefined,
+      tenantForTeam: (team) => team === "acme-team" ? markTenant(acmeId.value, markTeam("acme-team")) : undefined,
     };
     // NEW-run admission gate bound to resolveForNewRun (exactly as main-supervisor).
     const admission: AdmissionPort = {
@@ -1090,7 +1090,7 @@ describe("FR-005 — supervisor deps carry no tenant-secret channel", () => {
   it("SupervisorDeps exposes only auth/registry/admission/lifecycle/routing — no secret value", () => {
     const deps = buildDeps({});
     // The registry view returns a Tenant (id + team) — no secret field.
-    const t = deps.registryView.tenantForTeam("acme-team");
+    const t = deps.registryView.tenantForTeam(markTeam("acme-team"));
     expect(t).toBeUndefined(); // empty registry in base deps
     // Structural witness: assertNoTenantSecrets is a no-op (the guarantee is in
     // the shape). The deps' own-enumerable keys never include a secret channel.

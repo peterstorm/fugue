@@ -97,7 +97,7 @@ describe("manifestAuthorityOf — the authority block per identity model", () =>
 
   test("an app-only DAG publishes each brokered capability's app mode and refuses the delegated header", () => {
     const publication = publicationOf({ ...DIRECTORY["agent-id"], ...DELEGATION });
-    expect(manifestAuthorityOf(publication, DAG_ID, requirements(MAIL_SEND, "http", "mycorp:widget"))).toEqual({
+    expect<unknown>(manifestAuthorityOf(publication, DAG_ID, requirements(MAIL_SEND, "http", "mycorp:widget"))).toEqual({
       kind: "brokered",
       capabilities: [{ nodeId: "n0", capability: MAIL_SEND, mode: "app" }],
       delegatedHeader: { kind: "refused" },
@@ -106,7 +106,7 @@ describe("manifestAuthorityOf — the authority block per identity model", () =>
 
   test("agent-id: a delegated capability requires the header audienced to the blueprint, with the tenant and the delegated scope", () => {
     const publication = publicationOf({ ...DIRECTORY["agent-id"], ...DELEGATION });
-    expect(manifestAuthorityOf(publication, DAG_ID, requirements(FILES_READ, MAIL_SEND, "http"))).toEqual({
+    expect<unknown>(manifestAuthorityOf(publication, DAG_ID, requirements(FILES_READ, MAIL_SEND, "http"))).toEqual({
       kind: "brokered",
       capabilities: [
         { nodeId: "n0", capability: FILES_READ, mode: "delegated", permissions: FILES_READ_PERMISSIONS },
@@ -118,7 +118,7 @@ describe("manifestAuthorityOf — the authority block per identity model", () =>
 
   test("app-registration: a delegated capability requires the header audienced to the agent's own app id", () => {
     const publication = publicationOf({ ...DIRECTORY["app-registration"], ...DELEGATION });
-    expect(manifestAuthorityOf(publication, DAG_ID, requirements(FILES_READ))).toEqual({
+    expect<unknown>(manifestAuthorityOf(publication, DAG_ID, requirements(FILES_READ))).toEqual({
       kind: "brokered",
       capabilities: [{ nodeId: "n0", capability: FILES_READ, mode: "delegated", permissions: FILES_READ_PERMISSIONS }],
       delegatedHeader: requiredHeader({ kind: "audience", audience: AGENT_OWN_APP }),
@@ -138,7 +138,7 @@ describe("manifestAuthorityOf — the authority block per identity model", () =>
       const booted = publicationOf({ ...DIRECTORY[model], ...DELEGATION });
       const publication: typeof booted = { ...booted, agentClientMap: { [DAG]: "fugue-agent-removed" } };
       const block = manifestAuthorityOf(publication, DAG_ID, requirements(FILES_READ));
-      expect(block).toEqual({
+      expect<unknown>(block).toEqual({
         kind: "brokered",
         capabilities: [{ nodeId: "n0", capability: FILES_READ, mode: "delegated", permissions: FILES_READ_PERMISSIONS }],
         delegatedHeader: requiredHeader({ kind: "agent-unmapped" }),
@@ -170,14 +170,14 @@ describe("manifestAuthorityOf — the authority block per identity model", () =>
         brokering: publication.brokering,
         header: { kind: "absent" },
       });
-      expect(admitted).toEqual(err(manifestAuthorityOf(publication, UNMAPPED_DAG, reqs)));
+      expect<unknown>(admitted).toEqual(err(manifestAuthorityOf(publication, UNMAPPED_DAG, reqs)));
     }
   });
 
   test("a dark delegation leg publishes delegation-unconfigured for a delegated capability, never an audience", () => {
     for (const model of ["agent-id", "app-registration"] as const) {
       const block = manifestAuthorityOf(publicationOf(DIRECTORY[model]), DAG_ID, requirements(FILES_READ));
-      expect(block).toEqual({
+      expect<unknown>(block).toEqual({
         kind: "brokered",
         capabilities: [{ nodeId: "n0", capability: FILES_READ, mode: "delegated", permissions: FILES_READ_PERMISSIONS }],
         delegatedHeader: { kind: "delegation-unconfigured" },
@@ -187,14 +187,14 @@ describe("manifestAuthorityOf — the authority block per identity model", () =>
 
   test("a dark Entra leg publishes delegation-unconfigured for a delegated capability", () => {
     const tenantOnly = publicationOf(deploymentEnv({ agentClientMap: MAPPED }, { ENTRA_TENANT_ID: TENANT }));
-    expect(manifestAuthorityOf(tenantOnly, DAG_ID, requirements(FILES_READ)).delegatedHeader).toEqual({
+    expect(manifestAuthorityOf(tenantOnly, DAG_ID, requirements(FILES_READ))).toHaveProperty("delegatedHeader", {
       kind: "delegation-unconfigured",
     });
   });
 
   test("a DAG with an unknown capability publishes the capability-unknown requirements it would be refused for, not a mode", () => {
     const publication = publicationOf({ ...DIRECTORY["agent-id"], ...DELEGATION });
-    expect(manifestAuthorityOf(publication, DAG_ID, requirements(FILES_READ, "msgraph:calendar.read", "http", "MSGRAPH:mail.send"))).toEqual({
+    expect<unknown>(manifestAuthorityOf(publication, DAG_ID, requirements(FILES_READ, "msgraph:calendar.read", "http", "MSGRAPH:mail.send"))).toEqual({
       kind: "capability-unknown",
       requirements: [
         { nodeId: "n1", capability: "msgraph:calendar.read" },
@@ -271,7 +271,7 @@ describe("buildManifest and the handler publish the authority block beside the d
     const built = buildManifest(registeredFilesDag(), publication);
     if (!built.ok) throw new Error(`buildManifest failed: ${built.error.kind}`);
     expect(built.value.id).toBe(DAG);
-    expect(built.value.authority).toEqual({
+    expect<unknown>(built.value.authority).toEqual({
       kind: "brokered",
       capabilities: [{ nodeId: "read", capability: FILES_READ, mode: "delegated", permissions: FILES_READ_PERMISSIONS }],
       delegatedHeader: requiredHeader({ kind: "audience", audience: AGENT_OWN_APP }),

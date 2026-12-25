@@ -11,11 +11,12 @@ import { routeRequest, workerSocketForTenant } from "../../supervisor/routing.js
 import type { AdmissionDecision, WorkerPresence } from "../../supervisor/routing.js";
 import { markTenant, tenantId } from "../../domain/tenant.js";
 import type { Tenant } from "../../domain/tenant.js";
+import { markTeam } from "../../domain/auth.js";
 
 const makeTenant = (id: string, team = `${id}-team`): Tenant => {
   const r = tenantId(id);
   if (!r.ok) throw new Error(`bad test tenant id ${id}`);
-  return markTenant(r.value, team);
+  return markTenant(r.value, markTeam(team));
 };
 
 const live = (socketPath: string): WorkerPresence => ({ kind: "live", socketPath });
@@ -51,7 +52,7 @@ describe("routeRequest — fail-closed refusals", () => {
     expect(d.kind).toBe("refuse");
     if (d.kind === "refuse" && d.error.kind === "tenant-over-quota") {
       expect(d.error.tenant).toBe(tenant.id);
-      expect(d.error.retryAfterSeconds).toBe(7);
+      expect<number>(d.error.retryAfterSeconds).toBe(7);
     } else {
       throw new Error("expected tenant-over-quota");
     }

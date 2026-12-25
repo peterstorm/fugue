@@ -29,6 +29,7 @@ import { parseTenantConfigBody } from "../../../supervisor/registry/parse-tenant
 import { tenantId } from "../../../domain/tenant.js";
 import type { TenantId } from "../../../domain/tenant.js";
 import { canonicalizeTeamName } from "../../../domain/auth.js";
+import { hostErrorMessage } from "../../fixtures/host-error-message.js";
 
 // Brand a tenant id through its real smart constructor (the seam that validates
 // the shape). Throws if a test ever passes a malformed id — a test-author error.
@@ -59,9 +60,9 @@ describe("parseTenantConfigBody — happy path", () => {
     if (!r.ok) return;
     expect(r.value.status).toBe("active");
     expect(r.value.id).toBe(ALPHA);
-    expect(r.value.team).toBe("alpha");
+    expect<string>(r.value.team).toBe("alpha");
     expect(r.value.dagsRoot).toBe("/dags/alpha");
-    expect(r.value.secretsRef).toBe("/run/secrets/alpha.env");
+    expect<string>(r.value.secretsRef).toBe("/run/secrets/alpha.env");
     expect(r.value.admission).toEqual({ maxConcurrentRuns: 2, maxQueuedRuns: 4 });
     expect(r.value.keycloakClientMapping.agentClientIdsByDag).toEqual({});
   });
@@ -101,8 +102,8 @@ describe("parseAgentClientIdsByDag — non-string values are rejected, never cas
     // The non-string must surface as a parse rejection (→ 400), NEVER as a
     // value cast through into the registry.
     expect(r.error.kind).toBe("tenant-config-invalid");
-    expect(r.error.message).toContain("agentClientIdsByDag");
-    expect(r.error.message).toContain("somedag");
+    expect(hostErrorMessage(r.error)).toContain("agentClientIdsByDag");
+    expect(hostErrorMessage(r.error)).toContain("somedag");
   });
 
   it("rejects EVERY non-string value kind (number, boolean, null, array, object)", () => {
@@ -183,7 +184,7 @@ describe("parseAgentClientIdsByDag — prototype-pollution safety (own-enumerabl
 
     expect(r?.ok).toBe(true);
     if (!r || !r.ok) return;
-    expect(r.value.team).toBe("alpha");
+    expect<string>(r.value.team).toBe("alpha");
   });
 
   it("a JSON __proto__ map key with a STRING value parses cleanly as a (oddly-named) dag mapping, no pollution", () => {
@@ -206,7 +207,7 @@ describe("parseTenantConfigBody — secretsRef (required, non-blank)", () => {
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.error.kind).toBe("tenant-config-invalid");
-    expect(r.error.message).toContain("secretsRef");
+    expect(hostErrorMessage(r.error)).toContain("secretsRef");
   });
 
   it("rejects a blank / whitespace-only secretsRef", () => {
@@ -229,7 +230,7 @@ describe("parseTenantConfigBody — secretsRef (required, non-blank)", () => {
     const r = parseTenantConfigBody(ALPHA, validBody({ secretsRef: "  /run/secrets/alpha.env  " }));
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.value.secretsRef).toBe("/run/secrets/alpha.env");
+    expect<string>(r.value.secretsRef).toBe("/run/secrets/alpha.env");
   });
 });
 
@@ -240,7 +241,7 @@ describe("parseTenantConfigBody — dagsRoot (required tenant-owned root)", () =
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.error.kind).toBe("tenant-config-invalid");
-    expect(r.error.message).toContain("dagsRoot");
+    expect(hostErrorMessage(r.error)).toContain("dagsRoot");
   });
 
   it("rejects a blank dagsRoot", () => {
@@ -272,7 +273,7 @@ describe("parseTenantConfigBody — admission limits (numbers, non-negative inte
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.error.kind).toBe("tenant-config-invalid");
-    expect(r.error.message).toContain("admission");
+    expect(hostErrorMessage(r.error)).toContain("admission");
   });
 
   it("rejects non-number admission limits (never Number()-coerced)", () => {
@@ -323,7 +324,7 @@ describe("parseTenantConfigBody — team", () => {
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.error.kind).toBe("tenant-config-invalid");
-    expect(r.error.message).toContain("team");
+    expect(hostErrorMessage(r.error)).toContain("team");
   });
 
   it("rejects a non-string team (treated as empty)", () => {
@@ -337,7 +338,7 @@ describe("parseTenantConfigBody — team", () => {
     const r = parseTenantConfigBody(ALPHA, validBody({ team: "  AlPhA  " }));
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.value.team).toBe("alpha");
+    expect<string>(r.value.team).toBe("alpha");
   });
 
   it("rejects a whitespace-only team (canonicalizes to empty → tenant-config-invalid)", () => {
@@ -345,7 +346,7 @@ describe("parseTenantConfigBody — team", () => {
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.error.kind).toBe("tenant-config-invalid");
-    expect(r.error.message).toContain("team");
+    expect(hostErrorMessage(r.error)).toContain("team");
   });
 });
 
@@ -356,7 +357,7 @@ describe("parseTenantConfigBody — fsRoot", () => {
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.error.kind).toBe("tenant-config-invalid");
-    expect(r.error.message).toContain("fsRoot");
+    expect(hostErrorMessage(r.error)).toContain("fsRoot");
   });
 
   it("rejects a non-string fsRoot (treated as empty)", () => {
@@ -364,7 +365,7 @@ describe("parseTenantConfigBody — fsRoot", () => {
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.error.kind).toBe("tenant-config-invalid");
-    expect(r.error.message).toContain("fsRoot");
+    expect(hostErrorMessage(r.error)).toContain("fsRoot");
   });
 
   it("rejects a whitespace-only fsRoot (trimmed to empty → tenant-config-invalid)", () => {
@@ -372,7 +373,7 @@ describe("parseTenantConfigBody — fsRoot", () => {
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.error.kind).toBe("tenant-config-invalid");
-    expect(r.error.message).toContain("fsRoot");
+    expect(hostErrorMessage(r.error)).toContain("fsRoot");
   });
 
   it("trims surrounding whitespace from a valid fsRoot (symmetry with dagsRoot/secretsRef)", () => {
@@ -390,7 +391,7 @@ describe("parseTenantConfigBody — keycloak realm/clientId (required, non-blank
       expect(r.ok).toBe(false);
       if (r.ok) continue;
       expect(r.error.kind).toBe("tenant-config-invalid");
-      expect(r.error.message).toContain("realm");
+      expect(hostErrorMessage(r.error)).toContain("realm");
     }
   });
 
@@ -400,7 +401,7 @@ describe("parseTenantConfigBody — keycloak realm/clientId (required, non-blank
       expect(r.ok).toBe(false);
       if (r.ok) continue;
       expect(r.error.kind).toBe("tenant-config-invalid");
-      expect(r.error.message).toContain("clientId");
+      expect(hostErrorMessage(r.error)).toContain("clientId");
     }
   });
 
@@ -413,7 +414,7 @@ describe("parseTenantConfigBody — keycloak realm/clientId (required, non-blank
       expect(r.ok).toBe(false);
       if (r.ok) continue;
       expect(r.error.kind).toBe("tenant-config-invalid");
-      expect(r.error.message).toContain("realm");
+      expect(hostErrorMessage(r.error)).toContain("realm");
     }
   });
 
@@ -423,7 +424,7 @@ describe("parseTenantConfigBody — keycloak realm/clientId (required, non-blank
       expect(r.ok).toBe(false);
       if (r.ok) continue;
       expect(r.error.kind).toBe("tenant-config-invalid");
-      expect(r.error.message).toContain("clientId");
+      expect(hostErrorMessage(r.error)).toContain("clientId");
     }
   });
 

@@ -207,6 +207,8 @@ const AUTHORITY_CHANGE_KINDS = {
   removed: "removed",
   "newly-brokered": "newly-brokered",
   "resource-changed": "resource-changed",
+  // Only a delegated capability drifts this way: hitl/adapters/__tests__/run-executor.test.ts covers it.
+  "permissions-changed": "permissions-changed",
 } as const satisfies { readonly [K in AuthorityChange["change"]]: K };
 
 /** One change as the failed run record carries it (the framework's AuthorityChangedCapability: capability and kind only). */

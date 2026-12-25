@@ -35,7 +35,7 @@ describe("buildWorkerBootstrap — happy path", () => {
     const result = buildWorkerBootstrap(env, fixedSource({ ANTHROPIC_API_KEY: "sk-ant-from-secret" }));
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.value.tenant).toBe("acme-corp");
+    expect<string>(result.value.tenant).toBe("acme-corp");
     expect(result.value.socketPath).toBe("/run/fugue/acme-corp.sock");
     expect(result.value.config.ANTHROPIC_API_KEY).toBe("sk-ant-from-secret");
     expect(result.value.config.TENANT_ID).toBe("acme-corp");

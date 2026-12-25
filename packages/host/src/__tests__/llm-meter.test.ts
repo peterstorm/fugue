@@ -16,7 +16,7 @@
 import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
 import { runId as makeRunId } from "@fuguejs/framework";
-import type { Ceiling, MicroUsd, RunId, Spend } from "@fuguejs/framework";
+import type { Ceiling, MicroUsd, Spend } from "@fuguejs/framework";
 import {
   NO_SPEND,
   addSpend,
@@ -41,6 +41,7 @@ import {
   type LlmMeter,
   type ReservationState,
 } from "../domain/llm-meter.js";
+import { makeSpend } from "@fuguejs/framework";
 
 const micros = (n: number): MicroUsd => n as MicroUsd;
 const tokens = (limit: number): Ceiling => ({ kind: "tokens", limit });
@@ -98,7 +99,7 @@ describe("llm-meter: accumulate + spendFor", () => {
 
   it("adds a settled call to a run's running total", () => {
     const meter = accumulate(emptyMeter(), runA, pricedCall(150, micros(2_000)));
-    expect(spendFor(meter, runA)).toEqual({
+    expect<unknown>(spendFor(meter, runA)).toEqual({
       usage: "known",
       tokens: 150,
       calls: 1,
@@ -111,7 +112,7 @@ describe("llm-meter: accumulate + spendFor", () => {
       (m) => accumulate(m, runA, pricedCall(100, micros(500))),
       emptyMeter(),
     );
-    expect(spendFor(meter, runA)).toEqual({
+    expect<unknown>(spendFor(meter, runA)).toEqual({
       usage: "known",
       tokens: 300,
       calls: 3,
@@ -149,7 +150,8 @@ describe("llm-meter: accumulate + spendFor", () => {
     expect(Object.isFrozen(exposed)).toBe(true);
     expect(Object.isFrozen(exposed.usd)).toBe(true);
     expect(Object.isFrozen(exposed.usd.models)).toBe(true);
-    expect(() => (exposed.usd.models as unknown as string[]).push("poison")).toThrow();
+    const { models } = exposed.usd;
+    expect(() => (models as unknown as string[]).push("poison")).toThrow();
     const later = spendFor(meter, runA);
     if (later.usd.kind !== "unpriced") throw new Error("expected unpriced spend");
     expect([...later.usd.models]).toEqual(["nested-model"]);
@@ -167,7 +169,7 @@ describe("llm-meter: accumulate + spendFor", () => {
     expect(spend.usd.kind).toBe("unpriced");
     if (spend.usd.kind !== "unpriced") return;
     expect([...spend.usd.models]).toEqual(["mystery"]);
-    expect(spend.usd.knownMicros).toBe(999);
+    expect<number>(spend.usd.knownMicros).toBe(999);
   });
 });
 
@@ -344,7 +346,7 @@ describe("llm-meter: reservation bounds concurrent overshoot (SC-003)", () => {
     );
     expect(learned.maxObservedCall.tokens).toBe(100);
     if (learned.maxObservedCall.usd.kind !== "priced") throw new Error("priced");
-    expect(learned.maxObservedCall.usd.micros).toBe(9_000);
+    expect<number>(learned.maxObservedCall.usd.micros).toBe(9_000);
   });
 });
 
@@ -361,12 +363,12 @@ describe("llm-meter: projection/read-model agreement", () => {
       fc.nat({ max: 8 }),
       fc.nat({ max: 20_000 }),
       (settledTokens, inFlight, maxCallTokens, callLimit, tokenLimit) => {
-        const meter = accumulate(emptyMeter(), runA, {
+        const meter = accumulate(emptyMeter(), runA, makeSpend({
           usage: "known",
           tokens: settledTokens,
           calls: 0,
           usd: { kind: "priced", micros: micros(0) },
-        });
+        }));
         const state = reservationWith(inFlight, freeCall(maxCallTokens));
         const limits = limitsOf([tokens(tokenLimit), callsCeiling(callLimit)]);
         const projected = projectedSpend(meter, runA, state);
@@ -601,7 +603,7 @@ describe("llm-meter: properties", () => {
     expect(decision.breach.basis).toBe("settled");
     expect(decision.breach.ceiling.kind).toBe("tokens");
     // Identical to the reason the plain decision would give for the same run.
-    expect(decision).toEqual(
+    expect<unknown>(decision).toEqual(
       admit(meter, runA, emptyReservation, limitsOf([usd(100), tokens(1000)])),
     );
   });

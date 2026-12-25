@@ -19,7 +19,6 @@ import {
   forceReset,
   isAllowed,
   consumeTestRequest,
-  DEFAULTS,
   type CircuitState,
 } from "../domain/circuit-breaker.js";
 

@@ -1028,7 +1028,7 @@ describe("error-handler middleware", () => {
 
   describe("Path 4: Generic unhandled Error", () => {
     it("returns 500 with sanitized message (never leaks internals)", async () => {
-      const { logger, logs } = createTestLogger();
+      const { logger } = createTestLogger();
       const app = createApp(logger, () => { throw new Error("unexpected null"); });
 
       const res = await app.request("/throw");

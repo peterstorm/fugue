@@ -14,7 +14,6 @@ import { describe, it } from "bun:test";
 import * as fc from "fast-check";
 import { dagId, gitSha } from "@fuguejs/framework";
 import { diffDags, diffSummary } from "../domain/dag-diff.js";
-import type { DagSnapshot } from "../domain/dag-diff.js";
 
 // ── Arbitraries ────────────────────────────────────────────────────────────
 

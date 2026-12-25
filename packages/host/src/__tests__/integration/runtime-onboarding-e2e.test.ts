@@ -39,8 +39,8 @@ import type { AuthDeps, AdmissionPort, SupervisorDeps } from "../../supervisor/s
 import type { UdsTransport } from "../../supervisor/uds-proxy.js";
 import { TENANT_HEADER_NAME } from "../../domain/tenant-header.js";
 import { verifyTenantHeader } from "../../domain/tenant-header.js";
-import { markTenant, tenantId, markSecretsRef } from "../../domain/tenant.js";
-import type { Tenant, TenantId, TenantRegistryView } from "../../domain/tenant.js";
+import { markTenant } from "../../domain/tenant.js";
+import type { TenantId, TenantRegistryView } from "../../domain/tenant.js";
 import type { EnsuredWorker } from "../../supervisor/lifecycle/spawn-port.js";
 import { fakeWorkerLifecycle } from "../fixtures/worker-lifecycle-fake.js";
 import type { HostError } from "../../domain/host-error.js";
@@ -57,17 +57,14 @@ import {
 import type { AdminTenantsDeps } from "../../http/handlers/admin/tenants.js";
 import type { AuditPort, AuditRecord } from "../../supervisor/audit/audit-port.js";
 import { teamToken } from "../fixtures/team-token.js";
+import { markTeam } from "../../domain/auth.js";
+import { tid } from "../fixtures/tenant-id.js";
 
 const KEY = "internal-hmac-not-a-secret";
 const ADMIN = "admin-token-long-enough-for-test";
 const UDS_DIR = "/run/fugue";
 const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
 
-const tid = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`bad tenant id ${s}`);
-  return r.value;
-};
 const aliveRedis: RedisConnectivityPort = { ping: async () => ok(undefined) };
 
 const baseConfig = {
@@ -145,7 +142,7 @@ describe("Integration — runtime onboarding e2e (SC-004, FR-036, US1)", () => {
       const tenant = socketPath.slice(`${UDS_DIR}/`.length, -".sock".length);
       const header = req.headers.get(TENANT_HEADER_NAME);
       stampedTenant = tenant;
-      stampedHeaderValid = !!header && verifyTenantHeader(KEY, tenant, header).kind === "ok";
+      stampedHeaderValid = !!header && verifyTenantHeader(KEY, tid(tenant), header).kind === "ok";
       return ok(new Response(JSON.stringify({ runId: `run-${tenant}` }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -196,7 +193,7 @@ describe("Integration — runtime onboarding e2e (SC-004, FR-036, US1)", () => {
       expect(beforeMint.status).toBe(401);
 
       // ── STEP 1: MINT the team token (admin provisions it into the store). ────
-      const grant: TokenGrant = { team: NEW_TEAM, label: NEW_ID, createdAt: 1_000 };
+      const grant: TokenGrant = { team: markTeam(NEW_TEAM), label: NEW_ID, createdAt: 1_000 };
       const mint = await tokenStore.store(NEW_TEAM, NEW_TOKEN, grant);
       expect(mint.ok).toBe(true);
       expect(await tokenStore.listTeams()).toEqual({ ok: true, value: [grant] });
@@ -243,7 +240,7 @@ describe("Integration — runtime onboarding e2e (SC-004, FR-036, US1)", () => {
       expect(firstRun.status).toBe(200);
       expect(await firstRun.json()).toEqual({ runId: `run-${NEW_ID}` });
       // The run was proxied to the tenant's OWN worker with a valid signed header.
-      expect(stampedTenant).toBe(NEW_ID);
+      expect<unknown>(stampedTenant).toBe(NEW_ID);
       expect(stampedHeaderValid).toBe(true);
 
       // ── ZERO redeploys: exactly ONE supervisor instance served the entire flow

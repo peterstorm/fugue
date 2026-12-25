@@ -23,6 +23,8 @@ import type { LogPort, SpendLedgerPort } from "../ports.js";
 import { createInMemorySpendLedger } from "../adapters/spend-ledger-memory.js";
 import { emptyReservation, learnObservedCall } from "../domain/llm-meter.js";
 import { collectLogs } from "../adapters/__tests__/fixtures/log-capture.js";
+import { llmModelId } from "@fuguejs/framework";
+import { makeSpend, microUsd } from "@fuguejs/framework";
 
 const limits = ceilings([{ kind: "tokens", limit: 30 }])!;
 const oneCallLimit = ceilings([{ kind: "calls", limit: 1 }])!;
@@ -208,7 +210,7 @@ describe("RunSpendAuthority", () => {
     const result = await authority.execute({
       clientKey: "llm",
       operation: "sendStructured",
-      pricingModel: { kind: "fixed", model: "gpt-4o" },
+      pricingModel: { kind: "fixed", model: llmModelId("gpt-4o") },
       request: { ...request, model: "gpt-4o-mini" },
       call: async () => {
         providerCalls += 1;
@@ -531,7 +533,7 @@ describe("RunSpendAuthority", () => {
     };
     const state = learnObservedCall(
       emptyReservation,
-      { tokens: 10, calls: 1, usd: { kind: "priced", micros: 0 as never } },
+      makeSpend({ usage: "known", tokens: 10, calls: 1, usd: { kind: "priced", micros: microUsd(0) } }),
     );
 
     const retained = releaseAuthorityReservation(state, capturingLogger, {

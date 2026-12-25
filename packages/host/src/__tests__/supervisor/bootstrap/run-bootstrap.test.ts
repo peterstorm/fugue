@@ -28,6 +28,7 @@ import { TOKEN_PREFIX } from "../../../domain/auth.js";
 import { asTeamToken } from "../../fixtures/team-token.js";
 import type { TenantId } from "../../../domain/tenant.js";
 import type { TokenStorePort, LogPort } from "../../../ports.js";
+import { hostErrorMessage } from "../../fixtures/host-error-message.js";
 
 const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
 const FUG = (suffix: string): string => `${TOKEN_PREFIX}${suffix.padEnd(43, "A")}`;
@@ -184,7 +185,7 @@ describe("runBootstrap — team tokens", () => {
     });
     expect(r.ok).toBe(false);
     if (r.ok) return;
-    expect(r.error.message).toContain("no active tenant");
+    expect(hostErrorMessage(r.error)).toContain("no active tenant");
   });
 
   it("never leaks the token value in the cross-team-reuse error", async () => {
@@ -196,7 +197,7 @@ describe("runBootstrap — team tokens", () => {
     });
     expect(r.ok).toBe(false);
     if (r.ok) return;
-    expect(r.error.message).not.toContain(shared);
+    expect(hostErrorMessage(r.error)).not.toContain(shared);
   });
 });
 

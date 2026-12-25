@@ -12,16 +12,9 @@
 import { describe, test, expect } from "bun:test";
 import { ok, err } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
-import { tenantId } from "../../../domain/tenant.js";
-import type { TenantId } from "../../../domain/tenant.js";
 import type { HostError } from "../../../domain/host-error.js";
 import { purgeTenantKeyspace, type KeyspacePurgeRedis } from "../../../supervisor/lifecycle/purge-keyspace.js";
-
-const tid = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`bad tenant fixture ${s}`);
-  return r.value;
-};
+import { tid } from "../../fixtures/tenant-id.js";
 
 type ScanResult = { cursor: string; keys: string[] };
 

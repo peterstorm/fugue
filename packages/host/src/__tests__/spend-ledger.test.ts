@@ -31,14 +31,20 @@ import type { RedisPort, RedisSpendAppend, SpendLedgerPort } from "../ports.js";
 import { createInMemorySpendLedger } from "../adapters/spend-ledger-memory.js";
 import { createRedisSpendLedger, spendLedgerRedis } from "../adapters/spend-ledger-redis.js";
 import { createFileSpendLedger } from "../adapters/spend-ledger-file.js";
-import { tenantId } from "../domain/tenant.js";
 import {
   applyRedisSpendAppend,
   applyRedisSpendAppendInterleaved,
 } from "./fixtures/redis-spend-fake.js";
 import { mkTenant } from "./fixtures/host-boot-fakes.js";
+import { unpricedModels } from "@fuguejs/framework";
+import type { UnpricedModels } from "@fuguejs/framework";
 
 const micros = (n: number): MicroUsd => n as MicroUsd;
+const modelsOf = (...names: readonly string[]): UnpricedModels => {
+  const models = unpricedModels(names);
+  if (models === undefined) throw new Error("expected at least one model name");
+  return models;
+};
 const runA = makeRunId("run-a");
 const runB = makeRunId("run-b");
 
@@ -124,7 +130,7 @@ for (const [name, build] of BACKENDS) {
     it("accumulates across appends", async () => {
       const ledger = build();
       for (const _ of [1, 2, 3]) await ledger.add(runA, pricedCall(100, micros(500)));
-      expect(await readOrThrow(ledger, runA)).toEqual({
+      expect<unknown>(await readOrThrow(ledger, runA)).toEqual({
         usage: "known",
         tokens: 300,
         calls: 3,
@@ -247,16 +253,16 @@ for (const [name, build] of BACKENDS) {
 describe("in-memory ledger defensive snapshots", () => {
   it("isolates seeded, stored, and returned Spend values from caller mutation", async () => {
     const sourceModels = ["seed-model"];
-    const seeded: Spend = {
+    const seeded = {
       usage: "known",
       tokens: 5,
       calls: 1,
       usd: {
         kind: "unpriced",
-        models: sourceModels,
+        models: sourceModels as unknown as UnpricedModels, // still the caller's own array
         knownMicros: micros(7),
       },
-    };
+    } as unknown as Spend;
     const ledger = createInMemorySpendLedger(new Map([[runA, seeded]]));
 
     sourceModels.push("source-poison");
@@ -266,7 +272,8 @@ describe("in-memory ledger defensive snapshots", () => {
     if (first.usd.kind !== "unpriced") throw new Error("expected unpriced seed");
     expect(Object.isFrozen(first.usd.models)).toBe(true);
     expect([...first.usd.models]).toEqual(["seed-model"]);
-    expect(() => (first.usd.models as unknown as string[]).push("read-poison")).toThrow();
+    const { models } = first.usd;
+    expect(() => (models as unknown as string[]).push("read-poison")).toThrow();
 
     const later = await readOrThrow(ledger, runA);
     if (later.usd.kind !== "unpriced") throw new Error("expected unpriced seed");
@@ -343,12 +350,12 @@ describe("Redis ledger: complete transactional append", () => {
     });
   };
 
-  const orderedDelta: Spend = {
+  const orderedDelta: Spend = makeSpend({
     usage: "known",
     tokens: 10,
     calls: 1,
-    usd: { kind: "unpriced", models: ["model-a", "model-z"], knownMicros: micros(7) },
-  };
+    usd: { kind: "unpriced", models: modelsOf("model-a", "model-z"), knownMicros: micros(7) },
+  });
 
   it("preserves every delta when concurrent appends actually interleave", async () => {
     // The shared contract's "concurrent appends" case cannot fail for a
@@ -511,7 +518,7 @@ describe("Redis ledger: complete transactional append", () => {
     if (!resumed.ok || resumed.value.usd.kind !== "unpriced") {
       throw new Error("expected durable unpriced spend");
     }
-    expect(resumed.value.usd.models).toEqual([model]);
+    expect<unknown>(resumed.value.usd.models).toEqual([model]);
     expect(resumed.value.calls).toBe(1);
   });
 

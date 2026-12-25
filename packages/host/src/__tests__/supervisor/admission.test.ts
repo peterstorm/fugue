@@ -15,7 +15,6 @@
 import { describe, test, expect } from "bun:test";
 import * as fc from "fast-check";
 import { isOk, isErr } from "@fuguejs/framework";
-import { tenantId } from "../../domain/tenant.js";
 import type { TenantId } from "../../domain/tenant.js";
 import {
   initTenantConcurrency,
@@ -28,17 +27,12 @@ import {
   type AdmitToken,
 } from "../../supervisor/admission.js";
 import { unsafeTestAdmitToken } from "../fixtures/admit-token.js";
+import { tid } from "../fixtures/tenant-id.js";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
 const tenantCurrent = (state: TenantConcurrencyState, tenant: TenantId): number =>
   state.perTenant.get(tenant)?.current ?? 0;
-
-const tid = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`bad tenant id in test: ${s}`);
-  return r.value;
-};
 
 const admitOrThrow = (
   state: TenantConcurrencyState,
@@ -58,7 +52,7 @@ describe("tenantConcurrencyLimit", () => {
       fc.property(fc.double(), (value) => {
         const accepted = Number.isSafeInteger(value) && value >= 0;
         if (accepted) {
-          expect(tenantConcurrencyLimit(value)).toBe(value);
+          expect<number>(tenantConcurrencyLimit(value)).toBe(value);
         } else {
           expect(() => tenantConcurrencyLimit(value)).toThrow(
             "tenant concurrency limit must be a non-negative safe integer",
@@ -94,7 +88,7 @@ describe("admitTenant — per-tenant ceiling", () => {
       expect(over.error.kind).toBe("tenant-over-quota");
       if (over.error.kind === "tenant-over-quota") {
         expect(over.error.tenant).toBe(t);
-        expect(over.error.retryAfterSeconds).toBe(7);
+        expect<number>(over.error.retryAfterSeconds).toBe(7);
       }
     }
   });
@@ -120,7 +114,7 @@ describe("admitTenant — per-tenant ceiling", () => {
     const over = admitTenant(state, t, 1);
     expect(over.ok).toBe(false);
     if (!over.ok && over.error.kind === "tenant-over-quota") {
-      expect(over.error.retryAfterSeconds).toBe(42);
+      expect<number>(over.error.retryAfterSeconds).toBe(42);
     }
   });
 
@@ -132,7 +126,7 @@ describe("admitTenant — per-tenant ceiling", () => {
     const over = admitTenant(state, t, 1);
     expect(over.ok).toBe(false);
     if (!over.ok && over.error.kind === "tenant-over-quota") {
-      expect(over.error.retryAfterSeconds).toBe(5);
+      expect<number>(over.error.retryAfterSeconds).toBe(5);
     }
   });
 });
@@ -158,7 +152,7 @@ describe("withTenantLimit lowering max below in-flight current (drain-down)", ()
     state = withTenantLimit(state, t, 1);
     const entry = state.perTenant.get(t)!;
     expect(entry.current).toBe(3); // current preserved, NOT clamped to max
-    expect(entry.max).toBe(1);
+    expect<number>(entry.max).toBe(1);
 
     // New admits are GATED until current drains back under max (3 >= 1).
     const blocked = admitTenant(state, t, 10);

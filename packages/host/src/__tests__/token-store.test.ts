@@ -11,7 +11,6 @@
 
 import { describe, it, expect } from "bun:test";
 import { ok, err, isOk } from "@fuguejs/framework";
-import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
 import { createHash } from "node:crypto";
 import type { TokenGrant } from "../domain/auth.js";
@@ -21,6 +20,7 @@ import type { RedisPort, LogPort } from "../ports.js";
 import { createRedisTokenStore, tokenStoreRedisOf } from "../adapters/token-store.js";
 import { tenantId } from "../domain/tenant.js";
 import type { TenantId } from "../domain/tenant.js";
+import { markTeam } from "../domain/auth.js";
 
 /** Build a `TenantId` for a test from a known-good literal via the canonical constructor. */
 const mkTenant = (s: string): TenantId => {
@@ -46,8 +46,8 @@ const token1 = teamToken("alpha");
 const token2 = teamToken("beta");
 /** The key suffix an unkeyed store writes token1 under: its SHA-256 hex. */
 const digest1 = createHash("sha256").update(token1).digest("hex");
-const grant1: TokenGrant = { team: "team-a", label: "Team A", createdAt: 1000 };
-const grant2: TokenGrant = { team: "team-b", label: "Team B", createdAt: 2000 };
+const grant1: TokenGrant = { team: markTeam("team-a"), label: "Team A", createdAt: 1000 };
+const grant2: TokenGrant = { team: markTeam("team-b"), label: "Team B", createdAt: 2000 };
 
 /** The store under test: unkeyed (these rows pin the SHA-256 key layout), over a fake Redis. */
 const storeOf = (redis: RedisPort, tenant: TenantId = TENANT, logger: LogPort = noopLogger) =>
@@ -98,10 +98,6 @@ const createFakeRedis = (opts?: {
       if (guards.some((guard) => store.get(guard.key) !== guard.expectedValue)) return ok(false);
       for (const write of writes) store.set(write.key, write.value);
       return ok(true);
-    },
-    keys: async (pattern) => {
-      const prefix = pattern.replace(/\*$/, "");
-      return ok([...store.keys()].filter(k => k.startsWith(prefix)));
     },
     scan: async (pattern, _cursor = "0") => {
       const prefix = pattern.replace(/\*$/, "");
@@ -171,7 +167,7 @@ describe("token store — tenant key namespacing (SECURITY: AD-4 / US2 / SC-001)
     const storeB = storeOf(redis, OTHER_TENANT);
 
     // Identical logical inputs (same team name, same token hash, same grant).
-    const sharedGrant: TokenGrant = { ...grant1, team: "shared-team" };
+    const sharedGrant: TokenGrant = { ...grant1, team: markTeam("shared-team") };
     const ra = await storeA.store("shared-team", token1, sharedGrant);
     const rb = await storeB.store("shared-team", token1, sharedGrant);
 
@@ -202,8 +198,8 @@ describe("token store — tenant key namespacing (SECURITY: AD-4 / US2 / SC-001)
 
     expect(listA.ok).toBe(true);
     expect(listB.ok).toBe(true);
-    if (listA.ok) expect(listA.value.map(g => g.team)).toEqual(["team-a"]);
-    if (listB.ok) expect(listB.value.map(g => g.team)).toEqual(["team-b"]);
+    if (listA.ok) expect<unknown>(listA.value.map(g => g.team)).toEqual(["team-a"]);
+    if (listB.ok) expect<unknown>(listB.value.map(g => g.team)).toEqual(["team-b"]);
   });
 
   it("resolve for one tenant never sees another tenant's token", async () => {
@@ -220,7 +216,7 @@ describe("token store — tenant key namespacing (SECURITY: AD-4 / US2 / SC-001)
 
     const fromA = await storeA.resolve(token1);
     expect(fromA.ok).toBe(true);
-    if (fromA.ok) expect(fromA.value?.team).toBe("team-a");
+    if (fromA.ok) expect<string | undefined>(fromA.value?.team).toBe("team-a");
   });
 
   it("revoke in one tenant does not remove the other tenant's identically-named team", async () => {
@@ -228,7 +224,7 @@ describe("token store — tenant key namespacing (SECURITY: AD-4 / US2 / SC-001)
     const storeA = storeOf(redis);
     const storeB = storeOf(redis, OTHER_TENANT);
 
-    const sharedGrant: TokenGrant = { ...grant1, team: "shared-team" };
+    const sharedGrant: TokenGrant = { ...grant1, team: markTeam("shared-team") };
     await storeA.store("shared-team", token1, sharedGrant);
     await storeB.store("shared-team", token1, sharedGrant);
 
@@ -242,7 +238,7 @@ describe("token store — tenant key namespacing (SECURITY: AD-4 / US2 / SC-001)
 
     const stillB = await storeB.resolve(token1);
     expect(stillB.ok).toBe(true);
-    if (stillB.ok) expect(stillB.value?.team).toBe("shared-team");
+    if (stillB.ok) expect<string | undefined>(stillB.value?.team).toBe("shared-team");
   });
 });
 
@@ -365,7 +361,7 @@ describe("createRedisTokenStore", () => {
       if (result.ok) {
         expect(result.value.length).toBe(2);
         const teams = result.value.map(g => g.team).sort();
-        expect(teams).toEqual(["team-a", "team-b"]);
+        expect<unknown>(teams).toEqual(["team-a", "team-b"]);
       }
     });
 
@@ -390,7 +386,6 @@ describe("createRedisTokenStore", () => {
     it("uses SMEMBERS on the index — never SCAN or KEYS (the ACL denies them)", async () => {
       let sMembersCalled = false;
       let scanCalled = false;
-      let keysCalled = false;
 
       const { redis: baseRedis } = createFakeRedis();
       const redis: RedisPort = {
@@ -403,17 +398,12 @@ describe("createRedisTokenStore", () => {
           scanCalled = true;
           return baseRedis.scan(...args);
         },
-        keys: async (...args) => {
-          keysCalled = true;
-          return baseRedis.keys(...args);
-        },
       };
       const tokenStore = storeOf(redis);
 
       await tokenStore.listTeams();
       expect(sMembersCalled).toBe(true);
       expect(scanCalled).toBe(false);
-      expect(keysCalled).toBe(false);
     });
 
     it("reads the tenant-prefixed team-index key (fugue:<tenant>:teams-index)", async () => {
@@ -459,7 +449,7 @@ describe("createRedisTokenStore", () => {
 
       // listTeams reflects the revocation.
       const result = await tokenStore.listTeams();
-      if (result.ok) expect(result.value.map(g => g.team)).toEqual(["team-b"]);
+      if (result.ok) expect<unknown>(result.value.map(g => g.team)).toEqual(["team-b"]);
     });
 
     it("fails closed when an index member's team key is missing", async () => {
@@ -535,7 +525,7 @@ describe("createRedisTokenStore", () => {
       const result = await tokenStore.resolve(token1);
       expect(result.ok).toBe(true);
       if (result.ok) {
-        expect(result.value?.team).toBe("team-a");
+        expect<string | undefined>(result.value?.team).toBe("team-a");
       }
     });
 
@@ -643,7 +633,7 @@ describe("createRedisTokenStore", () => {
       expect(sets.get(`fugue:${TENANT}:teams-index`)?.has("team-a")).toBe(true);
       const stillResolvable = await tokenStore.resolve(token1);
       expect(stillResolvable.ok).toBe(true);
-      if (stillResolvable.ok) expect(stillResolvable.value?.team).toBe("team-a");
+      if (stillResolvable.ok) expect<string | undefined>(stillResolvable.value?.team).toBe("team-a");
     });
 
     it("reads a record whose retired list names its live digest, and revoking it still deletes every copy", async () => {

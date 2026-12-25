@@ -154,7 +154,7 @@ describe("loadResultToRegisteredDag", () => {
   test("uses fugue.yaml team/owner from the LoadResult over the path-derived team", () => {
     const lr = { ...makeLoadResult("d", "/repo/dags/path-team/d/dag.ts"), team: "yaml-team", owner: "platform" };
     const reg = loadResultToRegisteredDag(lr, SHA, NOW, defaults);
-    expect(reg.team).toBe("yaml-team"); // overrides path-derived "path-team"
+    expect<string>(reg.team).toBe("yaml-team"); // overrides path-derived "path-team"
     expect(reg.meta.owner).toBe("platform");
   });
 
@@ -164,24 +164,24 @@ describe("loadResultToRegisteredDag", () => {
     // mismatching it (fail-closed wrongful 403).
     const lr = { ...makeLoadResult("d", "/repo/dags/path-team/d/dag.ts"), team: "  Yaml-Team  " };
     const reg = loadResultToRegisteredDag(lr, SHA, NOW, defaults);
-    expect(reg.team).toBe("yaml-team");
+    expect<string>(reg.team).toBe("yaml-team");
   });
 
   test("canonicalizes a path-derived team when the directory casing is non-canonical", () => {
     const reg = loadResultToRegisteredDag(makeLoadResult("d", "/repo/dags/Path-Team/d/dag.ts"), SHA, NOW, defaults);
-    expect(reg.team).toBe("path-team");
+    expect<string>(reg.team).toBe("path-team");
   });
 
   test("falls back to path-derived team and no owner when the LoadResult omits them", () => {
     const reg = loadResultToRegisteredDag(makeLoadResult("d", "/repo/dags/path-team/d/dag.ts"), SHA, NOW, defaults);
-    expect(reg.team).toBe("path-team");
+    expect<string>(reg.team).toBe("path-team");
     expect(reg.meta.owner).toBeUndefined();
   });
 
   test("marks the DAG healthy and carries team + sha", () => {
     const reg = loadResultToRegisteredDag(makeLoadResult("d", "/repo/dags/payments/d/dag.ts"), SHA, NOW, defaults);
     expect(reg.status).toEqual({ kind: "healthy" });
-    expect(reg.team).toBe("payments");
+    expect<string>(reg.team).toBe("payments");
     expect(reg.sha).toBe(SHA);
   });
 });

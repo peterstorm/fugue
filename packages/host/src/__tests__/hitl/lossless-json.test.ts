@@ -13,6 +13,7 @@
 import { describe, it, expect } from "bun:test";
 import { z } from "zod";
 import { serializeLossless } from "../../hitl/adapters/lossless-json.js";
+import { hostErrorMessage } from "../fixtures/host-error-message.js";
 
 const opts = { operation: "test-write", root: "record", subject: "test record" };
 
@@ -60,8 +61,8 @@ describe("serializeLossless — refuses records JSON cannot carry", () => {
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.error.kind).toBe("internal-invariant-violated");
-        expect(result.error.message).toContain("test record");
-        expect(result.error.message).toContain("not losslessly serializable");
+        expect(hostErrorMessage(result.error)).toContain("test record");
+        expect(hostErrorMessage(result.error)).toContain("not losslessly serializable");
       }
     });
   };

@@ -31,22 +31,16 @@ import type { RedisPort } from "../../ports.js";
 import { teamToken } from "../fixtures/team-token.js";
 import { redisUnavailable } from "../../domain/host-error.js";
 import type { HostError } from "../../domain/host-error.js";
-import { tenantId } from "../../domain/tenant.js";
-import type { TenantId } from "../../domain/tenant.js";
 import { aclUsername } from "../../supervisor/secrets/redis-acl.js";
 import { apply } from "../../supervisor/secrets/redis-acl-provisioner.js";
 import type { RedisAclAdminPort } from "../../supervisor/secrets/redis-acl-provisioner.js";
+import { tid } from "../fixtures/tenant-id.js";
 
 const REDIS_URL = process.env.REDIS_URL;
 const redisConfigured = REDIS_URL !== undefined && REDIS_URL.trim() !== "";
 
 // Distinct, test-scoped tenant ids so the derived ACL usernames + key prefixes
 // never collide with real provisioned tenants on a shared dev Redis.
-const tid = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`test tenant id '${s}' failed validation`);
-  return r.value;
-};
 const ME = tid("acmeAclIsoTest");
 const OTHER = tid("globexAclIsoTest");
 

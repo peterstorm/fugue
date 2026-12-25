@@ -10,7 +10,7 @@
 import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
 import { isOk, isErr } from "@fuguejs/framework";
-import { tenantId, markSecretsRef } from "../../../domain/tenant.js";
+import { markSecretsRef } from "../../../domain/tenant.js";
 import type { TenantId } from "../../../domain/tenant.js";
 import {
   emptyRegistry,
@@ -29,19 +29,15 @@ import type {
   TenantConfigFault,
   TenantRegistry,
 } from "../../../supervisor/registry/tenant-registry.js";
+import { markTeam } from "../../../domain/auth.js";
+import { tid } from "../../fixtures/tenant-id.js";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-
-const tid = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`bad test tenant id ${s}`);
-  return r.value;
-};
 
 const makeConfig = (id: string, overrides: Partial<TenantConfigBase> = {}): ActiveTenantConfig => {
   const r = tenantConfig({
     id: tid(id),
-    team: `${id}-team`,
+    team: markTeam(`${id}-team`),
     keycloakClientMapping: {
       realm: "fugue",
       clientId: `${id}-client`,
@@ -79,7 +75,7 @@ describe("parseTenantConfig — one typed fault per invariant", () => {
     readonly fault: TenantConfigFault;
     readonly message: string;
   }> = [
-    { name: "empty team", input: { ...valid(), team: "" }, fault: { kind: "empty-team" }, message: "team must be non-empty" },
+    { name: "empty team", input: { ...valid(), team: markTeam("") }, fault: { kind: "empty-team" }, message: "team must be non-empty" },
     { name: "empty fsRoot", input: { ...valid(), fsRoot: "" }, fault: { kind: "empty-fs-root" }, message: "fsRoot must be non-empty" },
     {
       name: "foreign fsRoot",
@@ -139,16 +135,16 @@ describe("parseTenantConfig — one typed fault per invariant", () => {
   it("reports the FIRST fault in field order (team, fsRoot, dagsRoot, keycloak, admission)", () => {
     const allBad: TenantConfigBase = {
       ...valid(),
-      team: "",
+      team: markTeam(""),
       fsRoot: "",
       dagsRoot: "",
       keycloakClientMapping: { realm: "", clientId: "", agentClientIdsByDag: {} },
       admission: { maxConcurrentRuns: -1, maxQueuedRuns: -1 },
     };
     expect(faultOf(allBad)?.kind).toBe("empty-team");
-    expect(faultOf({ ...allBad, team: "t" })?.kind).toBe("empty-fs-root");
-    expect(faultOf({ ...allBad, team: "t", fsRoot: "/srv/a" })?.kind).toBe("empty-dags-root");
-    expect(faultOf({ ...allBad, team: "t", fsRoot: "/srv/a", dagsRoot: "/dags/a" })?.kind).toBe("empty-keycloak-client");
+    expect(faultOf({ ...allBad, team: markTeam("t") })?.kind).toBe("empty-fs-root");
+    expect(faultOf({ ...allBad, team: markTeam("t"), fsRoot: "/srv/a" })?.kind).toBe("empty-dags-root");
+    expect(faultOf({ ...allBad, team: markTeam("t"), fsRoot: "/srv/a", dagsRoot: "/dags/a" })?.kind).toBe("empty-keycloak-client");
     expect(faultOf({ ...valid(), admission: { maxConcurrentRuns: -1, maxQueuedRuns: -1 } })?.kind).toBe("invalid-admission-limits");
   });
 
@@ -162,7 +158,7 @@ describe("parseTenantConfig — one typed fault per invariant", () => {
       (id, maxConcurrentRuns, maxQueuedRuns, agentClientIdsByDag, eagerPin) => {
         const input: TenantConfigBase = {
           id: tid(id),
-          team: `${id}-team`,
+          team: markTeam(`${id}-team`),
           keycloakClientMapping: { realm: "fugue", clientId: `${id}-client`, agentClientIdsByDag },
           fsRoot: `/srv/${id}`,
           dagsRoot: `/dags/${id}`,
@@ -262,7 +258,7 @@ describe("tenantConfig parse boundary", () => {
   it("does not allow an unparsed structural config to inhabit ActiveTenantConfig", () => {
     const raw: TenantConfigBase = {
       id: tid("unparsed"),
-      team: "unparsed-team",
+      team: markTeam("unparsed-team"),
       keycloakClientMapping: { realm: "fugue", clientId: "client", agentClientIdsByDag: {} },
       fsRoot: "/srv/unparsed",
       dagsRoot: "/dags/unparsed",
@@ -278,7 +274,7 @@ describe("tenantConfig parse boundary", () => {
   it("produces an ACTIVE config — status:active, and the active variant carries no tombstone", () => {
     const r = tenantConfig({
       id: tid("a"),
-      team: "a-team",
+      team: markTeam("a-team"),
       keycloakClientMapping: { realm: "fugue", clientId: "a-client", agentClientIdsByDag: {} },
       fsRoot: "/srv/a",
       dagsRoot: "/dags/a",
@@ -351,7 +347,7 @@ describe("register", () => {
 
     const stored = lookup(registered.value, cfg.id);
     if (!stored.ok) throw new Error("lookup");
-    expect(stored.value.team).toBe("a-team");
+    expect<string>(stored.value.team).toBe("a-team");
     expect(stored.value.fsRoot).toBe("/srv/a");
     expect(stored.value.admission.maxConcurrentRuns).toBe(4);
     expect(stored.value.keycloakClientMapping.agentClientIdsByDag["lead-desk"]).toBe("a-agent");
@@ -407,8 +403,8 @@ describe("register", () => {
 
 describe("team uniqueness (team↔tenant is 1:1)", () => {
   it("rejects a second ACTIVE tenant claiming a team already owned by another", () => {
-    const a = makeConfig("a", { team: "shared" });
-    const b = makeConfig("b", { team: "shared" });
+    const a = makeConfig("a", { team: markTeam("shared") });
+    const b = makeConfig("b", { team: markTeam("shared") });
     const r1 = register(emptyRegistry(), a, 1000);
     if (!r1.ok) throw new Error("setup");
     const r2 = register(r1.value, b, 2000);
@@ -420,34 +416,34 @@ describe("team uniqueness (team↔tenant is 1:1)", () => {
   });
 
   it("does not treat a tenant's OWN team as a conflict (re-register self)", () => {
-    const a = makeConfig("a", { team: "shared" });
+    const a = makeConfig("a", { team: markTeam("shared") });
     const r1 = register(emptyRegistry(), a, 1000);
     if (!r1.ok) throw new Error("setup");
     // Same id + team, a different config field — must still succeed.
-    const changed = makeConfig("a", { team: "shared", fsRoot: "/srv/a/2" });
+    const changed = makeConfig("a", { team: markTeam("shared"), fsRoot: "/srv/a/2" });
     const r2 = register(r1.value, changed, 2000);
     expect(isOk(r2)).toBe(true);
   });
 
   it("allows reusing a team once its previous owner is deregistered", () => {
-    const a = makeConfig("a", { team: "shared" });
+    const a = makeConfig("a", { team: markTeam("shared") });
     const r1 = register(emptyRegistry(), a, 1000);
     if (!r1.ok) throw new Error("setup");
     const d = deregister(r1.value, a.id, 1500);
     if (!d.ok) throw new Error("deregister");
-    const b = makeConfig("b", { team: "shared" });
+    const b = makeConfig("b", { team: markTeam("shared") });
     const r2 = register(d.value, b, 2000);
     expect(isOk(r2)).toBe(true);
   });
 
   it("reconfigure cannot move a tenant onto a team owned by another active tenant", () => {
-    const a = makeConfig("a", { team: "team-a" });
-    const b = makeConfig("b", { team: "team-b" });
+    const a = makeConfig("a", { team: markTeam("team-a") });
+    const b = makeConfig("b", { team: markTeam("team-b") });
     let reg = register(emptyRegistry(), a, 1000);
     if (!reg.ok) throw new Error("setup a");
     reg = register(reg.value, b, 1100);
     if (!reg.ok) throw new Error("setup b");
-    const bMoved = makeConfig("b", { team: "team-a" }); // collide with a's team
+    const bMoved = makeConfig("b", { team: markTeam("team-a") }); // collide with a's team
     const r = reconfigure(reg.value, bMoved, 2000);
     expect(isErr(r)).toBe(true);
     if (!isErr(r)) return;
@@ -460,8 +456,8 @@ describe("team uniqueness (team↔tenant is 1:1)", () => {
 
 describe("registryOf parse boundary", () => {
   it("rejects duplicate active team ownership regardless of seed order", () => {
-    const a = makeConfig("a", { team: "shared" });
-    const b = makeConfig("b", { team: "shared" });
+    const a = makeConfig("a", { team: markTeam("shared") });
+    const b = makeConfig("b", { team: markTeam("shared") });
 
     for (const seed of [[a, b], [b, a]]) {
       const parsed = registryOf(seed);
@@ -471,7 +467,7 @@ describe("registryOf parse boundary", () => {
   });
 
   it("allows one active owner when the prior tenant is deregistered", () => {
-    const a = makeConfig("a", { team: "shared" });
+    const a = makeConfig("a", { team: markTeam("shared") });
     const registered = register(emptyRegistry(), a, 1000);
     if (!registered.ok) throw new Error("setup register");
     const deregistered = deregister(registered.value, a.id, 1100);
@@ -479,15 +475,15 @@ describe("registryOf parse boundary", () => {
     const tombstone = deregistered.value.entries.get(a.id);
     if (tombstone === undefined) throw new Error("missing tombstone");
 
-    const parsed = registryOf([tombstone, makeConfig("b", { team: "shared" })]);
+    const parsed = registryOf([tombstone, makeConfig("b", { team: markTeam("shared") })]);
     expect(isOk(parsed)).toBe(true);
   });
 
   it("property: any two distinct active tenant ids sharing a team are rejected", () => {
     fc.assert(
       fc.property(fc.string({ minLength: 1, maxLength: 40 }), (team) => {
-        const a = makeConfig("a", { team });
-        const b = makeConfig("b", { team });
+        const a = makeConfig("a", { team: markTeam(team) });
+        const b = makeConfig("b", { team: markTeam(team) });
         expect(isErr(registryOf([a, b]))).toBe(true);
         expect(isErr(registryOf([b, a]))).toBe(true);
       }),

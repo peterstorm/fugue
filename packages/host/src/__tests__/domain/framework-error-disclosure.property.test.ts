@@ -137,7 +137,7 @@ describe("discloseFrameworkError (#59)", () => {
 
   it("a rejected request answers 422 with the author's message alone and the field at fault", () => {
     fc.assert(fc.property(internalNodeId, callerText, (node, message) => {
-      expect(discloseFrameworkError(frameworkError.requestRejected(node, "cvr", message))).toEqual({
+      expect<unknown>(discloseFrameworkError(frameworkError.requestRejected(node, "cvr", message))).toEqual({
         kind: "client-safe",
         status: 422,
         message,

@@ -26,7 +26,7 @@ describe("classifyFrameworkError", () => {
   });
 
   it("llm-budget-exceeded → 429 with Retry-After, does NOT trip the circuit", () => {
-    const e: FrameworkError = { kind: "llm-budget-exceeded", runId: "r" as never, nodeId: "n" as never, cumulative: 10, budget: 5 };
+    const e: FrameworkError = { kind: "llm-budget-exceeded", runId: "r" as never, nodeId: "n" as never, cause: { kind: "reached", ceiling: { kind: "tokens", limit: 5 }, basis: "settled", observed: 10 } };
     const c = classifyFrameworkError(e);
     expect(c.status).toBe(429);
     expect(c.countsAsCircuitFailure).toBe(false);
@@ -234,7 +234,7 @@ describe("classifyFrameworkError", () => {
       const label = "reason" in cause ? `${cause.kind}{${cause.reason}}` : cause.kind;
       it(`${label} → ${status}, does NOT trip the circuit, no Retry-After`, () => {
         const c = classifyFrameworkError(failure(cause));
-        expect(c.status).toBe(status);
+        expect<number>(c.status).toBe(status);
         expect(c.countsAsCircuitFailure).toBe(false);
         expect(c.retryAfterSeconds).toBeUndefined();
       });
@@ -243,7 +243,7 @@ describe("classifyFrameworkError", () => {
     it("#73, ADR-0112: a federation rejection's AADSTS code is the operator's, never the caller's: the 502 body names the reason alone", () => {
       const rejected = failure(federationRejectedCause("audience", parseAadstsCode(700212)));
       const answer = discloseFrameworkError(rejected);
-      expect(answer).toEqual({
+      expect<unknown>(answer).toEqual({
         kind: "client-safe",
         status: 502,
         message: "authority unavailable for scope 'graph:mail.send' (agent client 'agent-x'): the identity provider rejected the federation (audience)",

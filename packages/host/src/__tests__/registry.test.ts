@@ -1,22 +1,22 @@
 import { describe, it, expect } from "bun:test";
 import { dagId, gitSha } from "@fuguejs/framework";
-import type { DagId, GitSha } from "@fuguejs/framework";
 import { z } from "zod";
 import {
   emptyRegistry, withDag, withoutDag, freeze,
   lookupDag, healthyCount, isEmpty,
 } from "../domain/registry.js";
-import type { RegisteredDag, Registry } from "../domain/registry.js";
+import type { RegisteredDag } from "../domain/registry.js";
+import { markTeam } from "../domain/auth.js";
 
 const sha = gitSha("a".repeat(40));
 
 const makeDag = (id: string, opts?: { healthy?: boolean }): RegisteredDag => ({
   id: dagId(id),
-  team: "test-team",
+  team: markTeam("test-team"),
   route: `/dags/${id}/run`,
   dag: { id: dagId(id), nodes: [], edges: [] } as any,
   inputSchema: z.object({}),
-  config: { timeout: 30000, maxConcurrency: 10 },
+  config: { timeout: 30000, maxConcurrency: 10, cacheTtlMs: 60_000, checkpointTtlMs: 60_000 },
   meta: { description: "test", version: "1.0" },
   loadedAt: Date.now(),
   sha,
@@ -49,10 +49,10 @@ describe("Registry", () => {
 
     it("replaces DAG with same id", () => {
       const dag1 = makeDag("dag-a");
-      const dag2 = { ...makeDag("dag-a"), team: "other-team" };
+      const dag2 = { ...makeDag("dag-a"), team: markTeam("other-team") };
       const r1 = withDag(emptyRegistry(), dag1);
       const r2 = withDag(r1, dag2);
-      expect(lookupDag(r2, dagId("dag-a"))!.team).toBe("other-team");
+      expect<string>(lookupDag(r2, dagId("dag-a"))!.team).toBe("other-team");
       expect(r2.dags.size).toBe(1);
     });
 
@@ -111,10 +111,10 @@ describe("Registry", () => {
 
     it("deduplicates by id (last wins)", () => {
       const dag1 = makeDag("dag-a");
-      const dag2 = { ...makeDag("dag-a"), team: "other" };
+      const dag2 = { ...makeDag("dag-a"), team: markTeam("other") };
       const r = freeze([dag1, dag2], sha, 1000);
       expect(r.dags.size).toBe(1);
-      expect(lookupDag(r, dagId("dag-a"))!.team).toBe("other");
+      expect<string>(lookupDag(r, dagId("dag-a"))!.team).toBe("other");
     });
 
     it("empty array produces empty registry", () => {
