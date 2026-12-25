@@ -34,7 +34,7 @@ const stopInit = `console.info("RESULT signalledAt=" + Date.now());
 process.kill(process.ppid, "SIGTERM");
 `;
 const supervisors: Readonly<Record<string, string>> = {
-  // Like the real supervisor, it exits at once on SIGTERM and leaves the worker to PID 1.
+  // Like the real supervisor without open requests, it exits at once on SIGTERM and leaves the worker to PID 1.
   "leaves-worker": `process.on("SIGTERM", () => process.exit(0));
 Bun.spawn(["bun", "run", ${JSON.stringify(worker)}], { stdout: "inherit", stderr: "inherit" });
 while (!(await Bun.file(${JSON.stringify(workerReady)}).exists())) await Bun.sleep(20);

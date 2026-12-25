@@ -101,8 +101,18 @@ export interface SupervisorDeps {
 interface SupervisorInstance {
   readonly getState: () => HostState;
   readonly handle: (request: Request) => Promise<Response>;
+  /** Every caller shares one shutdown: the thin-init signals the supervisor twice. */
   readonly shutdown: () => Promise<void>;
-  readonly server: { port: number; stop: () => void } | null;
+  readonly server: SupervisorServer | null;
+}
+
+interface SupervisorServer {
+  readonly port: number;
+  /** Stops accepting connections; resolves once every open request has been answered. */
+  readonly stop: () => Promise<void>;
+  /** Cuts the connections that `stop` is still waiting for. */
+  readonly closeConnections: () => Promise<void>;
+  readonly openRequests: () => number;
 }
 
 /**
@@ -174,7 +184,7 @@ export const createTerminationHandler = (deps: {
 interface SupervisorShell {
   state: HostState;
   redisProbe: RedisProbeHandle | null;
-  server: { port: number; stop: () => void } | null;
+  server: SupervisorServer | null;
 }
 
 interface RequestContext {
@@ -321,7 +331,7 @@ const unhandledErrorResponse = (logger: LogPort, e: unknown): Response => {
 const bindSupervisorServer = async (
   deps: SupervisorDeps,
   fetch: (request: Request) => Promise<Response>,
-): Promise<Result<{ port: number; stop: () => void }, HostError>> => {
+): Promise<Result<SupervisorServer, HostError>> => {
   const { config, logger } = deps;
   let bunServer;
   try {
@@ -345,7 +355,12 @@ const bindSupervisorServer = async (
     });
   }
   logger.info(`[supervisor] HTTP listener on port ${bunServer.port}`);
-  return ok({ port: bunServer.port ?? config.PORT, stop: () => bunServer.stop() });
+  return ok({
+    port: bunServer.port ?? config.PORT,
+    stop: () => bunServer.stop(),
+    closeConnections: () => bunServer.stop(true),
+    openRequests: () => bunServer.pendingRequests,
+  });
 };
 
 const startSupervisorRedisProbe = (
@@ -384,17 +399,37 @@ const startSupervisorRedisProbe = (
   );
 };
 
+/**
+ * The workers finish their runs during the same `DRAIN_TIMEOUT_MS`, so a caller
+ * waiting for one still gets its answer. Bounded, because a client that never
+ * completes its request would otherwise hold the pod open.
+ */
+const answerOpenRequests = async (server: SupervisorServer, timeoutMs: number, logger: LogPort): Promise<void> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<"deadline">((resolve) => { timer = setTimeout(() => resolve("deadline"), timeoutMs); });
+  const answered = server.stop().then(() => "answered" as const);
+  const outcome = await Promise.race([answered, deadline]).finally(() => clearTimeout(timer));
+  if (outcome === "deadline") {
+    logger.warn("[supervisor] drain timeout — closing connections that are still open", { openRequests: server.openRequests(), timeoutMs });
+    await server.closeConnections();
+  }
+};
+
 const shutdownSupervisor = async (
   deps: SupervisorDeps,
   shell: SupervisorShell,
   clock: () => number,
 ): Promise<void> => {
   const { logger } = deps;
-  logger.info("[supervisor] shutdown initiated");
+  logger.info("[supervisor] shutdown initiated", { openRequests: shell.server?.openRequests() ?? 0 });
+  deps.lifecycle.stopSpawning();
   if (shell.redisProbe) { shell.redisProbe.stop(); shell.redisProbe = null; }
   const drainResult = beginDrain(shell.state, 0, clock());
   if (drainResult.ok) shell.state = drainResult.value;
-  if (shell.server) { shell.server.stop(); shell.server = null; }
+  if (shell.server) {
+    await answerOpenRequests(shell.server, deps.config.DRAIN_TIMEOUT_MS, logger);
+    shell.server = null;
+  }
   if (deps.onShutdown) {
     try { await deps.onShutdown(); }
     catch (e) { logger.error("[supervisor] infrastructure cleanup failed", { error: e instanceof Error ? e.message : String(e) }); }
@@ -426,10 +461,11 @@ export const createSupervisor = async (
   shell.server = bound.value;
   shell.redisProbe = startSupervisorRedisProbe(deps, shell, clock);
 
+  let shutdown: Promise<void> | undefined;
   return ok({
     getState: () => shell.state,
     handle,
-    shutdown: () => shutdownSupervisor(deps, shell, clock),
+    shutdown: () => (shutdown ??= shutdownSupervisor(deps, shell, clock)),
     get server() { return shell.server; },
   });
 };

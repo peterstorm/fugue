@@ -51,13 +51,15 @@ interface LogLine {
 }
 
 /** A LogPort that records every line so tests can assert on warn/error output. */
-const recordingLog = (): LogPort & { warns: LogLine[]; errors: LogLine[] } => {
+const recordingLog = (): LogPort & { infos: LogLine[]; warns: LogLine[]; errors: LogLine[] } => {
+  const infos: LogLine[] = [];
   const warns: LogLine[] = [];
   const errors: LogLine[] = [];
   return {
+    infos,
     warns,
     errors,
-    info: () => {},
+    info: (msg, ctx) => { infos.push({ msg, ctx }); },
     warn: (msg, ctx) => { warns.push({ msg, ctx }); },
     error: (msg, ctx) => { errors.push({ msg, ctx }); },
   };
@@ -153,17 +155,18 @@ const seedRecord = (fake: ReturnType<typeof createInMemoryWorkerRedisFake>, rec:
   }));
 };
 
-/** One unpinned tenant `acme` over an in-memory registry, a fixed clock and a silent log. */
-const acmeLifecycle = () => {
+/** One unpinned tenant `acme` over an in-memory registry, a fixed clock and a silent log, unless overridden. */
+const acmeLifecycle = (over: Partial<Pick<Parameters<typeof createWorkerLifecycle>[0], "logger" | "probe" | "provisionRedisAcl">> = {}) => {
   const fake = createInMemoryWorkerRedisFake();
   const registry = createWorkerRegistry(fake.redis, async () => true);
-  const { spawn, proc, spawned } = makeSpawn();
+  const { spawn, proc, spawned, signalled } = makeSpawn();
   const lc = createWorkerLifecycle({
     spawn, proc, registry, probe: async () => true,
     tenants: tenantsView({ acme: { eagerPin: false } }),
     clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
+    ...over,
   });
-  return { fake, lc, spawned };
+  return { fake, lc, spawned, signalled };
 };
 
 // ── ensureWorker: lazy spawn + reuse ───────────────────────────────────────────
@@ -858,6 +861,81 @@ describe("createWorkerLifecycle: liveness sweep for re-adopted workers (SC-006, 
     expect(base.spawned.length).toBe(0); // NO restart
     expect(lc.liveWorkerCount()).toBe(0); // slot released
     expect(fake.store.has(`${WORKER_KEY_PREFIX}acme`)).toBe(false); // record removed
+  });
+});
+
+// ── stopSpawning: the supervisor outlives its workers while it answers open requests ─
+
+describe("createWorkerLifecycle: stopSpawning (pod shutdown)", () => {
+  test.each([
+    [0, "infos", "worker drained and exited during pod shutdown"],
+    [137, "warns", "its runs may be cut off"],
+    [null, "warns", "its runs may be cut off"],
+  ] as const)("a live worker that exits with %p is forgotten, not restarted; until then it is still served", async (code, level, message) => {
+    const log = recordingLog();
+    const { fake, lc, spawned } = acmeLifecycle({ logger: log });
+    await lc.ensureWorker(tid("acme"));
+    lc.stopSpawning();
+    expect((await lc.ensureWorker(tid("acme"))).ok).toBe(true);
+    spawned[0]!.exit(code);
+    await flushMicrotasks();
+    expect(spawned).toHaveLength(1);
+    expect(lc.liveWorkerCount()).toBe(0);
+    expect(fake.store.has(`${WORKER_KEY_PREFIX}acme`)).toBe(false);
+    expect(log[level].map((l) => l.msg).join()).toContain(message);
+    expect([...log.warns, ...log.errors]).toHaveLength(level === "warns" ? 1 : 0);
+  });
+
+  test("a cold tenant is refused before a credential is minted or a slot is taken", async () => {
+    let minted = 0;
+    const { lc, spawned } = acmeLifecycle({ provisionRedisAcl: async () => { minted++; return err(signalErr); } });
+    lc.stopSpawning();
+    const r = await lc.ensureWorker(tid("acme"));
+    expect(!r.ok && r.error.kind).toBe("worker-unavailable");
+    expect(minted).toBe(0);
+    expect(spawned).toHaveLength(0);
+    expect(lc.liveWorkerCount()).toBe(0);
+  });
+
+  /** A tenant whose spawn is held open at `pause` until the test releases it. */
+  const heldSpawn = (pause: "acl" | "boot") => {
+    const held = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    const hold = async (): Promise<void> => { reached.resolve(); await held.promise; };
+    const log = recordingLog();
+    const seams = acmeLifecycle({
+      logger: log,
+      probe: async () => { if (pause === "boot") await hold(); return true; },
+      provisionRedisAcl: async (tenant) => {
+        if (pause === "acl") await hold();
+        return ok({ username: `fugue-tenant-${tenant}`, password: "minted-secret-256", tenant });
+      },
+    });
+    return { ...seams, log, reached: reached.promise, release: held.resolve };
+  };
+
+  test("a spawn still waiting for its credential when the shutdown begins starts no process", async () => {
+    const { lc, spawned, reached, release } = heldSpawn("acl");
+    const ensured = lc.ensureWorker(tid("acme"));
+    await reached;
+    lc.stopSpawning();
+    release();
+    expect((await ensured).ok).toBe(false);
+    expect(spawned).toHaveLength(0);
+    expect(lc.liveWorkerCount()).toBe(0);
+  });
+
+  test("a worker still booting when the shutdown begins is killed: it may have missed the drain signal", async () => {
+    const { lc, spawned, signalled, log, reached, release } = heldSpawn("boot");
+    const ensured = lc.ensureWorker(tid("acme"));
+    await reached;
+    lc.stopSpawning();
+    release();
+    expect((await ensured).ok).toBe(false);
+    expect(signalled).toContainEqual({ pid: spawned[0]!.pid, sig: "SIGKILL" });
+    expect(log.infos.map((l) => l.msg).join()).toContain("killing a worker that is still booting");
+    expect(log.warns).toEqual([]); // not reported as a slow boot
+    expect(lc.liveWorkerCount()).toBe(0);
   });
 });
 

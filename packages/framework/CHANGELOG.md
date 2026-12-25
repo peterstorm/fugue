@@ -14,6 +14,10 @@ pre-1.0, so a minor bump may carry breaking changes.
 - The host image stops as soon as its processes have exited. It always took 10
   seconds, even when idle, and killed workers whose drain needed longer than that.
 - A normal stop no longer logs "supervisor exited; restarting".
+- In the multi-tenant host, a caller waiting for a run gets its answer when the pod
+  stops. The run finished, but the supervisor exited at once and cut the
+  connection. It now waits up to `DRAIN_TIMEOUT_MS` for open requests, and starts
+  no worker meanwhile.
 
 ### Changed
 

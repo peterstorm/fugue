@@ -32,7 +32,7 @@
  */
 
 import { describe, test, expect } from "bun:test";
-import { ok } from "@fuguejs/framework";
+import { ok, err } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import { createSupervisor } from "../../supervisor/supervisor.js";
 import type { AuthDeps, AdmissionPort, SupervisorDeps } from "../../supervisor/supervisor.js";
@@ -41,7 +41,8 @@ import { TENANT_HEADER_NAME } from "../../domain/tenant-header.js";
 import { verifyTenantHeader } from "../../domain/tenant-header.js";
 import { markTenant, tenantId, markSecretsRef } from "../../domain/tenant.js";
 import type { Tenant, TenantId, TenantRegistryView } from "../../domain/tenant.js";
-import type { EnsuredWorker, WorkerLifecyclePort } from "../../supervisor/lifecycle/spawn-port.js";
+import type { EnsuredWorker } from "../../supervisor/lifecycle/spawn-port.js";
+import { fakeWorkerLifecycle } from "../fixtures/worker-lifecycle-fake.js";
 import type { HostError } from "../../domain/host-error.js";
 import { workerUnavailable } from "../../domain/host-error.js";
 import type { HostConfig } from "../../domain/config.js";
@@ -122,19 +123,13 @@ describe("Integration — runtime onboarding e2e (SC-004, FR-036, US1)", () => {
     // Lifecycle: a worker is routable iff its tenant is registered active. This
     // models "push DAGs" — the worker spawns from the tenant's mount on first
     // request once the tenant exists; an unregistered tenant has no worker.
-    const lifecycle: WorkerLifecyclePort = {
+    const lifecycle = fakeWorkerLifecycle({
       ensureWorker: async (t): Promise<Result<EnsuredWorker, HostError>> =>
         activeTeams().has(`${t}-team`) || registry.lookup(t).ok
           ? ok({ udsPath: workerSocketPath(UDS_DIR, t) })
           : err(workerUnavailable(t)),
-      drain: async () => ok(undefined),
-      evict: async () => ok(undefined),
-      onCrash: async () => ok(undefined),
-      reconcileReadopt: async () => ok({ adopted: [], pruned: [] }),
       liveWorkerCount: () => activeTeams().size,
-      idleEvictSweep: async () => [],
-      livenessSweep: async () => [],
-    };
+    });
 
     // NEW-run admission bound to resolveForNewRun (registry seam).
     const admission: AdmissionPort = {

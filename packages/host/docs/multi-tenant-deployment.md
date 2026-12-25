@@ -396,7 +396,7 @@ override applies). Defaults shown where the schema has one.
 | `SUPERVISOR_MAX_LIVE_WORKERS` | (unset) | Max simultaneously-live workers (FR-033). |
 | `WORKER_IDLE_EVICT_MS` | `900000` | Idle TTL before a non-pinned worker is evicted. |
 | `SUPERVISOR_REDIS_ACL_ENABLED` | `false` | Per-tenant Redis ACL minting (needs ACL-admin `REDIS_URL`). |
-| `DRAIN_TIMEOUT_MS` | `30000` | In-flight drain budget on shutdown. |
+| `DRAIN_TIMEOUT_MS` | `30000` | In-flight drain budget on shutdown: for the runs in the workers, and for the requests waiting at the supervisor. |
 | `THIN_INIT_SHUTDOWN_GRACE_MS` | `DRAIN_TIMEOUT_MS` + 15 s | Longest wait of PID 1 after SIGTERM. It exits earlier, as soon as the supervisor and all workers have. A value below the default can kill workers before they are done and is warned about at boot. Keep it `< terminationGracePeriodSeconds`. |
 | `THIN_INIT_MAX_SUPERVISOR_RESTARTS` | `5` | Supervisor crash-loop budget. |
 | `SUPERVISOR_GRACE_WINDOW_MS` | `604800000` (7d) | Deregistered-tenant footprint retention before purge. |

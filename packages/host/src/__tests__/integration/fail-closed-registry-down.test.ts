@@ -34,7 +34,8 @@ import type { UdsTransport } from "../../supervisor/uds-proxy.js";
 import { markTenant, tenantId, markSecretsRef } from "../../domain/tenant.js";
 import type { Tenant, TenantId, TenantRegistryView } from "../../domain/tenant.js";
 import type { HostError } from "../../domain/host-error.js";
-import type { EnsuredWorker, WorkerLifecyclePort } from "../../supervisor/lifecycle/spawn-port.js";
+import type { EnsuredWorker } from "../../supervisor/lifecycle/spawn-port.js";
+import { fakeWorkerLifecycle } from "../fixtures/worker-lifecycle-fake.js";
 import type { HostConfig } from "../../domain/config.js";
 import { workerSocketPath } from "../../domain/config.js";
 import type { LogPort, RedisConnectivityPort } from "../../ports.js";
@@ -66,16 +67,9 @@ const baseConfig = {
 
 // A lifecycle whose workers are ALWAYS live (children of thin-init). This models
 // "already-live workers" whose in-flight work must keep flowing during an outage.
-const lifecycleAlwaysLive: WorkerLifecyclePort = {
+const lifecycleAlwaysLive = fakeWorkerLifecycle({
   ensureWorker: async (t) => ok<EnsuredWorker, HostError>({ udsPath: workerSocketPath(UDS_DIR, t) }),
-  drain: async () => ok(undefined),
-  evict: async () => ok(undefined),
-  onCrash: async () => ok(undefined),
-  reconcileReadopt: async () => ok({ adopted: [], pruned: [] }),
-  liveWorkerCount: () => 0,
-  idleEvictSweep: async () => [],
-  livenessSweep: async () => [],
-};
+});
 
 
 const runFor = (tenant: Tenant) =>

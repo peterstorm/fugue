@@ -31,7 +31,8 @@ import type { UdsTransport } from "../../supervisor/uds-proxy.js";
 import { markTenant, tenantId, markSecretsRef } from "../../domain/tenant.js";
 import type { Tenant, TenantId, TenantRegistryView } from "../../domain/tenant.js";
 import type { AdmissionDecision } from "../../supervisor/routing.js";
-import type { EnsuredWorker, WorkerLifecyclePort } from "../../supervisor/lifecycle/spawn-port.js";
+import type { EnsuredWorker } from "../../supervisor/lifecycle/spawn-port.js";
+import { fakeWorkerLifecycle } from "../fixtures/worker-lifecycle-fake.js";
 import type { HostError } from "../../domain/host-error.js";
 import { workerUnavailable } from "../../domain/host-error.js";
 import type { HostConfig } from "../../domain/config.js";
@@ -129,19 +130,13 @@ describe("Integration — per-tenant error taxonomy under concurrency (SC-012)",
     };
 
     // ── Lifecycle: `sick`'s worker is unavailable (503); others are live. ────
-    const lifecycle: WorkerLifecyclePort = {
+    const lifecycle = fakeWorkerLifecycle({
       ensureWorker: async (t): Promise<Result<EnsuredWorker, HostError>> =>
         (t as unknown as string) === sick.id
           ? err(workerUnavailable(t))
           : ok({ udsPath: workerSocketPath(UDS_DIR, t) }),
-      drain: async () => ok(undefined),
-      evict: async () => ok(undefined),
-      onCrash: async () => ok(undefined),
-      reconcileReadopt: async () => ok({ adopted: [], pruned: [] }),
       liveWorkerCount: () => registered.length,
-      idleEvictSweep: async () => [],
-      livenessSweep: async () => [],
-    };
+    });
 
     const registryView: TenantRegistryView = {
       tenantForTeam: (team) => registered.find((t) => t.team === team),
