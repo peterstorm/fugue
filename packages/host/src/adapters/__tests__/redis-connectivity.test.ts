@@ -266,6 +266,10 @@ class FakeRedis {
     this.rec("hget", [key, field]);
     return this.hashes.get(key)?.get(field) ?? null;
   }
+  async expire(key: string, seconds: number): Promise<number> {
+    this.rec("expire", [key, seconds]);
+    return 1;
+  }
   async hgetall(key: string): Promise<Record<string, string>> {
     this.rec("hgetall", [key]);
     const hash = this.hashes.get(key);
@@ -872,42 +876,17 @@ describe("createRedisConnectivity — spend-ledger capability", () => {
     expect(result !== undefined && isErr(result)).toBe(true);
   });
 
-  it("atomically writes a checkpoint and refreshes spend retention", async () => {
+  it("retainSpend issues EXPIRE on the spend hash alone", async () => {
     const fake = new FakeRedis();
     const { bundle } = await wire(fake);
-
-    const result = await bundle.redis.commitCheckpointAndRetainSpend?.({
-      checkpointKey: "run:node",
-      checkpointValue: "checkpoint",
-      spendKey: "run:spend",
-      checkpointTtlSec: 300,
-      spendTtlSec: 900,
-    });
-
+    const result = await bundle.redis.retainSpend?.({ key: "run:spend", ttlSec: 900 });
     expect(result !== undefined && isOk(result)).toBe(true);
-    expect(fake.calls).toEqual([
-      { m: "multi", args: [] },
-      { m: "multi.set", args: ["run:node", "checkpoint", "EX", 300] },
-      { m: "multi.expire", args: ["run:spend", 900] },
-      { m: "multi.exec", args: [] },
-    ]);
+    expect(fake.calls).toEqual([{ m: "expire", args: ["run:spend", 900] }]);
   });
 
-  it("fails the atomic checkpoint when spend retention reports a command error", async () => {
-    const fake = new FakeRedis({
-      execCommandError: new Error("spend retention failed"),
-      execCommandErrorAt: 1,
-    });
-    const { bundle } = await wire(fake);
-
-    const result = await bundle.redis.commitCheckpointAndRetainSpend?.({
-      checkpointKey: "run:node",
-      checkpointValue: "checkpoint",
-      spendKey: "run:spend",
-      checkpointTtlSec: 300,
-      spendTtlSec: 900,
-    });
-
+  it("wraps a thrown retainSpend as Err(redis-unavailable)", async () => {
+    const { bundle } = await wire(new FakeRedis({ throwOn: ["expire"] }));
+    const result = await bundle.redis.retainSpend?.({ key: "run:spend", ttlSec: 900 });
     expect(result !== undefined && isErr(result)).toBe(true);
   });
 
@@ -1222,7 +1201,7 @@ describe("createIoredisRedisPort — hSet", () => {
 });
 
 describe("createIoredisRedisPort — transaction serialization (fake client)", () => {
-  it("holds a checkpoint commit behind an in-flight spend append", async () => {
+  it("holds a spend renewal behind an in-flight spend append", async () => {
     const calls: string[] = [];
     let releaseAppend: () => void = () => {};
     const appendReachedRead = Promise.withResolvers<void>();
@@ -1250,6 +1229,7 @@ describe("createIoredisRedisPort — transaction serialization (fake client)", (
         return null;
       },
       multi: () => { calls.push("multi"); return multi(); },
+      expire: async () => { calls.push("expire"); return 1; },
     } as unknown as IoRedis;
 
     const port = createIoredisRedisPort(client);
@@ -1267,27 +1247,21 @@ describe("createIoredisRedisPort — transaction serialization (fake client)", (
 
     await appendReachedRead.promise;
 
-    let commitSettled = false;
-    const commit = port.commitCheckpointAndRetainSpend!({
-      checkpointKey: "ckpt",
-      checkpointValue: "v",
-      spendKey: "spend",
-      checkpointTtlSec: 10,
-      spendTtlSec: 10,
-    }).then((r) => { commitSettled = true; return r; });
+    let renewalSettled = false;
+    const renewal = port.retainSpend!({ key: "spend", ttlSec: 10 }).then((r) => { renewalSettled = true; return r; });
 
-    // Give the commit every chance to jump the queue.
+    // Give the renewal every chance to jump the queue.
     await Promise.resolve();
     await Bun.sleep(5);
-    expect(commitSettled).toBe(false);
+    expect(renewalSettled).toBe(false);
     // The append has WATCHed but nothing has reached MULTI yet.
     expect(calls).toEqual(["append:watch"]);
 
     releaseAppend();
     expect(isOk(await append)).toBe(true);
-    expect(isOk(await commit)).toBe(true);
-    // The append's MULTI ran to completion before the commit's.
-    expect(calls).toEqual(["append:watch", "multi", "multi"]);
+    expect(isOk(await renewal)).toBe(true);
+    // The append's MULTI ran to completion before the renewal.
+    expect(calls).toEqual(["append:watch", "multi", "expire"]);
   });
 });
 
@@ -1366,19 +1340,18 @@ describe.skipIf(liveRedisUrl === undefined)(
       });
     });
 
-    it("keeps checkpoint EXEC behind WATCH and retries after a second-client mutation", async () => {
+    it("keeps a renewal behind WATCH and retries the append after a second-client mutation", async () => {
       if (liveRedisUrl === undefined) return;
       const { Redis } = await import("ioredis");
       const primary = new Redis(liveRedisUrl);
       const competitor = new Redis(liveRedisUrl);
       const spendKey = `${prefix}:interleaved-spend`;
-      const checkpointKey = `${prefix}:interleaved-checkpoint`;
       let releaseReads: () => void = () => {};
       const readsReleased = new Promise<void>((resolve) => { releaseReads = resolve; });
       let reportReadsCaptured: () => void = () => {};
       const readsCaptured = new Promise<void>((resolve) => { reportReadsCaptured = resolve; });
       let hgetReads = 0;
-      let multiCalls = 0;
+      let expireCalls = 0;
       const client = new Proxy(primary, {
         get(target, property) {
           if (property === "hget") {
@@ -1392,10 +1365,10 @@ describe.skipIf(liveRedisUrl === undefined)(
               return value;
             };
           }
-          if (property === "multi") {
-            return (...args: Parameters<IoRedis["multi"]>) => {
-              multiCalls += 1;
-              return target.multi(...args);
+          if (property === "expire") {
+            return (key: string, seconds: number) => {
+              expireCalls += 1;
+              return target.expire(key, seconds);
             };
           }
           const member = Reflect.get(target, property, target) as unknown;
@@ -1404,13 +1377,13 @@ describe.skipIf(liveRedisUrl === undefined)(
       }) as IoRedis;
       const redis = createIoredisRedisPort(client);
       const append = redis.appendSpend;
-      const commit = redis.commitCheckpointAndRetainSpend;
-      if (append === undefined || commit === undefined) {
+      const retain = redis.retainSpend;
+      if (append === undefined || retain === undefined) {
         throw new Error("spend transaction operations are not wired");
       }
 
       try {
-        await competitor.del(spendKey, checkpointKey);
+        await competitor.del(spendKey);
         await competitor.hset(spendKey, "micros", "10", "tokens", "10", "calls", "10");
         const appended = append({
           key: spendKey,
@@ -1424,69 +1397,41 @@ describe.skipIf(liveRedisUrl === undefined)(
         });
         await readsCaptured;
 
-        const checkpointed = commit({
-          checkpointKey,
-          checkpointValue: "checkpoint",
-          spendKey,
-          checkpointTtlSec: 30,
-          spendTtlSec: 60,
-        });
-        expect(multiCalls).toBe(0);
+        const renewed = retain({ key: spendKey, ttlSec: 600 });
+        expect(expireCalls).toBe(0);
         await competitor.hincrby(spendKey, "tokens", 5);
         releaseReads();
 
-        const [appendResult, checkpointResult] = await Promise.all([appended, checkpointed]);
+        const [appendResult, renewalResult] = await Promise.all([appended, renewed]);
         expect(appendResult.ok).toBe(true);
-        expect(checkpointResult.ok).toBe(true);
+        expect(renewalResult.ok).toBe(true);
         expect(hgetReads).toBe(6);
         expect(await competitor.hgetall(spendKey)).toEqual({
           calls: "11",
           micros: "11",
           tokens: "17",
         });
-        expect(await competitor.get(checkpointKey)).toBe("checkpoint");
+        expect(await competitor.ttl(spendKey)).toBeGreaterThan(60);
       } finally {
         releaseReads();
-        await competitor.del(spendKey, checkpointKey);
+        await competitor.del(spendKey);
         await Promise.all([primary.quit(), competitor.quit()]);
       }
     });
 
-    it("atomically writes a checkpoint while retaining spend longer", async () => {
+    it("renews a stored spend hash's expiry, and an absent one is not an error", async () => {
       const spendKey = `${prefix}:spend`;
-      const checkpointKey = `${prefix}:checkpoint`;
-      await observer.del(spendKey, checkpointKey);
-      const append = bundle.redis.appendSpend;
-      const commit = bundle.redis.commitCheckpointAndRetainSpend;
-      if (append === undefined || commit === undefined) {
-        throw new Error("checkpoint/spend operations are not wired");
-      }
-      const seeded = await append({
-        key: spendKey,
-        delta: makeSpend({
-          usage: "known",
-          tokens: 1,
-          calls: 1,
-          usd: { kind: "priced", micros: 1 as never },
-        }),
-        ttlSec: 5,
-      });
-      expect(seeded.ok).toBe(true);
-      const result = await commit({
-        checkpointKey,
-        checkpointValue: "checkpoint",
-        spendKey,
-        checkpointTtlSec: 5,
-        spendTtlSec: 30,
-      });
-      expect(result.ok).toBe(true);
-      expect(await observer.get(checkpointKey)).toBe("checkpoint");
-      const [checkpointTtl, spendTtl] = await Promise.all([
-        observer.ttl(checkpointKey),
-        observer.ttl(spendKey),
-      ]);
-      expect(checkpointTtl).toBeGreaterThan(0);
-      expect(spendTtl).toBeGreaterThan(checkpointTtl);
+      await observer.del(spendKey);
+      const { retainSpend } = bundle.redis;
+      if (retainSpend === undefined) throw new Error("retainSpend is not wired");
+
+      expect((await retainSpend({ key: spendKey, ttlSec: 30 })).ok).toBe(true);
+      expect(await observer.exists(spendKey)).toBe(0);
+
+      await observer.hset(spendKey, "tokens", "1");
+      await observer.expire(spendKey, 5);
+      expect((await retainSpend({ key: spendKey, ttlSec: 30 })).ok).toBe(true);
+      expect(await observer.ttl(spendKey)).toBeGreaterThan(5);
     });
   },
 );

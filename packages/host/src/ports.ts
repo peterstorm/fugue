@@ -102,14 +102,8 @@ export type RedisSpendAppend = {
   readonly ttlSec: number;
 };
 
-/** One atomic checkpoint write plus retention refresh for its run spend hash. */
-export type RedisCheckpointSpendCommit = {
-  readonly checkpointKey: string;
-  readonly checkpointValue: string;
-  readonly spendKey: string;
-  readonly checkpointTtlSec: number;
-  readonly spendTtlSec: number;
-};
+/** Renews the expiry of one run's spend hash. */
+export type RedisSpendRetention = Pick<RedisSpendAppend, "key" | "ttlSec">;
 
 export type RedisValueGuard = {
   readonly key: string;
@@ -209,13 +203,8 @@ export type RedisPort = {
    * retries; a transaction that may have committed is never replayed.
    */
   readonly appendSpend?: (append: RedisSpendAppend) => Promise<Result<void, HostError>>;
-  /**
-   * Two TTLs keep the checkpoint and run lifecycles independent. An absent spend
-   * hash (before the first LLM call) does not abort the write.
-   */
-  readonly commitCheckpointAndRetainSpend?: (
-    commit: RedisCheckpointSpendCommit,
-  ) => Promise<Result<string | null, HostError>>;
+  /** `EXPIRE` on the spend hash. An absent hash (before the first LLM call) is not an error. */
+  readonly retainSpend?: (retention: RedisSpendRetention) => Promise<Result<void, HostError>>;
 }
 
 /** Parsed once at composition, so no HITL worker starts on a partial transaction surface. */

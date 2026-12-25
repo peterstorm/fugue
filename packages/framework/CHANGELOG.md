@@ -9,6 +9,17 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- **The host no longer stores every node's output in Redis.** It wrote each output on
+  every run and kept it for 24 hours by default, and nothing read it. Synchronous runs
+  now leave no output in Redis, and an output that JSON cannot represent no longer
+  fails them. Human-review runs and maps still store what they resume from, and still
+  refuse an output that would come back changed (ADR-0126).
+- **Breaking for a custom `RedisPort`:** the combined checkpoint and spend write is
+  replaced by `retainSpend`. Without it, a run's LLM spend is kept in process memory,
+  and the host logs an error.
+
 ## [0.9.4] — 2026-12-25
 
 ### Fixed

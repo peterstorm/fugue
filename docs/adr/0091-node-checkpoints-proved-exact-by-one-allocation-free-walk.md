@@ -3,13 +3,15 @@
 ## Status
 Accepted.
 
+Amended by [0126](0126-the-host-stores-no-node-output-that-nothing-reads.md) (2026-12-25): the host writer is gone; the same walk now guards the stores a run is restored from.
+
 ## Date
 2026-11-16
 
 ## Context
 
 The host persists every node output of every run through
-`createNamespacedCheckpointWriter`, synchronous runs included. Before writing,
+createNamespacedCheckpointWriter, synchronous runs included. Before writing,
 it proved the output would restore exactly, in three steps:
 
 1. `assertLosslessEvent`: the FR-009 pre-scan, which refuses any value `toJson`

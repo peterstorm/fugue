@@ -86,8 +86,8 @@ export interface ContextCacheAdapter {
 }
 
 /**
- * The host's durable node-output writer: records per-node outputs with no
- * replay reader, unlike the framework's `Checkpointer` (ADR-0075). `scope`
+ * A caller's own sink for every node output, with no replay reader, unlike the
+ * framework's `Checkpointer` (ADR-0075). The host wires none (ADR-0126). `scope`
  * addresses a mapped child; absent means the root address (FR-F1-008).
  */
 export interface CheckpointWriter {

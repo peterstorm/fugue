@@ -62,7 +62,7 @@ const fakeRedis = (): {
   const appends: RedisSpendAppend[] = [];
   const redis = {
     hGetAll: async (key: string) => ok(Object.fromEntries(hashes.get(key) ?? new Map())),
-    commitCheckpointAndRetainSpend: async () => ok("OK"),
+    retainSpend: async () => ok(undefined),
     appendSpend: async (append: RedisSpendAppend) => {
       appends.push(append);
       applyRedisSpendAppend(hashes, append);
@@ -282,7 +282,7 @@ describe("spendLedgerRedis: the construction-time surface check", () => {
   it.each([
     "hGetAll",
     "appendSpend",
-    "commitCheckpointAndRetainSpend",
+    "retainSpend",
   ] as const)(
     "refuses an adapter missing %s and names that capability",
     (capability) => {
@@ -313,11 +313,9 @@ describe("spendLedgerRedis: the construction-time surface check", () => {
         if (this.marker !== "receiver") throw new Error("appendSpend lost receiver");
         return state.redis.appendSpend!(append);
       },
-      commitCheckpointAndRetainSpend(this: { marker: string }) {
-        if (this.marker !== "receiver") {
-          throw new Error("commitCheckpointAndRetainSpend lost receiver");
-        }
-        return Promise.resolve(ok("OK"));
+      retainSpend(this: { marker: string }) {
+        if (this.marker !== "receiver") throw new Error("retainSpend lost receiver");
+        return Promise.resolve(ok(undefined));
       },
     } as RedisPort & { readonly marker: string };
     const parsed = spendLedgerRedis(receiverDependent);
@@ -331,6 +329,7 @@ describe("spendLedgerRedis: the construction-time surface check", () => {
 
     expect((await ledger.add(runA, unpricedCall(3, "mystery"))).ok).toBe(true);
     expect((await ledger.read(runA)).ok).toBe(true);
+    expect((await ledger.retain(runA)).ok).toBe(true);
   });
 });
 
@@ -374,7 +373,7 @@ describe("Redis ledger: complete transactional append", () => {
 
     const redis = {
       hGetAll: async (key: string) => ok(Object.fromEntries(hashes.get(key) ?? new Map())),
-      commitCheckpointAndRetainSpend: async () => ok("OK"),
+      retainSpend: async () => ok(undefined),
       appendSpend: async (append: RedisSpendAppend) => {
         waiting += 1;
         // More than one caller inside the port at once — a real race.

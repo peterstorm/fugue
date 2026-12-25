@@ -50,6 +50,7 @@ import { formatHostError } from "../domain/host-error.js";
 import type { TenantId } from "../domain/cache-keys.js";
 import { buildCheckpointMetaKey, buildCheckpointNodesKey } from "../domain/cache-keys.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
+import { proveRestorable } from "./node-checkpoint-encoding.js";
 
 /**
  * The `RedisPort` subset with the optional hash primitives proven present, so
@@ -224,8 +225,13 @@ const loadRun = async (
   return ok({ meta, ...decodeNodes(run, rawNodes.value) });
 };
 
-/** `output` may be cyclic or a BigInt, and an invalid `completedAt` throws in toISOString(). */
+/**
+ * A partial fan reuses what is stored here, so an output the stored bytes would
+ * change is refused (ADR-0126). An invalid `completedAt` throws in toISOString().
+ */
 const encodeNodeState = (state: NodeState): Result<string, FrameworkError> => {
+  const restorable = proveRestorable(state.output);
+  if (!restorable.ok) return err(frameworkError.cacheError("saveNode", restorable.error, "permanent"));
   try {
     return ok(JSON.stringify({
       nodeId: state.nodeId,

@@ -7,7 +7,7 @@
 //
 // A map node saves each child under `{ index }` (ADR-0075) and on resume
 // re-runs only indices with no durable entry (FR-F1-006/007). That needs a
-// readable store; the host's `CheckpointWriter` is write-only.
+// readable store; a `CheckpointWriter` is write-only.
 
 import type { Checkpointer } from "./checkpointer.js";
 

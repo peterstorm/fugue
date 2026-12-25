@@ -530,6 +530,15 @@ describe("createNamespacedCheckpointer — totality", () => {
     expect(hashCalls).toEqual([]);
   });
 
+  it("refuses a node output the stored bytes would change WITHOUT issuing a write (ADR-0126)", async () => {
+    for (const output of [{ score: Number.NaN }, { [Symbol("source")]: "crm" }, { run: () => 1 }]) {
+      const redis = makeRedis();
+      const saved = await subject(redis.port).checkpointer.saveNode(RUN, { ...nodeState(), output }, { index: mapIndex(0) });
+      expect(saved).toMatchObject({ ok: false, error: { kind: "cache-error", operation: "saveNode" } });
+      expect(redis.hashCalls).toEqual([]);
+    }
+  });
+
   it("refuses metadata with an invalid start time WITHOUT issuing a write", async () => {
     const { port, touched } = makeRedis();
     const { checkpointer } = subject(port);

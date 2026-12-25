@@ -293,8 +293,8 @@ const dag = defineDag({
   remain; observer root run-start/run-end belong only to the root.
 - Actual child output writes receive `CheckpointWriter.write`'s fourth argument,
   frozen `MappedChildScope { mapNodeId, index, executionEpoch }`. Root writes omit
-  it. These write-only records are **not** the fan's readable completion store;
-  see [host addresses](../../host/docs/writing-dags.md#mapped-execution-and-durable-addresses).
+  it. The host wires no `CheckpointWriter`; a library caller may bring one. It is
+  **not** the fan's readable completion store; see [host addresses](../../host/docs/writing-dags.md#mapped-execution-and-durable-addresses).
 - Cancellation stops further indices and reduction (including empty/final-index
   success). A child that completed during cancellation can still have its
   successful completion saved; cancellation cannot undo delegated effects.

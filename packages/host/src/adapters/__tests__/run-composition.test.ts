@@ -270,7 +270,7 @@ describe("createRunContextFactory(sharedInfra, routedTenant)", () => {
     const answered = await wiring.lifecycle.withEstablishedAuthority(admitted, WINDOW, async (run) => {
       const built = await createContext(registered, admitted.runId, new AbortController().signal, run.authority);
       expect(built.authority).toBe(run.authority);
-      expect(Object.keys(built).sort()).toEqual(["authority", "ctx", "meterMintedLlm"]);
+      expect(Object.keys(built).sort()).toEqual(["authority", "ctx", "meterMintedLlm", "retainSpend"]);
       expect(built.ctx.runId).toBe(admitted.runId);
       return { ending: { outcome: "completed" }, value: built.authority };
     });

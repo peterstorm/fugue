@@ -189,5 +189,6 @@ ADR [0123](0123-a-reviewer-can-read-the-whole-output-they-approve.md) (2026-12-2
 ADR [0124](0124-a-reviewer-signs-in-on-a-page-the-host-serves.md) (2026-12-23) adds the page a card links to: the reviewer signs in at the realm, reads the whole output and approves or rejects. The browser holds the token; the host keeps no session.
 
 ADR [0125](0125-bullmq-6-and-cron-parser-5.md) (2026-12-24) moves to BullMQ 6 and `cron-parser` 5. Jobs written by BullMQ 5 finish on 6 and the reverse, and schedules keep their times but for the few the ADR lists.
+ADR [0126](0126-the-host-stores-no-node-output-that-nothing-reads.md) (2026-12-25) stops the host writing every node output to Redis, where nothing read it. Outputs are proved exact where a run is restored from, and a human-review run renews its spend record with each checkpoint. Amends [0083](0083-spend-durability-lives-in-a-ledger-port.md), [0086](0086-root-owned-mapped-child-execution.md) and [0091](0091-node-checkpoints-proved-exact-by-one-allocation-free-walk.md).
 
 A stale `## ADR 0020` heading exists in `docs/plans/2026-05-10-typed-tool-names.md` — that plan is still draft and proposed claiming slot 0020 before slot 0020 was assigned to `0020-ontrace-vs-run-end-ordering.md`. The plan must renumber its proposal when it leaves draft; the ADR itself is unaffected.

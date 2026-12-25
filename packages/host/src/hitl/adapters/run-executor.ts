@@ -74,6 +74,22 @@ const deadlineFencedJob = <S, E, C>(
   },
 });
 
+/**
+ * Renews the run's spend with each checkpoint, so the spend record of a run
+ * waiting at a gate lives as long as the checkpoint it resumes from.
+ */
+const spendRetainingJob = (job: SliceJob, retainSpend: () => Promise<void>): SliceJob => ({
+  get data() {
+    return job.data;
+  },
+  updateData: async (data) => {
+    await retainSpend();
+    await job.updateData(data);
+  },
+  updateProgress: (progress) => job.updateProgress(progress),
+  appendEvent: (event, dedupKey) => job.appendEvent(event, dedupKey),
+});
+
 interface RunExecutorDeps {
   readonly sharedInfra: SharedInfra;
   /** The currently-registered DAG (the registry changes on git sync). */
@@ -317,7 +333,7 @@ const executeSlice = async (
   markExecuting: () => void,
 ): Promise<SliceSettlement> => {
   const settled = await deps.runAuthority.withRecordedAuthority(req.authority, requirementsOf(registered.dag), async (run) => {
-    const { ctx, meterMintedLlm } = await createNodeContextForDag(deps.sharedInfra, registered, req.runId, fence.signal, run.authority, {
+    const { ctx, meterMintedLlm, retainSpend } = await createNodeContextForDag(deps.sharedInfra, registered, req.runId, fence.signal, run.authority, {
       routedTenant: deps.tenant,
       resumableRunTtlSec: deps.runRetentionTtlSec,
     });
@@ -326,7 +342,7 @@ const executeSlice = async (
       registered.dag,
       req.input,
       ctx,
-      sliceRunOptions(deps.fanConcurrencyCap, req, job, fence, mintingAuthorityOf(run, meterMintedLlm)),
+      sliceRunOptions(deps.fanConcurrencyCap, req, spendRetainingJob(job, retainSpend), fence, mintingAuthorityOf(run, meterMintedLlm)),
     );
   });
   return settled.ok ? { kind: "ran", outcome: settled.value } : { kind: "authority-changed", changed: settled.error };

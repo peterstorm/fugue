@@ -2,7 +2,7 @@
  * Unit tests for node-context-factory.ts
  *
  * Tests resolveTtl, createNamespacedCache (error degradation, corrupted JSON),
- * and createNamespacedCheckpointWriter (durability failures reject).
+ * and what a context stores: no node output (ADR-0126), and the run's spend.
  */
 
 import { describe, it, expect } from "bun:test";
@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInMemorySpendLedger } from "../adapters/spend-ledger-memory.js";
-import { fromJson, ok, err, dagId, runId as makeRunId, nodeId as makeNodeId, gitSha, noopTracer, noopObserver, RecordingObserver, otelTracer, piiScrubber, createHttpCapability, systemClock, observedOf, usdToMicros, tokensOnly, NO_SPEND, mapIndex, freshnessExecutionEpoch } from "@fuguejs/framework";
+import { ok, err, dagId, runId as makeRunId, nodeId as makeNodeId, gitSha, noopTracer, noopObserver, RecordingObserver, otelTracer, piiScrubber, createHttpCapability, systemClock, observedOf, usdToMicros, tokensOnly, NO_SPEND, mapIndex } from "@fuguejs/framework";
 import type {
   Result,
   RunId,
@@ -30,11 +30,10 @@ import { z } from "zod";
 import {
   resolveTtl,
   createNamespacedCache,
-  createNamespacedCheckpointWriter,
   createNodeContextForDag,
   type CreateNodeContextOptions,
 } from "../adapters/node-context-factory.js";
-import { buildCacheKey, buildCheckpointKey } from "../domain/cache-keys.js";
+import { buildCacheKey } from "../domain/cache-keys.js";
 import { unbrokeredAccessOf } from "../domain/run-authority.js";
 import type { EntraObjectId, EntraPrincipal, EntraTenantId, RealmSubject, RunAuthority } from "../domain/run-authority-contract.js";
 // The wiring tests are authority-agnostic: the context hands whatever authority
@@ -47,7 +46,7 @@ import { collectLogs } from "../adapters/__tests__/fixtures/log-capture.js";
 import { mkTenant } from "./fixtures/host-boot-fakes.js";
 import { markTeam } from "../domain/auth.js";
 import type { Checkpointer, TypedNodeContext } from "@fuguejs/framework";
-import type { RedisCheckpointSpendCommit } from "../ports.js";
+import type { RedisSpendRetention } from "../ports.js";
 
 /** The realm Entra principal a user's run names its initiator by (FR-020); attribution only. */
 const USER_ENTRA: EntraPrincipal = {
@@ -499,254 +498,14 @@ describe("createNamespacedCache", () => {
   });
 });
 
-// ── createNamespacedCheckpointWriter ───────────────────────────────────────
+// ── No node output is stored (ADR-0126) ─────────────────────────────────────
 
-describe("createNamespacedCheckpointWriter", () => {
-  it("writes checkpoint with correct namespaced key", async () => {
-    const store = new Map<string, string>();
-    const { redis } = createMockRedis(store);
-    const { logger } = collectLogs();
-    const writer = createNamespacedCheckpointWriter(redis, testTenant, testDagId, testRunId, TTL_SEC, logger);
-
-    await writer.write(testRunId, testNodeId, { output: "done" });
-
-    const expectedKey = buildCheckpointKey(testTenant, testDagId, testRunId, testNodeId);
-    expect(store.get(expectedKey)).toBe(JSON.stringify({ output: "done" }));
-  });
-
-  it("threads the full mapped-child scope into Redis without changing root keys", async () => {
-    const store = new Map<string, string>();
-    const { redis } = createMockRedis(store);
-    const { logger } = collectLogs();
-    const writer = createNamespacedCheckpointWriter(redis, testTenant, testDagId, testRunId, TTL_SEC, logger);
-
-    const scope = { mapNodeId: makeNodeId("fan"), index: mapIndex(2), executionEpoch: freshnessExecutionEpoch(3) };
-    await writer.write(testRunId, testNodeId, { output: "idx-2" }, scope);
-
-    const indexedKey = buildCheckpointKey(testTenant, testDagId, testRunId, testNodeId, scope);
-    expect(indexedKey.endsWith(`fan@${testNodeId}@2@3`)).toBe(true);
-    expect(store.get(indexedKey)).toBe(JSON.stringify({ output: "idx-2" }));
-  });
-
-  it("maps, indices and epochs write distinct records alongside the canonical node", async () => {
-    const store = new Map<string, string>();
-    const { redis } = createMockRedis(store);
-    const { logger } = collectLogs();
-    const writer = createNamespacedCheckpointWriter(redis, testTenant, testDagId, testRunId, TTL_SEC, logger);
-
-    await writer.write(testRunId, testNodeId, { at: "canonical" });
-    const scopes = [
-      { mapNodeId: makeNodeId("fan"), index: mapIndex(0), executionEpoch: freshnessExecutionEpoch(0) },
-      { mapNodeId: makeNodeId("fan"), index: mapIndex(1), executionEpoch: freshnessExecutionEpoch(0) },
-      { mapNodeId: makeNodeId("other"), index: mapIndex(0), executionEpoch: freshnessExecutionEpoch(0) },
-      { mapNodeId: makeNodeId("fan"), index: mapIndex(0), executionEpoch: freshnessExecutionEpoch(1) },
-    ];
-    for (const [at, scope] of scopes.entries()) await writer.write(testRunId, testNodeId, { at }, scope);
-
-    expect(store.size).toBe(5);
-    expect(store.get(buildCheckpointKey(testTenant, testDagId, testRunId, testNodeId)))
-      .toBe(JSON.stringify({ at: "canonical" }));
-    for (const [at, scope] of scopes.entries()) {
-      expect(store.get(buildCheckpointKey(testTenant, testDagId, testRunId, testNodeId, scope)))
-        .toBe(JSON.stringify({ at }));
-    }
-  });
-
-  describe.each([
-    ["root", undefined, "fugue:eng:test-dag:run-001:node-a"],
-    ["mapped", { mapNodeId: makeNodeId("fan"), index: mapIndex(2), executionEpoch: freshnessExecutionEpoch(3) }, "fugue:eng:test-dag:run-001:fan@node-a@2@3"],
-  ] as const)("%s run binding", (_label, scope, expectedKey) => {
-    it("rejects another run without Redis effects, then accepts the bound run", async () => {
-      const store = new Map([[expectedKey, JSON.stringify({ output: "prior" })]]);
-      const { redis, calls } = createMockRedis(store);
-      const { logger } = collectLogs();
-      const writer = createNamespacedCheckpointWriter(redis, testTenant, testDagId, testRunId, TTL_SEC, logger);
-
-      await expect(writer.write(makeRunId("run-other"), testNodeId, { output: "wrong" }, scope))
-        .rejects.toThrow("checkpoint writer is scoped to run run-001 and was asked for run-other");
-
-      expect(calls).toEqual([]);
-      expect([...store]).toEqual([[expectedKey, JSON.stringify({ output: "prior" })]]);
-
-      await writer.write(testRunId, testNodeId, { output: "accepted" }, scope);
-      expect(calls).toEqual([{ op: "set", key: expectedKey }]);
-      expect([...store]).toEqual([[expectedKey, JSON.stringify({ output: "accepted" })]]);
-    });
-  });
-
-  it("rejects a wrong run before observing the value or encoding mapped scope", async () => {
-    const { redis, calls } = createMockRedis();
-    const { logger, logs } = collectLogs();
-    const writer = createNamespacedCheckpointWriter(redis, testTenant, testDagId, testRunId, 30, logger);
-    let valueReads = 0;
-    let scopeReads = 0;
-    const value = {
-      get output() { valueReads += 1; throw new Error("value must not be read"); },
-    };
-    const scope = {
-      get mapNodeId(): NodeId { scopeReads += 1; throw new Error("scope must not be encoded"); },
-      index: mapIndex(2),
-      executionEpoch: freshnessExecutionEpoch(3),
-    };
-
-    for (const address of [undefined, scope]) {
-      await expect(writer.write(makeRunId("run-other"), testNodeId, value, address))
-        .rejects.toThrow("checkpoint writer is scoped to run run-001 and was asked for run-other");
-    }
-    expect(valueReads).toBe(0);
-    expect(scopeReads).toBe(0);
-    expect(calls).toEqual([]);
-    expect(logs).toEqual([]);
-  });
-
-  it("rejects on Redis failure so runDag can surface checkpoint-write-failed", async () => {
-    const { logger, logs } = collectLogs();
-    const writer = createNamespacedCheckpointWriter(failingRedis(), testTenant, testDagId, testRunId, TTL_SEC, logger);
-
-    await expect(writer.write(testRunId, testNodeId, { data: 1 })).rejects.toThrow(
-      /^Checkpoint persistence failed$/,
+describe("createNodeContextForDag — node outputs", () => {
+  it("wires no per-node writer, so an output is never stored where nothing reads it", async () => {
+    const { ctx } = await createNodeContextForDag(
+      baseSharedInfra(), makeDag(), testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
     );
-    expect(logs.some(l => l.msg.includes("Checkpoint write failed"))).toBe(true);
-  });
-
-  it("routes thrown Redis writes through contextual threshold escalation", async () => {
-    const redis: RedisPort = {
-      ...createMockRedis().redis,
-      set: async () => { throw new Error("socket reset during checkpoint"); },
-    };
-    const { logger, logs } = collectLogs();
-    const writer = createNamespacedCheckpointWriter(
-      redis,
-      testTenant,
-      testDagId,
-      testRunId,
-      TTL_SEC,
-      logger,
-    );
-
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      await expect(writer.write(testRunId, testNodeId, { attempt })).rejects.toThrow(
-        /^Checkpoint persistence failed$/,
-      );
-    }
-
-    const escalated = logs.find((line) => line.level === "error");
-    expect(escalated?.msg).toContain("Checkpoint write failures exceeded threshold");
-    expect(escalated?.data).toMatchObject({
-      key: buildCheckpointKey(testTenant, testDagId, testRunId, testNodeId),
-      dagId: testDagId,
-      runId: testRunId,
-      nodeId: testNodeId,
-      error: "socket reset during checkpoint",
-      consecutiveFailures: 10,
-    });
-  });
-
-  it("a successful checkpoint write ends the failure run, so the next failure warns from 1", async () => {
-    const healthy = createMockRedis().redis;
-    let redisDown = true;
-    const flaky: RedisPort = {
-      ...healthy,
-      set: async (key, value, opts) =>
-        redisDown ? err({ kind: "redis-unavailable", operation: "set" } as HostError) : healthy.set(key, value, opts),
-    };
-    const { logger, logs } = collectLogs();
-    const writer = createNamespacedCheckpointWriter(flaky, testTenant, testDagId, testRunId, TTL_SEC, logger);
-
-    for (let attempt = 0; attempt < 9; attempt += 1) {
-      await expect(writer.write(testRunId, testNodeId, { attempt })).rejects.toThrow(/^Checkpoint persistence failed$/);
-    }
-    redisDown = false;
-    await writer.write(testRunId, testNodeId, { recovered: true });
-    redisDown = true;
-    await expect(writer.write(testRunId, testNodeId, { again: true })).rejects.toThrow(/^Checkpoint persistence failed$/);
-
-    expect(logs.filter((l) => l.level === "error")).toEqual([]);
-    const last = logs.at(-1);
-    expect(last?.level).toBe("warn");
-    expect(last?.msg).toBe("Checkpoint write failed — Redis error");
-    expect(last?.data?.["consecutiveFailures"]).toBe(1);
-  });
-
-  it("logs full typed Redis diagnostics server-side but throws no key or driver detail", async () => {
-    const sensitiveKey = buildCheckpointKey(testTenant, testDagId, testRunId, testNodeId);
-    const redis: RedisPort = {
-      ...createMockRedis().redis,
-      set: async () => err({
-        kind: "redis-unavailable",
-        operation: `SET ${sensitiveKey}: NOPERM raw-driver-secret`,
-      }),
-    };
-    const { logger, logs } = collectLogs();
-    const writer = createNamespacedCheckpointWriter(
-      redis, testTenant, testDagId, testRunId, TTL_SEC, logger,
-    );
-
-    let boundaryMessage = "";
-    try {
-      await writer.write(testRunId, testNodeId, { data: 1 });
-    } catch (error) {
-      boundaryMessage = error instanceof Error ? error.message : String(error);
-    }
-
-    expect(boundaryMessage).toBe("Checkpoint persistence failed");
-    expect(boundaryMessage).not.toContain(String(testTenant));
-    expect(boundaryMessage).not.toContain(String(testDagId));
-    expect(boundaryMessage).not.toContain(String(testRunId));
-    expect(boundaryMessage).not.toContain(String(testNodeId));
-    expect(boundaryMessage).not.toContain("raw-driver-secret");
-    expect(String(logs[0]?.data?.["error"])).toContain(sensitiveKey);
-    expect(String(logs[0]?.data?.["error"])).toContain("raw-driver-secret");
-  });
-
-  it.each([
-    ["cyclic", (() => { const value: Record<string, unknown> = {}; value.self = value; return value; })()],
-    ["BigInt", { amount: 1n }],
-    ["non-finite number", { nested: { score: Number.NaN } }],
-    ["function property", { nested: { run: () => 1 } }],
-    ["symbol property", { nested: { marker: Symbol("x") } }],
-    ["custom toJSON", { value: 1, toJSON: () => ({ value: 2 }) }],
-  ])("rejects a %s checkpoint value as non-serializable", async (_label, value) => {
-    const { redis } = createMockRedis();
-    const { logger, logs } = collectLogs();
-    const writer = createNamespacedCheckpointWriter(redis, testTenant, testDagId, testRunId, TTL_SEC, logger);
-
-    await expect(writer.write(testRunId, testNodeId, value)).rejects.toThrow(/not serializable/);
-    expect(logs.some(l => l.msg.includes("not serializable"))).toBe(true);
-  });
-
-  it("losslessly round-trips Map, Set, Date, and explicit undefined", async () => {
-    const store = new Map<string, string>();
-    const { redis } = createMockRedis(store);
-    const { logger } = collectLogs();
-    const writer = createNamespacedCheckpointWriter(
-      redis, testTenant, testDagId, testRunId, TTL_SEC, logger,
-    );
-    const value = {
-      byNode: new Map([[testNodeId, new Set(["approved"])]]),
-      at: new Date("2026-08-23T07:00:00.000Z"),
-      optional: undefined,
-    };
-
-    await writer.write(testRunId, testNodeId, value);
-
-    const key = buildCheckpointKey(testTenant, testDagId, testRunId, testNodeId);
-    expect(fromJson(store.get(key)!)).toEqual(value);
-  });
-
-  it("preserves the checkpoint failure when the logger throws", async () => {
-    const throwingLogger: LogPort = {
-      info: () => {},
-      warn: () => { throw new Error("logger failed"); },
-      error: () => { throw new Error("logger failed"); },
-    };
-    const writer = createNamespacedCheckpointWriter(
-      failingRedis(), testTenant, testDagId, testRunId, TTL_SEC, throwingLogger,
-    );
-
-    await expect(writer.write(testRunId, testNodeId, { data: 1 })).rejects.toThrow(
-      /^Checkpoint persistence failed$/,
-    );
+    expect(ctx.checkpointWriter).toBeNull();
   });
 });
 
@@ -1405,9 +1164,9 @@ describe("createNodeContextForDag — the run's authority, handed through by ide
     expect(built.ctx.dagId).toBe(dagId("unmapped-dag"));
   });
 
-  it("the run context is exactly the base context, the authority and the LLM meter: no origin and no slot for a user credential", async () => {
+  it("the run context is exactly the base context, the authority, the LLM meter and the spend renewal: no origin and no slot for a user credential", async () => {
     const context = await createTestContext({ authority: USER_AUTHORITY });
-    expect(Object.keys(context).sort()).toEqual(["authority", "ctx", "meterMintedLlm"]);
+    expect(Object.keys(context).sort()).toEqual(["authority", "ctx", "meterMintedLlm", "retainSpend"]);
   });
 
   it("the factory's options are tenant and retention: no agent client map, no minting flag, no subject-token sink", () => {
@@ -1645,28 +1404,14 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
     const hashes = new Map<string, Map<string, string>>();
     const seen: string[] = [];
     const appendTtls: number[] = [];
-    const commits: Array<{
-      readonly checkpointKey: string;
-      readonly spendKey: string;
-      readonly checkpointTtlSec: number;
-      readonly spendTtlSec: number;
-    }> = [];
-    const { redis: base, calls } = createMockRedis();
+    const retentions: RedisSpendRetention[] = [];
+    const { redis: base } = createMockRedis();
     const redis = {
       ...base,
       hGetAll: async (key: string) => ok(Object.fromEntries(hashes.get(key) ?? new Map())),
-      commitCheckpointAndRetainSpend: async (commit: RedisCheckpointSpendCommit) => {
-        commits.push({
-          checkpointKey: commit.checkpointKey,
-          spendKey: commit.spendKey,
-          checkpointTtlSec: commit.checkpointTtlSec,
-          spendTtlSec: commit.spendTtlSec,
-        });
-        return base.set(
-          commit.checkpointKey,
-          commit.checkpointValue,
-          { expiresInSec: commit.checkpointTtlSec },
-        );
+      retainSpend: async (retention: RedisSpendRetention) => {
+        retentions.push(retention);
+        return ok(undefined);
       },
       appendSpend: async (append: RedisSpendAppend) => {
         seen.push(append.key);
@@ -1675,7 +1420,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
         return ok(undefined);
       },
     } as unknown as RedisPort;
-    return { redis, hashes, seen, appendTtls, commits, calls };
+    return { redis, hashes, seen, appendTtls, retentions };
   };
 
   const sharedWithRedis = (llm: LlmClient, redis: RedisPort, logger: LogPort): SharedInfra => ({
@@ -1685,10 +1430,10 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
     logger,
   });
 
-  /** The spend-retaining commits of a run that makes one LLM call, then writes one checkpoint. */
-  const commitsAfterOneCall = async (checkpointTtlMs: number, options?: { readonly resumableRunTtlSec: number }) => {
+  /** The TTL each spend write asks for: one LLM call, then one renewal. */
+  const ttlsAfterCallAndRenewal = async (checkpointTtlMs: number, options?: CreateNodeContextOptions) => {
     const capable = capableRedis();
-    const { ctx } = await createNodeContextForDag(
+    const { ctx, retainSpend } = await createNodeContextForDag(
       sharedWithRedis(fakeLlm(10, 5).llm, capable.redis, collectLogs().logger),
       makeDag({ checkpointTtlMs }),
       testRunId,
@@ -1696,26 +1441,13 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
       UNBROKERED_AUTHORITY,
       options,
     );
-    if (ctx.llm === null || ctx.checkpointWriter == null) throw new Error("expected metered LLM and checkpoint writer");
-    expect((await ctx.llm.sendStructured(structuredReq())).ok).toBe(true);
-    await ctx.checkpointWriter.write(testRunId, testNodeId, { after: "llm" });
-    return capable.commits;
-  };
-
-  it("retains spend for the resumable run's lifetime even when the run writes no checkpoint", async () => {
-    const capable = capableRedis();
-    const { ctx } = await createNodeContextForDag(
-      sharedWithRedis(fakeLlm(10, 5).llm, capable.redis, collectLogs().logger),
-      makeDag({ checkpointTtlMs: 9_000 }),
-      testRunId,
-      new AbortController().signal,
-      UNBROKERED_AUTHORITY,
-      { resumableRunTtlSec: 60 },
-    );
     expect((await ctx.llm?.sendStructured(structuredReq()))?.ok).toBe(true);
-    expect(capable.commits).toEqual([]);
-    expect(capable.appendTtls).toEqual([60]);
-  });
+    await retainSpend();
+    const [renewed] = capable.retentions;
+    expect(capable.retentions).toHaveLength(1);
+    expect(renewed?.key).toBe(`fugue:${testTenant}:${testDagId}:${testRunId}:$spend`);
+    return { appended: capable.appendTtls, renewed: renewed?.ttlSec };
+  };
 
   it("DOWNGRADES loudly when the Redis adapter cannot back the ledger", async () => {
     // A durability downgrade is observable through exactly one asserted error log.
@@ -1740,7 +1472,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
     for (const primitive of [
       "hGetAll",
       "appendSpend",
-      "commitCheckpointAndRetainSpend",
+      "retainSpend",
     ]) {
       expect(reason).toContain(primitive);
     }
@@ -1815,52 +1547,8 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
     expect(fallback.value).toEqual(NO_SPEND);
   });
 
-  it.each([
-    ["root", undefined, "fugue:eng:test-dag:run-001:node-a"],
-    ["mapped", { mapNodeId: makeNodeId("fan"), index: mapIndex(2), executionEpoch: freshnessExecutionEpoch(3) }, "fugue:eng:test-dag:run-001:fan@node-a@2@3"],
-  ] as const)("refuses wrong-run %s writes before checkpoint/spend commit or retention", async (_label, scope, expectedKey) => {
-    const capable = capableRedis();
-    const { llm } = fakeLlm(10, 5);
-    const { ctx } = await createNodeContextForDag(
-      sharedWithRedis(llm, capable.redis, collectLogs().logger),
-      makeDag({ checkpointTtlMs: 9_000 }),
-      testRunId,
-      new AbortController().signal,
-      UNBROKERED_AUTHORITY,
-      { resumableRunTtlSec: 60 },
-    );
-    if (ctx.checkpointWriter == null || ctx.llm === null) throw new Error("expected wired writer and LLM");
-    expect((await ctx.llm.sendStructured(structuredReq())).ok).toBe(true);
-    const priorSpend = structuredClone(capable.hashes);
-    const priorAppends = [...capable.seen];
-
-    await expect(ctx.checkpointWriter.write(makeRunId("run-other"), testNodeId, { output: "wrong" }, scope))
-      .rejects.toThrow("checkpoint writer is scoped to run run-001 and was asked for run-other");
-    expect(capable.commits).toEqual([]);
-    expect(capable.calls).toEqual([]);
-    expect(capable.hashes).toEqual(priorSpend);
-    expect(capable.seen).toEqual(priorAppends);
-    expect(await capable.redis.get(expectedKey)).toEqual(ok(null));
-
-    await ctx.checkpointWriter.write(testRunId, testNodeId, { output: "accepted" }, scope);
-    expect(capable.commits).toEqual([{
-      checkpointKey: expectedKey,
-      spendKey: "fugue:eng:test-dag:run-001:$spend",
-      checkpointTtlSec: 9,
-      spendTtlSec: 60,
-    }]);
-    expect(await capable.redis.get(expectedKey)).toEqual(ok(JSON.stringify({ output: "accepted" })));
-    expect(capable.hashes).toEqual(priorSpend);
-    expect(capable.seen).toEqual(priorAppends);
-  });
-
   it("retains spend for the resumable run TTL when it exceeds checkpoint TTL", async () => {
-    expect(await commitsAfterOneCall(9_000, { resumableRunTtlSec: 60 })).toEqual([{
-      checkpointKey: buildCheckpointKey(testTenant, testDagId, testRunId, testNodeId),
-      spendKey: `fugue:${testTenant}:${testDagId}:${testRunId}:$spend`,
-      checkpointTtlSec: 9,
-      spendTtlSec: 60,
-    }]);
+    expect(await ttlsAfterCallAndRenewal(9_000, { resumableRunTtlSec: 60 })).toEqual({ appended: [60], renewed: 60 });
   });
 
   // The retention floor is `max(checkpointTtlSec, resumableRunTtlSec ?? checkpointTtlSec)`.
@@ -1869,23 +1557,12 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
   // expire before the checkpoint that resumes it, silently restarting budget
   // accounting from zero.
   it("floors spend retention at the checkpoint TTL when it exceeds the resumable run TTL", async () => {
-    expect(await commitsAfterOneCall(90_000, { resumableRunTtlSec: 30 })).toEqual([{
-      checkpointKey: buildCheckpointKey(testTenant, testDagId, testRunId, testNodeId),
-      spendKey: `fugue:${testTenant}:${testDagId}:${testRunId}:$spend`,
-      checkpointTtlSec: 90,
-      // NOT 30: the shorter resumable TTL must not shorten spend retention.
-      spendTtlSec: 90,
-    }]);
+    expect(await ttlsAfterCallAndRenewal(90_000, { resumableRunTtlSec: 30 })).toEqual({ appended: [90], renewed: 90 });
   });
 
   it("retains spend for the checkpoint TTL when no resumable run TTL is configured", async () => {
     // resumableRunTtlSec omitted entirely — the `?? checkpointTtlSec` arm.
-    expect(await commitsAfterOneCall(45_000)).toEqual([{
-      checkpointKey: buildCheckpointKey(testTenant, testDagId, testRunId, testNodeId),
-      spendKey: `fugue:${testTenant}:${testDagId}:${testRunId}:$spend`,
-      checkpointTtlSec: 45,
-      spendTtlSec: 45,
-    }]);
+    expect(await ttlsAfterCallAndRenewal(45_000)).toEqual({ appended: [45], renewed: 45 });
   });
 
   it("hydrates a resumed slice from the REDIS ledger, not from zero", async () => {
@@ -1921,53 +1598,51 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
     expect(calls.length).toBe(3);
   });
 
-  // ── Atomic checkpoint+spend commit failure (round-13 A13) ──────────────────
-  // Only the happy path and the plain `redis.set` failure path were covered.
-  // The atomic commit is the path a Redis-backed ledger actually takes, and a
-  // silently-swallowed failure there would let a run believe its checkpoint and
-  // its spend retention were both persisted when neither was.
+  // ── A failed renewal ──────────────────────────────────────────────────────
+  // The same policy as an unreadable ledger: a budgeted run may not go on to a
+  // checkpoint that can outlive its spend; an unbudgeted one only loses metering.
 
-  it("surfaces an Err from the atomic commit as a checkpoint write failure", async () => {
-    const { llm } = fakeLlm(10, 5);
-    const capable = capableRedis();
-    const failing = {
-      ...capable.redis,
-      commitCheckpointAndRetainSpend: async () =>
-        err({ kind: "redis-unavailable" as const, operation: "SPEND-COMMIT" }),
-    } as unknown as RedisPort;
-    const shared = sharedWithRedis(llm, failing, collectLogs().logger);
+  const failures: ReadonlyArray<readonly [string, NonNullable<RedisPort["retainSpend"]>]> = [
+    ["an Err", async () => err({ kind: "redis-unavailable", operation: "EXPIRE secret-key" })],
+    ["a throw", async () => { throw new Error("connection reset: secret-key"); }],
+  ];
 
-    const { ctx } = await createNodeContextForDag(
-      shared, makeDag({ checkpointTtlMs: 9_000 }), testRunId,
-      new AbortController().signal, UNBROKERED_AUTHORITY,
-      { resumableRunTtlSec: 60 },
+  const contextFailingWith = async (retainSpend: NonNullable<RedisPort["retainSpend"]>, config?: Partial<RegisteredDag["config"]>) => {
+    const { logger, logs } = collectLogs();
+    const created = await createNodeContextForDag(
+      sharedWithRedis(fakeLlm(10, 5).llm, { ...capableRedis().redis, retainSpend }, logger),
+      makeDag(config), testRunId, new AbortController().signal, UNBROKERED_AUTHORITY, { resumableRunTtlSec: 60 },
     );
-    if (ctx.checkpointWriter == null) throw new Error("expected checkpoint writer");
+    return { ...created, logs };
+  };
 
-    await expect(ctx.checkpointWriter.write(testRunId, testNodeId, { after: "llm" }))
-      .rejects.toThrow("Checkpoint persistence failed");
+  it.each(failures)("%s from the renewal stops a budgeted run, naming no Redis detail", async (_label, retainSpend) => {
+    const { retainSpend: renew, logs } = await contextFailingWith(retainSpend, { llmBudget: { tokens: 1000 } });
+    const message = await renew().then(() => "resolved", (error: unknown) => String(error));
+    expect(message).toContain("Spend retention failed");
+    expect(message).not.toContain("secret-key");
+    const logged = logs.find((line) => line.msg === "Spend retention failed");
+    expect(logged?.level).toBe("error");
+    expect(logged?.data).toMatchObject({ dagId: testDagId, runId: testRunId, error: expect.stringContaining("secret-key") });
   });
 
-  it("surfaces a THROWN atomic commit as a checkpoint write failure too", async () => {
-    // A port that throws across the boundary rather than returning Err is the
-    // same outcome to the caller: the checkpoint did not persist.
-    const { llm } = fakeLlm(10, 5);
+  it.each(failures)("%s from the renewal only warns for an unbudgeted run", async (_label, retainSpend) => {
+    const { retainSpend: renew, logs } = await contextFailingWith(retainSpend);
+    await renew();
+    expect(logs.find((line) => line.msg === "Spend retention failed")?.level).toBe("warn");
+  });
+
+  it("renews nothing for an authoritative ledger, which owns its own retention", async () => {
     const capable = capableRedis();
-    const throwing = {
-      ...capable.redis,
-      commitCheckpointAndRetainSpend: async () => { throw new Error("connection reset"); },
-    } as unknown as RedisPort;
-    const shared = sharedWithRedis(llm, throwing, collectLogs().logger);
-
-    const { ctx } = await createNodeContextForDag(
-      shared, makeDag({ checkpointTtlMs: 9_000 }), testRunId,
-      new AbortController().signal, UNBROKERED_AUTHORITY,
-      { resumableRunTtlSec: 60 },
+    const shared: SharedInfra = {
+      ...sharedWithRedis(fakeLlm(10, 5).llm, capable.redis, collectLogs().logger),
+      spendLedger: { ...createInMemorySpendLedger(), metadata: { role: "authoritative", backend: "file", durability: "restart" } },
+    };
+    const { retainSpend } = await createNodeContextForDag(
+      shared, makeDag(), testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
     );
-    if (ctx.checkpointWriter == null) throw new Error("expected checkpoint writer");
-
-    await expect(ctx.checkpointWriter.write(testRunId, testNodeId, { after: "llm" }))
-      .rejects.toThrow("Checkpoint persistence failed");
+    await retainSpend();
+    expect(capable.retentions).toEqual([]);
   });
 });
 

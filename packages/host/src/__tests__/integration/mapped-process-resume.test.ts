@@ -2,8 +2,8 @@
 import { describe, expect, it } from "bun:test";
 import Redis from "ioredis";
 import { z } from "zod";
-import { compositeNodeKey, dagId, freshnessExecutionEpoch, fromJson, mapIndex, nodeId, runId } from "@fuguejs/framework";
-import { buildCheckpointKey, buildCheckpointMetaKey, buildCheckpointNodesKey } from "../../domain/cache-keys.js";
+import { compositeNodeKey, dagId, fromJson, mapIndex, nodeId, runId } from "@fuguejs/framework";
+import { buildCheckpointMetaKey, buildCheckpointNodesKey } from "../../domain/cache-keys.js";
 import { mappedTestTenant, CHECKPOINT_TTL_SEC, RUN_RETENTION_SEC } from "../fixtures/mapped-host.js";
 
 /** The worker's own refusal without REDIS_URL: one stderr line and a dedicated exit code, so no unrelated early crash passes for it. */
@@ -133,24 +133,10 @@ describe.skipIf(!redisUrl)("mapped host process-kill/resume — real Redis + cre
           expect(await redis.hget(`${prefix}:reviews`, "output:2")).toBe(JSON.stringify(currentValues.map((n) => n * 2)));
         }
         expect(await redis.hget(`${prefix}:scope`, "visits")).toBe(scenario === "changed" || scenario === "same" ? "2" : "1");
-        const parentKey = buildCheckpointKey(tenant, root, id, nodeId("fan"));
-        expect(parentKey).toBe(`fugue:${tenant}:mapped-root:${id}:fan`);
-        expect(fromJson((await redis.get(parentKey))!)).toEqual(currentValues.map((n) => n * 2));
-        expect(await redis.get(buildCheckpointKey(tenant, root, id, nodeId("step")))).toBeNull();
-        const outputKeys = await redis.keys(`fugue:${tenant}:mapped-root:${id}:fan@step@*`);
-        expect(outputKeys.length).toBe(epoch === 1 ? 8 : 4);
-        for (const generation of epoch === 1 ? [0, 1] : [0]) {
-          const outputs = generation === 0 ? [2, 4, 6, 8] : currentValues.map((n) => n * 2);
-          for (const [index, output] of outputs.entries()) {
-            const key = buildCheckpointKey(tenant, root, id, nodeId("step"), {
-              mapNodeId: nodeId("fan"), index: mapIndex(index), executionEpoch: freshnessExecutionEpoch(generation),
-            });
-            expect(outputKeys).toContain(key);
-            expect(fromJson((await redis.get(key))!)).toBe(output);
-          }
-        }
-        for (const key of [nodesKey, metaKey, parentKey, ...outputKeys]) {
-          expect(key.startsWith(`fugue:${tenant}:mapped-root:${id}:`)).toBe(true);
+        // The run's readable records and spend are all it leaves: no node output of its own (ADR-0126).
+        const left = (await redis.keys(`fugue:${tenant}:mapped-root:${id}:*`)).filter((key) => !key.endsWith(":$spend"));
+        expect(left.sort()).toEqual([metaKey, nodesKey].sort());
+        for (const key of left) {
           expect(await redis.ttl(key)).toBeGreaterThan(0);
           expect(await redis.ttl(key)).toBeLessThanOrEqual(CHECKPOINT_TTL_SEC);
         }

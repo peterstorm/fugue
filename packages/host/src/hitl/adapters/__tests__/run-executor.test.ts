@@ -1132,6 +1132,74 @@ describe("createRunExecutor — broker LLM metering survives HITL resume", () =>
   });
 });
 
+describe("createRunExecutor — what a slice stores (ADR-0126)", () => {
+  const RETENTION_SEC = 604_800;
+
+  /** A run over a Redis that can hold its spend, recording renewals and checkpoint saves in order. */
+  const runRecording = async (retained: ReturnType<NonNullable<RedisPort["retainSpend"]>>, llmBudget?: { readonly calls: number }) => {
+    const order: string[] = [];
+    const redis = createMemoryRedis();
+    const port: RedisPort = {
+      ...redis.port,
+      hGetAll: async () => ok({}),
+      appendSpend: async () => ok(undefined),
+      retainSpend: async ({ key, ttlSec }) => {
+        order.push(`retain ${key} ${ttlSec}`);
+        return retained;
+      },
+    };
+    const dag = singleNodeDag((async () => ok({ customer: "private" })) as never);
+    const base = registered(dag);
+    const reg: RegisteredDag = llmBudget === undefined ? base : { ...base, config: { ...base.config, llmBudget } };
+    const exec = makeExecutor({
+      sharedInfra: { ...sharedInfra(), redis: port },
+      getRegisteredDag: () => reg,
+      runRetentionTtlSec: RETENTION_SEC,
+    });
+    const job = await seedJobLike(dag, null);
+    const recorded: RunExecutionJob = {
+      ...job,
+      startSlice: async (timeoutMs) => {
+        const started = await job.startSlice(timeoutMs);
+        if (!started.ok) return started;
+        const { value: slice } = started;
+        return ok({
+          get data() { return slice.data; },
+          updateData: async (data) => { order.push("save"); await slice.updateData(data); },
+          updateProgress: (progress) => slice.updateProgress(progress),
+          appendEvent: (event, dedupKey) => slice.appendEvent(event, dedupKey),
+        });
+      },
+    };
+    const outcome = await exec.run(runReq(dag, recorded, null));
+    return { outcome, order, keys: redis.keys() };
+  };
+
+  it("renews the run's spend for its retention before every checkpoint save, without any LLM call", async () => {
+    const { outcome, order } = await runRecording(Promise.resolve(ok(undefined)));
+    expect(outcome.ok && outcome.value.kind).toBe("completed");
+    const saves = order.filter((step) => step === "save").length;
+    expect(saves).toBeGreaterThan(0);
+    expect(order).toEqual(Array.from({ length: saves }, () => [`retain fugue:eng:exec-dag:run-1:$spend ${RETENTION_SEC}`, "save"]).flat());
+  });
+
+  it("stores no node output of its own in Redis", async () => {
+    const { keys } = await runRecording(Promise.resolve(ok(undefined)));
+    expect(keys).toEqual([]);
+  });
+
+  it("fails a budgeted run whose spend cannot be renewed, before that checkpoint is saved", async () => {
+    const { outcome, order } = await runRecording(Promise.resolve(err({ kind: "redis-unavailable", operation: "EXPIRE" })), { calls: 1 });
+    expect(outcome.ok && outcome.value.kind).toBe("failed");
+    expect(order).not.toContain("save");
+  });
+
+  it("completes an unbudgeted run whose spend cannot be renewed", async () => {
+    const { outcome } = await runRecording(Promise.resolve(err({ kind: "redis-unavailable", operation: "EXPIRE" })));
+    expect(outcome.ok && outcome.value.kind).toBe("completed");
+  });
+});
+
 describe("createRunExecutor — slice timeout (AbortController wiring)", () => {
   /** Long enough for a cold process to compile the DAG and enter the node the deadline must interrupt. */
   const SLICE_BUDGET_MS = 100;
