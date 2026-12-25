@@ -10,14 +10,11 @@
 
 import { describe, test, expect } from "bun:test";
 import * as fc from "fast-check";
-import type { DagId } from "@fuguejs/framework";
 import { dagId } from "@fuguejs/framework";
 import {
   initConcurrency,
-  withDagLimit,
   acquire,
   release,
-  type ConcurrencyState,
   type AcquireToken,
 } from "../domain/concurrency.js";
 

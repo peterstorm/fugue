@@ -20,7 +20,7 @@ The gate runs these phases in fail-fast order:
 5. run the root script tests;
 6. run every one of the 12 workspace `test` scripts.
 
-Workspace package scripts remain the authority for package-specific behavior. In particular, the framework `typecheck` script checks both `src` and the published `bin/fugue.ts` CLI through `tsconfig.bin.json`.
+Workspace package scripts remain the authority for package-specific behavior. In particular, the framework `typecheck` script checks both `src` and the published `bin/fugue.ts` CLI through `tsconfig.bin.json`. The host `typecheck` script also checks the review page and the tests in `src/__tests__`, each through its own `tsconfig.json`.
 
 The root `tsconfig.scripts.json` is deliberately narrower than every file under `scripts/`. It covers the verification implementation, all root script tests, and the existing shipped-doc checker. It does not claim to typecheck the unrelated deployment smoke scripts, which have pre-existing type errors outside this verification change.
 

@@ -53,6 +53,7 @@ import {
   ok,
   runId,
   toJson,
+  federationRejectedCause,
   type Capability,
   type CapabilityBroker,
   type FrameworkError,
@@ -666,7 +667,7 @@ describe("INV-6 sibling row: the HITL executor mints each slice only through tha
             kind: "authority-unavailable",
             scope: "dynamics:accounts.read",
             agentClientId,
-            cause: parks ? { kind: "reauthorization-required", reason: "refused" } : { kind: "federation-rejected", reason: "audience" },
+            cause: parks ? { kind: "reauthorization-required", reason: "refused" } : federationRejectedCause("audience"),
           };
           const mints: SliceMint[] = [];
           const { lifecycle, handles } = ownerWith({

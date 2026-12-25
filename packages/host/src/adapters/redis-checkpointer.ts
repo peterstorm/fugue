@@ -8,9 +8,9 @@
  * `RedisPort` does not expose.
  *
  * The storage is the host's; every decision (gate order, record and timestamp
- * grammar, composite address, clock guard, corrupt-entry policy) is imported
- * from the framework's checkpoint core, because side-by-side backends have
- * already drifted once (round-23 atl-1).
+ * grammar, composite address, clock guard) is imported from the framework's
+ * checkpoint core, because side-by-side backends have already drifted once
+ * (round-23 atl-1).
  *
  * @satisfies FR-013 — Checkpoint keys prefixed tenant + DAG + run
  * @satisfies FR-041 — Per-DAG checkpoint TTL applied to both keys
@@ -33,7 +33,6 @@ import type {
 } from "@fuguejs/framework";
 import {
   FRAMEWORK_VERSION,
-  TTL_SECONDS,
   encodeStoredNodeKey,
   err,
   evaluateCheckpointLoadGates,
@@ -41,7 +40,6 @@ import {
   ok,
   parseNodeStateRecord,
   parseRunMetaRecord,
-  reportCorruptCheckpointEntry,
   safeErrorMessage,
   snapshotExpectedDagFingerprint,
   standardCheckpointClockRead,
@@ -105,192 +103,218 @@ export interface NamespacedCheckpointerOpts {
   readonly now?: () => number;
 }
 
+/** One run's keys, their expiry and the collaborators its operations share. */
+interface CheckpointedRun {
+  readonly redis: CheckpointerRedisPort;
+  readonly dagId: DagId;
+  readonly runId: RunId;
+  readonly metaKey: string;
+  readonly nodesKey: string;
+  readonly ttlSec: number;
+  readonly logger: LogPort;
+  readonly now: () => number;
+}
+
 /**
- * A `Checkpointer` scoped to one tenant + DAG + run. Without a per-DAG TTL
- * (FR-041) both keys take FR-027's `TTL_SECONDS`, never no expiry.
+ * The port takes `runId` per call but the namespace is fixed: a mismatch
+ * would serve one run's entries to another. Caller error, so `cache-error`.
+ */
+const wrongRun = (
+  operation: "load" | "saveNode" | "setMeta",
+  runId: RunId,
+  asked: RunId,
+): Result<never, FrameworkError> =>
+  err(frameworkError.cacheError(
+    `checkpoint:${operation}`,
+    `checkpointer is scoped to run ${runId} and was asked for ${asked}`,
+    "permanent",
+  ));
+
+/**
+ * Every driver call goes through here: a declared `Result` return is no
+ * runtime guarantee, and `Checkpointer` has no rejecting arm.
+ */
+const callDriver = async <T>(
+  operation: string,
+  call: () => Promise<Result<T, HostError>>,
+): Promise<Result<T, FrameworkError>> => {
+  let outcome: Result<T, HostError>;
+  try {
+    outcome = await call();
+  } catch (e) {
+    return err(frameworkError.cacheError(operation, safeErrorMessage(e)));
+  }
+  return outcome.ok
+    ? ok(outcome.value)
+    : err(frameworkError.cacheError(operation, formatHostError(outcome.error)));
+};
+
+type ParsedMeta = Extract<ReturnType<typeof parseRunMetaRecord>, { readonly ok: true }>["value"];
+
+const decodeMeta = (runId: RunId, raw: string): Result<ParsedMeta, FrameworkError> => {
+  const corrupt = (reason: string) =>
+    err(frameworkError.checkpointCorrupt(runId, `meta deserialize failed: ${reason}`));
+  try {
+    const record: unknown = JSON.parse(raw);
+    const parsed = parseRunMetaRecord(record);
+    return parsed.ok ? parsed : corrupt(parsed.error);
+  } catch (e) {
+    return corrupt(safeErrorMessage(e));
+  }
+};
+
+/** One corrupt row must not poison the rest: drop it and name it. */
+const decodeNodes = (
+  { dagId, runId, logger }: CheckpointedRun,
+  stored: Readonly<Record<string, string>>,
+): Pick<RunState, "nodes" | "corruptNodeAddresses"> => {
+  const nodes: (readonly [string, NodeState])[] = [];
+  const corruptNodeAddresses: CorruptCheckpointAddress[] = [];
+  for (const [storedKey, raw] of Object.entries(stored)) {
+    const decoded = decodeNodeEntry(raw);
+    if (!decoded.ok) {
+      logWithoutThrowing(
+        logger,
+        "warn",
+        `Dropping corrupt checkpoint entry runId=${runId} nodeKey=${storedKey}: ${decoded.error}`,
+        { dagId, runId, nodeKey: storedKey },
+      );
+      corruptNodeAddresses.push({ kind: "node-key", nodeKey: storedKey });
+      continue;
+    }
+    nodes.push([storedKey, decoded.value]);
+  }
+  // `__proto__` is a legal nodeId: `fromEntries` defines it as an own entry,
+  // where bracket assignment would hit the prototype setter.
+  return { nodes: Object.fromEntries(nodes), corruptNodeAddresses };
+};
+
+const loadRun = async (
+  run: CheckpointedRun,
+  loadOpts: CheckpointerLoadOpts | undefined,
+): Promise<Result<RunState | null, FrameworkError>> => {
+  const { redis, runId, metaKey, nodesKey, now } = run;
+  const rawMeta = await callDriver("load:get-meta", () => redis.get(metaKey));
+  if (!rawMeta.ok) return rawMeta;
+  // No metadata: a fresh run; the map node then seeds a record.
+  if (rawMeta.value === null) return ok(null);
+
+  const decoded = decodeMeta(runId, rawMeta.value);
+  if (!decoded.ok) return decoded;
+  const { meta, createdAt } = decoded.value;
+
+  const expectedFingerprint = snapshotExpectedDagFingerprint(loadOpts);
+  if (!expectedFingerprint.ok) return expectedFingerprint;
+
+  // ADR-0017 / FR-026 / FR-027; the clock thunk keeps version gates before any clock read.
+  const gates = evaluateCheckpointLoadGates(
+    {
+      runId,
+      frameworkVersion: meta.frameworkVersion,
+      dagFingerprint: meta.dagFingerprint,
+      expectedDagFingerprint: expectedFingerprint.value,
+      createdAt,
+    },
+    () => standardCheckpointClockRead("load", runId, now),
+  );
+  if (!gates.ok) return gates;
+
+  const rawNodes = await callDriver("load:hgetall-nodes", () => redis.hGetAll(nodesKey));
+  if (!rawNodes.ok) return rawNodes;
+  return ok({ meta, ...decodeNodes(run, rawNodes.value) });
+};
+
+/** `output` may be cyclic or a BigInt, and an invalid `completedAt` throws in toISOString(). */
+const encodeNodeState = (state: NodeState): Result<string, FrameworkError> => {
+  try {
+    return ok(JSON.stringify({
+      nodeId: state.nodeId,
+      output: state.output,
+      completedAt: state.completedAt.toISOString(),
+    } satisfies StoredNodeState));
+  } catch (e) {
+    return err(frameworkError.cacheError("saveNode", safeErrorMessage(e)));
+  }
+};
+
+/** An unserializable value issues no driver call. */
+const saveNodeState = async (
+  { redis, runId, nodesKey, ttlSec }: CheckpointedRun,
+  state: NodeState,
+  saveOpts: SaveNodeOpts | undefined,
+): Promise<Result<void, FrameworkError>> => {
+  const payload = encodeNodeState(state);
+  if (!payload.ok) return payload;
+
+  // A malformed composite address fails without a write instead of
+  // folding to the canonical key and overwriting a sibling index.
+  const nodeKey = encodeStoredNodeKey(runId, state.nodeId, saveOpts);
+  if (!nodeKey.ok) return nodeKey;
+
+  return callDriver("saveNode", () =>
+    redis.hSet(nodesKey, nodeKey.value, payload.value, { expiresInSec: ttlSec }));
+};
+
+const encodeMeta = (meta: RunMeta, createdAtMs: number): Result<string, FrameworkError> => {
+  try {
+    return ok(JSON.stringify({
+      dagId: meta.dagId,
+      startedAt: meta.startedAt.toISOString(),
+      nodeCount: meta.nodeCount,
+      createdAt: new Date(createdAtMs).toISOString(),
+      ...(meta.subject !== undefined ? { subject: meta.subject } : {}),
+      ...(meta.dagFingerprint !== undefined ? { dagFingerprint: meta.dagFingerprint } : {}),
+      // ADR-0017: stamp the writer's version so load rejects a cross-release resume.
+      frameworkVersion: meta.frameworkVersion ?? FRAMEWORK_VERSION,
+    } satisfies StoredMeta));
+  } catch (e) {
+    return err(frameworkError.cacheError("checkpoint:setMeta", safeErrorMessage(e)));
+  }
+};
+
+const saveRunMeta = async (
+  { redis, runId, metaKey, ttlSec, now }: CheckpointedRun,
+  meta: RunMeta,
+): Promise<Result<void, FrameworkError>> => {
+  const createdAt = standardCheckpointClockRead("setMeta", runId, now);
+  if (!createdAt.ok) return createdAt;
+  const payload = encodeMeta(meta, createdAt.value);
+  if (!payload.ok) return payload;
+
+  const written = await callDriver("checkpoint:setMeta", () =>
+    redis.set(metaKey, payload.value, { expiresInSec: ttlSec }));
+  return written.ok ? ok(undefined) : written;
+};
+
+/**
+ * A `Checkpointer` scoped to one tenant + DAG + run. Both keys expire after
+ * `ttlSec`, the DAG's checkpoint TTL (FR-041).
  */
 export const createNamespacedCheckpointer = (
   redis: CheckpointerRedisPort,
   tenant: TenantId,
   dagId: DagId,
   runId: RunId,
-  checkpointTtlSec: number | undefined,
+  ttlSec: number,
   logger: LogPort,
   opts: NamespacedCheckpointerOpts = {},
 ): Checkpointer => {
-  const now = opts.now ?? Date.now;
-  const ttlSec = checkpointTtlSec ?? TTL_SECONDS;
-  const metaKey = buildCheckpointMetaKey(tenant, dagId, runId);
-  const nodesKey = buildCheckpointNodesKey(tenant, dagId, runId);
-
-  // The port takes `runId` per call but the namespace is fixed: a mismatch
-  // would serve one run's entries to another. Caller error, so `cache-error`.
-  const wrongRun = (
-    operation: "load" | "saveNode" | "setMeta",
-    asked: RunId,
-  ): Result<never, FrameworkError> =>
-    err(frameworkError.cacheError(
-      `checkpoint:${operation}`,
-      `checkpointer is scoped to run ${runId} and was asked for ${asked}`,
-      "permanent",
-    ));
-
-  const readClock = (operation: "setMeta" | "load"): Result<number, FrameworkError> =>
-    standardCheckpointClockRead(operation, runId, now);
-
-  /**
-   * Every driver call goes through here: a declared `Result` return is no
-   * runtime guarantee, and `Checkpointer` has no rejecting arm.
-   */
-  const driver = async <T>(
-    operation: string,
-    call: () => Promise<Result<T, HostError>>,
-  ): Promise<Result<T, FrameworkError>> => {
-    let outcome: Result<T, HostError>;
-    try {
-      outcome = await call();
-    } catch (e) {
-      return err(frameworkError.cacheError(operation, safeErrorMessage(e)));
-    }
-    return outcome.ok
-      ? ok(outcome.value)
-      : err(frameworkError.cacheError(operation, formatHostError(outcome.error)));
+  const run: CheckpointedRun = {
+    redis,
+    dagId,
+    runId,
+    metaKey: buildCheckpointMetaKey(tenant, dagId, runId),
+    nodesKey: buildCheckpointNodesKey(tenant, dagId, runId),
+    ttlSec,
+    logger,
+    now: opts.now ?? Date.now,
   };
-
   return {
-    load: async (
-      askedRunId: RunId,
-      loadOpts?: CheckpointerLoadOpts,
-    ): Promise<Result<RunState | null, FrameworkError>> => {
-      if (askedRunId !== runId) return wrongRun("load", askedRunId);
-
-      const rawMeta = await driver("load:get-meta", () => redis.get(metaKey));
-      if (!rawMeta.ok) return rawMeta;
-      // No metadata: a fresh run; the map node then seeds a record.
-      if (rawMeta.value === null) return ok(null);
-
-      let meta: RunMeta;
-      let createdAt: Date;
-      try {
-        const rawRecord: unknown = JSON.parse(rawMeta.value);
-        const parsed = parseRunMetaRecord(rawRecord);
-        if (!parsed.ok) throw new Error(parsed.error);
-        ({ meta, createdAt } = parsed.value);
-      } catch (e) {
-        return err(
-          frameworkError.checkpointCorrupt(runId, `meta deserialize failed: ${safeErrorMessage(e)}`),
-        );
-      }
-
-      const expectedFingerprint = snapshotExpectedDagFingerprint(loadOpts);
-      if (!expectedFingerprint.ok) return expectedFingerprint;
-
-      // ADR-0017 / FR-026 / FR-027; the clock thunk keeps version gates before any clock read.
-      const gates = evaluateCheckpointLoadGates(
-        {
-          runId,
-          frameworkVersion: meta.frameworkVersion,
-          dagFingerprint: meta.dagFingerprint,
-          expectedDagFingerprint: expectedFingerprint.value,
-          createdAt,
-        },
-        () => readClock("load"),
-      );
-      if (!gates.ok) return gates;
-
-      const rawNodes = await driver("load:hgetall-nodes", () => redis.hGetAll(nodesKey));
-      if (!rawNodes.ok) return rawNodes;
-
-      // One corrupt row must not poison the rest: drop it and name it.
-      const nodes: Record<string, NodeState> = {};
-      const corruptNodeAddresses: CorruptCheckpointAddress[] = [];
-      for (const [storedKey, raw] of Object.entries(rawNodes.value)) {
-        const decoded = decodeNodeEntry(raw);
-        if (!decoded.ok) {
-          // The framework's drop-and-surface policy. `logWithoutThrowing` makes
-          // the logger-failure arm unreachable here; kept for parity.
-          const reported = reportCorruptCheckpointEntry({
-            warning:
-              `Dropping corrupt checkpoint entry runId=${runId} nodeKey=${storedKey}: ` +
-              decoded.error,
-            warn: (warning) =>
-              logWithoutThrowing(logger, "warn", warning, { dagId, runId, nodeKey: storedKey }),
-            loggerFailure: (message) => frameworkError.cacheError("checkpoint:load", message),
-          });
-          if (!reported.ok) return reported;
-          corruptNodeAddresses.push({ kind: "node-key", nodeKey: storedKey });
-          continue;
-        }
-        // `__proto__` is a legal nodeId; bracket assignment would hit the
-        // prototype setter instead of defining an own entry.
-        Object.defineProperty(nodes, storedKey, {
-          value: decoded.value,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
-      }
-
-      return ok({ meta, nodes, corruptNodeAddresses });
-    },
-
-    saveNode: async (
-      askedRunId: RunId,
-      state: NodeState,
-      saveOpts?: SaveNodeOpts,
-    ): Promise<Result<void, FrameworkError>> => {
-      if (askedRunId !== runId) return wrongRun("saveNode", askedRunId);
-
-      // `output` may be cyclic or a BigInt, and an invalid `completedAt` throws
-      // in toISOString(); an unserializable value issues no driver call.
-      let payload: string;
-      try {
-        payload = JSON.stringify({
-          nodeId: state.nodeId,
-          output: state.output,
-          completedAt: state.completedAt.toISOString(),
-        } satisfies StoredNodeState);
-        if (payload === undefined) {
-          throw new Error("JSON.stringify returned undefined for the node entry");
-        }
-      } catch (e) {
-        return err(frameworkError.cacheError("saveNode", safeErrorMessage(e)));
-      }
-
-      // A malformed composite address fails without a write instead of
-      // folding to the canonical key and overwriting a sibling index.
-      const nodeKey = encodeStoredNodeKey(runId, state.nodeId, saveOpts);
-      if (!nodeKey.ok) return nodeKey;
-
-      return driver("saveNode", () =>
-        redis.hSet(nodesKey, nodeKey.value, payload, { expiresInSec: ttlSec }));
-    },
-
-    setMeta: async (askedRunId: RunId, meta: RunMeta): Promise<Result<void, FrameworkError>> => {
-      if (askedRunId !== runId) return wrongRun("setMeta", askedRunId);
-
-      const createdAt = readClock("setMeta");
-      if (!createdAt.ok) return createdAt;
-
-      let payload: string;
-      try {
-        payload = JSON.stringify({
-          dagId: meta.dagId,
-          startedAt: meta.startedAt.toISOString(),
-          nodeCount: meta.nodeCount,
-          createdAt: new Date(createdAt.value).toISOString(),
-          ...(meta.subject !== undefined ? { subject: meta.subject } : {}),
-          ...(meta.dagFingerprint !== undefined ? { dagFingerprint: meta.dagFingerprint } : {}),
-          // ADR-0017: stamp the writer's version so load rejects a cross-release resume.
-          frameworkVersion: meta.frameworkVersion ?? FRAMEWORK_VERSION,
-        } satisfies StoredMeta);
-      } catch (e) {
-        return err(frameworkError.cacheError("checkpoint:setMeta", safeErrorMessage(e)));
-      }
-
-      const written = await driver("checkpoint:setMeta", () =>
-        redis.set(metaKey, payload, { expiresInSec: ttlSec }));
-      return written.ok ? ok(undefined) : written;
-    },
+    load: async (asked, loadOpts) =>
+      asked === runId ? loadRun(run, loadOpts) : wrongRun("load", runId, asked),
+    saveNode: async (asked, state, saveOpts) =>
+      asked === runId ? saveNodeState(run, state, saveOpts) : wrongRun("saveNode", runId, asked),
+    setMeta: async (asked, meta) =>
+      asked === runId ? saveRunMeta(run, meta) : wrongRun("setMeta", runId, asked),
   };
 };

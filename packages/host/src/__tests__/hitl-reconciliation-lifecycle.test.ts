@@ -3,7 +3,7 @@ import { existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { err } from "@fuguejs/framework";
-import type { Capability, CapabilityHandle, QueueBackend, WorkerHandle } from "@fuguejs/framework";
+import type { QueueBackend, WorkerHandle } from "@fuguejs/framework";
 import { createHost, type HostInstance } from "../host.js";
 import {
   fakeGit,
@@ -14,6 +14,8 @@ import {
   mkTenant,
   testLogger,
 } from "./fixtures/host-boot-fakes.js";
+import { hostErrorMessage } from "./fixtures/host-error-message.js";
+import { fakeCapabilityHandle } from "./fixtures/capability-handle-fake.js";
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -149,7 +151,7 @@ describe("createHost — HITL reconciliation lifecycle", () => {
     const booted = await createHost({
       config: makeConfig({
         TEAMS_WEBHOOK_URL: "https://teams.example.test/hook",
-        HITL_RECONCILE_INTERVAL_MS: 1000,
+        HITL_RECONCILE_INTERVAL_MS: "1000",
       }),
       git: fakeGit(),
       loader: fakeLoader(),
@@ -192,7 +194,7 @@ describe("createHost — HITL reconciliation lifecycle", () => {
       },
     };
     const booted = await createHost({
-      config: makeConfig({ TEAMS_WEBHOOK_URL: "https://teams.example.test/hook", HITL_RECONCILE_INTERVAL_MS: 1000 }),
+      config: makeConfig({ TEAMS_WEBHOOK_URL: "https://teams.example.test/hook", HITL_RECONCILE_INTERVAL_MS: "1000" }),
       git: fakeGit(),
       loader: fakeLoader(),
       redis: base.port,
@@ -202,7 +204,7 @@ describe("createHost — HITL reconciliation lifecycle", () => {
       bind: { unix: socketPath },
       queueBackend: lifecycleQueue(events),
     });
-    if (!booted.ok) throw new Error(booted.error.message);
+    if (!booted.ok) throw new Error(hostErrorMessage(booted.error));
     while (activeReads < 2) await wait(20);
     return { shutdown: () => booted.value.shutdown(), release: () => { stuck.resolve(); } };
   };
@@ -320,12 +322,10 @@ describe("createHost — HITL reconciliation lifecycle", () => {
     const events: string[] = [];
     let capabilityCloses = 0;
     let infrastructureClosed = 0;
-    const capability: CapabilityHandle = {
-      name: "abort-probe" as Capability,
-      client: {},
+    const capability = fakeCapabilityHandle("abort-probe", {
       connect: async () => {},
       close: async () => { capabilityCloses += 1; },
-    };
+    });
 
     try {
       const booted = await createHost({
@@ -344,7 +344,7 @@ describe("createHost — HITL reconciliation lifecycle", () => {
       expect(booted.ok).toBe(false);
       if (booted.ok) return;
       expect(booted.error.kind).toBe("internal-invariant-violated");
-      expect(booted.error.message).toContain(
+      expect(hostErrorMessage(booted.error)).toContain(
         "Failed to close HITL worker during boot abort after server bind failure: HITL worker refused to close",
       );
       expect(events).toContain("worker-closed");

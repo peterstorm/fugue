@@ -5,17 +5,11 @@
  */
 
 import { describe, test, expect } from "bun:test";
-import { tenantId } from "../../../domain/tenant.js";
 import type { TenantId } from "../../../domain/tenant.js";
 import * as lifecycleAdt from "../../../supervisor/lifecycle/worker-lifecycle.js";
 import type { RestartBudget } from "../../../supervisor/lifecycle/thin-init.js";
 import { createWorkerTable } from "../../../supervisor/lifecycle/worker-table.js";
-
-const tid = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`bad tenant fixture ${s}`);
-  return r.value;
-};
+import { tid } from "../../fixtures/tenant-id.js";
 
 const table = () => createWorkerTable(lifecycleAdt.occupiesSlot);
 

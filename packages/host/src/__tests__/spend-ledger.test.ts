@@ -16,9 +16,11 @@ import * as fc from "fast-check";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runId as makeRunId, dagId as makeDagId, ok, err } from "@fuguejs/framework";
-import type { MicroUsd, RunId, Spend } from "@fuguejs/framework";
 import {
+  runId as makeRunId,
+  dagId as makeDagId,
+  ok,
+  err,
   NO_MICROS,
   NO_SPEND,
   addSpend,
@@ -27,16 +29,18 @@ import {
   unknownUsageCall,
   unpricedCall,
 } from "@fuguejs/framework";
+import type { MicroUsd, RunId, Spend } from "@fuguejs/framework";
 import type { RedisPort, RedisSpendAppend, SpendLedgerPort } from "../ports.js";
 import { createInMemorySpendLedger } from "../adapters/spend-ledger-memory.js";
 import { createRedisSpendLedger, spendLedgerRedis } from "../adapters/spend-ledger-redis.js";
 import { createFileSpendLedger } from "../adapters/spend-ledger-file.js";
-import { tenantId } from "../domain/tenant.js";
 import {
   applyRedisSpendAppend,
   applyRedisSpendAppendInterleaved,
 } from "./fixtures/redis-spend-fake.js";
 import { mkTenant } from "./fixtures/host-boot-fakes.js";
+import type { UnpricedModels } from "@fuguejs/framework";
+import { modelsOf } from "./fixtures/unpriced-models.js";
 
 const micros = (n: number): MicroUsd => n as MicroUsd;
 const runA = makeRunId("run-a");
@@ -62,9 +66,7 @@ const fakeRedis = (): {
     appendSpend: async (append: RedisSpendAppend) => {
       appends.push(append);
       applyRedisSpendAppend(hashes, append);
-      if (append.ttlSec !== undefined && hashes.has(append.key)) {
-        expiries.set(append.key, append.ttlSec);
-      }
+      if (hashes.has(append.key)) expiries.set(append.key, append.ttlSec);
       return ok(undefined);
     },
   } as unknown as RedisPort;
@@ -124,7 +126,7 @@ for (const [name, build] of BACKENDS) {
     it("accumulates across appends", async () => {
       const ledger = build();
       for (const _ of [1, 2, 3]) await ledger.add(runA, pricedCall(100, micros(500)));
-      expect(await readOrThrow(ledger, runA)).toEqual({
+      expect<unknown>(await readOrThrow(ledger, runA)).toEqual({
         usage: "known",
         tokens: 300,
         calls: 3,
@@ -247,16 +249,16 @@ for (const [name, build] of BACKENDS) {
 describe("in-memory ledger defensive snapshots", () => {
   it("isolates seeded, stored, and returned Spend values from caller mutation", async () => {
     const sourceModels = ["seed-model"];
-    const seeded: Spend = {
+    const seeded = {
       usage: "known",
       tokens: 5,
       calls: 1,
       usd: {
         kind: "unpriced",
-        models: sourceModels,
+        models: sourceModels as unknown as UnpricedModels, // still the caller's own array
         knownMicros: micros(7),
       },
-    };
+    } as unknown as Spend;
     const ledger = createInMemorySpendLedger(new Map([[runA, seeded]]));
 
     sourceModels.push("source-poison");
@@ -266,7 +268,8 @@ describe("in-memory ledger defensive snapshots", () => {
     if (first.usd.kind !== "unpriced") throw new Error("expected unpriced seed");
     expect(Object.isFrozen(first.usd.models)).toBe(true);
     expect([...first.usd.models]).toEqual(["seed-model"]);
-    expect(() => (first.usd.models as unknown as string[]).push("read-poison")).toThrow();
+    const { models } = first.usd;
+    expect(() => (models as unknown as string[]).push("read-poison")).toThrow();
 
     const later = await readOrThrow(ledger, runA);
     if (later.usd.kind !== "unpriced") throw new Error("expected unpriced seed");
@@ -332,23 +335,23 @@ describe("spendLedgerRedis: the construction-time surface check", () => {
 });
 
 describe("Redis ledger: complete transactional append", () => {
-  const ledgerOver = (redis: RedisPort, ttlSec?: number) => {
+  const ledgerOver = (redis: RedisPort, ttlSec = 900) => {
     const parsed = spendLedgerRedis(redis);
     if (!parsed.ok) throw new Error("fake redis should satisfy the ledger surface");
     return createRedisSpendLedger({
       redis: parsed.value,
       tenant: mkTenant("acme"),
       dagId: makeDagId("test-dag"),
-      ...(ttlSec !== undefined ? { ttlSec } : {}),
+      ttlSec,
     });
   };
 
-  const orderedDelta: Spend = {
+  const orderedDelta: Spend = makeSpend({
     usage: "known",
     tokens: 10,
     calls: 1,
-    usd: { kind: "unpriced", models: ["model-a", "model-z"], knownMicros: micros(7) },
-  };
+    usd: { kind: "unpriced", models: modelsOf("model-a", "model-z"), knownMicros: micros(7) },
+  });
 
   it("preserves every delta when concurrent appends actually interleave", async () => {
     // The shared contract's "concurrent appends" case cannot fail for a
@@ -413,7 +416,8 @@ describe("Redis ledger: complete transactional append", () => {
     expect([...fake.expiries.entries()]).toEqual([
       ["fugue:acme:test-dag:run-a:$spend", 900],
     ]);
-    expect((await readOrThrow(ledger, runA)).usd.kind).toBe("unpriced");
+    expect<unknown>((await readOrThrow(ledger, runA)).usd)
+      .toEqual({ kind: "unpriced", models: ["model-a", "model-z"], knownMicros: 7 });
   });
 
   it("uses no standalone marker, value, or expiry command path", async () => {
@@ -430,15 +434,6 @@ describe("Redis ledger: complete transactional append", () => {
     expect((await ledger.add(runA, orderedDelta)).ok).toBe(true);
     expect(standaloneCalls).toBe(0);
     expect(fake.appends).toHaveLength(1);
-  });
-
-  it("omits retention from the atomic append when no TTL is configured", async () => {
-    const fake = fakeRedis();
-    const ledger = ledgerOver(fake.redis);
-
-    expect((await ledger.add(runA, pricedCall(10, micros(1)))).ok).toBe(true);
-    expect(fake.appends[0]).not.toHaveProperty("ttlSec");
-    expect(fake.expiries.size).toBe(0);
   });
 
   it("hydrates with exactly one HGETALL, so expiry cannot split marker and figures", async () => {
@@ -511,7 +506,7 @@ describe("Redis ledger: complete transactional append", () => {
     if (!resumed.ok || resumed.value.usd.kind !== "unpriced") {
       throw new Error("expected durable unpriced spend");
     }
-    expect(resumed.value.usd.models).toEqual([model]);
+    expect<unknown>(resumed.value.usd.models).toEqual([model]);
     expect(resumed.value.calls).toBe(1);
   });
 

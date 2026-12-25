@@ -16,7 +16,7 @@ import { describe, test, expect } from "bun:test";
 import * as lifecycleAdt from "../../../supervisor/lifecycle/worker-lifecycle.js";
 import { ok, err } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
-import { tenantId, markSecretsRef } from "../../../domain/tenant.js";
+import { markSecretsRef } from "../../../domain/tenant.js";
 import type { TenantId } from "../../../domain/tenant.js";
 import type { HostError } from "../../../domain/host-error.js";
 import type { LogPort } from "../../../ports.js";
@@ -33,15 +33,9 @@ import {
   WORKER_KEY_PREFIX,
   type WorkerRecord,
   type WorkerRegistry,
-  type UdsLivenessProbe,
 } from "../../../supervisor/lifecycle/worker-registry-redis.js";
 import type { SpawnPort, ProcManagePort, WorkerSpawnSpec, WorkerHandle } from "../../../supervisor/lifecycle/spawn-port.js";
-
-const tid = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`bad tenant fixture ${s}`);
-  return r.value;
-};
+import { tid } from "../../fixtures/tenant-id.js";
 
 const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
 
@@ -177,7 +171,7 @@ describe("createWorkerLifecycle: ensureWorker (FR-014, AD-7, FR-004)", () => {
 
     const r = await lc.ensureWorker(tid("acme"));
     expect(r.ok).toBe(true);
-    if (r.ok) expect(r.value.udsPath).toBe(workerSocketPath("/run/fugue", "acme"));
+    if (r.ok) expect(r.value.udsPath).toBe(workerSocketPath("/run/fugue", tid("acme")));
     expect(spawned.length).toBe(1);
     // The spawn spec carries the tenant's secrets REFERENCE (FR-005) + derived socket.
     expect(spawned[0]!.spec.secretsRef as unknown as string).toBe("vault://acme/env");
@@ -205,7 +199,7 @@ describe("createWorkerLifecycle: ensureWorker (FR-014, AD-7, FR-004)", () => {
     expect(r1.ok).toBe(true);
     expect(r2.ok).toBe(true);
     expect(spawned.length).toBe(1); // coalesced — exactly one process
-    const sock = workerSocketPath("/run/fugue", "acme");
+    const sock = workerSocketPath("/run/fugue", tid("acme"));
     if (r1.ok) expect(r1.value.udsPath).toBe(sock);
     if (r2.ok) expect(r2.value.udsPath).toBe(sock);
     expect(lc.liveWorkerCount()).toBe(1); // slot charged once

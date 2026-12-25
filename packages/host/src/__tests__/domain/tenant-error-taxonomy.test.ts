@@ -39,7 +39,7 @@ describe("tenant error smart constructors", () => {
   });
 
   it("tenantOverQuota carries its own tenant + retry-after", () => {
-    expect(tenantOverQuota(tid("acme"), 30)).toEqual({
+    expect<unknown>(tenantOverQuota(tid("acme"), 30)).toEqual({
       kind: "tenant-over-quota",
       tenant: "acme",
       retryAfterSeconds: 30,
@@ -51,8 +51,8 @@ describe("tenant error smart constructors", () => {
       fc.property(fc.double(), (value) => {
         const accepted = Number.isSafeInteger(value) && value >= 0;
         if (accepted) {
-          expect(retryAfterSeconds(value)).toBe(value);
-          expect(tenantOverQuota(tid("acme"), value).retryAfterSeconds).toBe(value);
+          expect<number>(retryAfterSeconds(value)).toBe(value);
+          expect<number>(tenantOverQuota(tid("acme"), value).retryAfterSeconds).toBe(value);
         } else {
           expect(() => retryAfterSeconds(value)).toThrow(
             "retryAfterSeconds must be a non-negative safe integer",
@@ -64,7 +64,7 @@ describe("tenant error smart constructors", () => {
   });
 
   it("workerUnavailable carries its own tenant", () => {
-    expect(workerUnavailable(tid("acme"))).toEqual({
+    expect<unknown>(workerUnavailable(tid("acme"))).toEqual({
       kind: "worker-unavailable",
       tenant: "acme",
     });

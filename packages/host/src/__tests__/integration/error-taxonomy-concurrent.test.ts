@@ -28,16 +28,13 @@ import type { Result } from "@fuguejs/framework";
 import { createSupervisor } from "../../supervisor/supervisor.js";
 import type { AuthDeps, AdmissionPort, AdmissionOutcome, SupervisorDeps } from "../../supervisor/supervisor.js";
 import type { UdsTransport } from "../../supervisor/uds-proxy.js";
-import { markTenant, tenantId, markSecretsRef } from "../../domain/tenant.js";
-import type { Tenant, TenantId, TenantRegistryView } from "../../domain/tenant.js";
+import type { TenantRegistryView } from "../../domain/tenant.js";
 import type { AdmissionDecision } from "../../supervisor/routing.js";
 import type { EnsuredWorker } from "../../supervisor/lifecycle/spawn-port.js";
 import { fakeWorkerLifecycle } from "../fixtures/worker-lifecycle-fake.js";
 import type { HostError } from "../../domain/host-error.js";
 import { workerUnavailable } from "../../domain/host-error.js";
-import type { HostConfig } from "../../domain/config.js";
 import { workerSocketPath } from "../../domain/config.js";
-import type { LogPort, RedisConnectivityPort } from "../../ports.js";
 import {
   initTenantConcurrency,
   withTenantLimit,
@@ -46,26 +43,7 @@ import {
   type TenantConcurrencyState,
 } from "../../supervisor/admission.js";
 import { teamToken, tenantTokenStore } from "../fixtures/team-token.js";
-
-const KEY = "internal-hmac-not-a-secret";
-const UDS_DIR = "/run/fugue";
-const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
-
-const tid = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`bad tenant id ${s}`);
-  return r.value;
-};
-const makeTenant = (id: string): Tenant => markTenant(tid(id), `${id}-team`);
-const aliveRedis: RedisConnectivityPort = { ping: async () => ok(undefined) };
-
-const baseConfig = {
-  PORT: 0,
-  WORKER_UDS_DIR: UDS_DIR,
-  FUGUE_SUPERVISOR_HMAC_KEY: KEY,
-  REDIS_PROBE_INTERVAL_MS: 1_000_000,
-} as unknown as HostConfig;
-
+import { UDS_DIR, aliveRedis, baseConfig, makeTenant, silentLog } from "../fixtures/supervisor-world.js";
 
 const runFor = (id: string) =>
   new Request("http://host/runs/dag1", {

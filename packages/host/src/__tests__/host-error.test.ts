@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { formatHostError, httpStatusFor } from "../domain/host-error.js";
+import { formatHostError, httpStatusFor, retryAfterSeconds } from "../domain/host-error.js";
 import type { HostError } from "../domain/host-error.js";
 import type { DagId, RunId } from "@fuguejs/framework";
 import type { TenantId } from "../domain/tenant.js";
@@ -174,7 +174,7 @@ describe("HostError", () => {
       { error: { kind: "team-not-found", team: "a" }, status: 404 },
       { error: { kind: "internal-invariant-violated", message: "m", context: {} }, status: 500 },
       { error: { kind: "tenant-unknown" }, status: 404 },
-      { error: { kind: "tenant-over-quota", tenant: tid("acme"), retryAfterSeconds: 12 }, status: 429 },
+      { error: { kind: "tenant-over-quota", tenant: tid("acme"), retryAfterSeconds: retryAfterSeconds(12) }, status: 429 },
       { error: { kind: "worker-unavailable", tenant: tid("acme") }, status: 503 },
       { error: { kind: "fs-purge-failed", message: "EBUSY" }, status: 500 },
     ];

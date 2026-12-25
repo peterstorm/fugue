@@ -25,24 +25,18 @@ import type { UdsTransport } from "../../supervisor/uds-proxy.js";
 // the canonical signer; verifying here proves byte-for-byte agreement.
 import { verifyTenantHeader, TENANT_HEADER_NAME } from "../../domain/tenant-header.js";
 import { ok, err } from "@fuguejs/framework";
-import { markTenant, tenantId } from "../../domain/tenant.js";
+import { markTenant } from "../../domain/tenant.js";
 import type { Tenant } from "../../domain/tenant.js";
+import { markTeam } from "../../domain/auth.js";
+import { tid } from "../fixtures/tenant-id.js";
 
 const KEY = "internal-platform-hmac-key-not-a-tenant-secret";
 
 const makeTenant = (id: string, team = `${id}-team`): Tenant => {
-  const r = tenantId(id);
-  if (!r.ok) throw new Error(`bad id ${id}`);
-  return markTenant(r.value, team);
+  return markTenant(tid(id), markTeam(team));
 };
 
 describe("buildProbeRequest — UDS liveness probe (path + signed header)", () => {
-  const tid = (id: string) => {
-    const r = tenantId(id);
-    if (!r.ok) throw new Error(`bad id ${id}`);
-    return r.value;
-  };
-
   it("GETs the worker's /health route (NOT /healthz — a wrong path 404s every live worker)", () => {
     const req = buildProbeRequest(KEY, tid("acme"));
     expect(req.method).toBe("GET");
@@ -78,9 +72,9 @@ describe("buildForwardRequest — header signing + stripping", () => {
     const fwd = buildForwardRequest(inbound, tenant, KEY);
     // The forged header is replaced with a value the WORKER's canonical verifier
     // accepts as bound to acme — proving supervisor/worker agreement.
-    expect(verifyTenantHeader(KEY, "acme", fwd.headers.get(TENANT_HEADER_NAME)!)).toEqual({ kind: "ok" });
+    expect(verifyTenantHeader(KEY, tid("acme"), fwd.headers.get(TENANT_HEADER_NAME)!)).toEqual({ kind: "ok" });
     // A DIFFERENT tenant's worker rejects the same stamped header (tenant-mismatch).
-    expect(verifyTenantHeader(KEY, "evil", fwd.headers.get(TENANT_HEADER_NAME)!)).toEqual({
+    expect(verifyTenantHeader(KEY, tid("evil"), fwd.headers.get(TENANT_HEADER_NAME)!)).toEqual({
       kind: "tenant-mismatch",
     });
     // Authorization is forwarded unchanged (the worker re-validates the bearer).
@@ -96,7 +90,7 @@ describe("buildForwardRequest — header signing + stripping", () => {
     });
     const fwd = buildForwardRequest(inbound, tenant, KEY);
     // Exactly one header value remains, and it verifies as acme (not evil).
-    expect(verifyTenantHeader(KEY, "acme", fwd.headers.get(TENANT_HEADER_NAME)!)).toEqual({ kind: "ok" });
+    expect(verifyTenantHeader(KEY, tid("acme"), fwd.headers.get(TENANT_HEADER_NAME)!)).toEqual({ kind: "ok" });
   });
 
   it("adds NO tenant header when the HMAC key is unset, but STILL strips the client's", () => {
@@ -118,7 +112,7 @@ describe("proxyToWorker — 200 contract preservation + fail-closed", () => {
       // assert the signed header reached the transport and verifies as acme
       const seen = req.headers.get(TENANT_HEADER_NAME);
       expect(seen).not.toBeNull();
-      expect(verifyTenantHeader(KEY, "acme", seen!)).toEqual({ kind: "ok" });
+      expect(verifyTenantHeader(KEY, tid("acme"), seen!)).toEqual({ kind: "ok" });
       return ok(
         new Response(JSON.stringify({ runId: "r1" }), {
           status: 200,
@@ -199,7 +193,7 @@ describe("proxyToWorker — real fetch-over-UDS round trip (Bun transport)", () 
       }
       // the worker observed a signed tenant header that its CANONICAL verifier accepts
       expect(seenHeader).not.toBeNull();
-      expect(verifyTenantHeader(KEY, "acme", seenHeader!)).toEqual({ kind: "ok" });
+      expect(verifyTenantHeader(KEY, tid("acme"), seenHeader!)).toEqual({ kind: "ok" });
     } finally {
       worker.stop(true);
     }

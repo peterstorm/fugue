@@ -8,6 +8,7 @@ import {
   pricedCall,
   unknownUsageCall,
   unpricedCall,
+  makeSpend,
 } from "@fuguejs/framework";
 import {
   recordOf,
@@ -17,6 +18,7 @@ import {
   SPEND_USAGE_UNKNOWN_FIELD,
   unpricedModelHashField,
 } from "../domain/spend-record.js";
+import { modelsOf } from "./fixtures/unpriced-models.js";
 
 const micros = (n: number): MicroUsd => n as MicroUsd;
 const modelName = fc
@@ -34,14 +36,14 @@ const arbSpend: fc.Arbitrary<Spend> = fc.oneof(
     tokens: fc.nat({ max: 1_000_000 }),
     calls: fc.nat({ max: 100 }),
     usd: fc
-      .tuple(fc.uniqueArray(modelName, { minLength: 1, maxLength: 3 }), fc.nat({ max: 10_000_000 }))
-      .map(([models, m]): PricedSpend => ({
+      .tuple(modelName, fc.array(modelName, { maxLength: 2 }), fc.nat({ max: 10_000_000 }))
+      .map(([first, rest, m]): PricedSpend => ({
         kind: "unpriced",
-        models: [...models].sort() as unknown as readonly [string, ...string[]],
+        models: modelsOf(first, ...rest),
         knownMicros: micros(m),
       })),
   }),
-);
+).map(makeSpend);
 
 const hashOf = (spend: Spend): Readonly<Record<string, string>> => {
   const record = recordOf(spend);
@@ -87,7 +89,7 @@ describe("spend-record: one-hash round trip", () => {
     expect(() => unpricedModelHashField(model)).not.toThrow();
     const parsed = parseOrThrow({ [unpricedModelHashField(model)]: "1" });
     if (parsed.usd.kind !== "unpriced") throw new Error("expected unpriced");
-    expect(parsed.usd.models).toEqual([model]);
+    expect<unknown>(parsed.usd.models).toEqual([model]);
   });
 });
 

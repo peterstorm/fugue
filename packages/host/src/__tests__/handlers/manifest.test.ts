@@ -23,7 +23,7 @@ import type { ManifestPublication } from "../../domain/manifest-authority.js";
 import type { HostState } from "../../domain/host-state.js";
 import { freeze } from "../../domain/registry.js";
 import type { RegisteredDag } from "../../domain/registry.js";
-import type { AuthIdentity } from "../../domain/auth.js";
+import { markTeam, type AuthIdentity } from "../../domain/auth.js";
 
 type HostEnv = {
   Variables: {
@@ -76,11 +76,11 @@ const makeRegisteredDag = (overrides: Partial<RegisteredDag> = {}): RegisteredDa
   const dag = buildSampleDag();
   return {
     id: dagId("manifest-test"),
-    team: "eng",
+    team: markTeam("eng"),
     route: "/dags/manifest-test/run",
     dag,
     inputSchema: z.object({ userId: z.string() }),
-    config: { timeout: 30000, maxConcurrency: 10 },
+    config: { timeout: 30000, maxConcurrency: 10, cacheTtlMs: 60_000, checkpointTtlMs: 60_000 },
     meta: { description: "Sample manifest DAG", version: "1.2.3" },
     loadedAt: 1000,
     sha: gitSha("abc123"),
@@ -199,11 +199,11 @@ describe("buildManifest", () => {
     });
     const registered: RegisteredDag = {
       id: dagId("router-manifest"),
-      team: "eng",
+      team: markTeam("eng"),
       route: "/dags/router-manifest/run",
       dag,
       inputSchema: z.object({ q: z.string() }),
-      config: { timeout: 30000, maxConcurrency: 10 },
+      config: { timeout: 30000, maxConcurrency: 10, cacheTtlMs: 60_000, checkpointTtlMs: 60_000 },
       meta: { description: "Router manifest", version: "1.0.0" },
       loadedAt: 1000,
       sha: gitSha("abc123"),
@@ -240,11 +240,11 @@ describe("buildManifest", () => {
     const dag = defineLinearDag({ id: "no-output", nodes: [fetchUser] });
     const registered: RegisteredDag = {
       id: dagId("no-output"),
-      team: "eng",
+      team: markTeam("eng"),
       route: "/dags/no-output/run",
       dag,
       inputSchema: z.object({ userId: z.string() }),
-      config: { timeout: 30000, maxConcurrency: 10 },
+      config: { timeout: 30000, maxConcurrency: 10, cacheTtlMs: 60_000, checkpointTtlMs: 60_000 },
       meta: { description: "No output", version: "1.0.0" },
       loadedAt: 1000,
       sha: gitSha("abc123"),
@@ -331,14 +331,14 @@ describe("manifestHandler", () => {
   });
 
   it("returns 403 when a team token requests another team's DAG", async () => {
-    const dags = [makeRegisteredDag({ team: "billing" })];
+    const dags = [makeRegisteredDag({ team: markTeam("billing") })];
     const state: HostState = {
       phase: "ready",
       registry: freeze(dags, gitSha("abc"), 1000),
       lastSyncAt: 1000,
       lastSyncSha: gitSha("abc"),
     };
-    const teamIdentity: AuthIdentity = { kind: "team", team: "eng", tokenId: "tok-eng" };
+    const teamIdentity: AuthIdentity = { kind: "team", team: markTeam("eng"), label: "eng" };
     const app = makeApp(state, teamIdentity);
     const res = await app.request("/dags/manifest-test/manifest");
 
@@ -350,14 +350,14 @@ describe("manifestHandler", () => {
   });
 
   it("allows a team token to fetch its own DAG's manifest", async () => {
-    const dags = [makeRegisteredDag({ team: "eng" })];
+    const dags = [makeRegisteredDag({ team: markTeam("eng") })];
     const state: HostState = {
       phase: "ready",
       registry: freeze(dags, gitSha("abc"), 1000),
       lastSyncAt: 1000,
       lastSyncSha: gitSha("abc"),
     };
-    const teamIdentity: AuthIdentity = { kind: "team", team: "eng", tokenId: "tok-eng" };
+    const teamIdentity: AuthIdentity = { kind: "team", team: markTeam("eng"), label: "eng" };
     const app = makeApp(state, teamIdentity);
     const res = await app.request("/dags/manifest-test/manifest");
 

@@ -48,8 +48,7 @@ import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { tenantId, markSecretsRef } from "../../domain/tenant.js";
-import type { TenantId } from "../../domain/tenant.js";
+import { markSecretsRef } from "../../domain/tenant.js";
 import { buildCacheKey, buildCheckpointKey } from "../../domain/cache-keys.js";
 import { aclUsername } from "../../supervisor/secrets/redis-acl.js";
 import type { AclRuleToken } from "../../supervisor/secrets/redis-acl.js";
@@ -63,14 +62,9 @@ import { formatHostError } from "../../domain/host-error.js";
 import { createEnvFileSecretsSource } from "../../supervisor/secrets/env-file-secrets-source.js";
 import { buildWorkerBootstrap } from "../../worker-main.js";
 import { dagId, runId as makeRunId, nodeId as makeNodeId } from "@fuguejs/framework";
+import { tid as mkTenant } from "../fixtures/tenant-id.js";
 
 // ── Test fixtures ─────────────────────────────────────────────────────────────
-
-const mkTenant = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`test setup: invalid tenant id "${s}"`);
-  return r.value;
-};
 
 const VICTIM = mkTenant("victim");
 const ADVERSARY = mkTenant("adversary");

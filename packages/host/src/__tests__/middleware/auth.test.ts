@@ -17,9 +17,15 @@ import { createAuthMiddleware } from "../../http/middleware/auth.js";
 import { isJwtShape } from "../../http/auth-resolution.js";
 import type { AuthMiddlewareDeps, VerifyRealmJwt } from "../../http/middleware/auth.js";
 import { createInMemoryTokenStore } from "../../adapters/token-store.js";
-import { formatToken, isTeamTokenShape, type TeamTokenShaped } from "../../domain/auth.js";
-import type { RealmJwtClaims } from "../../domain/auth.js";
-import { markSignatureVerified } from "../../domain/auth.js";
+import {
+  formatToken,
+  isTeamTokenShape,
+  markSignatureVerified,
+  markTeam,
+  type TeamTokenShaped,
+  type RealmJwtClaims,
+  type TokenGrant,
+} from "../../domain/auth.js";
 import type { AuthEnv } from "../../http/middleware/auth.js";
 import type { TokenStorePort } from "../../ports.js";
 
@@ -28,7 +34,7 @@ import type { TokenStorePort } from "../../ports.js";
 const ADMIN_TOKEN = "admin-secret-token-long-enough";
 
 const createDeps = (
-  seed: Array<{ team: string; token: TeamTokenShaped; grant: { team: string; label: string; createdAt: number } }> = [],
+  seed: Array<{ team: string; token: TeamTokenShaped; grant: TokenGrant }> = [],
 ): AuthMiddlewareDeps => ({
   adminToken: ADMIN_TOKEN,
   tokenStore: createInMemoryTokenStore(seed),
@@ -122,7 +128,7 @@ describe("auth middleware", () => {
 
     it("resolves valid team token and sets team identity", async () => {
       const rawToken = formatToken(crypto.getRandomValues(new Uint8Array(32)));
-      const grant = { team: "team-a", label: "Team A", createdAt: 1000 };
+      const grant = { team: markTeam("team-a"), label: "Team A", createdAt: 1000 };
 
       const deps = createDeps([{ team: "team-a", token: rawToken, grant }]);
       const app = createApp(deps);
@@ -235,7 +241,7 @@ describe("auth middleware", () => {
       exp: NOW_SECONDS + 300,
       sub: "user-123",
       azp: "fugue-frontend",
-      teams: ["team-a"],
+      teams: [markTeam("team-a")],
       entra_oid: ENTRA_OID,
       entra_tid: ENTRA_TID,
     };
@@ -479,7 +485,7 @@ describe("auth middleware", () => {
     // before — neither the admin token nor a `fug_` token is JWT-shaped.
     const verify: VerifyRealmJwt = async () => err({ kind: "invalid", reason: "should not be called" });
     const depsWithJwt = (
-      seed: Array<{ team: string; token: TeamTokenShaped; grant: { team: string; label: string; createdAt: number } }> = [],
+      seed: Array<{ team: string; token: TeamTokenShaped; grant: TokenGrant }> = [],
     ): AuthMiddlewareDeps => ({
       adminToken: ADMIN_TOKEN,
       tokenStore: createInMemoryTokenStore(seed),
@@ -502,7 +508,7 @@ describe("auth middleware", () => {
 
     it("fug_ team token still resolves to team identity", async () => {
       const rawToken = formatToken(crypto.getRandomValues(new Uint8Array(32)));
-      const grant = { team: "team-a", label: "Team A", createdAt: 1000 };
+      const grant = { team: markTeam("team-a"), label: "Team A", createdAt: 1000 };
       const app = createApp(depsWithJwt([{ team: "team-a", token: rawToken, grant }]));
       const res = await app.request("/protected", {
         headers: { Authorization: `Bearer ${rawToken}` },

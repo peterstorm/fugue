@@ -189,8 +189,8 @@ const countingRedis = (base: RedisPort) => {
 
 const sharedInfra = (redis: RedisPort): SharedInfra => ({
   llm: {
-    sendStructured: async (req) => ok({ output: req.schema.parse(0), rawText: "0", inputTokens: 0, outputTokens: 0 }),
-    sendWithTools: async (req) => ok({ output: req.schema.parse(0), rawText: "0", inputTokens: 0, outputTokens: 0 }),
+    sendStructured: async (req) => ok({ output: req.schema.parse(0), rawText: "0", tokensIn: 0, tokensOut: 0, cacheWriteTokens: 0, cacheReadTokens: 0 }),
+    sendWithTools: async (req) => ok({ output: req.schema.parse(0), rawText: "0", tokensIn: 0, tokensOut: 0, cacheWriteTokens: 0, cacheReadTokens: 0 }),
   },
   llmPricingModel: { kind: "request" } as LlmPricingModel,
   redis,

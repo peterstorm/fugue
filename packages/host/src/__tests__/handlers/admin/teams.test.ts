@@ -299,6 +299,6 @@ describe("team token used for DAG access after provisioning", () => {
     expect(grantResult.ok).toBe(true);
     const grant = grantResult.ok ? grantResult.value : null;
     expect(grant).not.toBeNull();
-    expect(grant!.team).toBe("team-verify");
+    expect<string>(grant!.team).toBe("team-verify");
   });
 });

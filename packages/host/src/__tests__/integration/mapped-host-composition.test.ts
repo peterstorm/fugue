@@ -525,7 +525,11 @@ describe("HITL run composition — composeHitlRunService resolves DAGs through t
   const composedService = (getHostState: () => HostState) => {
     const sharedInfra = fakeInfra(createInMemoryRedis().redis);
     return composeHitlRunService(
-      { config: makeConfig(), sharedInfra, routedTenant: tenant, runAuthority: { lifecycle: UNBROKERED_OWNER }, getHostState },
+      { config: makeConfig(), sharedInfra, routedTenant: tenant, runAuthority: {
+        lifecycle: UNBROKERED_OWNER,
+        delegatedAudience: () => { throw new Error("an unbrokered run has no delegated audience"); },
+        verifyReauthorization: async () => { throw new Error("an unbrokered run is never re-authorized"); },
+      }, getHostState },
       createInMemoryBackend(),
       { notify: async () => ok(undefined) },
     ).service;

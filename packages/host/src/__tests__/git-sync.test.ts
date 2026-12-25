@@ -3,10 +3,10 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ok, err, gitSha } from "@fuguejs/framework";
-import type { Result, GitSha } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
 import type { GitPort } from "../ports.js";
 import { cleanupTimedOutChild, createBunGitAdapter, createLocalGitAdapter, runBunInstall } from "../adapters/git-sync.js";
+import { hostErrorMessage } from "./fixtures/host-error-message.js";
 
 // ── Fake GitPort for Unit Tests ────────────────────────────────────────────
 
@@ -363,7 +363,7 @@ describe("GitPort interface", () => {
         expect(result.ok).toBe(false);
         if (result.ok) throw new Error("expected a timeout error");
         expect(result.error.kind).toBe("bun-install-failed");
-        expect(result.error.message).toContain("timed out");
+        expect(hostErrorMessage(result.error)).toContain("timed out");
         expect(elapsed).toBeLessThan(4_000);
 
         // Bun's registry transport helper can outlive the direct child on some

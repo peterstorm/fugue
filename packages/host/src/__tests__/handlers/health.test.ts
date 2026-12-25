@@ -11,6 +11,7 @@ import { healthHandler, readinessHandler } from "../../http/handlers/health.js";
 import type { HostState } from "../../domain/host-state.js";
 import { freeze } from "../../domain/registry.js";
 import type { RegisteredDag } from "../../domain/registry.js";
+import { markTeam } from "../../domain/auth.js";
 
 type HostEnv = {
   Variables: {
@@ -109,11 +110,11 @@ describe("readinessHandler", () => {
   it("includes dag count when ready", async () => {
     const dag: RegisteredDag = {
       id: dagId("my-dag"),
-      team: "eng",
+      team: markTeam("eng"),
       route: "/dags/my-dag/run",
       dag: { id: "my-dag", nodes: [], edges: [] } as unknown as DagDef,
       inputSchema: z.any(),
-      config: { timeout: 30000, maxConcurrency: 10 },
+      config: { timeout: 30000, maxConcurrency: 10, cacheTtlMs: 60_000, checkpointTtlMs: 60_000 },
       meta: { description: "test", version: "1.0.0" },
       loadedAt: 1000,
       sha: gitSha("abc123"),

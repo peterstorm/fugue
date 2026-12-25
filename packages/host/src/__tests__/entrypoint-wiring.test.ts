@@ -297,7 +297,7 @@ describe("host LLM entrypoint wiring", () => {
   });
 
   it("binds Azure pricing to its fixed provider override", () => {
-    expect(hostLlmPricingModel(config("azure"))).toEqual({
+    expect<unknown>(hostLlmPricingModel(config("azure"))).toEqual({
       kind: "fixed",
       model: "gpt-4o-mini",
     });
@@ -306,7 +306,8 @@ describe("host LLM entrypoint wiring", () => {
   });
 
   it("keeps the Anthropic SDK behind the injected lazy loader", async () => {
-    const fake = { chat: async () => ({ content: "ok", usage: { inputTokens: 0, outputTokens: 0 } }) } as LlmClient;
+    const notCalled = async (): Promise<never> => { throw new Error("not called"); };
+    const fake: LlmClient = { sendStructured: notCalled, sendWithTools: notCalled };
     const keys: Array<string | undefined> = [];
     const client = await createHostLlmClient(config("anthropic"), async (apiKey) => {
       keys.push(apiKey);
@@ -652,8 +653,8 @@ describe("observability entry wiring", () => {
   });
 
   it("names the host on every span, and a worker by its tenant", () => {
-    expect(observabilityResource()).toEqual({ serviceName: "fugue-host" });
-    expect(observabilityResource("lead" as never)).toEqual({
+    expect<unknown>(observabilityResource()).toEqual({ serviceName: "fugue-host" });
+    expect<unknown>(observabilityResource("lead" as never)).toEqual({
       serviceName: "fugue-host",
       attributes: { "service.namespace": "lead", "fugue.tenant": "lead" },
     });

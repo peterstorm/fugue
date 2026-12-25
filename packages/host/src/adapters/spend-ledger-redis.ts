@@ -66,11 +66,11 @@ export interface RedisSpendLedgerDeps {
   readonly tenant: TenantId;
   readonly dagId: DagId;
   /**
-   * Idle lifetime of a run's spend record, refreshed on every append. Absent
-   * means no expiry, matching the checkpoint: a spend record that expired while
-   * its checkpoint survived would resume the run with a refilled budget.
+   * Idle lifetime of a run's spend record, refreshed on every append. At least
+   * the checkpoint's: a spend record that expired while its checkpoint survived
+   * would resume the run with a refilled budget.
    */
-  readonly ttlSec?: number;
+  readonly ttlSec: number;
 }
 
 /** A Redis-backed `SpendLedgerPort` for one tenant + DAG, built per NodeContext. */
@@ -107,11 +107,7 @@ export const createRedisSpendLedger = (deps: RedisSpendLedgerDeps): SpendLedgerP
 
     add: async (runId: RunId, delta: Spend): Promise<Result<void, HostError>> => {
       try {
-        return await redis.appendSpend({
-          key: key(runId),
-          delta,
-          ...(ttlSec !== undefined ? { ttlSec } : {}),
-        });
+        return await redis.appendSpend({ key: key(runId), delta, ttlSec });
       } catch (error) {
         const message = safeErrorMessage(error);
         return err(internalInvariantViolated(

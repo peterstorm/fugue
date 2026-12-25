@@ -23,17 +23,17 @@ describe("ceilingsOf: the legacy scalar (FR-B-008)", () => {
     // It shipped in v0.5.1 and live deployments set it, so it stays honoured —
     // but as SUGAR that lands in the same value as the block, not as a second
     // enforcement path where a bug could hide.
-    expect(ceilingsOf({ llmBudgetTokens: 5000 })).toEqual([{ kind: "tokens", limit: 5000 }]);
+    expect<unknown>(ceilingsOf({ llmBudgetTokens: 5000 })).toEqual([{ kind: "tokens", limit: 5000 }]);
   });
 
   it("takes the TIGHTER limit when both spellings are declared", () => {
     // Not a special case written here: `ceilings` collapses duplicate axes to
     // their minimum, which is the same rule that stops a caller-supplied
     // ceiling relaxing a DAG's (FR-B-009).
-    expect(ceilingsOf({ llmBudgetTokens: 5000, llmBudget: { tokens: 100 } })).toEqual([
+    expect<unknown>(ceilingsOf({ llmBudgetTokens: 5000, llmBudget: { tokens: 100 } })).toEqual([
       { kind: "tokens", limit: 100 },
     ]);
-    expect(ceilingsOf({ llmBudgetTokens: 100, llmBudget: { tokens: 5000 } })).toEqual([
+    expect<unknown>(ceilingsOf({ llmBudgetTokens: 100, llmBudget: { tokens: 5000 } })).toEqual([
       { kind: "tokens", limit: 100 },
     ]);
   });
@@ -43,7 +43,7 @@ describe("ceilingsOf: the block", () => {
   it("converts dollars to integer micro-USD at the boundary", () => {
     // An operator writes `usd: 2.50`; the comparison happens in integers so a
     // run's total cannot drift with the order its calls settled.
-    expect(ceilingsOf({ llmBudget: { usd: 2.5 } })).toEqual([
+    expect<unknown>(ceilingsOf({ llmBudget: { usd: 2.5 } })).toEqual([
       { kind: "usd", limit: usdToMicros(2.5) },
     ]);
   });
@@ -55,7 +55,7 @@ describe("ceilingsOf: the block", () => {
   });
 
   it("carries a single axis alone", () => {
-    expect(ceilingsOf({ llmBudget: { calls: 20 } })).toEqual([{ kind: "calls", limit: 20 }]);
+    expect<unknown>(ceilingsOf({ llmBudget: { calls: 20 } })).toEqual([{ kind: "calls", limit: 20 }]);
   });
 });
 

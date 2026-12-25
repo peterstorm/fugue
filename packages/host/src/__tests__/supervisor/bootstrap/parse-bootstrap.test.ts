@@ -15,6 +15,7 @@
 import { describe, it, expect } from "bun:test";
 import { parseTenantsBootstrap, parseTeamTokensBootstrap } from "../../../supervisor/bootstrap/parse-bootstrap.js";
 import { TOKEN_PREFIX } from "../../../domain/auth.js";
+import { hostErrorMessage } from "../../fixtures/host-error-message.js";
 
 // A valid `fug_`-shaped token (prefix + 43 base64url chars) — high enough for the
 // shape gate; the bytes are not real entropy (tests don't mint, they accept).
@@ -37,7 +38,7 @@ describe("parseTenantsBootstrap", () => {
     const r = parseTenantsBootstrap("tenants.json", raw);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.value.map((c) => c.id)).toEqual(["alpha", "beta"]);
+    expect<unknown>(r.value.map((c) => c.id)).toEqual(["alpha", "beta"]);
     expect(r.value.every((c) => c.status === "active")).toBe(true);
     expect(r.value[0].dagsRoot).toBe("/dags/alpha");
   });
@@ -47,7 +48,7 @@ describe("parseTenantsBootstrap", () => {
     const r = parseTenantsBootstrap("tenants.json", raw);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.value[0].team).toBe("alpha");
+    expect<string>(r.value[0].team).toBe("alpha");
   });
 
   it("fails closed on malformed JSON", () => {
@@ -90,7 +91,7 @@ describe("parseTenantsBootstrap", () => {
     const r = parseTenantsBootstrap("tenants.json", raw);
     expect(r.ok).toBe(false);
     if (r.ok) return;
-    expect(r.error.message).toContain("duplicate");
+    expect(hostErrorMessage(r.error)).toContain("duplicate");
   });
 
   it("an empty array is a valid empty seed", () => {
@@ -107,7 +108,7 @@ describe("parseTeamTokensBootstrap", () => {
     const r = parseTeamTokensBootstrap("tokens.json", raw);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.value.map((s) => s.team).sort()).toEqual(["business-sales", "other"]);
+    expect<unknown>(r.value.map((s) => s.team).sort()).toEqual(["business-sales", "other"]);
   });
 
   it("fails closed on malformed JSON", () => {
@@ -144,7 +145,7 @@ describe("parseTeamTokensBootstrap", () => {
     );
     expect(r.ok).toBe(false);
     if (r.ok) return;
-    expect(r.error.message).toContain("duplicate");
+    expect(hostErrorMessage(r.error)).toContain("duplicate");
   });
 
   it("NEVER includes the token value in an error message (NFR-014)", () => {
@@ -153,8 +154,8 @@ describe("parseTeamTokensBootstrap", () => {
     const r = parseTeamTokensBootstrap("tokens.json", JSON.stringify({ "Bad Team!": secret }));
     expect(r.ok).toBe(false);
     if (r.ok) return;
-    expect(r.error.message).not.toContain(secret);
-    expect(r.error.message).not.toContain("super-secret-leak-canary");
+    expect(hostErrorMessage(r.error)).not.toContain(secret);
+    expect(hostErrorMessage(r.error)).not.toContain("super-secret-leak-canary");
   });
 
   it("an empty object is a valid empty seed", () => {

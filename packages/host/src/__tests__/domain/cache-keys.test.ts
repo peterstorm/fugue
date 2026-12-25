@@ -10,7 +10,7 @@
 
 import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
-import { dagId, runId as makeRunId, nodeId as makeNodeId, isOk, mapIndex, freshnessExecutionEpoch } from "@fuguejs/framework";
+import { dagId, runId as makeRunId, nodeId as makeNodeId, mapIndex, freshnessExecutionEpoch } from "@fuguejs/framework";
 import {
   cacheKeyPrefix,
   buildCacheKey,
@@ -19,22 +19,8 @@ import {
   buildCheckpointMetaKey,
   buildCheckpointNodesKey,
   buildSpendKey,
-  type TenantId,
 } from "../../domain/cache-keys.js";
-import { tenantId } from "../../domain/tenant.js";
-
-/**
- * Build a `TenantId` for a test from a known-good literal via the CANONICAL
- * smart constructor (`domain/tenant.ts`) — the single `TenantId` source. The
- * constructor's forgery-resistance (`:`/glob rejection, length bound) is tested
- * exhaustively in `tenant.test.ts`; here we only need valid ids for the key
- * builders, so we unwrap and fail loudly if a literal we control is malformed.
- */
-const mkTenant = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!isOk(r)) throw new Error(`test tenant id "${s}" is invalid (kind: ${r.error.kind})`);
-  return r.value;
-};
+import { tid as mkTenant } from "../fixtures/tenant-id.js";
 
 const TENANT_A = mkTenant("tenant-a");
 const TENANT_B = mkTenant("tenant-b");

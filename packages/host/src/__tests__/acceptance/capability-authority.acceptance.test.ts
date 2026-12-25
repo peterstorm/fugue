@@ -1467,7 +1467,7 @@ for (const model of MODELS) {
           await inRun(w, { dag: "mailApp", identity: TEAM_IDENTITY }, async (run) => {
             const failed = expectFailure(await run.mint("send", [MAIL_SEND]));
             // #73: the failure itself keeps Entra's code, digits only, so the run's persisted failure tells the operator which rejection it was.
-            expect(failed).toEqual({
+            expect<unknown>(failed).toEqual({
               kind: "authority-unavailable",
               scope: MAIL_SEND,
               agentClientId: AGENT_CLIENT,

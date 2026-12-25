@@ -11,7 +11,7 @@ import { listDagsHandler } from "../../http/handlers/list-dags.js";
 import type { HostState } from "../../domain/host-state.js";
 import { freeze } from "../../domain/registry.js";
 import type { RegisteredDag } from "../../domain/registry.js";
-import type { AuthIdentity } from "../../domain/auth.js";
+import { markTeam, type AuthIdentity } from "../../domain/auth.js";
 
 type HostEnv = {
   Variables: {
@@ -35,11 +35,11 @@ const makeApp = (state: HostState, identity: AuthIdentity = adminIdentity) => {
 
 const makeDag = (id: string, healthy = true): RegisteredDag => ({
   id: dagId(id),
-  team: "eng",
+  team: markTeam("eng"),
   route: `/dags/${id}/run`,
   dag: { id, nodes: [], edges: [] } as unknown as DagDef,
   inputSchema: z.any(),
-  config: { timeout: 30000, maxConcurrency: 10 },
+  config: { timeout: 30000, maxConcurrency: 10, cacheTtlMs: 60_000, checkpointTtlMs: 60_000 },
   meta: { description: `DAG ${id}`, version: "1.0.0" },
   loadedAt: 1000,
   sha: gitSha("abc123"),
@@ -129,15 +129,15 @@ describe("listDagsHandler", () => {
   });
 
   it("filters by team for a team identity", async () => {
-    const engDag: RegisteredDag = { ...makeDag("alpha"), team: "eng" };
-    const billingDag: RegisteredDag = { ...makeDag("beta"), team: "billing" };
+    const engDag: RegisteredDag = { ...makeDag("alpha"), team: markTeam("eng") };
+    const billingDag: RegisteredDag = { ...makeDag("beta"), team: markTeam("billing") };
     const state: HostState = {
       phase: "ready",
       registry: freeze([engDag, billingDag], gitSha("abc"), 1000),
       lastSyncAt: 1000,
       lastSyncSha: gitSha("abc"),
     };
-    const teamIdentity: AuthIdentity = { kind: "team", team: "eng", tokenId: "tok-eng" };
+    const teamIdentity: AuthIdentity = { kind: "team", team: markTeam("eng"), label: "eng" };
     const app = makeApp(state, teamIdentity);
     const res = await app.request("/dags");
     expect(res.status).toBe(200);
@@ -147,8 +147,8 @@ describe("listDagsHandler", () => {
   });
 
   it("admin sees DAGs across all teams", async () => {
-    const engDag: RegisteredDag = { ...makeDag("alpha"), team: "eng" };
-    const billingDag: RegisteredDag = { ...makeDag("beta"), team: "billing" };
+    const engDag: RegisteredDag = { ...makeDag("alpha"), team: markTeam("eng") };
+    const billingDag: RegisteredDag = { ...makeDag("beta"), team: markTeam("billing") };
     const state: HostState = {
       phase: "ready",
       registry: freeze([engDag, billingDag], gitSha("abc"), 1000),

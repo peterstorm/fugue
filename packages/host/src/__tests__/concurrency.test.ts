@@ -2,7 +2,6 @@ import { describe, test, expect } from "bun:test";
 import * as fc from "fast-check";
 import { dagId } from "@fuguejs/framework";
 import type { DagId } from "@fuguejs/framework";
-import { isOk, isErr } from "@fuguejs/framework";
 import {
   initConcurrency,
   acquire,

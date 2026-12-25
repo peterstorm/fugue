@@ -49,6 +49,7 @@ import { userIdentityOf } from "../../domain/__tests__/fixtures/user-identity.js
 import { BASE_ENV, catalogOf, configOf } from "../fixtures/identity-deployment-env.js";
 import { admittedOf, handlesThrough, lifecycleFake, UNMETERED } from "../fixtures/run-authority-fakes.js";
 import { runRouteApp } from "../fixtures/run-route.js";
+import { markTeam } from "../../domain/auth.js";
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -62,7 +63,7 @@ const USER_ENTRA: EntraPrincipal = {
 
 const makeDag = (id: string, team = "test-team"): RegisteredDag => ({
   id: dagId(id),
-  team,
+  team: markTeam(team),
   route: `/dags/${id}/run`,
   dag: { id: dagId(id), nodes: [], edges: [] } as unknown as RegisteredDag["dag"],
   inputSchema: z.object({ query: z.string() }),
@@ -250,7 +251,7 @@ describe("run-dag handler", () => {
   });
 
   it("returns 403 before invoking either synchronous or HITL execution for another team", async () => {
-    const identity: AuthIdentity = { kind: "team", team: "other-team", label: "other" };
+    const identity: AuthIdentity = { kind: "team", team: markTeam("other-team"), label: "other" };
 
     for (const candidate of [makeDag("sync-denied"), makeHitlDag("hitl-denied")]) {
       let executeCalls = 0;
@@ -389,7 +390,7 @@ describe("run-dag handler", () => {
   it("does not echo a 5xx HostError's internal detail to the caller", async () => {
     const logged: Array<{ message: string; data: Record<string, unknown> }> = [];
     const deps = defaultDeps({
-      hitl: hitlFailingWith({ kind: "internal-invariant-violated", message: INTERNAL_DETAIL }),
+      hitl: hitlFailingWith({ kind: "internal-invariant-violated", message: INTERNAL_DETAIL, context: {} }),
       logger: {
         info: () => {},
         warn: () => {},
@@ -422,7 +423,7 @@ describe("run-dag handler", () => {
 
   it("suppresses the 5xx body detail even with no logger wired", async () => {
     const deps = defaultDeps({
-      hitl: hitlFailingWith({ kind: "internal-invariant-violated", message: INTERNAL_DETAIL }),
+      hitl: hitlFailingWith({ kind: "internal-invariant-violated", message: INTERNAL_DETAIL, context: {} }),
     });
 
     const res = await post(
@@ -572,7 +573,7 @@ describe("run-dag handler", () => {
     });
 
     it("admits a team's run under its identity unchanged", async () => {
-      const identity: AuthIdentity = { kind: "team", team: "test-team", label: "Test" };
+      const identity: AuthIdentity = { kind: "team", team: markTeam("test-team"), label: "Test" };
       const { res, admitted, contexts } = await runWith(identity);
       expect(res.status).toBe(200);
       expect(admitted).toEqual([identity]);
@@ -1286,7 +1287,7 @@ describe("run-dag handler", () => {
   });
 
   it("team identity can access own team's DAG", async () => {
-    const identity: AuthIdentity = { kind: "team", team: "test-team", label: "t" };
+    const identity: AuthIdentity = { kind: "team", team: markTeam("test-team"), label: "t" };
     const okDag = (async () => ok({ r: 1 })) as RunDagDeps["executeDag"];
     const app = runRouteApp(defaultDeps({ executeDag: okDag }), readyState, identity);
     const res = await post(app, "test-dag", { query: "hi" });

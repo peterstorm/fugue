@@ -45,6 +45,7 @@ import {
   mkTenant,
   fetchOverUds,
 } from "./fixtures/host-boot-fakes.js";
+import { tid } from "./fixtures/tenant-id.js";
 
 const HMAC_KEY = "internal-platform-hmac-key-not-a-tenant-secret";
 
@@ -142,19 +143,19 @@ describe("createHost — UDS bind + chmod 0600 (FR-007)", () => {
 
     // Valid signature but a DIFFERENT tenant → 403 (tenant-mismatch).
     const otherTenant = await fetchOverUds(sock, "/health", {
-      [TENANT_HEADER_NAME]: signTenantHeader(HMAC_KEY, "evil"),
+      [TENANT_HEADER_NAME]: signTenantHeader(HMAC_KEY, tid("evil")),
     });
     expect(otherTenant.status).toBe(403);
 
     // Right tenant, WRONG key (forged signature) → 403 (bad-signature).
     const forged = await fetchOverUds(sock, "/health", {
-      [TENANT_HEADER_NAME]: signTenantHeader("wrong-key", "acme"),
+      [TENANT_HEADER_NAME]: signTenantHeader("wrong-key", tid("acme")),
     });
     expect(forged.status).toBe(403);
 
     // Correct supervisor-signed header for THIS tenant → reaches app.fetch (200).
     const good = await fetchOverUds(sock, "/health", {
-      [TENANT_HEADER_NAME]: signTenantHeader(HMAC_KEY, "acme"),
+      [TENANT_HEADER_NAME]: signTenantHeader(HMAC_KEY, tid("acme")),
     });
     expect(good.status).toBe(200);
   });

@@ -12,22 +12,10 @@ import {
   signTenantHeader,
   verifyTenantHeader,
 } from "../../domain/tenant-header.js";
-import { tenantId, type TenantId } from "../../domain/tenant.js";
+import type { TenantId } from "../../domain/tenant.js";
+import { tid } from "../fixtures/tenant-id.js";
 
 const KEY = "internal-supervisor-hmac-key";
-
-/**
- * Unwrap a `tenantId(...)` parse result for tests. The framework's `unwrap`
- * helper is intentionally NOT in the public barrel, and `Result` is a plain
- * `{ ok, value | error }` union, so we narrow on `ok` directly here. Throws if
- * the generator ever produces a value the real parser rejects — turning any
- * drift between the generator and `TENANT_ID_REGEX` into a loud failure.
- */
-const unwrapTenantId = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`generator produced an invalid TenantId: "${s}"`);
-  return r.value;
-};
 
 // ── fast-check arbitraries ────────────────────────────────────────────────────
 
@@ -36,12 +24,12 @@ const unwrapTenantId = (s: string): TenantId => {
  * `TENANT_ID_REGEX` shape (`[A-Za-z0-9_-]{1,64}`) and then run through the REAL
  * `tenantId` smart constructor, so the brand is genuine and the generator can
  * never drift from the production parser — if `TENANT_ID_REGEX` changes and a
- * generated value stops matching, `unwrap` throws and the property fails loudly
+ * generated value stops matching, `tid` throws and the property fails loudly
  * rather than silently testing an invalid id.
  */
 const tenantIdArb: fc.Arbitrary<TenantId> = fc
   .stringMatching(/^[A-Za-z0-9_-]{1,64}$/)
-  .map(unwrapTenantId);
+  .map(tid);
 
 /** An arbitrary HMAC key. The signer accepts any non-empty key material. */
 const keyArb: fc.Arbitrary<string> = fc.string({ minLength: 1, maxLength: 128 });
@@ -61,8 +49,8 @@ describe("tenant-header — contract shape", () => {
   });
 
   it("signs as <tenantId>.<hmacHex> and is deterministic", () => {
-    const a = signTenantHeader(KEY, "acme-corp");
-    const b = signTenantHeader(KEY, "acme-corp");
+    const a = signTenantHeader(KEY, tid("acme-corp"));
+    const b = signTenantHeader(KEY, tid("acme-corp"));
     expect(a).toBe(b);
     expect(a.startsWith("acme-corp.")).toBe(true);
     const [, hmac] = a.split(".");
@@ -70,44 +58,44 @@ describe("tenant-header — contract shape", () => {
   });
 
   it("a different key produces a different signature", () => {
-    expect(signTenantHeader(KEY, "t1")).not.toBe(signTenantHeader("other-key", "t1"));
+    expect(signTenantHeader(KEY, tid("t1"))).not.toBe(signTenantHeader("other-key", tid("t1")));
   });
 });
 
 describe("tenant-header — verify (fail-closed)", () => {
   it("accepts a header the same key signed for the bound tenant", () => {
-    const header = signTenantHeader(KEY, "acme-corp");
-    expect(verifyTenantHeader(KEY, "acme-corp", header)).toEqual({ kind: "ok" });
+    const header = signTenantHeader(KEY, tid("acme-corp"));
+    expect(verifyTenantHeader(KEY, tid("acme-corp"), header)).toEqual({ kind: "ok" });
   });
 
   it("absent header → absent", () => {
-    expect(verifyTenantHeader(KEY, "acme-corp", undefined)).toEqual({ kind: "absent" });
+    expect(verifyTenantHeader(KEY, tid("acme-corp"), undefined)).toEqual({ kind: "absent" });
   });
 
   it("malformed header (no dot) → malformed", () => {
-    expect(verifyTenantHeader(KEY, "acme-corp", "no-dot-here")).toEqual({ kind: "malformed" });
+    expect(verifyTenantHeader(KEY, tid("acme-corp"), "no-dot-here")).toEqual({ kind: "malformed" });
   });
 
   it("malformed header (empty hmac) → malformed", () => {
-    expect(verifyTenantHeader(KEY, "acme-corp", "acme-corp.")).toEqual({ kind: "malformed" });
+    expect(verifyTenantHeader(KEY, tid("acme-corp"), "acme-corp.")).toEqual({ kind: "malformed" });
   });
 
   it("malformed header (empty tenant id) → malformed", () => {
-    expect(verifyTenantHeader(KEY, "acme-corp", ".deadbeef")).toEqual({ kind: "malformed" });
+    expect(verifyTenantHeader(KEY, tid("acme-corp"), ".deadbeef")).toEqual({ kind: "malformed" });
   });
 
   it("header for a DIFFERENT tenant → tenant-mismatch", () => {
-    const headerForB = signTenantHeader(KEY, "tenant-b");
-    expect(verifyTenantHeader(KEY, "tenant-a", headerForB)).toEqual({ kind: "tenant-mismatch" });
+    const headerForB = signTenantHeader(KEY, tid("tenant-b"));
+    expect(verifyTenantHeader(KEY, tid("tenant-a"), headerForB)).toEqual({ kind: "tenant-mismatch" });
   });
 
   it("right tenant, wrong key → bad-signature", () => {
-    const forged = signTenantHeader("wrong-key", "acme-corp");
-    expect(verifyTenantHeader(KEY, "acme-corp", forged)).toEqual({ kind: "bad-signature" });
+    const forged = signTenantHeader("wrong-key", tid("acme-corp"));
+    expect(verifyTenantHeader(KEY, tid("acme-corp"), forged)).toEqual({ kind: "bad-signature" });
   });
 
   it("right tenant, tampered hmac of wrong length → bad-signature", () => {
-    expect(verifyTenantHeader(KEY, "acme-corp", "acme-corp.deadbeef")).toEqual({ kind: "bad-signature" });
+    expect(verifyTenantHeader(KEY, tid("acme-corp"), "acme-corp.deadbeef")).toEqual({ kind: "bad-signature" });
   });
 });
 

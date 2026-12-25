@@ -24,7 +24,17 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { z } from "zod";
-import { dagId, err, frameworkError, gitSha, mapIndex, nodeId, ok, REAUTHORIZATION_REASONS } from "@fuguejs/framework";
+import {
+  dagId,
+  err,
+  frameworkError,
+  gitSha,
+  mapIndex,
+  nodeId,
+  ok,
+  REAUTHORIZATION_REASONS,
+  federationRejectedCause,
+} from "@fuguejs/framework";
 import type { AuthorityUnavailableCause, FrameworkError, RunId } from "@fuguejs/framework";
 import { CA_CLAIMS } from "../../domain/__tests__/fixtures/claims-challenge.js";
 import { markTeam, type AuthIdentity } from "../../domain/auth.js";
@@ -364,7 +374,7 @@ describe("run-dag: one sync bracket per run", () => {
     const causes: readonly { readonly cause: AuthorityUnavailableCause; readonly status: number }[] = [
       { cause: { kind: "federation-grant-missing", grants: ["fugue-agent-federation"] }, status: 403 },
       { cause: { kind: "authority-unconfigured", missing: ["ENTRA_AGENT_SECRET"] }, status: 503 },
-      { cause: { kind: "federation-rejected", reason: "audience" }, status: 502 },
+      { cause: federationRejectedCause("audience"), status: 502 },
       { cause: { kind: "capability-not-admitted" }, status: 403 },
     ];
     for (const { cause, status } of causes) {

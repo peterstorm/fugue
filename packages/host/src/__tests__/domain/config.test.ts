@@ -9,6 +9,7 @@
 
 import { describe, it, expect } from "bun:test";
 import { parseHostConfig, workerSocketPath } from "../../domain/config.js";
+import { tid } from "../fixtures/tenant-id.js";
 
 const baseEnv = {
   DAGS_REPO_URL: "https://github.com/org/dags.git",
@@ -109,18 +110,18 @@ describe("HostConfig — worker/supervisor defaults + bounds", () => {
 
 describe("workerSocketPath (SHARED CONTRACT — T7 derives the same path)", () => {
   it("builds /run/fugue/<tenant>.sock", () => {
-    expect(workerSocketPath("/run/fugue", "acme-corp")).toBe("/run/fugue/acme-corp.sock");
+    expect(workerSocketPath("/run/fugue", tid("acme-corp"))).toBe("/run/fugue/acme-corp.sock");
   });
 
   it("strips a trailing slash on the dir so it never doubles", () => {
-    expect(workerSocketPath("/run/fugue/", "acme")).toBe("/run/fugue/acme.sock");
-    expect(workerSocketPath("/run/fugue///", "acme")).toBe("/run/fugue/acme.sock");
+    expect(workerSocketPath("/run/fugue/", tid("acme"))).toBe("/run/fugue/acme.sock");
+    expect(workerSocketPath("/run/fugue///", tid("acme"))).toBe("/run/fugue/acme.sock");
   });
 
   it("uses the parsed WORKER_UDS_DIR default by default", () => {
     const result = parseHostConfig(baseEnv);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(workerSocketPath(result.value.WORKER_UDS_DIR, "t1")).toBe("/run/fugue/t1.sock");
+    expect(workerSocketPath(result.value.WORKER_UDS_DIR, tid("t1"))).toBe("/run/fugue/t1.sock");
   });
 });

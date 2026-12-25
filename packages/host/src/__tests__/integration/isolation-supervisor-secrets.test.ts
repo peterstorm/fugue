@@ -38,8 +38,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ok } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
-import { tenantId, markSecretsRef } from "../../domain/tenant.js";
-import type { TenantId } from "../../domain/tenant.js";
+import { markSecretsRef } from "../../domain/tenant.js";
 import type { HostError } from "../../domain/host-error.js";
 import type { LogPort } from "../../ports.js";
 import { workerSocketPath } from "../../domain/config.js";
@@ -50,14 +49,9 @@ import type { TenantSpawnConfigView, WorkerLifecycleConfig } from "../../supervi
 import { createWorkerRegistry, createInMemoryWorkerRedisFake } from "../../supervisor/lifecycle/worker-registry-redis.js";
 import type { SpawnPort, ProcManagePort, WorkerSpawnSpec, WorkerHandle } from "../../supervisor/lifecycle/spawn-port.js";
 import { buildWorkerBootstrap } from "../../worker-main.js";
+import { tid } from "../fixtures/tenant-id.js";
 
 // ── Fixtures ───────────────────────────────────────────────────────────────
-
-const tid = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`bad tenant fixture ${s}`);
-  return r.value;
-};
 
 const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
 
@@ -111,6 +105,9 @@ const baseConfig = (over: Partial<WorkerLifecycleConfig> = {}): WorkerLifecycleC
   idleEvictMs: 900_000,
   spawnReadyTimeoutMs: 1000,
   spawnReadyPollMs: 5,
+  maxRestartsPerWindow: 5,
+  restartWindowMs: 60_000,
+  drainKillAfterMs: 45_000,
   ...over,
 });
 
@@ -295,7 +292,7 @@ describe("One-tenant-per-worker: every live worker holds EXACTLY one tenant (SC-
 
       // The spec's UDS path is THIS tenant's own socket (FR-004) — derived from its
       // own id, so it can never point at another tenant's worker.
-      expect(spec.udsPath).toBe(workerSocketPath("/run/fugue", t));
+      expect(spec.udsPath).toBe(workerSocketPath("/run/fugue", tid(t)));
     }
     // Every tenant got its own worker — no tenant was skipped or doubled.
     expect([...seenTenants].sort()).toEqual([...tenants].sort());
@@ -321,7 +318,7 @@ describe("One-tenant-per-worker: every live worker holds EXACTLY one tenant (SC-
       const raw = fake.store.get(key);
       expect(raw).toBeDefined();
       const rec = JSON.parse(raw!) as { udsPath: string };
-      expect(rec.udsPath).toBe(workerSocketPath("/run/fugue", t));
+      expect(rec.udsPath).toBe(workerSocketPath("/run/fugue", tid(t)));
       // The record for tenant t does NOT name any other tenant.
       for (const other of tenants) {
         if (other === t) continue;

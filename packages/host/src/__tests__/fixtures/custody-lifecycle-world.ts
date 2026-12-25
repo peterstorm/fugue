@@ -45,7 +45,6 @@ import { epochMsOf } from "../../domain/duration.js";
 import { orgHostOf } from "../../domain/__tests__/fixtures.js";
 import type { HostError } from "../../domain/host-error.js";
 import type { RegisteredDag } from "../../domain/registry.js";
-import { delegatedBoundOf } from "../../domain/run-authority.js";
 import type {
   AdmittedRun,
   BoundAuthority,
@@ -66,6 +65,7 @@ import type { CustodyBackend } from "./custody-store-contract.js";
 import { createDelegatedCustodyStoreFake } from "./delegated-custody-store-fake.js";
 import { delegatingLegOf, pendingPlanOf, required } from "./delegation-fixtures.js";
 import { admittedWith, handlesThrough, SILENT_LOGGER } from "./run-authority-fakes.js";
+import { match } from "ts-pattern";
 
 // ── The delegating party ─────────────────────────────────────────────────────
 
@@ -279,9 +279,9 @@ const recordedThrough =
     });
     const [bound] = bounds;
     if (!result.ok || bound === undefined) throw new Error(`establishment failed: ${JSON.stringify(result)}`);
-    const delegated = delegatedBoundOf(bound);
-    if (!delegated.ok) throw new Error("the recorded run is not delegated");
-    return delegated.value;
+    return match<BoundAuthority, BoundAuthority<UserDelegatedAuthority>>(bound)
+      .with({ authority: { kind: "user-delegated" } }, (delegated) => delegated)
+      .otherwise(() => { throw new Error("the recorded run is not delegated"); });
   };
 
 export const custodyLifecycleWorld = (options: CustodyWorldOptions) => {

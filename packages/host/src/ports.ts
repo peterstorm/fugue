@@ -99,7 +99,7 @@ export type RedisExpiry =
 export type RedisSpendAppend = {
   readonly key: string;
   readonly delta: Spend;
-  readonly ttlSec?: number;
+  readonly ttlSec: number;
 };
 
 /** One atomic checkpoint write plus retention refresh for its run spend hash. */

@@ -95,7 +95,7 @@ describe("createHost — every mapped agent client needs an Entra identity (AS-0
       AGENT_CLIENT_MAP: JSON.stringify({ "mail-dag": MAIL, "ops-dag": "fugue-agent-ops", "crm-dag": "fugue-agent-crm" }),
     });
     const error = refusalOf(booted);
-    expect(error).toEqual({
+    expect<unknown>(error).toEqual({
       kind: "identity-config-invalid",
       faults: [
         { kind: "agent-identity-missing", agentClientIds: ["fugue-agent-crm", "fugue-agent-ops"] },
@@ -118,7 +118,7 @@ describe("createHost — every mapped agent client needs an Entra identity (AS-0
       ENTRA_AGENT_BLUEPRINTS: undefined,
       AGENT_CLIENT_MAP: JSON.stringify({ "mail-dag": MAIL, "ops-dag": "fugue-agent-ops" }),
     });
-    expect(refusalOf(booted)).toEqual({
+    expect<unknown>(refusalOf(booted)).toEqual({
       kind: "identity-config-invalid",
       faults: [{ kind: "agent-identity-missing", agentClientIds: ["fugue-agent-ops"] }],
     });
@@ -154,7 +154,7 @@ describe("createHost — every mapped agent client needs an Entra identity (AS-0
       AGENT_CLIENT_MAP: JSON.stringify({ "mail-dag": MAIL, "ops-dag": "fugue-agent-ops" }),
     });
     const error = refusalOf(booted);
-    expect(error).toEqual({
+    expect<unknown>(error).toEqual({
       kind: "identity-config-invalid",
       faults: [{ kind: "identity-model-missing" }, { kind: "agent-identity-missing", agentClientIds: ["fugue-agent-ops"] }],
     });

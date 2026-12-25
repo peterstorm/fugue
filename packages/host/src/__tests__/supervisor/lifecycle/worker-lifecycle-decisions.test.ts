@@ -8,8 +8,6 @@
 
 import { describe, test, expect } from "bun:test";
 import * as fc from "fast-check";
-import { tenantId } from "../../../domain/tenant.js";
-import type { TenantId } from "../../../domain/tenant.js";
 import * as lifecycleAdt from "../../../supervisor/lifecycle/worker-lifecycle.js";
 import type { WorkerState } from "../../../supervisor/lifecycle/worker-lifecycle.js";
 import type { WorkerRecord } from "../../../supervisor/lifecycle/worker-registry-redis.js";
@@ -30,12 +28,7 @@ import {
 } from "../../../supervisor/lifecycle/worker-lifecycle-decisions.js";
 import { WORKER_REDIS_ACL_USERNAME_ENV, WORKER_REDIS_ACL_PASSWORD_ENV } from "../../../supervisor/secrets/redis-acl.js";
 import type { AppliedAclCredential } from "../../../supervisor/secrets/redis-acl-provisioner.js";
-
-const tid = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`bad tenant fixture ${s}`);
-  return r.value;
-};
+import { tid } from "../../fixtures/tenant-id.js";
 
 // ── Generators (valid domain values only) ───────────────────────────────────
 
@@ -98,7 +91,7 @@ describe("spawnClearance (pure)", () => {
         const clearance = spawnClearance(state);
         const holdsSocket = "udsPath" in state;
         expect(clearance.kind === "blocked").toBe(holdsSocket);
-        if (clearance.kind === "blocked") expect(clearance.by).toBe(state.phase);
+        if (clearance.kind === "blocked") expect<string>(clearance.by).toBe(state.phase);
       }),
     );
   });
@@ -231,10 +224,10 @@ describe("workerRecordOf (pure)", () => {
         const holdsSocket = "udsPath" in state;
         expect(record !== undefined).toBe(holdsSocket);
         if (record === undefined) return;
-        expect(record.health).toBe(state.phase);
+        expect<string>(record.health).toBe(state.phase);
         expect(record.tenant).toBe(state.tenant);
         expect(record.eagerPin).toBe(state.eagerPin);
-        expect(record.udsPath).toBe("udsPath" in state ? state.udsPath : undefined);
+        expect<string | undefined>(record.udsPath).toBe("udsPath" in state ? state.udsPath : undefined);
       }),
     );
   });
@@ -337,12 +330,12 @@ const sourcesArb: fc.Arbitrary<SpawnEnvSources> = fc.record(
   { requiredKeys: [] },
 );
 const credArb: fc.Arbitrary<AppliedAclCredential | undefined> = fc.option(
-  fc.record({ username: fc.constantFrom("fugue-acme"), password: fc.string({ minLength: 1, maxLength: 16 }) }),
+  fc.record({ username: fc.constantFrom("fugue-acme"), password: fc.string({ minLength: 1, maxLength: 16 }), tenant: fc.constant(tid("acme")) }),
   { nil: undefined },
 );
 
 describe("composeSpawnEnv (pure)", () => {
-  const cred: AppliedAclCredential = { username: "fugue-acme", password: "s3cret" };
+  const cred: AppliedAclCredential = { username: "fugue-acme", password: "s3cret", tenant: tid("acme") };
 
   test.each([
     ["nothing applies → no extraEnv at all", {}, undefined, undefined],
@@ -388,11 +381,11 @@ describe("composeSpawnEnv (pure)", () => {
         if (env === undefined) throw new Error("a platform binding applies, so an env must exist");
         for (const [key, value] of Object.entries(platform)) {
           if (value !== undefined) expect(env[key]).toBe(value);
-          else expect(env[key]).toBe(sources.extraEnv?.[key]);
+          else expect<string | undefined>(env[key]).toBe(sources.extraEnv?.[key]);
         }
         // Every non-platform key is the tenant's own, unchanged.
         for (const [key, value] of Object.entries(env)) {
-          if (!PLATFORM_KEYS.includes(key)) expect(value).toBe(sources.extraEnv?.[key]);
+          if (!PLATFORM_KEYS.includes(key)) expect<string | undefined>(value).toBe(sources.extraEnv?.[key]);
         }
       }),
     );

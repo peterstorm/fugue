@@ -51,10 +51,10 @@ import { createRedisSpendLedger, spendLedgerRedis } from "./spend-ledger-redis.j
 import { asCheckpointerRedisPort, createNamespacedCheckpointer } from "./redis-checkpointer.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 
-/** TTLs resolved solely from one DAG's fugue.yaml overrides. */
+/** One DAG's TTLs in seconds. Both always exist: the DAG factory fills an absent one from the host defaults. */
 interface ResolvedTtl {
-  readonly cacheTtlSec: number | undefined;
-  readonly checkpointTtlSec: number | undefined;
+  readonly cacheTtlSec: number;
+  readonly checkpointTtlSec: number;
 }
 
 import { buildCacheKey, buildCheckpointKey, buildSpendKey } from "../domain/cache-keys.js";
@@ -116,49 +116,32 @@ const serializeCacheValue = (value: unknown): Result<string, string> => {
 type GuardedReport = ReturnType<typeof guardedReporter>;
 type FailureEscalator = ReturnType<typeof failureEscalator>;
 
-/**
- * Cache under the tenant + DAG namespace; the DAG's TTL applies when `set` gets
- * none. Reads degrade to a miss on any Redis failure or corrupted entry.
- *
- * Writes are best-effort: failures are logged, and the framework-mandated
- * `Result` is always ok, since aborting a run over a cache write is worse than
- * stale data.
- *
- * @satisfies FR-013, FR-041
- */
-export const createNamespacedCache = (
+/** Reads degrade to a miss on any Redis failure or corrupted entry. */
+const namespacedCacheGet = (
   redis: RedisPort,
-  tenant: TenantId,
+  keyOf: (key: string) => string,
   dagId: DagId,
-  defaultTtlSec: number | undefined,
-  logger: LogPort,
-): ContextCacheAdapter => {
-  const report = guardedReporter(logger);
-  const getFailures = failureEscalator({
+  report: GuardedReport,
+): ContextCacheAdapter["get"] => {
+  const failures = failureEscalator({
     warnMessage: "Cache get failed — graceful degradation to miss",
     errorMessage: "Cache get failures exceeded threshold — Redis may be degraded",
     report,
   });
-  const setFailures = failureEscalator({
-    warnMessage: "Cache set failed — Redis error",
-    errorMessage: "Cache set failures exceeded threshold — Redis may be degraded",
-    report,
-  });
-
-  const get = async (key: string): Promise<CacheLookup> => {
-    const fullKey = buildCacheKey(tenant, dagId, key);
+  return async (key: string): Promise<CacheLookup> => {
+    const fullKey = keyOf(key);
     let result: Awaited<ReturnType<RedisPort["get"]>>;
     try {
       result = await redis.get(fullKey);
     } catch (error) {
-      getFailures.failed({ key: fullKey, dagId, error: safeErrorMessage(error) });
+      failures.failed({ key: fullKey, dagId, error: safeErrorMessage(error) });
       return { hit: false };
     }
     if (!result.ok) {
-      getFailures.failed({ key: fullKey, dagId, error: result.error.kind });
+      failures.failed({ key: fullKey, dagId, error: result.error.kind });
       return { hit: false };
     }
-    getFailures.succeeded();
+    failures.succeeded();
     const raw = result.value;
     if (raw === null) return { hit: false };
     try {
@@ -173,9 +156,27 @@ export const createNamespacedCache = (
       return { hit: false };
     }
   };
+};
 
-  const set = async (key: string, value: unknown, ttlSec?: number): Promise<Result<void, FrameworkError>> => {
-    const fullKey = buildCacheKey(tenant, dagId, key);
+/**
+ * Writes are best-effort: failures are logged, and the framework-mandated
+ * `Result` is always ok, since aborting a run over a cache write is worse than
+ * stale data.
+ */
+const namespacedCacheSet = (
+  redis: RedisPort,
+  keyOf: (key: string) => string,
+  dagId: DagId,
+  defaultTtlSec: number,
+  report: GuardedReport,
+): ContextCacheAdapter["set"] => {
+  const failures = failureEscalator({
+    warnMessage: "Cache set failed — Redis error",
+    errorMessage: "Cache set failures exceeded threshold — Redis may be degraded",
+    report,
+  });
+  return async (key: string, value: unknown, ttlSec?: number): Promise<Result<void, FrameworkError>> => {
+    const fullKey = keyOf(key);
     const serialized = serializeCacheValue(value);
     if (!serialized.ok) {
       report("warn", "Cache set failed — value not serializable", {
@@ -185,25 +186,37 @@ export const createNamespacedCache = (
       });
       return ok(undefined);
     }
-    const effectiveTtl = ttlSec ?? defaultTtlSec;
     let setResult: Awaited<ReturnType<RedisPort["set"]>>;
     try {
-      setResult = effectiveTtl !== undefined
-        ? await redis.set(fullKey, serialized.value, { expiresInSec: effectiveTtl })
-        : await redis.set(fullKey, serialized.value);
+      setResult = await redis.set(fullKey, serialized.value, { expiresInSec: ttlSec ?? defaultTtlSec });
     } catch (error) {
-      setFailures.failed({ key: fullKey, error: safeErrorMessage(error) });
+      failures.failed({ key: fullKey, error: safeErrorMessage(error) });
       return ok(undefined);
     }
-    if (!setResult.ok) {
-      setFailures.failed({ key: fullKey, error: setResult.error.kind });
-    } else {
-      setFailures.succeeded();
-    }
+    if (setResult.ok) failures.succeeded();
+    else failures.failed({ key: fullKey, error: setResult.error.kind });
     return ok(undefined);
   };
+};
 
-  return { get, set };
+/**
+ * Cache under the tenant + DAG namespace; the DAG's TTL applies when `set` gets none.
+ *
+ * @satisfies FR-013, FR-041
+ */
+export const createNamespacedCache = (
+  redis: RedisPort,
+  tenant: TenantId,
+  dagId: DagId,
+  defaultTtlSec: number,
+  logger: LogPort,
+): ContextCacheAdapter => {
+  const report = guardedReporter(logger);
+  const keyOf = (key: string): string => buildCacheKey(tenant, dagId, key);
+  return {
+    get: namespacedCacheGet(redis, keyOf, dagId, report),
+    set: namespacedCacheSet(redis, keyOf, dagId, defaultTtlSec, report),
+  };
 };
 
 /**
@@ -216,7 +229,7 @@ export const createNamespacedCheckpointWriter = (
   tenant: TenantId,
   dagId: DagId,
   runId: RunId,
-  checkpointTtlSec: number | undefined,
+  checkpointTtlSec: number,
   logger: LogPort,
   commitCheckpointAndRetainSpend?: (
     checkpointKey: string,
@@ -241,17 +254,13 @@ interface RunKeyspace {
   readonly runId: RunId;
 }
 
-/** The spend-retaining commit when one is wired, else a plain (optionally TTL'd) set. */
+/** The spend-retaining commit when one is wired, else a set with the checkpoint TTL. */
 const checkpointPersister = (
   redis: RedisPort,
-  checkpointTtlSec: number | undefined,
+  checkpointTtlSec: number,
   commit: CheckpointCommit | undefined,
-): CheckpointCommit => {
-  if (commit !== undefined) return commit;
-  return checkpointTtlSec !== undefined
-    ? (key, value) => redis.set(key, value, { expiresInSec: checkpointTtlSec })
-    : (key, value) => redis.set(key, value);
-};
+): CheckpointCommit =>
+  commit ?? ((key, value) => redis.set(key, value, { expiresInSec: checkpointTtlSec }));
 
 const namespacedCheckpointWrite = (
   { tenant, dagId, runId }: RunKeyspace,
@@ -302,19 +311,14 @@ const namespacedCheckpointWrite = (
 };
 
 /**
- * Per-DAG TTL overrides, converted from config ms to Redis EX seconds.
+ * The DAG's TTLs (its own, else the host defaults), converted from config ms to Redis EX seconds.
  *
  * @satisfies FR-041
  */
-export const resolveTtl = (dag: RegisteredDag): ResolvedTtl => {
-  const cacheTtlMs = dag.config.cacheTtlMs;
-  const checkpointTtlMs = dag.config.checkpointTtlMs;
-
-  return {
-    cacheTtlSec: cacheTtlMs !== undefined ? Math.ceil(cacheTtlMs / 1000) : undefined,
-    checkpointTtlSec: checkpointTtlMs !== undefined ? Math.ceil(checkpointTtlMs / 1000) : undefined,
-  };
-};
+export const resolveTtl = (dag: RegisteredDag): ResolvedTtl => ({
+  cacheTtlSec: Math.ceil(dag.config.cacheTtlMs / 1000),
+  checkpointTtlSec: Math.ceil(dag.config.checkpointTtlMs / 1000),
+});
 
 const resolveTenantForDag = (
   dag: RegisteredDag,
@@ -389,8 +393,8 @@ type SpendLedgerSelectionArgs = {
 
 /**
  * The shared spend ledger, unless it is the redis fallback and the Redis port
- * can back a durable per-run ledger: then that ledger, plus (when the DAG has a
- * checkpoint TTL) the commit that writes a checkpoint and retains its spend together.
+ * can back a durable per-run ledger: then that ledger, plus the commit that
+ * writes a checkpoint and retains its spend together.
  */
 const selectSpendLedger = ({
   shared,
@@ -422,16 +426,8 @@ const selectSpendLedger = ({
     return { ledger: shared.spendLedger };
   }
   const checkpointTtlSec = ttl.checkpointTtlSec;
-  const spendTtlSec = checkpointTtlSec === undefined
-    ? undefined
-    : Math.max(checkpointTtlSec, resumableRunTtlSec ?? checkpointTtlSec);
-  const ledger = createRedisSpendLedger({
-    redis: ledgerRedis.value,
-    tenant,
-    dagId,
-    ...(spendTtlSec !== undefined ? { ttlSec: spendTtlSec } : {}),
-  });
-  if (checkpointTtlSec === undefined || spendTtlSec === undefined) return { ledger };
+  const spendTtlSec = Math.max(checkpointTtlSec, resumableRunTtlSec ?? checkpointTtlSec);
+  const ledger = createRedisSpendLedger({ redis: ledgerRedis.value, tenant, dagId, ttlSec: spendTtlSec });
   const spendKey = buildSpendKey(tenant, dagId, runId);
   const checkpointCommit: CheckpointCommit = (checkpointKey, checkpointValue) =>
     ledgerRedis.value.commitCheckpointAndRetainSpend({

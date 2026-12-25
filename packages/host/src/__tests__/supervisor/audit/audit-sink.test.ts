@@ -12,8 +12,6 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import { tenantId } from "../../../domain/tenant.js";
-import type { TenantId } from "../../../domain/tenant.js";
 import { auditRecord, rawAttemptedTenantId } from "../../../supervisor/audit/audit-port.js";
 import type { AuditRecord } from "../../../supervisor/audit/audit-port.js";
 import {
@@ -26,12 +24,7 @@ import {
   AUDIT_STREAM_KEY,
 } from "../../../supervisor/audit/audit-sink-log-redis.js";
 import type { LogPort } from "../../../ports.js";
-
-const tid = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`bad id ${s}`);
-  return r.value;
-};
+import { tid } from "../../fixtures/tenant-id.js";
 
 const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
 
@@ -66,13 +59,13 @@ describe("rawAttemptedTenantId (bounded, attacker-influenced refusal id)", () =>
 
   it("returns a short id verbatim (no truncation, no ellipsis)", () => {
     const raw = "bad:tenant/../escape";
-    expect(rawAttemptedTenantId(raw)).toBe(raw);
+    expect<string>(rawAttemptedTenantId(raw)).toBe(raw);
   });
 
   it("returns an exactly-max id verbatim (boundary: length === MAX)", () => {
     const raw = "a".repeat(MAX);
     const out = rawAttemptedTenantId(raw);
-    expect(out).toBe(raw);
+    expect<string>(out).toBe(raw);
     expect(out.length).toBe(MAX);
     expect(out.endsWith("…")).toBe(false);
   });
@@ -102,7 +95,7 @@ describe("rawAttemptedTenantId (bounded, attacker-influenced refusal id)", () =>
     expect(raw.charCodeAt(MAX - 2)).toBeLessThanOrEqual(0xdbff);
 
     const out = rawAttemptedTenantId(raw);
-    expect(out).toBe(`${"a".repeat(MAX - 2)}…`); // pair fully dropped, ellipsis appended
+    expect<string>(out).toBe(`${"a".repeat(MAX - 2)}…`); // pair fully dropped, ellipsis appended
     expect(out.length).toBe(MAX - 1); // one shorter than MAX (a split pair was dropped)
     expect(out.endsWith("…")).toBe(true);
     // No lone surrogate survives anywhere in the result.

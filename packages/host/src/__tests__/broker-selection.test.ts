@@ -24,7 +24,7 @@
  */
 
 import { afterEach, describe, expect, it } from "bun:test";
-import { err, nodeId } from "@fuguejs/framework";
+import { err, nodeId, federationRejectedCause } from "@fuguejs/framework";
 import type { AuthorityUnavailableCause, CapabilityHandle } from "@fuguejs/framework";
 import type { MailSendHandle } from "../domain/capability-scope.js";
 import type { IdentityTransports, TokenEndpointTransport } from "../domain/run-authority-contract.js";
@@ -263,7 +263,7 @@ describe("createHost composes the run-authority wiring over HostDeps.identityTra
         ]);
         // Entra refusing the federated client with no AADSTS code to name is a rejected federation: 502, never a node run.
         expect(run.status).toBe(502);
-        expect(run.body).toEqual(authorityUnavailable({ kind: "federation-rejected", reason: "unknown" }));
+        expect(run.body).toEqual(authorityUnavailable(federationRejectedCause("unknown")));
         expect(run.executions).toBe(0);
         expect(JSON.stringify(run.logs)).not.toContain(SECRET);
       });

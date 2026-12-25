@@ -8,26 +8,23 @@
  */
 
 import { describe, test, expect } from "bun:test";
-import { createInMemorySpendLedger } from "../../adapters/spend-ledger-memory.js";
 import { fakeInfra, mkTenant } from "../fixtures/host-boot-fakes.js";
 import { z } from "zod";
 import type { DagDef, RunId } from "@fuguejs/framework";
-import { noopTracer, dagId, runId as makeRunId, nodeId as makeNodeId, ok, isOk, gitSha } from "@fuguejs/framework";
+import { dagId, runId as makeRunId, nodeId as makeNodeId, ok, gitSha } from "@fuguejs/framework";
 import type { RegisteredDag } from "../../domain/registry.js";
-import type { DagRegistration } from "../../domain/dag-registration.js";
 import {
   createNamespacedCache,
   createNamespacedCheckpointWriter,
   createNodeContextForDag,
 } from "../../adapters/node-context-factory.js";
 import { buildCacheKey, buildCheckpointKey, cacheKeyPrefix, checkpointKeyPrefix } from "../../domain/cache-keys.js";
-import type { RedisPort, SharedInfra, LogPort } from "../../ports.js";
-import { tenantId } from "../../domain/tenant.js";
-import type { TenantId } from "../../domain/tenant.js";
+import type { RedisPort, LogPort } from "../../ports.js";
 // The isolation tests are authority-agnostic: the context hands the run's
 // authority through untouched, so every context here is the admin's run on an
 // unbrokered host.
 import { UNBROKERED_AUTHORITY } from "../fixtures/run-authority-fakes.js";
+import { markTeam } from "../../domain/auth.js";
 
 // All key-builder calls are now tenant-scoped. These per-DAG isolation tests run
 // within a SINGLE tenant — they prove per-DAG scoping is preserved BENEATH the
@@ -51,20 +48,14 @@ const makeFakeDag = (id: string): DagDef =>
     outputNodeId: "start",
   }) as unknown as DagDef;
 
-const makeFakeRegistration = (id: string): DagRegistration => ({
-  dag: makeFakeDag(id),
-  inputSchema: z.object({ query: z.string() }),
-  route: `/dags/${id}/run`,
-  meta: { description: `Test DAG ${id}`, version: "1.0.0" },
-});
 
 const makeRegisteredDag = (id: string): RegisteredDag => ({
   id: id as unknown as import("@fuguejs/framework").DagId,
-  team: "test",
+  team: markTeam("test"),
   route: `/dags/${id}/run`,
   dag: makeFakeDag(id),
   inputSchema: z.object({ query: z.string() }),
-  config: { timeout: 30_000, maxConcurrency: 10 },
+  config: { timeout: 30_000, maxConcurrency: 10, cacheTtlMs: 60_000, checkpointTtlMs: 60_000 },
   meta: { description: "", version: "0.0.0" },
   loadedAt: Date.now(),
   sha: gitSha("abc123"),
@@ -85,10 +76,6 @@ const createMockRedis = (): { port: RedisPort; store: Map<string, string> } => {
         return ok("OK" as string | null);
       },
       del: async (key: string) => { const had = store.has(key) ? 1 : 0; store.delete(key); return ok(had); },
-      keys: async (pattern: string) => {
-        const prefix = pattern.replace(/\*$/, "");
-        return ok([...store.keys()].filter(k => k.startsWith(prefix)));
-      },
       scan: async (pattern: string, _cursor = "0") => {
         const prefix = pattern.replace(/\*$/, "");
         return ok({ cursor: "0", keys: [...store.keys()].filter(k => k.startsWith(prefix)) });
@@ -98,6 +85,7 @@ const createMockRedis = (): { port: RedisPort; store: Map<string, string> } => {
         store.set(key, value);
         return ok(true);
       },
+      compareAndDelete: async (key: string, expected: string) => ok(store.get(key) === expected && store.delete(key)),
       sAdd: async (key: string, member: string) => {
         const set = sets.get(key) ?? new Set<string>();
         const had = set.has(member);
@@ -172,8 +160,8 @@ describe("DAG cache adapter isolation (integration)", () => {
   test("two namespaced caches for different DAGs writing same key are isolated", async () => {
     const { port: redis, store } = createMockRedis();
 
-    const cacheA = createNamespacedCache(redis, TENANT, dagId("dag-alpha"), undefined, noopLogger);
-    const cacheB = createNamespacedCache(redis, TENANT, dagId("dag-beta"), undefined, noopLogger);
+    const cacheA = createNamespacedCache(redis, TENANT, dagId("dag-alpha"), 60, noopLogger);
+    const cacheB = createNamespacedCache(redis, TENANT, dagId("dag-beta"), 60, noopLogger);
 
     // Both write to the same logical key
     await cacheA.set("shared-key", { source: "alpha" });
@@ -197,8 +185,8 @@ describe("DAG cache adapter isolation (integration)", () => {
   test("cache miss in one DAG does not affect another DAG's cache", async () => {
     const { port: redis } = createMockRedis();
 
-    const cacheA = createNamespacedCache(redis, TENANT, dagId("dag-alpha"), undefined, noopLogger);
-    const cacheB = createNamespacedCache(redis, TENANT, dagId("dag-beta"), undefined, noopLogger);
+    const cacheA = createNamespacedCache(redis, TENANT, dagId("dag-alpha"), 60, noopLogger);
+    const cacheB = createNamespacedCache(redis, TENANT, dagId("dag-beta"), 60, noopLogger);
 
     await cacheA.set("only-in-alpha", { data: 42 });
 
@@ -219,8 +207,8 @@ describe("DAG checkpoint writer isolation (integration)", () => {
     const { port: redis, store } = createMockRedis();
     const runIdVal = makeRunId("run-shared");
 
-    const writerA = createNamespacedCheckpointWriter(redis, TENANT, dagId("dag-alpha"), runIdVal, undefined, noopLogger);
-    const writerB = createNamespacedCheckpointWriter(redis, TENANT, dagId("dag-beta"), runIdVal, undefined, noopLogger);
+    const writerA = createNamespacedCheckpointWriter(redis, TENANT, dagId("dag-alpha"), runIdVal, 60, noopLogger);
+    const writerB = createNamespacedCheckpointWriter(redis, TENANT, dagId("dag-beta"), runIdVal, 60, noopLogger);
 
     await writerA.write(runIdVal, makeNodeId("node-1"), { output: "from-alpha" });
     await writerB.write(runIdVal, makeNodeId("node-1"), { output: "from-beta" });

@@ -16,16 +16,10 @@
 
 import { describe, test, expect } from "bun:test";
 import { dirname } from "node:path";
-import { tenantId, markSecretsRef } from "../../../domain/tenant.js";
-import type { TenantId } from "../../../domain/tenant.js";
+import { markSecretsRef } from "../../../domain/tenant.js";
 import { buildWorkerSpawn } from "../../../supervisor/lifecycle/bun-spawn-adapter.js";
 import type { WorkerSpawnSpec } from "../../../supervisor/lifecycle/spawn-port.js";
-
-const tid = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`bad tenant fixture ${s}`);
-  return r.value;
-};
+import { tid } from "../../fixtures/tenant-id.js";
 
 const spec = (overrides: Partial<WorkerSpawnSpec> = {}): WorkerSpawnSpec => ({
   tenant: tid("acme"),

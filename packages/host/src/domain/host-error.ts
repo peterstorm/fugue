@@ -837,12 +837,14 @@ export const tenantConfigInvalid = (message: string): HostError =>
 
 // ── Multi-tenant supervisor smart constructors (AD-10) ───────────────────────
 
-export const tenantUnknown = (): HostError => frozenHostError({ kind: "tenant-unknown" });
+type HostErrorOf<K extends HostErrorKind> = Extract<HostError, { readonly kind: K }>;
+
+export const tenantUnknown = (): HostErrorOf<"tenant-unknown"> => frozenHostError({ kind: "tenant-unknown" });
 
 export const tenantOverQuota = (
   tenant: TenantId,
   rawRetryAfterSeconds: number,
-): HostError => frozenHostError({
+): HostErrorOf<"tenant-over-quota"> => frozenHostError({
   kind: "tenant-over-quota",
   tenant,
   retryAfterSeconds: retryAfterSeconds(rawRetryAfterSeconds),
@@ -859,7 +861,7 @@ export const circuitOpen = (dagId: DagId, cooldownMs: number): HostError =>
     retryAfterSeconds: retryAfterSeconds(Math.max(1, Math.ceil(cooldownMs / 1000))),
   });
 
-export const workerUnavailable = (tenant: TenantId): HostError =>
+export const workerUnavailable = (tenant: TenantId): HostErrorOf<"worker-unavailable"> =>
   frozenHostError({ kind: "worker-unavailable", tenant });
 
 /** One row of the Retry-After policy: a constant, or a value read off the error. */
