@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.9.3] — 2026-12-25
+
 ### Fixed
 
 - The host image stops as soon as its processes have exited. It always took 10
