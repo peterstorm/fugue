@@ -123,8 +123,8 @@ export function checkpointerSuite(
       const loadResult = await cp.load(R("run-2"));
       expect(loadResult.ok).toBe(true);
       if (loadResult.ok && loadResult.value) {
-        expect(loadResult.value.nodes["n1"].nodeId).toBe(N("n1"));
-        expect(loadResult.value.nodes["n1"].output).toEqual({ text: "hello" });
+        expect(loadResult.value.nodes["n1"]!.nodeId).toBe(N("n1"));
+        expect(loadResult.value.nodes["n1"]!.output).toEqual({ text: "hello" });
       }
     });
 
@@ -170,8 +170,8 @@ export function checkpointerSuite(
       if (loadResult.ok && loadResult.value) {
         expect(Object.keys(loadResult.value.nodes)).toEqual(["sub@n1@3@1"]);
         // The KEY is the address; `nodeId` stays the canonical DAG identity.
-        expect(loadResult.value.nodes["sub@n1@3@1"].nodeId).toBe(N("n1"));
-        expect(loadResult.value.nodes["sub@n1@3@1"].output).toEqual({ text: "indexed" });
+        expect(loadResult.value.nodes["sub@n1@3@1"]!.nodeId).toBe(N("n1"));
+        expect(loadResult.value.nodes["sub@n1@3@1"]!.output).toEqual({ text: "indexed" });
       }
     });
 
@@ -216,7 +216,7 @@ export function checkpointerSuite(
         ]);
         // Each index kept ITS OWN output — the overwrite this whole address
         // space exists to prevent.
-        expect(loadResult.value.nodes["dag@n1@1@0"].output).toEqual({ i: 1 });
+        expect(loadResult.value.nodes["dag@n1@1@0"]!.output).toEqual({ i: 1 });
       }
     });
 
@@ -236,8 +236,8 @@ export function checkpointerSuite(
       expect(loadResult.ok).toBe(true);
       if (loadResult.ok && loadResult.value) {
         expect(Object.keys(loadResult.value.nodes).sort()).toEqual(["dag@n1@0@0", "n1"]);
-        expect(loadResult.value.nodes["n1"].output).toBe("canonical");
-        expect(loadResult.value.nodes["dag@n1@0@0"].output).toBe("indexed");
+        expect(loadResult.value.nodes["n1"]!.output).toBe("canonical");
+        expect(loadResult.value.nodes["dag@n1@0@0"]!.output).toBe("indexed");
       }
     });
 
@@ -300,8 +300,8 @@ export function checkpointerSuite(
       const loaded = await cp.load(R("hostile-proto"));
       if (!loaded.ok || loaded.value === null) throw new Error("expected a loaded run state");
       expect(Object.hasOwn(loaded.value.nodes, "__proto__")).toBe(true);
-      expect(loaded.value.nodes["__proto__"].output).toEqual({ value: 1 });
-      expect(loaded.value.nodes["__proto__"].nodeId).toBe(N("__proto__"));
+      expect(loaded.value.nodes["__proto__"]!.output).toEqual({ value: 1 });
+      expect(loaded.value.nodes["__proto__"]!.nodeId).toBe(N("__proto__"));
       // The map itself was never re-parented by the `__proto__` entry.
       expect(Object.getPrototypeOf(loaded.value.nodes)).toBe(Object.prototype);
     });
@@ -338,15 +338,15 @@ export function checkpointerSuite(
       expect(loadResult.ok).toBe(true);
       if (!loadResult.ok || loadResult.value === null) throw new Error("expected loaded checkpoint");
       expect(loadResult.value.meta.startedAt.toISOString()).toBe("2025-01-01T00:00:00.000Z");
-      expect(loadResult.value.nodes["n1"].output).toEqual({ text: "hello" });
-      expect(loadResult.value.nodes["n1"].completedAt.toISOString()).toBe("2025-06-01T12:00:00.000Z");
+      expect(loadResult.value.nodes["n1"]!.output).toEqual({ text: "hello" });
+      expect(loadResult.value.nodes["n1"]!.completedAt.toISOString()).toBe("2025-06-01T12:00:00.000Z");
 
       // Mutating the LOADED snapshot must not corrupt the stored state either.
-      (loadResult.value.nodes["n1"].output as { text: string }).text = "post-load-mutation";
+      (loadResult.value.nodes["n1"]!.output as { text: string }).text = "post-load-mutation";
       const secondLoad = await cp.load(R(runId));
       expect(secondLoad.ok).toBe(true);
       if (!secondLoad.ok || secondLoad.value === null) throw new Error("expected reloaded checkpoint");
-      expect(secondLoad.value.nodes["n1"].output).toEqual({ text: "hello" });
+      expect(secondLoad.value.nodes["n1"]!.output).toEqual({ text: "hello" });
     });
 
     test("multiple nodes saved, all present in load", async () => {
@@ -497,7 +497,7 @@ export function checkpointerSuite(
         expect(result.ok).toBe(true);
         if (!result.ok || result.value === null) throw new Error("expected loaded checkpoint");
         expect(Object.keys(result.value.nodes)).toEqual(["good-node"]);
-        expect(result.value.nodes["good-node"].output).toEqual({ kept: true });
+        expect(result.value.nodes["good-node"]!.output).toEqual({ kept: true });
         expect(result.value.corruptNodeAddresses).toEqual([corruptAddress]);
       });
     }

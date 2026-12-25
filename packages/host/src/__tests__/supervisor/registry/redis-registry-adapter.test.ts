@@ -91,8 +91,8 @@ describe("redis tenant registry — pub/sub emission (AD-5)", () => {
     const reg = createRedisTenantRegistry(fake.redis, fake.pubsub);
     await reg.register(makeConfig("acme"), 1000);
     expect(fake.published.length).toBe(1);
-    expect(fake.published[0].channel).toBe(TENANT_EVENTS_CHANNEL);
-    expect(JSON.parse(fake.published[0].message)).toEqual({ kind: "registered", tenant: "acme" });
+    expect(fake.published[0]!.channel).toBe(TENANT_EVENTS_CHANNEL);
+    expect(JSON.parse(fake.published[0]!.message)).toEqual({ kind: "registered", tenant: "acme" });
   });
 
   it("publishes a 'deregistered' event on deregister", async () => {
@@ -102,7 +102,7 @@ describe("redis tenant registry — pub/sub emission (AD-5)", () => {
     fake.published.length = 0;
     await reg.deregister(tid("acme"), 1500);
     expect(fake.published.length).toBe(1);
-    expect(JSON.parse(fake.published[0].message)).toEqual({ kind: "deregistered", tenant: "acme" });
+    expect(JSON.parse(fake.published[0]!.message)).toEqual({ kind: "deregistered", tenant: "acme" });
     // Deregistered config is RETAINED in Redis with a tombstone (FR-023 grace window).
     const raw = fake.store.get(`${TENANT_KEY_PREFIX}acme`)!;
     expect(JSON.parse(raw).deregisteredAt).toBe(1500);
@@ -115,7 +115,7 @@ describe("redis tenant registry — pub/sub emission (AD-5)", () => {
     fake.published.length = 0;
     const res = await reg.reconfigure(makeConfig("acme", { fsRoot: "/srv/acme/v2" }), 2000);
     expect(res.ok).toBe(true);
-    expect(JSON.parse(fake.published[0].message)).toEqual({ kind: "reconfigured", tenant: "acme" });
+    expect(JSON.parse(fake.published[0]!.message)).toEqual({ kind: "reconfigured", tenant: "acme" });
   });
 
   it("deregistering an absent tenant publishes NO event (idempotent no-op)", async () => {
@@ -775,8 +775,8 @@ describe("redis tenant registry — hardDelete (grace-window purge, FR-030)", ()
     expect(fake.store.has(`${TENANT_KEY_PREFIX}acme`)).toBe(false);
     // A `deregistered` event is announced so subscribers re-read and observe absence.
     expect(fake.published.length).toBe(1);
-    expect(fake.published[0].channel).toBe(TENANT_EVENTS_CHANNEL);
-    expect(JSON.parse(fake.published[0].message)).toEqual({ kind: "deregistered", tenant: "acme" });
+    expect(fake.published[0]!.channel).toBe(TENANT_EVENTS_CHANNEL);
+    expect(JSON.parse(fake.published[0]!.message)).toEqual({ kind: "deregistered", tenant: "acme" });
     // Gone from the in-memory view entirely (NOT a tombstone — hard delete).
     expect(reg.snapshot().entries.has(tid("acme"))).toBe(false);
     expect(reg.lookup(tid("acme")).ok).toBe(false);

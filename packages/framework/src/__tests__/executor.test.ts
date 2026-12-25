@@ -128,7 +128,7 @@ describe("topoSort", () => {
     const result = topoSort(dag);
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.value[0].sort()).toEqual([N("A"), N("B")]);
+      expect(result.value[0]!.sort()).toEqual([N("A"), N("B")]);
       expect(result.value[1]).toEqual([N("C")]);
     }
   });

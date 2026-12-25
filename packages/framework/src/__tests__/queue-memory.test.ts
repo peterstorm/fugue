@@ -99,9 +99,9 @@ describe("createInMemoryBackend", () => {
     await queue.drain();
 
     expect(exhausted).toHaveLength(1);
-    expect(exhausted[0].id).toBe("j-fail");
-    expect(exhausted[0].err).toBeInstanceOf(Error);
-    expect((exhausted[0].err as Error).message).toBe("worker boom");
+    expect(exhausted[0]!.id).toBe("j-fail");
+    expect(exhausted[0]!.err).toBeInstanceOf(Error);
+    expect((exhausted[0]!.err as Error).message).toBe("worker boom");
   });
 
   it("retries up to per-job attempts; onFailed fires mid-retry, onExhausted on the final", async () => {
@@ -187,8 +187,8 @@ describe("createInMemoryBackend", () => {
     const entries = backend._events.get("ev-queue");
     expect(entries).toBeDefined();
     expect(entries).toHaveLength(2);
-    expect(entries![0].data).toEqual({ state: 42, context: undefined });
-    expect(entries![1].data).toEqual({ state: 99, context: undefined });
+    expect(entries![0]!.data).toEqual({ state: 42, context: undefined });
+    expect(entries![1]!.data).toEqual({ state: 99, context: undefined });
   });
 
   it("backend.close() releases every worker's handlers — a worker re-registered after close never fires them", async () => {

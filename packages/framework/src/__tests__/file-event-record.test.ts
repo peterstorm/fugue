@@ -594,6 +594,13 @@ describe("assertLosslessEvent â€” write-boundary pre-scan rejection classes (aâ€
       expect(error.message).toContain("symbol");
     });
 
+    it("names the first bad part of a Map: entry by entry, key before value", () => {
+      const refusalOf = (map: Map<unknown, unknown>) =>
+        contextualError(() => serializeFileEventRecord(0, "", 1, map)).message;
+      expect(refusalOf(new Map<unknown, unknown>([["ok", 1], [2n, 3n], [4n, 5n]]))).toContain("event[map entry #1 key]");
+      expect(refusalOf(new Map<unknown, unknown>([["ok", 1], ["k", 3n], [4n, 5n]]))).toContain("event[map entry #1 value]");
+    });
+
     it("rejects BigInt as a Map value and Set item (depth coverage)", () => {
       const mapError = contextualError(() =>
         serializeFileEventRecord(0, "", 1, new Map([["k", 1n]])),

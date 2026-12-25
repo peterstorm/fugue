@@ -252,8 +252,7 @@ export const createPathResolvingMsGraphAdapter = (
   ): Promise<Result<ResolvedItem, FrameworkError>> => {
     const segments = pathSegments(path);
     let current = drive.rootItemId;
-    for (let i = 0; i < segments.length; i += 1) {
-      const seg = segments[i];
+    for (const [i, seg] of segments.entries()) {
       const isLast = i === segments.length - 1;
       const prefix = segments.slice(0, i + 1).join("/");
       if (!isLast) {

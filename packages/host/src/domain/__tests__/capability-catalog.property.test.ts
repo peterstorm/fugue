@@ -316,7 +316,7 @@ describe("capability catalog properties", () => {
   it("brokeredNamespacesOf is the built-ins plus every key's prefix", () => {
     fc.assert(
       fc.property(rawCatalogArb, (raw) => {
-        const prefixes = Object.keys(raw).map((key) => key.split(":")[0]);
+        const prefixes = Object.keys(raw).map((key) => key.split(":")[0]!);
         expect([...brokeredNamespacesOf(parsedCatalog(raw))].sort()).toEqual(
           [...new Set([...BUILT_IN_BROKERED_NAMESPACES, ...prefixes])].sort(),
         );

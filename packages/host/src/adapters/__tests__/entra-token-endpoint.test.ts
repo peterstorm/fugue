@@ -264,7 +264,9 @@ const permissionArb = fc
   .stringMatching(/^[A-Za-z0-9][A-Za-z0-9._-]{0,15}$/)
   .filter((p) => !["openid", "profile", "email", "offline_access"].includes(p.toLowerCase()));
 
-const permissionListArb = fc.array(permissionArb, { minLength: 1, maxLength: 6 });
+const permissionListArb = fc
+  .tuple(permissionArb, fc.array(permissionArb, { maxLength: 5 }))
+  .map(([first, rest]): [string, ...string[]] => [first, ...rest]);
 
 const scopeTokens = (scope: string): string[] => scope.split(" ");
 

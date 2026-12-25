@@ -193,7 +193,7 @@ describe("createFileJournal.appendEvent — layout", () => {
     expect(files).toHaveLength(1);
     expect(files[0]).toMatch(/^000000-[0-9a-f]{64}\.json$/);
 
-    const raw = readFileSync(join(dir, EVENTS_DIR, files[0]), "utf-8");
+    const raw = readFileSync(join(dir, EVENTS_DIR, files[0]!), "utf-8");
     const parsed = JSON.parse(raw);
     expect(parsed.schemaVersion).toBe(1);
     expect(parsed.sequence).toBe(0);
@@ -305,9 +305,9 @@ describe("createFileJournal.appendEvent — keyed dedup", () => {
     expect(records.ok).toBe(true);
     if (!records.ok) return;
     expect(records.value).toHaveLength(1);
-    expect(Number(records.value[0].sequence)).toBe(0);
-    expect(String(records.value[0].dedupKey)).toBe("t:abcd");
-    expect(records.value[0].event).toEqual({ type: "STEP" });
+    expect(Number(records.value[0]!.sequence)).toBe(0);
+    expect(String(records.value[0]!.dedupKey)).toBe("t:abcd");
+    expect(records.value[0]!.event).toEqual({ type: "STEP" });
   });
 
   it("dedup is by key alone — a different event re-derived under the same key is a no-op (in-memory/Redis parity)", async () => {
@@ -337,8 +337,8 @@ describe("createFileJournal.appendEvent — keyed dedup", () => {
     expect(records.ok).toBe(true);
     if (!records.ok) return;
     expect(records.value).toHaveLength(1);
-    expect(Number(records.value[0].sequence)).toBe(0);
-    expect(records.value[0].event).toEqual({ type: "STEP" });
+    expect(Number(records.value[0]!.sequence)).toBe(0);
+    expect(records.value[0]!.event).toEqual({ type: "STEP" });
   });
 
   it("after a cross-instance dedup no-op, a NEW key continues the sequence (no gap, no clobber)", async () => {
@@ -354,8 +354,8 @@ describe("createFileJournal.appendEvent — keyed dedup", () => {
     expect(records.ok).toBe(true);
     if (!records.ok) return;
     expect(records.value.map((r) => Number(r.sequence))).toEqual([0, 1]);
-    expect((records.value[0].event as { type: string }).type).toBe("STEP");
-    expect((records.value[1].event as { type: string }).type).toBe("DONE");
+    expect((records.value[0]!.event as { type: string }).type).toBe("STEP");
+    expect((records.value[1]!.event as { type: string }).type).toBe("DONE");
   });
 
   it("keyed and keyless appends share one contiguous sequence space", async () => {
@@ -602,7 +602,7 @@ describe("readFileEventRecords — strict fail-closed validation", () => {
     await journal.appendEvent({ type: "A" }, "k0");
     await journal.appendEvent({ type: "B" }, "k1");
     await journal.appendEvent({ type: "C" }, "k2");
-    rmSync(join(dir, EVENTS_DIR, listEventFiles(dir)[1])); // delete 000001-*
+    rmSync(join(dir, EVENTS_DIR, listEventFiles(dir)[1]!)); // delete 000001-*
 
     const records = readFileEventRecords(dir);
     expect(records.ok).toBe(false);
@@ -619,7 +619,7 @@ describe("readFileEventRecords — strict fail-closed validation", () => {
     await journal.appendEvent({ type: "A" }, "k0");
     // Copy the record under a WRONG prefix (content still says sequence 0).
     const eventsDir = join(dir, EVENTS_DIR);
-    const name = listEventFiles(dir)[0];
+    const name = listEventFiles(dir)[0]!;
     writeFileSync(join(eventsDir, `000002-${name.slice(7)}`), readFileSync(join(eventsDir, name), "utf-8"));
 
     const records = readFileEventRecords(dir);
@@ -636,7 +636,7 @@ describe("readFileEventRecords — strict fail-closed validation", () => {
     // Rewrite the event file with a record whose key digests differently.
     // (T5's codec serializes a valid record; the filename was keyed on "k0".)
     const eventsDir = join(dir, EVENTS_DIR);
-    const name = listEventFiles(dir)[0];
+    const name = listEventFiles(dir)[0]!;
     writeFileSync(
       join(eventsDir, name),
       serializeFileEventRecord(0, "k0-TAMPERED", 1_700_000_000_000, { type: "A" }),
@@ -654,7 +654,7 @@ describe("readFileEventRecords — strict fail-closed validation", () => {
     const journal = createFileJournal(dir);
     await journal.appendEvent({ type: "A" }, "k0");
     const eventsDir = join(dir, EVENTS_DIR);
-    const name = listEventFiles(dir)[0];
+    const name = listEventFiles(dir)[0]!;
     writeFileSync(join(eventsDir, name), '{"schemaVersion":1,"sequence":');
 
     const records = readFileEventRecords(dir);
@@ -1124,7 +1124,7 @@ describe("createFileJournal.appendEvent — lock release outcomes", () => {
     expect(records.ok).toBe(true);
     if (records.ok) {
       expect(records.value).toHaveLength(1);
-      expect(records.value[0].event).toEqual({ type: "COMMITTED" });
+      expect(records.value[0]!.event).toEqual({ type: "COMMITTED" });
     }
     rmSync(lockPath, { recursive: true, force: true });
   });
@@ -1184,7 +1184,7 @@ describe("createFileJournal.appendEvent — lock release outcomes", () => {
     expect(records.ok).toBe(true);
     if (!records.ok) return;
     expect(records.value.map((r) => Number(r.sequence))).toEqual([0, 1]);
-    expect((records.value[1].event as { type: string }).type).toBe("AFTER");
+    expect((records.value[1]!.event as { type: string }).type).toBe("AFTER");
   });
 });
 
@@ -1239,7 +1239,7 @@ describe("readFileEvents — genuine fs failures fail closed with typed cache-er
     await journal.appendEvent({ type: "A" }, "k0");
 
     const eventsDir = join(dir, EVENTS_DIR);
-    const name = listEventFiles(dir)[0];
+    const name = listEventFiles(dir)[0]!;
     rmSync(join(eventsDir, name));
     // A DIRECTORY wearing a *.json record name: readdir lists it, and the
     // per-file read fails with EISDIR — a deterministic squat (only manual
@@ -1270,7 +1270,7 @@ describe("readFileEvents — genuine fs failures fail closed with typed cache-er
     await journal.appendEvent({ type: "A" }, "k0");
 
     const eventsDir = join(dir, EVENTS_DIR);
-    const name = listEventFiles(dir)[0];
+    const name = listEventFiles(dir)[0]!;
     // Root cannot manufacture EACCES via chmod (DAC bypass) — the sibling
     // readCheckpoint test carries the same guard.
     if (typeof process.getuid === "function" && process.getuid() === 0) return;
@@ -1302,7 +1302,7 @@ describe("readFileEvents — genuine fs failures fail closed with typed cache-er
     const journal = createFileJournal(dir);
     await journal.appendEvent({ type: "A" }, "k0");
     const eventsDir = join(dir, EVENTS_DIR);
-    const name = listEventFiles(dir)[0];
+    const name = listEventFiles(dir)[0]!;
     // Overwrite the record with bytes the strict grammar rejects: the same
     // bytes reproduce the identical rejection on every re-read, so the class
     // is permanent, not retriable.

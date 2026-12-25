@@ -73,8 +73,9 @@ const executeOuter = (dag: DagDef) => runDag(dag, { items: [1] }, makeNodeContex
 
 const ownedJudge = (dag: DagDef): EvalJudgeNodeDef => {
   const map = dag.nodes[0];
-  if (map.kind !== "map" || !map.mapping.child.evalJudges?.[0]) throw new Error("expected mapped judge");
-  return map.mapping.child.evalJudges[0];
+  const judge = map?.kind === "map" ? map.mapping.child.evalJudges?.[0] : undefined;
+  if (judge === undefined) throw new Error("expected mapped judge");
+  return judge;
 };
 
 describe("mapped evaluator definitions are owned execution snapshots", () => {
@@ -110,7 +111,7 @@ describe("mapped evaluator definitions are owned execution snapshots", () => {
         expect(Object.isFrozen(value)).toBe(true);
       }
       expect(Object.isFrozen(originalRun)).toBe(false);
-      expect(dag.nodes[0].inputSchema).toBe(f.fan.inputSchema);
+      expect(dag.nodes[0]!.inputSchema).toBe(f.fan.inputSchema);
       expect(Object.isFrozen(f.fan.inputSchema)).toBe(false);
     });
   }
@@ -145,8 +146,8 @@ describe("mapped evaluator definitions are owned execution snapshots", () => {
     expect(Object.isFrozen(ownedJudge(parsed.value))).toBe(true);
     expect(replacementCalls).toBe(0);
     expect(requests).toHaveLength(1);
-    expect(requests[0].model).toBe("original-model");
-    expect(requests[0].user).toContain("original rubric");
+    expect(requests[0]!.model).toBe("original-model");
+    expect(requests[0]!.user).toContain("original rubric");
   });
 
   it("owns both rubric variants and arbitrary criteria values without freezing caller data", () => {
@@ -290,9 +291,9 @@ describe("mapped child eligibility covers the owned execution snapshot", () => {
         expect(parsed.error.kind).toBe("validation");
         return;
       }
-      const map = parsed.value.nodes[0];
+      const map = parsed.value.nodes[0]!;
       if (map.kind !== "map") throw new Error("expected map descriptor");
-      const owned = map.mapping.child.nodes[0].sideEffects;
+      const owned = map.mapping.child.nodes[0]!.sideEffects;
       if (owned.kind !== "reads") throw new Error("expected the captured read profile");
       expect(Object.isFrozen(owned)).toBe(true);
       expect(owned.extractWitness).toBeUndefined();

@@ -90,13 +90,13 @@ describe("MlflowOtlpExporter", () => {
     const span = fakeSpan({ attributes: { [AI_SPAN_TYPE]: "llm" } });
     await collectExport(exporter, [span]);
     expect(exported.length).toBe(1);
-    expect((exported[0].attributes as Record<string, unknown>)["mlflow.spanType"]).toBe("LLM");
+    expect((exported[0]!.attributes as Record<string, unknown>)["mlflow.spanType"]).toBe("LLM");
   });
 
   it("maps gen_ai.request.model to mlflow.llm.model", async () => {
     const span = fakeSpan({ attributes: { [GEN_AI_REQUEST_MODEL]: "claude-sonnet-4-20250514" } });
     await collectExport(exporter, [span]);
-    expect((exported[0].attributes as Record<string, unknown>)["mlflow.llm.model"]).toBe("claude-sonnet-4-20250514");
+    expect((exported[0]!.attributes as Record<string, unknown>)["mlflow.llm.model"]).toBe("claude-sonnet-4-20250514");
   });
 
   it("computes mlflow.chat.tokenUsage from gen_ai usage attrs", async () => {
@@ -104,7 +104,7 @@ describe("MlflowOtlpExporter", () => {
       attributes: { [GEN_AI_USAGE_INPUT_TOKENS]: 100, [GEN_AI_USAGE_OUTPUT_TOKENS]: 50 },
     });
     await collectExport(exporter, [span]);
-    const attrs = exported[0].attributes as Record<string, unknown>;
+    const attrs = exported[0]!.attributes as Record<string, unknown>;
     expect(attrs["mlflow.chat.tokenUsage"]).toEqual({
       input_tokens: 100,
       output_tokens: 50,
@@ -124,7 +124,7 @@ describe("MlflowOtlpExporter", () => {
       },
     });
     await collectExport(exporter, [span]);
-    const attrs = exported[0].attributes as Record<string, unknown>;
+    const attrs = exported[0]!.attributes as Record<string, unknown>;
     expect(attrs["mlflow.chat.tokenUsage"]).toEqual({
       input_tokens: 910,
       output_tokens: 7,
@@ -141,13 +141,13 @@ describe("MlflowOtlpExporter", () => {
       attributes: { [GEN_AI_REQUEST_MODEL]: "gpt-4", [GEN_AI_SYSTEM]: "openai" },
     });
     await collectExport(exporter, [span]);
-    expect((exported[0].attributes as Record<string, unknown>)["mlflow.llm.provider"]).toBe("openai");
+    expect((exported[0]!.attributes as Record<string, unknown>)["mlflow.llm.provider"]).toBe("openai");
   });
 
   it("does not emit provider when no model present", async () => {
     const span = fakeSpan({ attributes: { [GEN_AI_SYSTEM]: "openai" } });
     await collectExport(exporter, [span]);
-    expect((exported[0].attributes as Record<string, unknown>)["mlflow.llm.provider"]).toBeUndefined();
+    expect((exported[0]!.attributes as Record<string, unknown>)["mlflow.llm.provider"]).toBeUndefined();
   });
 
   it("processes ai.node.input event into mlflow.spanInputs", async () => {
@@ -155,7 +155,7 @@ describe("MlflowOtlpExporter", () => {
       events: [{ name: EVENT_NODE_INPUT, attributes: { data: JSON.stringify({ query: "hello" }) } }],
     });
     await collectExport(exporter, [span]);
-    expect((exported[0].attributes as Record<string, unknown>)["mlflow.spanInputs"]).toEqual({ query: "hello" });
+    expect((exported[0]!.attributes as Record<string, unknown>)["mlflow.spanInputs"]).toEqual({ query: "hello" });
   });
 
   it("processes ai.node.output event into mlflow.spanOutputs", async () => {
@@ -163,7 +163,7 @@ describe("MlflowOtlpExporter", () => {
       events: [{ name: EVENT_NODE_OUTPUT, attributes: { data: JSON.stringify({ result: 42 }) } }],
     });
     await collectExport(exporter, [span]);
-    expect((exported[0].attributes as Record<string, unknown>)["mlflow.spanOutputs"]).toEqual({ result: 42 });
+    expect((exported[0]!.attributes as Record<string, unknown>)["mlflow.spanOutputs"]).toEqual({ result: 42 });
   });
 
   it("processes ai.llm.cost event into mlflow.llm.cost", async () => {
@@ -171,7 +171,7 @@ describe("MlflowOtlpExporter", () => {
       events: [{ name: EVENT_LLM_COST, attributes: { input_cost: 0.01, output_cost: 0.02, total_cost: 0.03 } }],
     });
     await collectExport(exporter, [span]);
-    expect((exported[0].attributes as Record<string, unknown>)["mlflow.llm.cost"]).toEqual({
+    expect((exported[0]!.attributes as Record<string, unknown>)["mlflow.llm.cost"]).toEqual({
       input_cost: 0.01,
       output_cost: 0.02,
       total_cost: 0.03,
@@ -186,7 +186,7 @@ describe("MlflowOtlpExporter", () => {
       ],
     });
     await collectExport(exporter, [span]);
-    const inputs = (exported[0].attributes as Record<string, unknown>)["mlflow.spanInputs"] as Record<string, unknown>;
+    const inputs = (exported[0]!.attributes as Record<string, unknown>)["mlflow.spanInputs"] as Record<string, unknown>;
     expect(inputs["system_prompt"]).toBe("You are helpful");
     expect(inputs["user_prompt"]).toBe("Summarize this");
     expect(inputs["prompt_name"]).toBe("summary");
@@ -268,7 +268,7 @@ describe("MlflowOtlpExporter", () => {
     // string under `mlflow.spanInputs.raw`. `mlflow.spanInputs` itself MUST
     // still be set (the fallback path), but it MUST NOT carry parsed-shape
     // keys from the malformed payload.
-    const exportedAttrs = exported[0].attributes as Record<string, unknown>;
+    const exportedAttrs = exported[0]!.attributes as Record<string, unknown>;
     const inputs = exportedAttrs["mlflow.spanInputs"] as Record<string, unknown>;
     expect(inputs).toBeDefined();
     expect(inputs["raw"]).toBe("not valid json");
@@ -410,19 +410,19 @@ describe("MlflowOtlpExporter", () => {
     it("promotes ai.human.action to mlflow.human.action", async () => {
       const span = fakeSpan({ attributes: { [AI_HUMAN_ACTION]: "approve" } });
       await collectExport(exporter, [span]);
-      expect((exported[0].attributes as Record<string, unknown>)["mlflow.human.action"]).toBe("approve");
+      expect((exported[0]!.attributes as Record<string, unknown>)["mlflow.human.action"]).toBe("approve");
     });
 
     it("promotes ai.human.actor only when present", async () => {
       const withActor = fakeSpan({ attributes: { [AI_HUMAN_ACTION]: "reject", [AI_HUMAN_ACTOR]: "alice" } });
       await collectExport(exporter, [withActor]);
-      expect((exported[0].attributes as Record<string, unknown>)["mlflow.human.actor"]).toBe("alice");
+      expect((exported[0]!.attributes as Record<string, unknown>)["mlflow.human.actor"]).toBe("alice");
 
       // Reset for second assertion
       exported = [];
       const withoutActor = fakeSpan({ attributes: { [AI_HUMAN_ACTION]: "reject" } });
       await collectExport(exporter, [withoutActor]);
-      expect((exported[0].attributes as Record<string, unknown>)["mlflow.human.actor"]).toBeUndefined();
+      expect((exported[0]!.attributes as Record<string, unknown>)["mlflow.human.actor"]).toBeUndefined();
     });
 
     it("promotes confidence bucket and source at intervention", async () => {
@@ -434,7 +434,7 @@ describe("MlflowOtlpExporter", () => {
         },
       });
       await collectExport(exporter, [span]);
-      const attrs = exported[0].attributes as Record<string, unknown>;
+      const attrs = exported[0]!.attributes as Record<string, unknown>;
       expect(attrs["mlflow.human.confidence_bucket_at_intervention"]).toBe("low");
       expect(attrs["mlflow.human.confidence_source_at_intervention"]).toBe("self-reported-numeric");
     });
@@ -442,7 +442,7 @@ describe("MlflowOtlpExporter", () => {
     it("no mlflow.human.* tags without ai.human.action", async () => {
       const span = fakeSpan({ attributes: { [AI_SPAN_TYPE]: "chain" } });
       await collectExport(exporter, [span]);
-      const attrs = exported[0].attributes as Record<string, unknown>;
+      const attrs = exported[0]!.attributes as Record<string, unknown>;
       const humanKeys = Object.keys(attrs).filter((k) => k.startsWith("mlflow.human."));
       expect(humanKeys).toEqual([]);
     });
@@ -452,7 +452,7 @@ describe("MlflowOtlpExporter", () => {
     it("promotes ai.route.confidence_bucket to mlflow.route.confidence_bucket", async () => {
       const span = fakeSpan({ attributes: { [AI_ROUTE_CONFIDENCE_BUCKET]: "high" } });
       await collectExport(exporter, [span]);
-      const attrs = exported[0].attributes as Record<string, unknown>;
+      const attrs = exported[0]!.attributes as Record<string, unknown>;
       expect(attrs["mlflow.route.confidence_bucket"]).toBe("high");
     });
 
@@ -464,14 +464,14 @@ describe("MlflowOtlpExporter", () => {
         },
       });
       await collectExport(exporter, [span]);
-      const attrs = exported[0].attributes as Record<string, unknown>;
+      const attrs = exported[0]!.attributes as Record<string, unknown>;
       expect(attrs["mlflow.route.confidence_source"]).toBe("logprob");
     });
 
     it("no mlflow.route.* tags without route confidence attrs", async () => {
       const span = fakeSpan({ attributes: { [AI_SPAN_TYPE]: "chain" } });
       await collectExport(exporter, [span]);
-      const attrs = exported[0].attributes as Record<string, unknown>;
+      const attrs = exported[0]!.attributes as Record<string, unknown>;
       const routeKeys = Object.keys(attrs).filter((k) => k.startsWith("mlflow.route."));
       expect(routeKeys).toEqual([]);
     });
@@ -479,21 +479,21 @@ describe("MlflowOtlpExporter", () => {
     it("promotes ai.freshness.violation to mlflow.freshness.violation when truthy", async () => {
       const span = fakeSpan({ attributes: { [AI_FRESHNESS_VIOLATION]: "true" } });
       await collectExport(exporter, [span]);
-      const attrs = exported[0].attributes as Record<string, unknown>;
+      const attrs = exported[0]!.attributes as Record<string, unknown>;
       expect(attrs["mlflow.freshness.violation"]).toBe(true);
     });
 
     it("promotes ai.freshness.witness_resource to mlflow.freshness.resource", async () => {
       const span = fakeSpan({ attributes: { [AI_FRESHNESS_WITNESS_RESOURCE]: "postgres:orders" } });
       await collectExport(exporter, [span]);
-      const attrs = exported[0].attributes as Record<string, unknown>;
+      const attrs = exported[0]!.attributes as Record<string, unknown>;
       expect(attrs["mlflow.freshness.resource"]).toBe("postgres:orders");
     });
 
     it("no mlflow.freshness.* tags without freshness attrs", async () => {
       const span = fakeSpan({ attributes: { [AI_SPAN_TYPE]: "chain" } });
       await collectExport(exporter, [span]);
-      const attrs = exported[0].attributes as Record<string, unknown>;
+      const attrs = exported[0]!.attributes as Record<string, unknown>;
       const freshnessKeys = Object.keys(attrs).filter((k) => k.startsWith("mlflow.freshness."));
       expect(freshnessKeys).toEqual([]);
     });

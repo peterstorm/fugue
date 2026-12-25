@@ -124,7 +124,7 @@ const createFakeGitPort = (opts?: { failPull?: boolean; shas?: string[] }): GitP
       return ok(undefined);
     },
     currentSha: async () => {
-      const sha = shas[Math.min(shaIndex, shas.length - 1)];
+      const sha = shas[Math.min(shaIndex, shas.length - 1)]!;
       shaIndex++;
       return ok(gitSha(sha));
     },

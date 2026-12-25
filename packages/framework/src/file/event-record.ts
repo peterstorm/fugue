@@ -604,19 +604,13 @@ export const tryParseEventRecordJson = (
   return ok(deserialized.value);
 };
 
-/**
- * Serialize a record to its on-disk JSON. Throws on anything the strict
- * reader would reject; the event is pre-scanned first (`assertLosslessEvent`)
- * and the JSON is then round-trip-verified to catch non-finite numbers.
- */
-const serializeFileEventRecordUnchecked = (
+/** Throws on a field the strict reader would refuse. */
+const assertRecordFields = (
   sequence: number,
   dedupKey: string,
   recordedAtMs: number,
   event: unknown,
-): string => {
-  assertLosslessEventUnchecked(event);
-
+): void => {
   const violation = sequenceDomainError(sequence);
   if (violation !== null) {
     throw new Error(
@@ -638,6 +632,21 @@ const serializeFileEventRecordUnchecked = (
       "serializeFileEventRecord: event must not be undefined — the strict reader treats an undefined event as missing (FR-009)",
     );
   }
+};
+
+/**
+ * Serialize a record to its on-disk JSON. Throws on anything the strict
+ * reader would reject; the event is pre-scanned first (`assertLosslessEvent`)
+ * and the JSON is then round-trip-verified to catch non-finite numbers.
+ */
+const serializeFileEventRecordUnchecked = (
+  sequence: number,
+  dedupKey: string,
+  recordedAtMs: number,
+  event: unknown,
+): string => {
+  assertLosslessEventUnchecked(event);
+  assertRecordFields(sequence, dedupKey, recordedAtMs, event);
 
   // The message tails are this codec's pinned inventory.
   return losslessRoundTrip(
@@ -722,6 +731,15 @@ export const serializeFileEventRecord = (
   }
 };
 
+/** Why a deserialized event is refused for its nesting or a literal reserved tag key, or `null`. */
+const reservedTagError = (event: unknown): string | null => {
+  const reserved = findReservedTagKey(event);
+  if (reserved.kind === "clean") return null;
+  return reserved.kind === "too-deep"
+    ? `event nesting exceeds the safe depth ceiling ${MAX_SAFE_RECORD_DEPTH} at ${reserved.path} (depth ${reserved.depth}) — deeper values would overflow the reader's recursive walks; the record is corrupt or hostile and the reader fails closed (FR-009)`
+    : `event contains literal reserved serializer tag key ${JSON.stringify(reserved.key)} at ${reserved.path} — the write boundary pre-scan forbids literal tag keys in plain objects (they exist only as toJson's own markers), so this record is corrupt or hostile (FR-009)`;
+};
+
 /**
  * Strict-parse a deserialized record (FR-009); any violation returns `err`
  * naming `source`. A literal reserved tag key in a plain object can only be a
@@ -766,17 +784,8 @@ const parseFileEventRecordUnchecked = (
     return err(`${source}: missing event field (FR-009)`);
   }
 
-  const reserved = findReservedTagKey(event);
-  if (reserved.kind !== "clean") {
-    if (reserved.kind === "too-deep") {
-      return err(
-        `${source}: event nesting exceeds the safe depth ceiling ${MAX_SAFE_RECORD_DEPTH} at ${reserved.path} (depth ${reserved.depth}) — deeper values would overflow the reader's recursive walks; the record is corrupt or hostile and the reader fails closed (FR-009)`,
-      );
-    }
-    return err(
-      `${source}: event contains literal reserved serializer tag key ${JSON.stringify(reserved.key)} at ${reserved.path} — the write boundary pre-scan forbids literal tag keys in plain objects (they exist only as toJson's own markers), so this record is corrupt or hostile (FR-009)`,
-    );
-  }
+  const tagError = reservedTagError(event);
+  if (tagError !== null) return err(`${source}: ${tagError}`);
 
   return ok({
     schemaVersion: JOURNAL_SCHEMA_VERSION,
@@ -839,17 +848,12 @@ type ScanExpansion =
 
 const childrenOf = (frames: readonly ScanFrame[]): ScanExpansion => ({ kind: "children", frames });
 
-/** Value pushed before key, entries reversed: pops in DFS order. */
-const mapFrames = (value: ReadonlyMap<unknown, unknown>, frame: ScanFrame): ScanFrame[] => {
-  const entries = [...value.entries()];
-  const frames: ScanFrame[] = [];
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const [k, v] = entries[i];
-    frames.push(childFrame(frame, v, `[map entry #${i} value]`));
-    frames.push(childFrame(frame, k, `[map entry #${i} key]`));
-  }
-  return frames;
-};
+/** Reversed, so that the frames pop in DFS order: each key, then its value. */
+const mapFrames = (value: ReadonlyMap<unknown, unknown>, frame: ScanFrame): ScanFrame[] =>
+  [...value.entries()].flatMap(([k, v], i) => [
+    childFrame(frame, k, `[map entry #${i} key]`),
+    childFrame(frame, v, `[map entry #${i} value]`),
+  ]).toReversed();
 
 const setFrames = (value: ReadonlySet<unknown>, frame: ScanFrame): ScanFrame[] => {
   const items = [...value.values()];
@@ -884,8 +888,7 @@ const plainObjectExpansion = (value: object, frame: ScanFrame): ScanExpansion =>
     }
   }
   const frames: ScanFrame[] = [];
-  for (let i = keys.length - 1; i >= 0; i--) {
-    const key = keys[i];
+  for (const key of keys.toReversed()) {
     frames.push(childFrame(frame, ownValue(value, key), renderPathSegment(key)));
   }
   return childrenOf(frames);

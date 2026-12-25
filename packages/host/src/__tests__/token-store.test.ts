@@ -276,8 +276,8 @@ describe("createRedisTokenStore", () => {
       const failures = [r1, r2].filter(r => !r.ok);
       expect(successes.length).toBe(1);
       expect(failures.length).toBe(1);
-      if (!failures[0].ok) {
-        expect(failures[0].error.kind).toBe("team-already-exists");
+      if (!failures[0]!.ok) {
+        expect(failures[0]!.error.kind).toBe("team-already-exists");
       }
     });
 

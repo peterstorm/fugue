@@ -46,7 +46,7 @@ describe("replayEvents", () => {
     ];
 
     let i = 0;
-    const executor: Executor<CountState, CountEvent, CountCtx> = async () => events[i++];
+    const executor: Executor<CountState, CountEvent, CountCtx> = async () => events[i++]!;
 
     const liveResult = await runStateMachine(job, counterMachine, executor, {
       errorEventOf: (_c) => ({ type: "DONE" } as CountEvent),

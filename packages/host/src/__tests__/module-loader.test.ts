@@ -491,7 +491,7 @@ describe("Module Loader", () => {
 
       expect(result.loaded).toHaveLength(0);
       expect(result.errors).toHaveLength(1);
-      expect(result.errors[0].error.kind).toBe("discovery-failed");
+      expect(result.errors[0]!.error.kind).toBe("discovery-failed");
     });
   });
 

@@ -74,11 +74,10 @@ const unquote = (raw: string): { readonly value: string } | undefined => {
  */
 export const parseEnvFile = (refPath: string, content: string): Result<ResolvedSecrets, HostError> => {
   const out: Record<string, string> = Object.create(null);
-  const lines = content.split(/\r?\n/);
 
-  for (let i = 0; i < lines.length; i++) {
+  for (const [i, line] of content.split(/\r?\n/).entries()) {
     const lineNo = i + 1;
-    const trimmed = lines[i].trim();
+    const trimmed = line.trim();
 
     if (trimmed === "" || trimmed.startsWith("#")) continue;
 

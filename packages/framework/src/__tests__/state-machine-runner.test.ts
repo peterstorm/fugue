@@ -365,10 +365,10 @@ describe("runStateMachine", () => {
 
     expect(called).toBe(true);
     expect(traces).toHaveLength(1);
-    expect(traces[0].outcome).toBe("skipped");
-    expect(traces[0].state.kind).toBe("pending");
-    expect(traces[0].nextState.kind).toBe("pending");
-    expect(traces[0].event).toBeUndefined();
+    expect(traces[0]!.outcome).toBe("skipped");
+    expect(traces[0]!.state.kind).toBe("pending");
+    expect(traces[0]!.nextState.kind).toBe("pending");
+    expect(traces[0]!.event).toBeUndefined();
   });
 
   // The abort trace reads the clock through the same guard every other trace
@@ -426,11 +426,11 @@ describe("runStateMachine", () => {
     });
 
     expect(traces.length).toBe(2);
-    expect(traces[0].state.kind).toBe("pending");
-    expect(traces[0].nextState.kind).toBe("running");
-    expect(traces[0].outcome).toBe("success");
-    expect(traces[1].state.kind).toBe("running");
-    expect(traces[1].nextState.kind).toBe("succeeded");
+    expect(traces[0]!.state.kind).toBe("pending");
+    expect(traces[0]!.nextState.kind).toBe("running");
+    expect(traces[0]!.outcome).toBe("success");
+    expect(traces[1]!.state.kind).toBe("running");
+    expect(traces[1]!.nextState.kind).toBe("succeeded");
   });
 
   it("emits retry outcome in trace when state does not change (FR-011 trace)", async () => {
@@ -458,11 +458,11 @@ describe("runStateMachine", () => {
 
     // First transition: running->running (retry), second: running->succeeded
     expect(traces.length).toBe(2);
-    expect(traces[0].outcome).toBe("retry");
-    expect(traces[0].state.kind).toBe("running");
-    expect(traces[0].nextState.kind).toBe("running");
-    expect(traces[1].outcome).toBe("success");
-    expect(traces[1].nextState.kind).toBe("succeeded");
+    expect(traces[0]!.outcome).toBe("retry");
+    expect(traces[0]!.state.kind).toBe("running");
+    expect(traces[0]!.nextState.kind).toBe("running");
+    expect(traces[1]!.outcome).toBe("success");
+    expect(traces[1]!.nextState.kind).toBe("succeeded");
   });
 
   it("appends event on every successful transition (FR-005 + US6)", async () => {
@@ -475,8 +475,8 @@ describe("runStateMachine", () => {
     const opts: KernelRunOpts<State, Event, Context> = { errorEventOf: defaultErrorEventOf };
     await runStateMachine(job, simpleMachine, executor, opts);
     expect(job.events).toHaveLength(2);
-    expect((job.events[0].event as Event).type).toBe("START");
-    expect((job.events[1].event as Event).type).toBe("DONE");
+    expect((job.events[0]!.event as Event).type).toBe("START");
+    expect((job.events[1]!.event as Event).type).toBe("DONE");
   });
 
   it("a fresh invocation inherits no state from a prior one (FR-011)", async () => {

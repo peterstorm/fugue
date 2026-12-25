@@ -303,9 +303,9 @@ describe("createReapFaultEscalation (broken-seam escalation policy)", () => {
     const esc = createReapFaultEscalation(logger);
     esc.runCycle(() => esc.onFault());
     expect(logs).toHaveLength(1);
-    expect(logs[0].level).toBe("error");
-    expect(logs[0].msg).toContain("waitpid FFI fault");
-    expect(logs[0].data).toMatchObject({ faultCount: 1 });
+    expect(logs[0]!.level).toBe("error");
+    expect(logs[0]!.msg).toContain("waitpid FFI fault");
+    expect(logs[0]!.data).toMatchObject({ faultCount: 1 });
   });
 
   test("faults 2..9 of a run are throttled; the 10th consecutive fault logs again with faultCount=10", () => {
@@ -313,8 +313,8 @@ describe("createReapFaultEscalation (broken-seam escalation policy)", () => {
     const esc = createReapFaultEscalation(logger);
     for (let i = 0; i < 10; i++) esc.runCycle(() => esc.onFault());
     expect(logs).toHaveLength(2);
-    expect(logs[0].data).toMatchObject({ faultCount: 1 });
-    expect(logs[1].data).toMatchObject({ faultCount: 10 });
+    expect(logs[0]!.data).toMatchObject({ faultCount: 1 });
+    expect(logs[1]!.data).toMatchObject({ faultCount: 10 });
   });
 
   test("a fault-free cycle resets the counter — a later fault is the 'first' again (transient faults don't stay elevated)", () => {
@@ -324,7 +324,7 @@ describe("createReapFaultEscalation (broken-seam escalation policy)", () => {
     esc.runCycle(() => {}); // healthy cycle → reset
     esc.runCycle(() => esc.onFault()); // fault 1 again → logged as faultCount=1
     expect(logs).toHaveLength(2);
-    expect(logs[1].data).toMatchObject({ faultCount: 1 });
+    expect(logs[1]!.data).toMatchObject({ faultCount: 1 });
   });
 
   test("works without a logger (log port is optional at the PID-1 boundary)", () => {

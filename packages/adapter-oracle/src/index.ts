@@ -554,11 +554,10 @@ interface FakeOracleRoute {
 export const createFakeOracleCapability = (
   routes: Readonly<Record<string, unknown[] | FakeOracleRoute>>,
 ): CapabilityHandle<"oracle"> => {
-  const matchRoute = (sql: string): FakeOracleRoute | null => {
-    // Own-property guard: SQL equal to "constructor"/"toString" must not
-    // resolve an inherited function as a phantom route.
-    if (Object.prototype.hasOwnProperty.call(routes, sql)) {
-      const direct = routes[sql];
+  const matchRoute = (sql: OracleReadSql): FakeOracleRoute | null => {
+    // A parsed SELECT/WITH statement is never the name of an inherited member.
+    const direct = routes[sql];
+    if (direct !== undefined) {
       return Array.isArray(direct) ? { rows: direct } : direct;
     }
     let bestMatch: FakeOracleRoute | null = null;

@@ -119,7 +119,7 @@ describe("frameworkError factories", () => {
       const e = frameworkError.missingCapability("a", "llm", [{ nodeId: "b", capability: "cache" }]);
       if (e.kind === "missing-capability") {
         expect(e.missing[0].nodeId).toBe(N("a"));
-        expect(e.missing[1].nodeId).toBe(N("b"));
+        expect(e.missing[1]!.nodeId).toBe(N("b"));
       }
     });
   });

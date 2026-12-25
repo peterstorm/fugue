@@ -11,6 +11,8 @@
     "noUnusedParameters": true,
     "noImplicitReturns": true,
     "noFallthroughCasesInSwitch": true,
+    // Reading `list[0]` or `record[key]` may find nothing, so its type says so.
+    "noUncheckedIndexedAccess": true,
     "target": "ES2023",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",

@@ -355,11 +355,10 @@ const readSpendTotals = async (
   key: string,
   numericEntries: readonly SpendNumericEntry[],
 ): Promise<readonly SpendTotal[]> => {
-  const currentValues = await Promise.all(
-    numericEntries.map(([field]) => client.hget(key, field)),
+  const stored = await Promise.all(
+    numericEntries.map(async ([field, delta]) => ({ field, delta, raw: await client.hget(key, field) })),
   );
-  return numericEntries.map(([field, delta], index) => {
-    const raw = currentValues[index];
+  return stored.map(({ field, delta, raw }) => {
     const current = raw === null ? 0 : parseSpendRecordInteger(raw);
     if (current === undefined) {
       throw new Error(`Redis spend append found malformed ${field} value '${raw}'`);

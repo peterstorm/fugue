@@ -122,9 +122,7 @@ describe("env-file SecretsSource", () => {
 
     it("fails closed on a malformed line with no '=' (never silently dropped)", () => {
       const r = parseEnvFile("/ref", "GOOD=1\nthis is not valid\nALSO=2\n");
-      expect(isErr(r)).toBe(true);
-      if (!isErr(r)) return;
-      expect(r.error.kind).toBe("config-invalid");
+      expect(r).toMatchObject({ ok: false, error: { kind: "config-invalid", message: expect.stringContaining("malformed line 2:") } });
     });
 
     it("fails closed on an invalid key", () => {

@@ -1025,7 +1025,7 @@ for (const model of MODELS) {
         expect(refreshRequests(w).length).toBeGreaterThan(0);
         for (const r of refreshRequests(w)) {
           expect(r.form.client_id).toBe(AGENT_ENTRA_ID);
-          expect(stored).toContain(r.form.refresh_token);
+          expect<(string | undefined)[]>(stored).toContain(r.form.refresh_token);
         }
         // No app credential was issued for the delegated capability.
         expect(issuedOfKind(w, "entra-app-access-token")).toHaveLength(0);

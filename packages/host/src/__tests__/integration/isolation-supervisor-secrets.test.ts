@@ -187,7 +187,7 @@ describe("Supervisor-secrets-absence: handles refs only, never secret material (
     // (a) The minted password reaches the server EXACTLY ONCE, as a `>`-prefixed
     // SETUSER token — the transient handoff, never bare.
     expect(admin.setUserCalls.length).toBe(1);
-    const issuedRules = admin.setUserCalls[0].rules;
+    const issuedRules = admin.setUserCalls[0]!.rules;
     const passwordTokens = issuedRules.filter((tok) => tok === `>${password}`);
     expect(passwordTokens.length).toBe(1);
     // The password NEVER appears bare (un-prefixed) in the issued rules — the only

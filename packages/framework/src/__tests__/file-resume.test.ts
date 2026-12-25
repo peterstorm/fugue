@@ -505,7 +505,7 @@ describe("resumeFileJob — corrupt event log variants fail closed (FR-009)", ()
     const dir = tempDir();
     const journal = createFileJournal(dir, { now: () => 7 });
     await journal.appendEvent({ type: "STEP" }, "k0");
-    const [name] = readdirSync(join(dir, EVENTS_DIR)).filter((n) => n.endsWith(".json"));
+    const name = readdirSync(join(dir, EVENTS_DIR)).filter((n) => n.endsWith(".json"))[0]!;
     const path = join(dir, EVENTS_DIR, name);
     const contents = readFileSync(path, "utf-8");
     writeFileSync(path, contents.slice(0, contents.length - 15)); // torn mid-token
@@ -523,7 +523,7 @@ describe("resumeFileJob — corrupt event log variants fail closed (FR-009)", ()
     const dir = tempDir();
     const journal = createFileJournal(dir, { now: () => 7 });
     await journal.appendEvent({ type: "STEP" }, "k0");
-    const [name] = readdirSync(join(dir, EVENTS_DIR)).filter((n) => n.endsWith(".json"));
+    const name = readdirSync(join(dir, EVENTS_DIR)).filter((n) => n.endsWith(".json"))[0]!;
     writeFileSync(
       join(dir, EVENTS_DIR, name),
       toJson({ schemaVersion: 7, sequence: 0, dedupKey: "k0", recordedAtMs: 7, event: { type: "STEP" } }),
@@ -554,7 +554,7 @@ describe("resumeFileJob — corrupt event log variants fail closed (FR-009)", ()
       const dir = tempDir();
       const journal = createFileJournal(dir, { now: () => 7 });
       await journal.appendEvent({ type: "STEP" }, "k0");
-      const [name] = readdirSync(join(dir, EVENTS_DIR)).filter((entry) => entry.endsWith(".json"));
+      const name = readdirSync(join(dir, EVENTS_DIR)).filter((entry) => entry.endsWith(".json"))[0]!;
       writeFileSync(
         join(dir, EVENTS_DIR, name),
         `{"schemaVersion":1,"sequence":0,"dedupKey":"k0","recordedAtMs":7,"event":${eventJson}}`,
@@ -578,7 +578,7 @@ describe("resumeFileJob — corrupt event log variants fail closed (FR-009)", ()
     await journal.appendEvent({ type: "STEP" }, "k1");
     await journal.appendEvent({ type: "STEP" }, "k2");
     const names = readdirSync(join(dir, EVENTS_DIR)).filter((n) => n.endsWith(".json")).sort();
-    rmSync(join(dir, EVENTS_DIR, names[1])); // delete 000001 — the strict reader must fail, never silently skip
+    rmSync(join(dir, EVENTS_DIR, names[1]!)); // delete 000001 — the strict reader must fail, never silently skip
 
     const resumed = await resume(dir, "sequence-gap");
     expect(resumed.ok).toBe(false);
@@ -587,14 +587,14 @@ describe("resumeFileJob — corrupt event log variants fail closed (FR-009)", ()
     if (resumed.error.kind !== "checkpoint-corrupt") return;
     expect(resumed.error.message).toContain("sequence 2");
     expect(resumed.error.message).toContain("contiguity");
-    expect(resumed.error.message).toContain(names[2]); // the file that breaks the contiguity
+    expect(resumed.error.message).toContain(names[2]!); // the file that breaks the contiguity
   });
 
   it("a filename-digest mismatch (renamed record) ⇒ checkpoint-corrupt naming the file", async () => {
     const dir = tempDir();
     const journal = createFileJournal(dir, { now: () => 7 });
     await journal.appendEvent({ type: "STEP" }, "k0");
-    const [name] = readdirSync(join(dir, EVENTS_DIR)).filter((n) => n.endsWith(".json"));
+    const name = readdirSync(join(dir, EVENTS_DIR)).filter((n) => n.endsWith(".json"))[0]!;
     // Swap the digest suffix — the content no longer matches its filename
     // (ADR-0076 tamper/tear check).
     renameSync(

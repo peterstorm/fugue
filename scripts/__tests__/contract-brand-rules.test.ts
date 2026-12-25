@@ -120,7 +120,7 @@ describe("the contract-brand-single-minter family", () => {
 
   it("the public lint entry read every fixture and every rule: no file errored, and each rule refused something", () => {
     expect({ exitCode: LINTED.exitCode, errorCount: LINTED.verdict.errorCount, stderr: LINTED.stderr }).toEqual({ exitCode: 1, errorCount: 0, stderr: "" });
-    for (const v of LINTED.verdict.violations) if (v.rule.startsWith(FAMILY_PREFIX)) expect(v.text).toBe(CORPUS[v.line - 1]);
+    for (const v of LINTED.verdict.violations) if (v.rule.startsWith(FAMILY_PREFIX)) expect(v.text).toBe(CORPUS[v.line - 1]!);
     for (const rule of FAMILY) expect({ rule: rule.name, refused: LINTED.verdict.violations.some((v) => v.rule === rule.name) }).toEqual({ rule: rule.name, refused: true });
   });
 });

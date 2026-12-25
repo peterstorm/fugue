@@ -87,11 +87,11 @@ const headroom = (limits: Cost, spent: Cost): Remaining =>
 /** A seed whose ceilings are lower than `limits`, so the resume counts as raised and projects every dispatch. */
 const seedFor = (s: Scenario, samples: readonly Cost[]): FanRefusalSeed => {
   const cs = [{ kind: "tokens" as const, limit: Math.max(0, s.limits.tokens - 1) }, { kind: "calls" as const, limit: Math.max(0, s.limits.calls - 1) }];
-  const canonical = ceilingsOfRemaining(headroom({ tokens: cs[0].limit, calls: cs[1].limit }, ZERO));
+  const canonical = ceilingsOfRemaining(headroom({ tokens: cs[0]!.limit, calls: cs[1]!.limit }, ZERO));
   return {
     version: 1, estimator: s.estimator, samples: samples.map(asSample), estimate: asSample(maxOf(samples)), ceilings: canonical,
     refusal: fanRefusal({
-      ceiling: canonical[0] ?? cs[0], perChildEstimate: 0, estimatorApplied: "largest-seen",
+      ceiling: canonical[0] ?? cs[0]!, perChildEstimate: 0, estimatorApplied: "largest-seen",
       effectiveConcurrency: 1, completed: 0, remaining: s.width, lowerBound: false,
     }),
   };

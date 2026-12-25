@@ -57,8 +57,8 @@ describe("serializeValue / deserializeValue", () => {
     const val = [new Map([["k", "v"]]), new Map([["p", "q"]])];
     const restored = deserializeValue(serializeValue(val)) as Array<Map<string, string>>;
     expect(restored[0]).toBeInstanceOf(Map);
-    expect(restored[0].get("k")).toBe("v");
-    expect(restored[1].get("p")).toBe("q");
+    expect(restored[0]!.get("k")).toBe("v");
+    expect(restored[1]!.get("p")).toBe("q");
   });
 
   it("handles undefined and null", () => {

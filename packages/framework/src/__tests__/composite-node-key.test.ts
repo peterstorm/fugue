@@ -492,7 +492,7 @@ describe("collision-freedom", () => {
     for (let i = 0; i < nodeIds.length; i += 1) {
       // Immutable construction — `undefined` components mean "absent" to the codec.
       const opts = optsOf(namespaces[i], indexes[i], attempts[i]);
-      const key = compositeNodeKey(N(nodeIds[i]), opts);
+      const key = compositeNodeKey(N(nodeIds[i]!), opts);
       keys.add(key);
       addresses.add(JSON.stringify([nodeIds[i], opts.namespace ?? null, opts.index ?? null, opts.attempt ?? null]));
     }
