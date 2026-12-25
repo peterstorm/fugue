@@ -22,6 +22,7 @@ import { describe, it, expect } from "bun:test";
 import { createSupervisor } from "../../supervisor/supervisor.js";
 import type { AdmissionPort, AdmissionOutcome, AuthDeps, SupervisorDeps } from "../../supervisor/supervisor.js";
 import type { WorkerLifecyclePort, EnsuredWorker } from "../../supervisor/lifecycle/spawn-port.js";
+import { fakeWorkerLifecycle } from "../fixtures/worker-lifecycle-fake.js";
 import type { UdsTransport } from "../../supervisor/uds-proxy.js";
 import { ok } from "@fuguejs/framework";
 import { markTenant, tenantId } from "../../domain/tenant.js";
@@ -53,16 +54,9 @@ const baseConfig = {
 } as unknown as HostConfig;
 
 
-const lifecycleLiveByTenant = (sockOf: (t: TenantId) => string): WorkerLifecyclePort => ({
+const lifecycleLiveByTenant = (sockOf: (t: TenantId) => string): WorkerLifecyclePort => fakeWorkerLifecycle({
   ensureWorker: async (t) => ok<EnsuredWorker, HostError>({ udsPath: sockOf(t) }),
-  drain: async () => ok(undefined),
-  evict: async () => ok(undefined),
-  onCrash: async () => ok(undefined),
-  reconcileReadopt: async () => ok({ adopted: [], pruned: [] }),
   liveWorkerCount: () => 1,
-  idleEvictSweep: async () => [],
-  livenessSweep: async () => [],
-  stopSpawning: () => {},
 });
 
 /**

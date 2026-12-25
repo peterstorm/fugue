@@ -159,6 +159,12 @@ const removeRecord = async (ctx: LifecycleCtx, tenant: TenantId): Promise<void> 
   if (!r.ok) ctx.logger.warn("[worker-lifecycle] registry remove failed (continuing)", { tenant });
 };
 
+/** The slot is free before the record's I/O, so a refused write cannot hold it. */
+const forgetWorker = async (ctx: LifecycleCtx, tenant: TenantId): Promise<void> => {
+  ctx.workers.release(tenant);
+  await removeRecord(ctx, tenant);
+};
+
 /** A draining worker exited: land `drainComplete`, then free the slot and the record. */
 const completeDrain = async (
   ctx: LifecycleCtx,
@@ -168,8 +174,7 @@ const completeDrain = async (
 ): Promise<void> => {
   const done = ctx.lifecycle.drainComplete(draining, ctx.clock());
   if (!done.ok) ctx.logger.error(invariantMessage, { tenant });
-  ctx.workers.release(tenant);
-  await removeRecord(ctx, tenant);
+  await forgetWorker(ctx, tenant);
 };
 
 /**
@@ -198,13 +203,14 @@ const hardStopAndForget = async (
   tenant: TenantId,
   pid: number | undefined,
 ): Promise<void> => {
-  ctx.workers.release(tenant);
-  await removeRecord(ctx, tenant);
+  await forgetWorker(ctx, tenant);
   if (pid === undefined) return;
   await stopWorker(ctx, tenant, pid, "hard-stop");
 };
 
-const waitForUds = async (ctx: LifecycleCtx, record: WorkerRecord): Promise<boolean> => {
+type BootOutcome = "ready" | "timed-out" | "pod-stopping";
+
+const waitForUds = async (ctx: LifecycleCtx, record: WorkerRecord): Promise<BootOutcome> => {
   const deadline = ctx.clock() + ctx.config.spawnReadyTimeoutMs;
   for (;;) {
     let alive = false;
@@ -217,16 +223,22 @@ const waitForUds = async (ctx: LifecycleCtx, record: WorkerRecord): Promise<bool
       });
       alive = false;
     }
-    if (ctx.podStop.begun) return false; // a booting worker holds no work, so it is aborted
-    if (alive) return true;
-    if (ctx.clock() >= deadline) return false;
+    if (ctx.podStop.begun) return "pod-stopping";
+    if (alive) return "ready";
+    if (ctx.clock() >= deadline) return "timed-out";
     await sleep(ctx.config.spawnReadyPollMs);
   }
+};
+
+const refuseWhileStopping = (ctx: LifecycleCtx, tenant: TenantId): Result<never, HostError> => {
+  ctx.logger.info("[worker-lifecycle] pod is shutting down — refusing new worker", { tenant });
+  return err(workerUnavailable(tenant));
 };
 
 /** A tenant whose worker still holds its socket is refused later, by `WorkerTable.reserve`. */
 const admitSpawn = (ctx: LifecycleCtx, tenant: TenantId): Result<TenantSpawnConfig, HostError> => {
   const { config, logger } = ctx;
+  if (ctx.podStop.begun) return refuseWhileStopping(ctx, tenant);
   if (config.maxLiveWorkers !== undefined && ctx.workers.liveCount() >= config.maxLiveWorkers) {
     logger.warn("[worker-lifecycle] at SUPERVISOR_MAX_LIVE_WORKERS — refusing new worker", { tenant, cap: config.maxLiveWorkers });
     return err(workerUnavailable(tenant));
@@ -274,10 +286,10 @@ const spawnWorkerProcess = async (
   extraEnv: Readonly<Record<string, string>> | undefined,
 ): Promise<Result<WorkerHandle, HostError>> => {
   const { config } = ctx;
+  // Again after `admitSpawn`: the shutdown may have begun while the credential was provisioned.
   if (ctx.podStop.begun) {
-    ctx.logger.info("[worker-lifecycle] pod is shutting down — refusing new worker", { tenant });
     ctx.workers.release(tenant);
-    return err(workerUnavailable(tenant));
+    return refuseWhileStopping(ctx, tenant);
   }
   const spawnResult = await ctx.spawn.spawn({
     tenant,
@@ -316,9 +328,14 @@ const markWorkerLive = async (
     health: "live",
     eagerPin,
   };
-  const ready = await waitForUds(ctx, probeRecord);
-  if (!ready) {
-    logger.warn("[worker-lifecycle] worker UDS did not become ready in time — killing + worker-unavailable", { tenant, pid: handle.pid });
+  const boot = await waitForUds(ctx, probeRecord);
+  if (boot !== "ready") {
+    match(boot)
+      .with("timed-out", () =>
+        logger.warn("[worker-lifecycle] worker UDS did not become ready in time — killing + worker-unavailable", { tenant, pid: handle.pid }))
+      .with("pod-stopping", () =>
+        logger.info("[worker-lifecycle] pod is shutting down — killing a worker that is still booting and holds no work", { tenant, pid: handle.pid }))
+      .exhaustive();
     return abortSpawn(ctx, tenant, handle.pid, "abort-unannounced-spawn");
   }
 
@@ -471,16 +488,16 @@ const onCrash = async (
   const current = ctx.workers.get(tenant);
   if (current === undefined) return ok(undefined);
   if (ctx.podStop.begun) {
-    logger.info("[worker-lifecycle] worker exited during pod shutdown — not restarting", { tenant, exitCode });
-    ctx.workers.release(tenant);
-    await removeRecord(ctx, tenant);
+    // An adopted worker has no observable exit code, so null is not proof of a crash.
+    if (exitCode === 0) logger.info("[worker-lifecycle] worker drained and exited during pod shutdown", { tenant });
+    else logger.warn("[worker-lifecycle] worker exited without a clean exit code during pod shutdown — its runs may be cut off", { tenant, exitCode });
+    await forgetWorker(ctx, tenant);
     return ok(undefined);
   }
   const crashed = ctx.lifecycle.crash(current, exitCode, ctx.clock());
   if (!crashed.ok) {
     logger.warn("[worker-lifecycle] crash from non-crashable phase — dropping entry", { tenant, phase: current.phase });
-    ctx.workers.release(tenant);
-    await removeRecord(ctx, tenant);
+    await forgetWorker(ctx, tenant);
     return ok(undefined);
   }
   ctx.workers.replace(crashed.value);

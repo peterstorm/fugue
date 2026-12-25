@@ -26,6 +26,7 @@ import type { RedisTenantRegistry } from "../../../../supervisor/registry/redis-
 import { createFakeAuditSink } from "../../../../supervisor/audit/audit-sink-log-redis.js";
 import type { FakeAuditSink } from "../../../../supervisor/audit/audit-sink-log-redis.js";
 import type { WorkerLifecyclePort } from "../../../../supervisor/lifecycle/spawn-port.js";
+import { fakeWorkerLifecycle } from "../../../fixtures/worker-lifecycle-fake.js";
 import type { TokenStorePort, LogPort } from "../../../../ports.js";
 import { resolvingTokenStore, teamToken } from "../../../fixtures/team-token.js";
 
@@ -46,16 +47,11 @@ interface RecordingLifecycle extends WorkerLifecyclePort {
 const recordingLifecycle = (opts: { failEvict?: boolean } = {}): RecordingLifecycle => {
   const evicted: TenantId[] = [];
   return {
-    get evicted() { return evicted as readonly TenantId[]; },
-    ensureWorker: async () => ok({ udsPath: "/run/x.sock" }),
-    drain: async () => ok(undefined),
-    evict: async (t) => { evicted.push(t); return opts.failEvict ? err(redisUnavailable("evict")) : ok(undefined); },
-    onCrash: async () => ok(undefined),
-    reconcileReadopt: async () => ok({ adopted: [], pruned: [] }),
-    liveWorkerCount: () => 0,
-    idleEvictSweep: async () => [],
-    livenessSweep: async () => [],
-    stopSpawning: () => {},
+    evicted,
+    ...fakeWorkerLifecycle({
+      ensureWorker: async () => ok({ udsPath: "/run/x.sock" }),
+      evict: async (t) => { evicted.push(t); return opts.failEvict ? err(redisUnavailable("evict")) : ok(undefined); },
+    }),
   };
 };
 

@@ -18,6 +18,7 @@ import { createSupervisor } from "../../supervisor/supervisor.js";
 import type { SupervisorDeps, AuthDeps, AdmissionPort } from "../../supervisor/supervisor.js";
 import type { AdminTenantsDeps } from "../../http/handlers/admin/tenants.js";
 import type { WorkerLifecyclePort } from "../../supervisor/lifecycle/spawn-port.js";
+import { fakeWorkerLifecycle } from "../fixtures/worker-lifecycle-fake.js";
 import { markTenant, tenantId } from "../../domain/tenant.js";
 import type { Tenant, TenantId, TenantRegistryView } from "../../domain/tenant.js";
 import type { AdmissionDecision } from "../../supervisor/routing.js";
@@ -60,16 +61,10 @@ interface RecordingLifecycle extends WorkerLifecyclePort {
 const recordingLifecycle = (): RecordingLifecycle => {
   const ensured: TenantId[] = [];
   return {
-    get ensured() { return ensured as readonly TenantId[]; },
-    ensureWorker: async (t) => { ensured.push(t); return err(workerUnavailable(t)); },
-    drain: async () => ok(undefined),
-    evict: async () => ok(undefined),
-    onCrash: async () => ok(undefined),
-    reconcileReadopt: async () => ok({ adopted: [], pruned: [] }),
-    liveWorkerCount: () => 0,
-    idleEvictSweep: async () => [],
-    livenessSweep: async () => [],
-    stopSpawning: () => {},
+    ensured,
+    ...fakeWorkerLifecycle({
+      ensureWorker: async (t) => { ensured.push(t); return err(workerUnavailable(t)); },
+    }),
   };
 };
 

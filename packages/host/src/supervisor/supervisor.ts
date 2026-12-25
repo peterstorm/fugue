@@ -110,6 +110,8 @@ interface SupervisorServer {
   readonly port: number;
   /** Stops accepting connections; resolves once every open request has been answered. */
   readonly stop: () => Promise<void>;
+  /** Cuts the connections that `stop` is still waiting for. */
+  readonly closeConnections: () => Promise<void>;
   readonly openRequests: () => number;
 }
 
@@ -356,6 +358,7 @@ const bindSupervisorServer = async (
   return ok({
     port: bunServer.port ?? config.PORT,
     stop: () => bunServer.stop(),
+    closeConnections: () => bunServer.stop(true),
     openRequests: () => bunServer.pendingRequests,
   });
 };
@@ -408,6 +411,7 @@ const answerOpenRequests = async (server: SupervisorServer, timeoutMs: number, l
   const outcome = await Promise.race([answered, deadline]).finally(() => clearTimeout(timer));
   if (outcome === "deadline") {
     logger.warn("[supervisor] drain timeout — closing connections that are still open", { openRequests: server.openRequests(), timeoutMs });
+    await server.closeConnections();
   }
 };
 

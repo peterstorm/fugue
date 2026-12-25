@@ -80,7 +80,7 @@ export interface WorkerLifecyclePort {
    */
   readonly livenessSweep: () => Promise<readonly TenantId[]>;
   /**
-   * Pod shutdown has begun; irreversible. From here no worker is started or
+   * The supervisor is stopping; irreversible. From here no worker is started or
    * restarted: one started now would miss the thin-init's drain signal and hold
    * the pod open. A request for a live worker is still served, any other is
    * `worker-unavailable`, and a worker's exit is the end of its drain, not a crash.

@@ -34,7 +34,9 @@ The upper bounds and the warning about a too-short grace are now part of the pur
 
 ## Change Gate
 
-Expected exception: the typecheck step is undecided for test files under `packages/host/src/__tests__`, which have no tsconfig of their own; `typecheck:scripts` compiles them.
+Exception: the typecheck step is undecided for test files under `packages/host/src/__tests__`, which have no tsconfig of their own.
+
+Correction, made with PR #147: the registered reason says that `typecheck:scripts` compiles these files. It does not, and no project command does.
 
 ## Validation
 

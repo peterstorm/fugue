@@ -29,6 +29,7 @@ import { emptyRegistry } from "../../domain/registry.js";
 import { gitSha } from "@fuguejs/framework";
 import type { AuthDeps, AdmissionPort, SupervisorDeps } from "../../supervisor/supervisor.js";
 import type { WorkerLifecyclePort, EnsuredWorker } from "../../supervisor/lifecycle/spawn-port.js";
+import { fakeWorkerLifecycle } from "../fixtures/worker-lifecycle-fake.js";
 import { createSupervisor, createTerminationHandler } from "../../supervisor/supervisor.js";
 import { TENANT_HEADER_NAME } from "../../domain/tenant-header.js";
 import type { UdsTransport } from "../../supervisor/uds-proxy.js";
@@ -91,16 +92,9 @@ const admissionAlwaysTracked = (
   };
 };
 
-const lifecycleLive = (udsPath: string): WorkerLifecyclePort => ({
+const lifecycleLive = (udsPath: string): WorkerLifecyclePort => fakeWorkerLifecycle({
   ensureWorker: async () => ok<EnsuredWorker, HostError>({ udsPath }),
-  drain: async () => ok(undefined),
-  evict: async () => ok(undefined),
-  onCrash: async () => ok(undefined),
-  reconcileReadopt: async () => ok({ adopted: [], pruned: [] }),
   liveWorkerCount: () => 1,
-  idleEvictSweep: async () => [],
-  livenessSweep: async () => [],
-  stopSpawning: () => {},
 });
 
 // Records every tenant id passed to `ensureWorker`, while delegating to a live
@@ -124,17 +118,9 @@ const lifecycleRecording = (
   };
 };
 
-const lifecycleDown: WorkerLifecyclePort = {
+const lifecycleDown = fakeWorkerLifecycle({
   ensureWorker: async (t) => err(workerUnavailable(t)),
-  drain: async () => ok(undefined),
-  evict: async () => ok(undefined),
-  onCrash: async () => ok(undefined),
-  reconcileReadopt: async () => ok({ adopted: [], pruned: [] }),
-  liveWorkerCount: () => 0,
-  idleEvictSweep: async () => [],
-  livenessSweep: async () => [],
-  stopSpawning: () => {},
-};
+});
 
 const aliveRedis: RedisConnectivityPort = { ping: async () => ok(undefined) };
 
@@ -460,17 +446,17 @@ describe("createSupervisor — shutdown answers the open requests first", () => 
   const withWaitingCaller = async (drainTimeoutMs: number) => {
     const events: string[] = [];
     const warnings: { msg: string; data?: Record<string, unknown> }[] = [];
-    let workerAnswers = (_response: Response): void => {};
+    const answer = Promise.withResolvers<Response>();
     const reached = Promise.withResolvers<void>();
     const sup = await createSupervisor(buildDeps({
       config: { ...baseConfig, DRAIN_TIMEOUT_MS: drainTimeoutMs },
       auth: acmeAuth(TOKEN),
       registryView: registryViewOf([makeTenant("acme")]),
       lifecycle: { ...lifecycleLive("/run/fugue/acme.sock"), stopSpawning: () => { events.push("stop-spawning"); } },
-      transport: () => new Promise((resolve) => {
-        workerAnswers = (response) => resolve(ok(response));
+      transport: async () => {
         reached.resolve();
-      }),
+        return ok(await answer.promise);
+      },
       logger: { ...silentLog, warn: (msg, data) => { warnings.push({ msg, data }); } },
       onShutdown: async () => { events.push("cleanup"); },
     }));
@@ -478,7 +464,7 @@ describe("createSupervisor — shutdown answers the open requests first", () => 
     const url = `http://127.0.0.1:${sup.value.server?.port}`;
     const caller = fetch(`${url}/runs/dag1`, { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` }, body: "{}" });
     await reached.promise;
-    return { sup: sup.value, url, caller, events, warnings, workerAnswers: (r: Response) => workerAnswers(r) };
+    return { sup: sup.value, url, caller, events, warnings, workerAnswers: answer.resolve };
   };
 
   it("a caller waiting for a run gets its answer; cleanup and the end of shutdown wait for it", async () => {
@@ -492,7 +478,7 @@ describe("createSupervisor — shutdown answers the open requests first", () => 
     workerAnswers(new Response("x".repeat(500_000), { status: 200 }));
     const answer = await caller;
     expect(answer.status).toBe(200);
-    expect((await answer.text()).length).toBe(500_000); // sent in full, not cut at the exit
+    expect((await answer.text()).length).toBe(500_000); // sent in full, although the shutdown had begun
     await stopped;
     expect(events).toEqual(["stop-spawning", "cleanup", "stopped"]);
     expect(sup.getState().phase).toBe("stopped");
@@ -513,14 +499,14 @@ describe("createSupervisor — shutdown answers the open requests first", () => 
   });
 
   it("a request that never ends holds the shutdown only for DRAIN_TIMEOUT_MS, and is reported", async () => {
-    const { sup, caller, events, warnings, workerAnswers } = await withWaitingCaller(100);
+    const { sup, caller, events, warnings } = await withWaitingCaller(100);
+    const cut = caller.then(() => "answered", () => "cut");
     const startedAt = performance.now();
     await sup.shutdown();
     expect(performance.now() - startedAt).toBeGreaterThanOrEqual(95);
     expect(events).toEqual(["stop-spawning", "cleanup"]);
     expect(warnings).toEqual([{ msg: "[supervisor] drain timeout — closing connections that are still open", data: { openRequests: 1, timeoutMs: 100 } }]);
-    workerAnswers(new Response("late"));
-    await caller;
+    expect(await cut).toBe("cut"); // the connection is closed, not left open behind a stopped supervisor
   });
 });
 
