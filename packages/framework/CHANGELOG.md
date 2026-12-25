@@ -9,6 +9,13 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- On BullMQ, a job enqueued without its own `attempts` now gets the queue's
+  `defaultAttempts`. The default was erased, so such a job ran once and was not
+  retried. This includes the host's human-review runs, which should get five
+  attempts.
+
 ### Changed
 
 - Fugue's source now compiles under TypeScript's `exactOptionalPropertyTypes`, so a
