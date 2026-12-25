@@ -1,6 +1,7 @@
 {
   "name": "@fuguejs/delegation-client",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "description": "Reference client for starting and re-authorizing delegated Fugue runs from a browser: reads what the host requires and presents the user's Entra token (ADR-0110).",
   "repository": {
     "type": "git",

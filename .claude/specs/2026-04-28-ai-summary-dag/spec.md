@@ -3,7 +3,7 @@
 **Spec ID:** 2026-04-28-ai-summary-dag
 **Created:** 2026-04-28
 **Status:** Draft
-**Owner:** peter.hansen@oister.dk
+**Owner:** peterstorm
 
 ## Summary
 
@@ -305,8 +305,8 @@ External factors this feature depends on:
 
 | Date | Change | Author |
 |------|--------|--------|
-| 2026-04-28 | Initial draft from brainstorm output | peter.hansen@oister.dk |
-| 2026-04-28 | Resolved 20 clarification markers (Q1-Q5) | peter.hansen@oister.dk |
+| 2026-04-28 | Initial draft from brainstorm output | peterstorm |
+| 2026-04-28 | Resolved 20 clarification markers (Q1-Q5) | peterstorm |
 
 ---
 

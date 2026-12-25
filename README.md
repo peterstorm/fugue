@@ -133,3 +133,7 @@ bun run generate:brand-rules   # Regenerate the contract-brand lint rules from s
 ```
 
 `bun run verify` does not start or stop a contributor's Redis server, and it does not include the independent production-base-image Oracle smoke. The prerequisites and both proof surfaces are documented in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).

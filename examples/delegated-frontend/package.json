@@ -1,6 +1,7 @@
 {
   "name": "@fuguejs/delegated-frontend",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "private": true,
   "type": "module",
   "description": "Reference browser app for delegated runs (ADR-0110): Keycloak sign-in brokered to Entra, the user's Entra token per agent through MSAL with no extra prompt, and a same-origin proxy to the host.",

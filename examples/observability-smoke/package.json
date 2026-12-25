@@ -1,6 +1,7 @@
 {
   "name": "@fuguejs/observability-smoke",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "private": true,
   "type": "module",
   "description": "End-to-end check that a host run's traces and domain events reach MLflow and Azure AI Foundry.",
