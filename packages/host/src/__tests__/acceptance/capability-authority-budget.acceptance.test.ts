@@ -43,16 +43,13 @@ import type {
   RunStartWiring,
 } from "../../domain/run-authority-contract.js";
 import type { HostConfig } from "../../domain/config.js";
-import {
-  ENTRA_EXCHANGE_AUDIENCE,
-  createCapturingAuditSink,
-  createCapturingLogger,
-  createCapturingTracer,
-  createIdentityTransports,
-  createInMemoryRedis,
-  identityDeploymentEnv,
-} from "./support/identity-fakes.js";
-import type { CapturingAuditSink, IdentityDeployment, IdentityTransportFakes } from "./support/identity-fakes.js";
+import { ENTRA_EXCHANGE_AUDIENCE, createIdentityTransports } from "./support/identity-transports.js";
+import { createCapturingAuditSink, createCapturingLogger, createCapturingTracer } from "./support/capturing-sinks.js";
+import { createInMemoryRedis } from "./support/in-memory-redis.js";
+import { identityDeploymentEnv } from "./support/identity-deployment.js";
+import type { CapturingAuditSink } from "./support/capturing-sinks.js";
+import type { IdentityDeployment } from "./support/identity-deployment.js";
+import type { IdentityTransportFakes } from "./support/identity-transports.js";
 import { createCredentialLedger } from "./support/credential-sentinel.js";
 import {
   AGENT_CLIENT,

@@ -34,8 +34,14 @@ import {
   type CreateNodeContextOptions,
 } from "../adapters/node-context-factory.js";
 import { buildCacheKey } from "../domain/cache-keys.js";
-import { unbrokeredAccessOf } from "../domain/run-authority.js";
-import type { EntraObjectId, EntraPrincipal, EntraTenantId, RealmSubject, RunAuthority } from "../domain/run-authority-contract.js";
+import { unbrokeredAccessOf } from "../domain/run-access.js";
+import type {
+  EntraObjectId,
+  EntraPrincipal,
+  EntraTenantId,
+  RealmSubject,
+  RunAuthority,
+} from "../domain/run-authority-contract.js";
 // The wiring tests are authority-agnostic: the context hands whatever authority
 // it is given through untouched, so they run under the admin's run on an
 // unbrokered host.

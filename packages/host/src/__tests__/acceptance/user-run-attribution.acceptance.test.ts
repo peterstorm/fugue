@@ -16,7 +16,7 @@
  * handle (entry point: adapters/run-composition.ts). Every node runs for real
  * and calls its narrowed handle, so each credential reaches the Graph transport.
  *
- * Fakes sit only at the network, storage and clock edges (identity-fakes.ts):
+ * Fakes sit only at the network, storage and clock edges (identity-transports.ts, in-memory-redis.ts, clock-control.ts):
  * realm, Entra, JWKS and Graph transports, the realm signature verifier and an
  * in-memory Redis. No dep is stubbed and no AuthIdentity, plan or RunAuthority
  * is hand-built. `createContext` and `executeDag` are wrapped only to record
@@ -100,24 +100,16 @@ import type {
   RunMintingAuthority,
   RunStartWiring,
 } from "../../domain/run-authority-contract.js";
-import {
-  createCapturingAuditSink,
-  createCapturingLogger,
-  createCapturingTracer,
-  createIdentityTransports,
-  createInMemoryRedis,
-  createSharedInfra,
-  identityDeploymentEnv,
-} from "./support/identity-fakes.js";
-import type {
-  CapturingAuditSink,
-  CapturingLogger,
-  CapturingTracer,
-  IdentityDeployment,
-  IdentityTransportFakes,
-  InMemoryRedis,
-  InProcessUdsTransport,
-} from "./support/identity-fakes.js";
+import { createCapturingAuditSink, createCapturingLogger, createCapturingTracer } from "./support/capturing-sinks.js";
+import { createIdentityTransports } from "./support/identity-transports.js";
+import { createInMemoryRedis } from "./support/in-memory-redis.js";
+import { createSharedInfra } from "./support/shared-infra.js";
+import { identityDeploymentEnv } from "./support/identity-deployment.js";
+import type { CapturingAuditSink, CapturingLogger, CapturingTracer } from "./support/capturing-sinks.js";
+import type { IdentityDeployment } from "./support/identity-deployment.js";
+import type { IdentityTransportFakes } from "./support/identity-transports.js";
+import type { InMemoryRedis } from "./support/in-memory-redis.js";
+import type { InProcessUdsTransport } from "./support/in-process-uds.js";
 import {
   assertNoCredentialMaterial,
   capturedSurfaces,
@@ -304,7 +296,7 @@ type RunHops = Pick<RunDagDeps, "createContext" | "executeDag">;
 const productionSeams = async (): Promise<ProductionSeams> => {
   const runPath = await loadRunPathSeams();
   const composition = await import("../../adapters/run-composition.js");
-  const { originOf } = await import("../../domain/run-authority.js");
+  const { originOf } = await import("../../domain/run-authority-views.js");
   return {
     ...runPath,
     createRunContextFactory: composition.createRunContextFactory,

@@ -88,16 +88,16 @@ import type {
   BoundAuthority,
   CustodySeconds,
   DelegationWindow,
-  EpochMs,
   RunAuthority,
   UserDelegatedAuthority,
 } from "../domain/run-authority-contract.js";
+import type { EpochMs } from "../domain/primitives.js";
 import { tenantId } from "../domain/tenant-id.js";
 import { createRedisRunStore } from "../hitl/adapters/run-store.js";
 import { createRunLeaseAuthority } from "../hitl/ports.js";
 import type { RunStatusUpdate } from "../hitl/run-status.js";
 import { tryRunTimestampMs } from "../hitl/types.js";
-import { createInMemoryRedis } from "./acceptance/support/identity-fakes.js";
+import { createInMemoryRedis } from "./acceptance/support/in-memory-redis.js";
 import { isRecord } from "./acceptance/support/parse.js";
 import { delegationAdapterWorld, type DelegationParty } from "./fixtures/custody-lifecycle-world.js";
 import {

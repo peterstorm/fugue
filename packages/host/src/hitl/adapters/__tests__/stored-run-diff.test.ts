@@ -13,7 +13,7 @@ import type { DagId, Result, RunId } from "@fuguejs/framework";
 import { parseRunRecording } from "@fuguejs/framework/testing";
 import { compileDagToMachine, persistDagContext } from "@fuguejs/framework/advanced";
 import { markTeam } from "../../../domain/auth.js";
-import { unbrokeredAccessOf } from "../../../domain/run-authority.js";
+import { unbrokeredAccessOf } from "../../../domain/run-access.js";
 import { tenantId } from "../../../domain/tenant.js";
 import { createRunLeaseAuthority } from "../../ports.js";
 import { tryRunTimestampMs } from "../../types.js";

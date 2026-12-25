@@ -82,10 +82,10 @@ import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
 import type {
   AdmittedCapability,
   BoundAuthority,
-  EpochMs,
   RedactedSecret,
   UserDelegatedAuthority,
 } from "../../domain/run-authority-contract.js";
+import type { EpochMs } from "../../domain/primitives.js";
 import type { TenantId } from "../../domain/tenant-id.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────

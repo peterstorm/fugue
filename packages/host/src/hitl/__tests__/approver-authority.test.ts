@@ -17,7 +17,7 @@ import { markTeam } from "../../domain/auth.js";
 import type { TeamsApprover } from "../../domain/auth.js";
 import { parseEntraObjectId } from "../../domain/entra-guid.js";
 import { epochMsOf } from "../../domain/duration.js";
-import { unbrokeredAccessOf } from "../../domain/run-authority.js";
+import { unbrokeredAccessOf } from "../../domain/run-access.js";
 import type { Initiator, RunAuthority } from "../../domain/run-authority-contract.js";
 import { tryRunTimestampMs, parseTeamsActivityId } from "../types.js";
 import type { DecideAttempt, RunMetadata, RunView, UnauthorizedAttempt, UnknownRunAttempt } from "../types.js";

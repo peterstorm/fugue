@@ -44,7 +44,7 @@ import type { AgentClientMap } from "../../domain/auth.js";
 import { agentClientIdForDag } from "../../domain/auth.js";
 import type { RunAuthorityLifecycle } from "../../domain/delegated-custody-contract.js";
 import { reauthorizationNeedOf } from "../../domain/acquisition-fault.js";
-import { requirementsOf } from "../../domain/run-authority.js";
+import { requirementsOf } from "../../domain/run-authority-views.js";
 import type { AuthorityChange, AuthorityChanged } from "../../domain/run-authority-contract.js";
 import { mintingAuthorityOf } from "../../adapters/run-authority-lifecycle.js";
 import type { TenantId } from "../../domain/tenant.js";

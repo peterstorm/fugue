@@ -34,12 +34,13 @@ import type {
   AdmittedRun,
   AuthorizedRun,
   BoundAuthority,
-  DurationMs,
-  EpochMs,
   EstablishmentRefusal,
   RunAuthority,
 } from "../domain/run-authority-contract.js";
-import { bindAdmission, checkAdmittedAuthority, type Unbranded } from "../domain/run-authority.js";
+import type { DurationMs, EpochMs } from "../domain/primitives.js";
+import { bindAdmission } from "../domain/run-authority.js";
+import { checkAdmittedAuthority } from "../domain/run-authority-drift.js";
+import { type Unbranded } from "../domain/primitives.js";
 
 /** IN-18: the module's one brand cast; its argument is checked arm by arm. */
 const brandAuthorizedRun = (run: Unbranded<AuthorizedRun>): AuthorizedRun => run as AuthorizedRun;

@@ -53,11 +53,11 @@ import {
   FRAMEWORK_ERROR_KINDS,
   usageOfError,
   FrameworkAugmentedError,
-  federationRejectedCause,
   type FrameworkError,
   type PartialTokenUsage,
   type Retriability,
 } from "../types/errors.js";
+import { federationRejectedCause } from "../types/authority-unavailable.js";
 import type { Capability } from "../types/node.js";
 import {
   probeErrorCode,

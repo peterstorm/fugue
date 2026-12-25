@@ -10,7 +10,8 @@ import { ok, err } from "@fuguejs/framework";
 import type { HumanAction, NodeId, Result, RunId } from "@fuguejs/framework";
 import { canAccessDag } from "../domain/auth.js";
 import type { AuthIdentity, Team, TeamsApprover } from "../domain/auth.js";
-import type { EpochMs, Initiator, RunAuthority } from "../domain/run-authority-contract.js";
+import type { EpochMs } from "../domain/primitives.js";
+import type { Initiator, RunAuthority } from "../domain/run-authority-contract.js";
 import type {
   ActingPrincipal,
   ApprovalChannel,

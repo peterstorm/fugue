@@ -26,10 +26,10 @@ import type {
   BoundAuthority,
   EntraObjectId,
   EntraTenantId,
-  EpochMs,
   RealmSubject,
   UserDelegatedAuthority,
 } from "../../../domain/run-authority-contract.js";
+import type { EpochMs } from "../../../domain/primitives.js";
 import { tenantId, type TenantId } from "../../../domain/tenant-id.js";
 import { delegatingAccessFor, SITES_READ, unwrap } from "./capability-authority-kit.js";
 

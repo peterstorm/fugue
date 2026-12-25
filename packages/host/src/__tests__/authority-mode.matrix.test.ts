@@ -44,10 +44,13 @@ import { parseCustodySeconds } from "../domain/__tests__/fixtures/custody-second
 import { durationOfMs, epochMsOf } from "../domain/duration.js";
 import { redactSecret } from "../domain/redacted-secret.js";
 import { boundAs } from "../domain/__tests__/fixtures/admitted-run.js";
-import { accessOf, checkAdmittedAuthority, planRunAuthority, routeRequirement } from "../domain/run-authority.js";
+import { accessOf } from "../domain/run-access.js";
+import { checkAdmittedAuthority } from "../domain/run-authority-drift.js";
+import { planRunAuthority } from "../domain/run-authority.js";
+import { routeRequirement } from "../domain/run-authority-views.js";
 import { manifestAuthorityOf } from "../domain/manifest-authority.js";
 import type { LogPort } from "../ports.js";
-import { createCapturingAuditSink } from "./acceptance/support/identity-fakes.js";
+import { createCapturingAuditSink } from "./acceptance/support/capturing-sinks.js";
 import { orgHostOf } from "../domain/__tests__/fixtures.js";
 import {
   BUILT_IN_BROKERED_NAMESPACES,
@@ -404,7 +407,7 @@ describe("INV-2 owner: the one brokered-namespace rule", () => {
   });
 });
 
-// ── Sibling rows: run-authority.ts (admission's access, the route, the drift check) ──
+// ── Sibling rows: run-access.ts, run-authority-views.ts and run-authority-drift.ts (admission's access, the route, the drift check) ──
 
 const ISSUER = "https://kc.example.com/realms/fugue-platform";
 const TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";

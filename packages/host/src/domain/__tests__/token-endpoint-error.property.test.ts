@@ -37,7 +37,7 @@ import type {
   TokenEndpointErrorResponse,
   TokenEndpointFailure,
 } from "../capability-authority-contract.js";
-import type { NonEmptyArray } from "../run-authority-contract.js";
+import type { NonEmptyArray } from "../primitives.js";
 import { classifyTokenEndpointError } from "../token-endpoint-error.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────

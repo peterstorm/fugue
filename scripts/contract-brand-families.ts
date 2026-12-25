@@ -66,11 +66,11 @@ export const BRAND_FAMILIES: readonly BrandFamily[] = [
   }),
   familyOf({
     key: "authority-cause",
-    owner: "packages/framework/src/types/errors.ts",
+    owner: "packages/framework/src/types/authority-unavailable.ts",
     brands: ["FederationRejectedCause", "CallerSafeAuthorityUnavailableCause", "CallerSafeAuthorityUnavailable"],
     labels: [],
     summary:
-      "the authority-unavailable cause's two brands are minted only in packages/framework/src/types/errors.ts. FederationRejectedCause is minted by federationRejectedCause, which writes an own aadsts key exactly when there is a code (never an own aadsts: undefined, which isFrameworkError's exact own-data comparison would refuse); CallerSafeAuthorityUnavailable and CallerSafeAuthorityUnavailableCause are minted by callerSafeAuthorityUnavailable, which omits Entra's AADSTS code, so a caller-safe value is a proof that the code was dropped. A cast elsewhere would forge either proof; this rule refuses a cast to any of the three outside the owner file and the tests. The brands are module-private unique symbols, not the host contract's Brand, so they have no Brand literal form.",
+      "the authority-unavailable cause's two brands are minted only in packages/framework/src/types/authority-unavailable.ts. FederationRejectedCause is minted by federationRejectedCause, which writes an own aadsts key exactly when there is a code (never an own aadsts: undefined, which isFrameworkError's exact own-data comparison would refuse); CallerSafeAuthorityUnavailable and CallerSafeAuthorityUnavailableCause are minted by callerSafeAuthorityUnavailable, which omits Entra's AADSTS code, so a caller-safe value is a proof that the code was dropped. A cast elsewhere would forge either proof; this rule refuses a cast to any of the three outside the owner file and the tests. The brands are module-private unique symbols, not the host contract's Brand, so they have no Brand literal form.",
     fixHint:
       "Build a federation rejection's cause with federationRejectedCause(reason, aadsts?), and a caller's view of an authority-unavailable failure with callerSafeAuthorityUnavailable(error), both from @fuguejs/framework.",
   }),

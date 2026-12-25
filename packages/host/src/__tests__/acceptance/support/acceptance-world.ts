@@ -56,47 +56,24 @@ import { canonicalTeam, formatToken } from "../../../domain/auth.js";
 import type { AuthenticatedUser, Team } from "../../../domain/auth.js";
 import { epochMsOf } from "../../../domain/duration.js";
 import type { TokenStorePort } from "../../../ports.js";
-import type {
-  AdmitRunAuthorityFn,
-  AdmittedRun,
-  AuthorizedRun,
-  CapabilityCatalog,
-  ComposeRunAuthorityWiringFn,
-  DelegatedAuthorizationHeaderName,
-  DelegatedTokenInvalidReason,
-  Initiator,
-  RunAuthority,
-  RunAuthorityIdentity,
-  RunStartWiring,
-  SyncRunBracket,
-} from "../../../domain/run-authority-contract.js";
+import type { AdmitRunAuthorityFn, AdmittedRun, AuthorizedRun, CapabilityCatalog, ComposeRunAuthorityWiringFn, DelegatedAuthorizationHeaderName, DelegatedTokenInvalidReason, Initiator, RunAuthority, RunAuthorityIdentity, RunStartWiring, SyncRunBracket } from "../../../domain/run-authority-contract.js";
 import { parseEntraObjectId, parseEntraTenantId } from "../../../domain/entra-guid.js";
 import { parseRealmSubject } from "../../../domain/jwt-validation.js";
 import type { brokerAuditPayload } from "../../../adapters/broker-audit.js";
 import { isRecord, parseOrFail, unwrap } from "./parse.js";
-import {
-  REALM_ASSERTION_KID,
-  createCapturingAuditSink,
-  createCapturingLogger,
-  createCapturingTracer,
-  createFakeRealmVerifier,
-  createIdentityTransports,
-  createInMemoryRedis,
-  createInProcessUdsTransport,
-  createJwtSigner,
-  identityDeploymentEnv,
-} from "./identity-fakes.js";
-import type {
-  AuditCall,
-  CapturedFormPost,
-  CapturingLogger,
-  IdentityDeployment,
-  IdentityTransportFakes,
-  InMemoryRedis,
-  InProcessUdsTransport,
-  JwtClaims,
-  JwtSigner,
-} from "./identity-fakes.js";
+import { REALM_ASSERTION_KID, createIdentityTransports } from "./identity-transports.js";
+import { createCapturingAuditSink, createCapturingLogger, createCapturingTracer } from "./capturing-sinks.js";
+import { createFakeRealmVerifier, createJwtSigner } from "./jwt-signer.js";
+import { createInMemoryRedis } from "./in-memory-redis.js";
+import { createInProcessUdsTransport } from "./in-process-uds.js";
+import { identityDeploymentEnv } from "./identity-deployment.js";
+import type { AuditCall, CapturingLogger } from "./capturing-sinks.js";
+import type { CapturedFormPost } from "./entra-token-endpoint.js";
+import type { IdentityTransportFakes } from "./identity-transports.js";
+import type { IdentityDeployment } from "./identity-deployment.js";
+import type { InMemoryRedis } from "./in-memory-redis.js";
+import type { InProcessUdsTransport } from "./in-process-uds.js";
+import type { JwtClaims, JwtSigner } from "./jwt-signer.js";
 import { createCredentialLedger } from "./credential-sentinel.js";
 import type { CredentialKind, CredentialLedger } from "./credential-sentinel.js";
 

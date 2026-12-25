@@ -57,8 +57,13 @@ import type {
 } from "../../domain/capability-authority-contract.js";
 import type { DynamicsReadHandle, MailSendHandle, SitesReadHandle } from "../../domain/capability-scope.js";
 import { epochMsOf } from "../../domain/duration.js";
-import { originOf } from "../../domain/run-authority.js";
-import type { AdmittedCapability, AuthorityMode, BoundAuthority, BrokeredRunAuthority } from "../../domain/run-authority-contract.js";
+import { originOf } from "../../domain/run-authority-views.js";
+import type {
+  AdmittedCapability,
+  AuthorityMode,
+  BoundAuthority,
+  BrokeredRunAuthority,
+} from "../../domain/run-authority-contract.js";
 import {
   CALENDAR_READ,
   CATALOG,

@@ -66,7 +66,7 @@ capabilities.
   `accessOf`, `unbrokeredAccessOf` and the run-store parser `parseRunAccess`,
   which refuses a name in more than one set.
 - **One pure check.** `checkAdmittedAuthority(access, now: BrokeringNow,
-  requirements)` in `packages/host/src/domain/run-authority.ts` classifies each
+  requirements)` in `packages/host/src/domain/run-authority-drift.ts` classifies each
   current requirement name under the boot state (`brokered{catalog}`:
   `classifyCapability`; `unbrokered`: nothing classifies brokered) and compares
   it with its admission:

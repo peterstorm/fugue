@@ -28,10 +28,10 @@ import type {
   DelegatingEntraLeg,
   EntraClientId,
   EntraTenantId,
-  NonEmptyArray,
   RawCapabilityRequirement,
   RequirementRef,
 } from "./run-authority-contract.js";
+import type { NonEmptyArray } from "./primitives.js";
 
 /** The boot values the authority block reads: the very ones run-start admission reads (IN-21). */
 export type ManifestPublication = {

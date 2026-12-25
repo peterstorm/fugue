@@ -50,16 +50,15 @@ import type {
   BoundAuthority,
   CapabilityCatalog,
   DelegatingEntraLeg,
-  DurationMs,
   EntraClientId,
   EntraTenantId,
-  EpochMs,
   Initiator,
   PendingPlan,
   RawCapabilityRequirement,
   UserDelegatedAuthority,
   VerifiedDelegationGrant,
 } from "../../domain/run-authority-contract.js";
+import type { DurationMs, EpochMs } from "../../domain/primitives.js";
 import type { TenantId } from "../../domain/tenant-id.js";
 import type { CustodyBackend } from "./custody-store-contract.js";
 import { createDelegatedCustodyStoreFake } from "./delegated-custody-store-fake.js";

@@ -68,7 +68,8 @@ import type { ReviewReader } from "../review.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import { openDelegationWindow } from "../../domain/delegated-custody.js";
 import { parseCustodySeconds } from "../../domain/__tests__/fixtures/custody-seconds.js";
-import type { DurationMs, EstablishmentRefusal, RunAuthority } from "../../domain/run-authority-contract.js";
+import type { DurationMs } from "../../domain/primitives.js";
+import type { EstablishmentRefusal, RunAuthority } from "../../domain/run-authority-contract.js";
 import type { EstablishForRecordFailure } from "../../domain/delegated-custody-contract.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { admittedOf } from "../../domain/__tests__/fixtures/admitted-run.js";
@@ -738,6 +739,16 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     const { service, store } = setup(dag);
     const res = await service.processRun(store.acquireLease(mkRunId("ghost")));
     expect(res.ok).toBe(true);
+  });
+
+  it("returns a failed run-record read for the queue to retry, leaving the run as it was", async () => {
+    const { service, store } = setup(oneNodeDag());
+    const runId = await startRunOrThrow(service);
+    const outage: HostError = { kind: "redis-unavailable", operation: "GET run" };
+    store.port.get = async () => err(outage);
+
+    expect(await service.processRun(store.acquireLease(runId))).toEqual(err(outage));
+    expect(store.runs.get(runId)?.status.kind).toBe("queued");
   });
 
   it("LC-2: a wake of a run awaiting re-authorization does nothing — no execution, its status and checkpoint unchanged, one warn", async () => {

@@ -6,7 +6,7 @@
  * createAuthMiddleware then createRunDagHandler in createRouter's order, and is
  * admitted by the wiring's admitRunAuthority. The world (acceptance-world.ts)
  * composes composeRunAuthorityWiring over fake transports only
- * (identity-fakes.ts): nothing in admission is stubbed, no AuthIdentity, plan
+ * (identity-transports.ts): nothing in admission is stubbed, no AuthIdentity, plan
  * or authority is hand-built. createContext, executeDag and hitl.startRun are
  * recording observation points (CT-3 and CT-4 decide what follows admission);
  * refusals serialize through errorResponse.

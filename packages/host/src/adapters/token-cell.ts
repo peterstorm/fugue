@@ -26,7 +26,7 @@ import {
   type EncodedCacheKey,
   type TokenCache,
 } from "../domain/token-cache.js";
-import type { EpochMs } from "../domain/run-authority-contract.js";
+import type { EpochMs } from "../domain/primitives.js";
 
 export type FreshToken<W> = {
   readonly token: string;

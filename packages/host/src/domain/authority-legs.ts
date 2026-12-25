@@ -49,10 +49,9 @@ import type {
   KeycloakLeg,
   KeycloakLegKey,
   MintLegs,
-  NonEmptyArray,
-  NonEmptyReadonlySet,
   UnwiredKeycloakLeg,
 } from "./run-authority-contract.js";
+import type { NonEmptyArray, NonEmptyReadonlySet } from "./primitives.js";
 
 type LegConfig = Pick<
   HostConfig,

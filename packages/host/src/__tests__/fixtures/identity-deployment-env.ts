@@ -3,7 +3,7 @@
  * (delegated-audience.matrix, handlers/manifest-authority).
  *
  * A deployment is spelled as host env by the acceptance suite's one builder,
- * `identityDeploymentEnv` (acceptance/support/identity-fakes.ts), so a new
+ * `identityDeploymentEnv` (acceptance/support/identity-deployment.ts), so a new
  * required key or a renamed one reaches these rows from the same place it
  * reaches the acceptance worlds. The realm is never part of the env here: the
  * rows hand the issuer to `planAuthorityLegs` themselves, or set
@@ -18,7 +18,11 @@ import { parseHostConfig, type HostConfig } from "../../domain/config.js";
 import { loadCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { planAuthorityLegs } from "../../domain/authority-legs.js";
 import type { AuthorityLegs, CapabilityCatalog } from "../../domain/run-authority-contract.js";
-import { generatedCustodyKeyring, identityDeploymentEnv, type IdentityDeployment } from "../acceptance/support/identity-fakes.js";
+import {
+  generatedCustodyKeyring,
+  identityDeploymentEnv,
+  type IdentityDeployment,
+} from "../acceptance/support/identity-deployment.js";
 
 export const ADMIN_TOKEN = "0123456789abcdef-admin-token";
 

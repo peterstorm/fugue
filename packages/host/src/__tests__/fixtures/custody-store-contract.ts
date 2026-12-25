@@ -46,9 +46,9 @@ import { parseCustodySeconds } from "../../domain/__tests__/fixtures/custody-sec
 import { durationOfMs, epochMsOf } from "../../domain/duration.js";
 import { custodyKeyOf, encodeCustody } from "../../domain/port/delegated-custody-store.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
-import type { DurationMs, EpochMs } from "../../domain/run-authority-contract.js";
+import type { DurationMs, EpochMs } from "../../domain/primitives.js";
 import type { TenantId } from "../../domain/tenant-id.js";
-import { createInMemoryRedis, type InMemoryRedis } from "../acceptance/support/identity-fakes.js";
+import { createInMemoryRedis, type InMemoryRedis } from "../acceptance/support/in-memory-redis.js";
 import { createDelegatedCustodyStoreFake } from "./delegated-custody-store-fake.js";
 import { agentOf, custodyBindingFor, custodyKeyringOf, initiatorOf, required } from "./delegation-fixtures.js";
 

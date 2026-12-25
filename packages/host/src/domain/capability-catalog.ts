@@ -31,7 +31,6 @@ import type { AgentClientId } from "./auth.js";
 import type {
   AdmittedCapability,
   AuthorityMode,
-  Brand,
   BrokeredNamespaces,
   CapabilityCatalog,
   CapabilityDefinition,
@@ -40,10 +39,10 @@ import type {
   CapabilityScope,
   DelegatedPermission,
   DelegatedPermissions,
-  NonEmptyArray,
   RawCapabilityRequirement,
   RequirementRef,
 } from "./run-authority-contract.js";
+import type { Brand, NonEmptyArray } from "./primitives.js";
 
 // ── Definitions ──────────────────────────────────────────────────────────────
 

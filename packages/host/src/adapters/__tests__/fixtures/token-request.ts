@@ -15,7 +15,8 @@ import type { DelegatedRequest, FederatedAssertion, ResourceAudience } from "../
 import { parseCapabilityCatalog, parseDelegatedPermissions } from "../../../domain/capability-catalog.js";
 import { gateAdmitted } from "../../../domain/capability-gate.js";
 import { inspectFederatedAssertion } from "../../../domain/federated-assertion.js";
-import type { AdmittedCapability, DelegatedPermissions, NonEmptyArray } from "../../../domain/run-authority-contract.js";
+import type { AdmittedCapability, DelegatedPermissions } from "../../../domain/run-authority-contract.js";
+import type { NonEmptyArray } from "../../../domain/primitives.js";
 import { admittedCapabilityIn, MAIL_SEND, unwrap } from "./capability-authority-kit.js";
 
 /** An app-mode Graph capability admitted under `name`. */

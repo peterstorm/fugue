@@ -44,7 +44,6 @@ import type {
   AuthorityChanged,
   AuthorizedRun,
   BoundAuthority,
-  Brand,
   BrokeringNow,
   ComposeRunAuthorityWiringFn,
   CustodySeconds,
@@ -52,11 +51,9 @@ import type {
   DelegatedHeader,
   DelegatedScope,
   DelegatingEntraLeg,
-  DurationMs,
   EntraClientId,
   EntraPrincipal,
   EntraTenantId,
-  EpochMs,
   EstablishmentRefusal,
   IdentityConfigFault,
   PendingPlan,
@@ -71,6 +68,7 @@ import type {
   UserDelegatedAuthority,
   VerifiedDelegationGrant,
 } from "./run-authority-contract.js";
+import type { Brand, DurationMs, EpochMs } from "./primitives.js";
 import type { TenantId } from "./tenant-id.js";
 
 // ── The custody binding and its sealing ──────────────────────────────────────

@@ -23,7 +23,7 @@ import type { FrameworkError, Result } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import { z } from "zod";
 import type { CustodyOpenCheck, CustodyRecordAtRest } from "./credential-sentinel.js";
-import type { InMemoryRedis } from "./identity-fakes.js";
+import type { InMemoryRedis } from "./in-memory-redis.js";
 import { unwrap } from "./parse.js";
 
 /**

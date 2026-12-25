@@ -117,7 +117,7 @@ Mapping to code:
   decision. The lifecycle source documents this directly: "Sync runs fail-fast
   (the crash already surfaced as 503 to in-flight callers)."
 - **HITL / suspended = durable resume.** Resume reuses the existing
-  `packages/host/src/hitl/` primitive: `processRun` (`packages/host/src/hitl/service.ts`, ADR-0060)
+  `packages/host/src/hitl/` primitive: `processRun` (`packages/host/src/hitl/process-run.ts`, ADR-0060)
   is idempotent — its own guards come from terminal-status checks plus the
   decision-store pending marker — and is additionally single-flighted by a
   self-healing `SET NX EX` lock that wraps it in `packages/host/src/hitl/adapters/run-queue.ts`. It
@@ -178,7 +178,7 @@ Key invariants:
   clients.
 - HITL durable-resume correctness is only as strong as the checkpoint: a
   torn/corrupt checkpoint settles the run `failed` rather than resuming (by
-  design, since it cannot heal on retry — see `packages/host/src/hitl/service.ts`). Crash recovery
+  design, since it cannot heal on retry — see `packages/host/src/hitl/process-run.ts`). Crash recovery
   for HITL inherits the durability characteristics, and limits, of ADR-0060 and
   the underlying event-sourced store.
 
@@ -207,7 +207,7 @@ Key invariants:
 - `packages/host/src/supervisor/lifecycle/worker-lifecycle-manager.ts` —
   `onCrash` (contained crash transition + tenant-scoped restart) and
   `reconcileReadopt` (this decision in code).
-- `packages/host/src/hitl/service.ts`, `packages/host/src/hitl/run-store-job.ts`
+- `packages/host/src/hitl/process-run.ts`, `packages/host/src/hitl/run-store-job.ts`
   — durable HITL checkpoint + idempotent resume (service-level idempotency via
   terminal-status guards + decision-store pending marker).
 - `packages/host/src/hitl/adapters/run-queue.ts` — the `SET NX EX` single-flight

@@ -11,7 +11,8 @@ import type { z } from "zod";
 import type { DagId, RunId } from "@fuguejs/framework";
 import { tryDagId, tryRunId } from "@fuguejs/framework";
 import { delegableOf, type CapabilityCatalogInvalid, type CatalogFault } from "./capability-catalog.js";
-import type { IdentityConfigFault, NonEmptyArray, RunAuthorityRefusal } from "./run-authority-contract.js";
+import type { IdentityConfigFault, RunAuthorityRefusal } from "./run-authority-contract.js";
+import type { NonEmptyArray } from "./primitives.js";
 import {
   describeIdentityFault,
   describeRunAuthorityRefusal,

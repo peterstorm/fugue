@@ -45,7 +45,9 @@ import { parseCustodySeconds } from "../../domain/__tests__/fixtures/custody-sec
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { custodyKeyOf } from "../../domain/port/delegated-custody-store.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
-import { accessOf, originOf, serializeRunAuthority, unbrokeredAccessOf } from "../../domain/run-authority.js";
+import { accessOf, unbrokeredAccessOf } from "../../domain/run-access.js";
+import { originOf } from "../../domain/run-authority-views.js";
+import { serializeRunAuthority } from "../../domain/run-authority-wire.js";
 import type {
   AdmittedRun,
   DelegatingEntraLeg,
@@ -53,11 +55,11 @@ import type {
   EntraLeg,
   EntraObjectId,
   EntraTenantId,
-  EpochMs,
   RealmSubject,
   RunAuthorityIdentity,
   VerifiedDelegationGrant,
 } from "../../domain/run-authority-contract.js";
+import type { EpochMs } from "../../domain/primitives.js";
 import type { TenantId } from "../../domain/tenant-id.js";
 import type { LogPort } from "../../ports.js";
 import { createRedisDecisionStore } from "../adapters/decision-store.js";

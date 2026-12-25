@@ -42,7 +42,8 @@ import { redactSecret } from "../../../domain/redacted-secret.js";
 import { CA_CLAIMS, CA_CLAIMS_TEXT } from "../../../domain/__tests__/fixtures/claims-challenge.js";
 import { CLAIMS_CHALLENGE_MAX_LENGTH } from "@fuguejs/framework";
 import { createCustodyCipher } from "../../../adapters/custody-cipher.js";
-import { serializeRunAuthority, unbrokeredAccessOf } from "../../../domain/run-authority.js";
+import { serializeRunAuthority } from "../../../domain/run-authority-wire.js";
+import { unbrokeredAccessOf } from "../../../domain/run-access.js";
 import type { RunStatusUpdate, WorkerStatusUpdate } from "../../run-status.js";
 import {
   createInMemoryRunLeaseAuthority,

@@ -39,10 +39,10 @@ import type {
   DelegationNotEstablishedReason,
   DelegationUnavailableKey,
   IdentityConfigFault,
-  NonEmptyArray,
   RequirementRef,
   RunAuthorityRefusal,
 } from "../run-authority-contract.js";
+import type { NonEmptyArray } from "../primitives.js";
 import { agentClientIdOf, entraClient, unwrap } from "./fixtures.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────

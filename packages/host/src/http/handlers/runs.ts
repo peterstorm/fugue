@@ -29,7 +29,8 @@ import type {
   DelegatedAudienceAnswer,
   ReauthorizationView,
 } from "../../domain/delegated-custody-contract.js";
-import type { ApprovalAnswer, HitlRunService } from "../../hitl/service.js";
+import type { ApprovalAnswer } from "../../hitl/approve-run.js";
+import type { HitlRunService } from "../../hitl/service.js";
 import type { GateReview, ReviewAnswer } from "../../hitl/review.js";
 import { encodeReviewedOutput } from "../../hitl/reviewed-output.js";
 import { describeActingPrincipal } from "../../hitl/approval-display.js";

@@ -30,7 +30,7 @@ import { tryRunTimestampMs } from "../../hitl/types.js";
 import { markTeam } from "../../domain/auth.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import { classifyCapabilities, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
-import { accessOf, unbrokeredAccessOf } from "../../domain/run-authority.js";
+import { accessOf, unbrokeredAccessOf } from "../../domain/run-access.js";
 import type { RunAuthority } from "../../domain/run-authority-contract.js";
 import type { AwaitingReauthorizationStatus, HitlRunEnding } from "../../domain/delegated-custody-contract.js";
 import { durationOfSeconds } from "../../domain/duration.js";

@@ -336,7 +336,7 @@ is a conscious decision, not an oversight.
 
 > **Successor ([ADR-0102](0102-approval-is-recorded-with-its-decision-in-one-write-and-lends-no-authority.md)).**
 > The v1 decision path these bullets name, recordDecision, no longer exists.
-> `HitlRunService.recordApproval` (`packages/host/src/hitl/service.ts`) replaced
+> `HitlRunService.recordApproval` (`packages/host/src/hitl/approve-run.ts`) replaced
 > it for both channels, and a decision is now written by one first-writer-wins
 > conditional create: `resolvePending`
 > (`packages/host/src/hitl/adapters/decision-store.ts`) publishes it with one

@@ -12,13 +12,12 @@
 
 import type {
   AddDurationFn,
-  DurationMs,
   DurationOfMsFn,
   DurationOfSecondsFn,
-  EpochMs,
   EpochMsOfFn,
   RemainingUntilFn,
 } from "./run-authority-contract.js";
+import type { DurationMs, EpochMs } from "./primitives.js";
 
 /** The identity subsystem's one ms-per-second factor, for conversions that cannot go through a builder here. */
 export const MS_PER_SECOND = 1000;

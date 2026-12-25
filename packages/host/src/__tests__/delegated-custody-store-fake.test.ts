@@ -27,7 +27,7 @@ import type { CustodyBinding, CustodyRead, HeldFor, HeldRead } from "../domain/d
 import { epochMsOf } from "../domain/duration.js";
 import { custodyKeyOf, encodeCustody } from "../domain/port/delegated-custody-store.js";
 import { redactSecret } from "../domain/redacted-secret.js";
-import type { EpochMs } from "../domain/run-authority-contract.js";
+import type { EpochMs } from "../domain/primitives.js";
 import { tenantId } from "../domain/tenant-id.js";
 import { createDelegatedCustodyStoreFake, type DelegatedCustodyStoreFake } from "./fixtures/delegated-custody-store-fake.js";
 import { agentOf, custodyBindingFor, custodyKeyringOf, initiatorOf, required } from "./fixtures/delegation-fixtures.js";

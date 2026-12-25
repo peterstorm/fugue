@@ -16,7 +16,8 @@ import { custodyKeyOf, encodeCustody, establishmentOf, readCustody, revocationOf
 import { epochMsOf } from "../../domain/duration.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
 import type { CustodyBinding, HeldRead, SealedRefreshCredential } from "../../domain/delegated-custody-contract.js";
-import type { CustodyKeyring, EpochMs } from "../../domain/run-authority-contract.js";
+import type { CustodyKeyring } from "../../domain/run-authority-contract.js";
+import type { EpochMs } from "../../domain/primitives.js";
 import { CUSTODY_BINDING_FIELDS, custodyBindingFrom, heldOf, tenantOf, type CustodyBindingFields } from "./fixtures/custody-binding.js";
 import { custodyKeyringOf, custodyKeyringWith, freshCustodyKey } from "./fixtures/custody-keyring.js";
 

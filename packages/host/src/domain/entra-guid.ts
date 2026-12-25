@@ -17,8 +17,8 @@ import type {
   EntraPrincipal,
   EntraServicePrincipalId,
   EntraTenantId,
-  NonEmptyArray,
 } from "./run-authority-contract.js";
+import type { NonEmptyArray } from "./primitives.js";
 
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

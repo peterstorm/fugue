@@ -13,7 +13,7 @@ import type { DagId, NodeId, NonEmptyString, Result, RunId } from "@fuguejs/fram
 import type { AuthIdentity } from "../domain/auth.js";
 import { formatHostError, internalInvariantViolated } from "../domain/host-error.js";
 import type { HostError } from "../domain/host-error.js";
-import type { EpochMs } from "../domain/run-authority-contract.js";
+import type { EpochMs } from "../domain/primitives.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 import type { LogPort } from "../ports.js";
 import { authorizeApproval } from "./decision.js";

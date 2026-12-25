@@ -13,7 +13,7 @@ import { err, ok } from "@fuguejs/framework";
 import type { DelegatedCustodyStore } from "../../domain/delegated-custody-contract.js";
 import { internalInvariantViolated } from "../../domain/host-error.js";
 import { custodyKeyOf, establishmentOf, readCustody, revocationOf } from "../../domain/port/delegated-custody-store.js";
-import type { EpochMs } from "../../domain/run-authority-contract.js";
+import type { EpochMs } from "../../domain/primitives.js";
 import type { TenantId } from "../../domain/tenant-id.js";
 
 export type DelegatedCustodyStoreFake = DelegatedCustodyStore & {

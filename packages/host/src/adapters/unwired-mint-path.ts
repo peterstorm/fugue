@@ -17,7 +17,7 @@ import type {
   IdentityLegKey,
   RealmAssertionMint,
 } from "../domain/capability-authority-contract.js";
-import type { NonEmptyArray } from "../domain/run-authority-contract.js";
+import type { NonEmptyArray } from "../domain/primitives.js";
 
 export type MintPath = {
   readonly mint: RealmAssertionMint;

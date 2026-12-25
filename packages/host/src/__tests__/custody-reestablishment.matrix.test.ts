@@ -61,9 +61,15 @@ import { custodyBindingOf, custodyExpiryFor, custodyTtlSecOf } from "../domain/d
 import { parseCustodySeconds } from "../domain/__tests__/fixtures/custody-seconds.js";
 import { addDuration, durationOfMs, durationOfSeconds, epochMsOf } from "../domain/duration.js";
 import { custodyKeyOf } from "../domain/port/delegated-custody-store.js";
-import type { CustodySeconds, EpochMs, UserDelegatedAuthority, VerifiedDelegationGrant } from "../domain/run-authority-contract.js";
+import type {
+  CustodySeconds,
+  UserDelegatedAuthority,
+  VerifiedDelegationGrant,
+} from "../domain/run-authority-contract.js";
+import type { EpochMs } from "../domain/primitives.js";
 import { tenantId } from "../domain/tenant-id.js";
-import { createClockControl, createInMemoryRedis } from "./acceptance/support/identity-fakes.js";
+import { createClockControl } from "./acceptance/support/clock-control.js";
+import { createInMemoryRedis } from "./acceptance/support/in-memory-redis.js";
 import { createRedisRunStore } from "../hitl/adapters/run-store.js";
 import { createRunLeaseAuthority, type RunLease, type RunStorePort } from "../hitl/ports.js";
 import { createHitlRunService } from "../hitl/service.js";

@@ -33,7 +33,7 @@ On the host, each acquisition adapter had its own fault type, mapped where used,
 
 **Add the non-retriable framework kind `authority-unavailable{scope, agentClientId, cause}`. All host acquisition faults are one per-path-typed vocabulary, translated by two total projections and read by one token-endpoint classifier.**
 
-**Framework** (`packages/framework/src/types/errors.ts`). `AuthorityUnavailableCause` is closed:
+**Framework** (`packages/framework/src/types/authority-unavailable.ts`). `AuthorityUnavailableCause` is closed:
 
 - `federation-grant-missing{grants}`
 - `authority-unconfigured{missing}`

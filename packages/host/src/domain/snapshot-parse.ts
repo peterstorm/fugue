@@ -5,7 +5,7 @@
  * never cast. Pure.
  */
 
-import type { NonEmptyArray } from "./run-authority-contract.js";
+import type { NonEmptyArray } from "./primitives.js";
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);

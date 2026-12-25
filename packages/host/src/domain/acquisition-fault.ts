@@ -33,7 +33,8 @@ import type {
   RunAuthorityRefusalOfFn,
   UnreachableCause,
 } from "./capability-authority-contract.js";
-import type { EstablishmentRefusal, NonEmptyArray } from "./run-authority-contract.js";
+import type { EstablishmentRefusal } from "./run-authority-contract.js";
+import type { NonEmptyArray } from "./primitives.js";
 
 type InfraUnreachable = Extract<MintPathFrameworkError, { readonly kind: "infra-unreachable" }>;
 type Unreachable = Extract<AcquisitionFault, { readonly kind: "unreachable" }>;

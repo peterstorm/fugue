@@ -60,12 +60,12 @@ import type {
   AdmitRunAuthorityFn,
   AdmittedRun,
   AuthorizedRun,
-  EpochMs,
   RunAuthority,
   RunAuthorityRefusal,
   SyncRunBracket,
   SyncRunEnding,
 } from "../../domain/run-authority-contract.js";
+import type { EpochMs } from "../../domain/primitives.js";
 import type { HitlRunService } from "../../hitl/service.js";
 import { settleBeforeDeadline, type DeadlineDiagnostics } from "../../domain/settle-before-deadline.js";
 import { discloseAndLogFrameworkError, logWithoutThrowing } from "../../diagnostic-logging.js";

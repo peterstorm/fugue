@@ -32,7 +32,7 @@ import type {
   RunAuthorityIdentity,
 } from "../../domain/run-authority-contract.js";
 import { createDagExecutor } from "../../adapters/run-composition.js";
-import { unbrokeredAccessOf } from "../../domain/run-authority.js";
+import { unbrokeredAccessOf } from "../../domain/run-access.js";
 import { epochMsOf } from "../../domain/duration.js";
 import type { HitlRunService } from "../../hitl/service.js";
 import type { HostError } from "../../domain/host-error.js";

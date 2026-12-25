@@ -53,7 +53,8 @@ import type { HitlRunEnding, RunAuthorityLifecycleDeps } from "../../domain/dele
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import type { HostState } from "../../domain/host-state.js";
 import { freeze, type RegisteredDag } from "../../domain/registry.js";
-import { accessOf, originOf, unbrokeredAccessOf } from "../../domain/run-authority.js";
+import { accessOf, unbrokeredAccessOf } from "../../domain/run-access.js";
+import { originOf } from "../../domain/run-authority-views.js";
 import type {
   AdmittedRun,
   AuthorizedRun,

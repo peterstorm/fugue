@@ -25,7 +25,8 @@ import type { CircuitState } from "../../domain/circuit-breaker.js";
 import type { HostState } from "../../domain/host-state.js";
 import { freeze, type RegisteredDag } from "../../domain/registry.js";
 import type { ManifestPublication } from "../../domain/manifest-authority.js";
-import type { HitlRunService, ReauthorizationPresentation } from "../../hitl/service.js";
+import type { HitlRunService } from "../../hitl/service.js";
+import type { ReauthorizationPresentation } from "../../hitl/reauthorize-run.js";
 import { revealSecret } from "../../domain/redacted-secret.js";
 import {
   FILES_BLUEPRINT,

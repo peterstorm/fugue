@@ -29,7 +29,8 @@ import type {
   TokenEndpointFailure,
 } from "../../domain/capability-authority-contract.js";
 import { revealSecret } from "../../domain/redacted-secret.js";
-import type { AdmittedCapability, NonEmptyArray, TokenEndpointTransport } from "../../domain/run-authority-contract.js";
+import type { AdmittedCapability, TokenEndpointTransport } from "../../domain/run-authority-contract.js";
+import type { NonEmptyArray } from "../../domain/primitives.js";
 import { classifyTokenEndpointError } from "../../domain/token-endpoint-error.js";
 import { hanging, lawlessTransport, liveSignal, rejecting, scriptedTransport, type ScriptedStep } from "./fixtures/scripted-transport.js";
 import { ADMITTED_MAIL_SEND, admittedGraphCapability, EXCHANGE_AUDIENCE, jwtOf, realmJwtFor } from "./fixtures/token-request.js";
