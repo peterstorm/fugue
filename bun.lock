@@ -79,7 +79,7 @@
     },
     "packages/adapter-fs": {
       "name": "@fuguejs/fs",
-      "version": "0.9.3",
+      "version": "0.9.4",
       "dependencies": {
         "@fuguejs/document-source": "workspace:*",
         "@fuguejs/framework": "workspace:*",
@@ -91,7 +91,7 @@
     },
     "packages/adapter-ms-graph": {
       "name": "@fuguejs/ms-graph",
-      "version": "0.9.3",
+      "version": "0.9.4",
       "dependencies": {
         "@fuguejs/document-source": "workspace:*",
         "@fuguejs/framework": "workspace:*",
@@ -107,7 +107,7 @@
     },
     "packages/adapter-oracle": {
       "name": "@fuguejs/oracle",
-      "version": "0.9.3",
+      "version": "0.9.4",
       "dependencies": {
         "@fuguejs/framework": "workspace:*",
       },
@@ -124,7 +124,7 @@
     },
     "packages/adapter-pg": {
       "name": "@fuguejs/pg",
-      "version": "0.9.3",
+      "version": "0.9.4",
       "dependencies": {
         "@fuguejs/framework": "workspace:*",
       },
@@ -160,7 +160,7 @@
     },
     "packages/document-source": {
       "name": "@fuguejs/document-source",
-      "version": "0.9.3",
+      "version": "0.9.4",
       "dependencies": {
         "@fuguejs/framework": "workspace:*",
         "ts-pattern": "^5.9.0",
@@ -188,7 +188,7 @@
     },
     "packages/framework": {
       "name": "@fuguejs/framework",
-      "version": "0.9.3",
+      "version": "0.9.4",
       "bin": {
         "fugue": "./bin/fugue.ts",
       },
@@ -224,7 +224,7 @@
     },
     "packages/host": {
       "name": "@fuguejs/host",
-      "version": "0.9.3",
+      "version": "0.9.4",
       "bin": {
         "host": "src/main.ts",
         "fugue-thin-init": "src/main-thin-init.ts",
@@ -256,7 +256,7 @@
     },
     "packages/http-auth": {
       "name": "@fuguejs/http-auth",
-      "version": "0.9.3",
+      "version": "0.9.4",
       "devDependencies": {
         "@fuguejs/framework": "workspace:*",
         "@types/bun": "1.4.1",
@@ -269,7 +269,7 @@
     },
     "packages/xlsx": {
       "name": "@fuguejs/xlsx",
-      "version": "0.9.3",
+      "version": "0.9.4",
       "dependencies": {
         "@fuguejs/framework": "workspace:*",
         "fflate": "^0.8.2",

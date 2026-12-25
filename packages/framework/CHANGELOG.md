@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.9.4] — 2026-12-25
+
 ### Fixed
 
 - On BullMQ, a job enqueued without its own `attempts` now gets the queue's
