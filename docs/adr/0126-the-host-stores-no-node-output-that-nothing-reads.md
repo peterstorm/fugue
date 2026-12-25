@@ -20,14 +20,15 @@ The writes also did two useful things, neither by design:
 ## Decision
 
 - The host wires no `CheckpointWriter`. `$meta`, `$nodes` and `$spend` are the only keys it keeps under a run's prefix.
-- **An output is proved exact where it is stored to be read back.** The run-store job checks every node output before it saves a human-review checkpoint. The host's `Checkpointer` checks each output before it saves it for a map. Both use `proveRestorable`, the walk of ADR-0091. A synchronous run's output is not checked: it is never stored.
+- **An output is proved exact where it is stored to be read back.** The run-store job checks every node output before it saves a human-review checkpoint. The host's `Checkpointer` checks each output before it saves it for a map. Both use `proveRestorable`, the walk of ADR-0091, and both store the `toJson` bytes it proves. The `Checkpointer` used plain JSON until now, so a map that resumed read a `Date` back as a string and a `Map` or `Set` as an empty object. Outside a map, a synchronous run's outputs are neither stored nor checked.
 - **A human-review run renews its spend before each checkpoint save**, through `retainSpend` on `RedisPort`, one `EXPIRE`. If that fails, a run with an LLM budget stops, since its checkpoint could outlive its spend. A run without a budget logs a warning and continues. This is the policy for a ledger that cannot be read.
 - The framework keeps the `CheckpointWriter` port for library callers that bring their own.
 - `encodeNodeCheckpoint` stays exported. A DAG repository tests with it that its outputs survive a resume.
 
 ## Consequences
 
-- A synchronous DAG may return an output that JSON changes. Its HTTP response is still JSON.
+- A synchronous DAG may return an output that JSON changes. Its HTTP response is still JSON. A map's child outputs are still stored in `$nodes` for the checkpoint TTL, in a synchronous run too, and one that JSON changes still fails the run.
+- Map completions stored by an earlier version are read as before. An earlier version that reads new ones, after a rollback in the middle of a map, sees a `Date`, `Map`, `Set` or `undefined` in its tagged form.
 - A human-review run with such an output now fails as a `node-crash` that will not be retried, when its wave is saved. It used to fail as `checkpoint-write-failed` at the node.
 - A `RedisPort` written outside Fugue needs `retainSpend` in place of the removed combined write. Without it, the run's spend is kept in process memory, and the host logs that at `error`.
 - Keys written by earlier versions expire on their own, within the checkpoint TTL.

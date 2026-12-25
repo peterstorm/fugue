@@ -37,12 +37,14 @@ import {
   err,
   evaluateCheckpointLoadGates,
   frameworkError,
+  fromJson,
   ok,
   parseNodeStateRecord,
   parseRunMetaRecord,
   safeErrorMessage,
   snapshotExpectedDagFingerprint,
   standardCheckpointClockRead,
+  toJson,
 } from "@fuguejs/framework";
 import type { LogPort, RedisPort } from "../ports.js";
 import type { HostError } from "../domain/host-error.js";
@@ -86,11 +88,13 @@ interface StoredNodeState {
   readonly completedAt: string;
 }
 
-/** Decode one stored node entry; total over hostile bytes. */
+/**
+ * Decode one stored node entry; total over hostile bytes. An entry written as
+ * plain JSON by an earlier version reads as it did then.
+ */
 const decodeNodeEntry = (raw: string): Result<NodeState, string> => {
   try {
-    const stored: unknown = JSON.parse(raw);
-    return parseNodeStateRecord(stored);
+    return parseNodeStateRecord(fromJson(raw));
   } catch (error) {
     return err(safeErrorMessage(error));
   }
@@ -226,14 +230,21 @@ const loadRun = async (
 };
 
 /**
- * A partial fan reuses what is stored here, so an output the stored bytes would
- * change is refused (ADR-0126). An invalid `completedAt` throws in toISOString().
+ * A partial fan reuses what is stored here, so the bytes are those
+ * `proveRestorable` proves exact, and an output they would change is refused
+ * (ADR-0126). An invalid `completedAt` throws in toISOString().
  */
-const encodeNodeState = (state: NodeState): Result<string, FrameworkError> => {
+const encodeNodeState = ({ dagId, runId, logger }: CheckpointedRun, state: NodeState): Result<string, FrameworkError> => {
   const restorable = proveRestorable(state.output);
-  if (!restorable.ok) return err(frameworkError.cacheError("saveNode", restorable.error, "permanent"));
+  if (!restorable.ok) {
+    // The reason names the output's own keys, which can be data: server-side only.
+    logWithoutThrowing(logger, "warn", "Checkpoint write refused — a resume would read the node output back changed", {
+      dagId, runId, nodeId: state.nodeId, error: restorable.error,
+    });
+    return err(frameworkError.cacheError("saveNode", "node output cannot be stored exactly", "permanent"));
+  }
   try {
-    return ok(JSON.stringify({
+    return ok(toJson({
       nodeId: state.nodeId,
       output: state.output,
       completedAt: state.completedAt.toISOString(),
@@ -245,11 +256,12 @@ const encodeNodeState = (state: NodeState): Result<string, FrameworkError> => {
 
 /** An unserializable value issues no driver call. */
 const saveNodeState = async (
-  { redis, runId, nodesKey, ttlSec }: CheckpointedRun,
+  run: CheckpointedRun,
   state: NodeState,
   saveOpts: SaveNodeOpts | undefined,
 ): Promise<Result<void, FrameworkError>> => {
-  const payload = encodeNodeState(state);
+  const { redis, runId, nodesKey, ttlSec } = run;
+  const payload = encodeNodeState(run, state);
   if (!payload.ok) return payload;
 
   // A malformed composite address fails without a write instead of

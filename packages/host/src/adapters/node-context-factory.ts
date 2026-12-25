@@ -429,20 +429,20 @@ const retainSpendOf = (
   { retention, limits }: HydratedLedger,
   logger: LogPort,
   run: { readonly dagId: DagId; readonly runId: RunId },
-) => async (): Promise<void> => {
+) => async (): Promise<Result<void, HostError>> => {
   const retained = await retention();
-  if (retained.ok) return;
-  // The detail carries the Redis key, and the thrown message can reach a caller.
+  if (retained.ok) return retained;
   logWithoutThrowing(logger, limits === undefined ? "warn" : "error", "Spend retention failed", {
     ...run,
     error: formatHostError(retained.error),
   });
-  if (limits !== undefined) throw new Error("Spend retention failed: refusing to save a budgeted run whose spend may expire first");
+  return limits === undefined ? ok(undefined) : retained;
 };
 
 /** A run's context, and the renewal a resumable run performs with each checkpoint it saves. */
 export interface CreatedNodeContext extends NodeContextForDag {
-  readonly retainSpend: () => Promise<void>;
+  /** Err only for a budgeted run, which must then not save its checkpoint. */
+  readonly retainSpend: () => Promise<Result<void, HostError>>;
 }
 
 /** Optional arguments; every default is the safe one. */

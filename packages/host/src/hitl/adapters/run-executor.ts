@@ -78,12 +78,21 @@ const deadlineFencedJob = <S, E, C>(
  * Renews the run's spend with each checkpoint, so the spend record of a run
  * waiting at a gate lives as long as the checkpoint it resumes from.
  */
-const spendRetainingJob = (job: SliceJob, retainSpend: () => Promise<void>): SliceJob => ({
+const spendRetainingJob = (
+  job: SliceJob,
+  retainSpend: () => Promise<Result<void, HostError>>,
+  notRetained: (failure: HostError) => void,
+): SliceJob => ({
   get data() {
     return job.data;
   },
   updateData: async (data) => {
-    await retainSpend();
+    const retained = await retainSpend();
+    if (!retained.ok) {
+      // JobLike has no Result channel: hand over the typed failure, then throw to abort the kernel.
+      notRetained(retained.error);
+      throw new Error("run spend could not be renewed", { cause: retained.error });
+    }
     await job.updateData(data);
   },
   updateProgress: (progress) => job.updateProgress(progress),
@@ -324,25 +333,35 @@ type SliceSettlement =
   | { readonly kind: "ran"; readonly outcome: WorkerJobOutcome<unknown, ParkableReauthorizationFailure> }
   | { readonly kind: "authority-changed"; readonly changed: AuthorityChanged };
 
+/** What a slice tells its failure boundary while it runs. */
+interface SliceProgress {
+  phase: SlicePhase;
+  /** Why the run's spend could not be renewed: the save it preceded did not happen. */
+  spendFailure: HostError | null;
+}
+
 const executeSlice = async (
   deps: RunExecutorDeps,
   registered: RegisteredDag,
   req: RunExecutionRequest,
   job: SliceJob,
   fence: SliceFence,
-  markExecuting: () => void,
+  progress: SliceProgress,
 ): Promise<SliceSettlement> => {
   const settled = await deps.runAuthority.withRecordedAuthority(req.authority, requirementsOf(registered.dag), async (run) => {
     const { ctx, meterMintedLlm, retainSpend } = await createNodeContextForDag(deps.sharedInfra, registered, req.runId, fence.signal, run.authority, {
       routedTenant: deps.tenant,
       resumableRunTtlSec: deps.runRetentionTtlSec,
     });
-    markExecuting();
+    progress.phase = "execution";
+    const retaining = spendRetainingJob(job, retainSpend, (failure) => {
+      progress.spendFailure = failure;
+    });
     return runResumableDagJob<unknown, unknown, ParkableReauthorizationFailure>(
       registered.dag,
       req.input,
       ctx,
-      sliceRunOptions(deps.fanConcurrencyCap, req, spendRetainingJob(job, retainSpend), fence, mintingAuthorityOf(run, meterMintedLlm)),
+      sliceRunOptions(deps.fanConcurrencyCap, req, retaining, fence, mintingAuthorityOf(run, meterMintedLlm)),
     );
   });
   return settled.ok ? { kind: "ran", outcome: settled.value } : { kind: "authority-changed", changed: settled.error };
@@ -416,19 +435,19 @@ export const toSettledOutcome = (outcome: WorkerJobOutcome<unknown, ParkableReau
     .exhaustive();
 
 /**
- * A failed slice whose durable checkpoint write also failed (or whose
+ * A failed slice whose durable checkpoint write or spend renewal also failed (or whose
  * checkpoint state cannot be inspected) fails closed; `null` when the
  * checkpoint channel is clean.
  */
 const checkpointFailClosed = (
   sliceError: unknown,
-  job: RunExecutionJob,
+  failureOf: () => HostError | null,
   logger: LogPort | undefined,
   attribution: SliceAttribution,
 ): RunExecOutcome | null => {
   let checkpointFailure: HostError | null;
   try {
-    checkpointFailure = job.checkpointFailure();
+    checkpointFailure = failureOf();
   } catch (inspectionError) {
     const error: FrameworkError = {
       kind: "node-crash",
@@ -464,11 +483,11 @@ const checkpointFailClosed = (
 const settleSliceFailure = (
   sliceError: unknown,
   job: RunExecutionJob,
-  phase: SlicePhase,
+  { phase, spendFailure }: SliceProgress,
   logger: LogPort | undefined,
   attribution: SliceAttribution,
 ): RunExecOutcome => {
-  const closed = checkpointFailClosed(sliceError, job, logger, attribution);
+  const closed = checkpointFailClosed(sliceError, () => spendFailure ?? job.checkpointFailure(), logger, attribution);
   if (closed !== null) return closed;
   logWithoutThrowing(
     logger,
@@ -494,14 +513,12 @@ const runSlice = async (
   const { logger } = deps;
   const timeoutMs = registered.config.timeout;
   const fence = openSliceFence(req.signal);
-  let phase: SlicePhase = "setup";
+  const progress: SliceProgress = { phase: "setup", spendFailure: null };
   try {
     const startedJob = await req.job.startSlice(timeoutMs);
     if (!startedJob.ok) return err(startedJob.error);
     const fencedJob = deadlineFencedJob(startedJob.value, fence.assertAuthorized);
-    const slice = executeSlice(deps, registered, req, fencedJob, fence, () => {
-      phase = "execution";
-    });
+    const slice = executeSlice(deps, registered, req, fencedJob, fence, progress);
     const completion = await settleBeforeDeadline(
       slice,
       timeoutMs,
@@ -514,7 +531,7 @@ const runSlice = async (
       settlement.kind === "ran" ? toSettledOutcome(settlement.outcome) : authorityChangedOutcome(deps, req, settlement.changed),
     );
   } catch (e) {
-    return ok(settleSliceFailure(e, req.job, phase, logger, attribution));
+    return ok(settleSliceFailure(e, req.job, progress, logger, attribution));
   } finally {
     fence.release();
   }

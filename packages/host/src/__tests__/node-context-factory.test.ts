@@ -1616,11 +1616,9 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
     return { ...created, logs };
   };
 
-  it.each(failures)("%s from the renewal stops a budgeted run, naming no Redis detail", async (_label, retainSpend) => {
+  it.each(failures)("%s from the renewal is a typed failure for a budgeted run", async (_label, retainSpend) => {
     const { retainSpend: renew, logs } = await contextFailingWith(retainSpend, { llmBudget: { tokens: 1000 } });
-    const message = await renew().then(() => "resolved", (error: unknown) => String(error));
-    expect(message).toContain("Spend retention failed");
-    expect(message).not.toContain("secret-key");
+    expect((await renew()).ok).toBe(false);
     const logged = logs.find((line) => line.msg === "Spend retention failed");
     expect(logged?.level).toBe("error");
     expect(logged?.data).toMatchObject({ dagId: testDagId, runId: testRunId, error: expect.stringContaining("secret-key") });
@@ -1628,7 +1626,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
 
   it.each(failures)("%s from the renewal only warns for an unbudgeted run", async (_label, retainSpend) => {
     const { retainSpend: renew, logs } = await contextFailingWith(retainSpend);
-    await renew();
+    expect(await renew()).toEqual(ok(undefined));
     expect(logs.find((line) => line.msg === "Spend retention failed")?.level).toBe("warn");
   });
 

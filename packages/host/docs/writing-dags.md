@@ -149,7 +149,7 @@ Node outputs are not stored on their own (ADR-0126). They are stored where a run
 is read back from: a human-review run's checkpoint, and a map's fan completions.
 An output stored there must come back from JSON unchanged, so `NaN`, `-0`,
 functions and symbol keys are refused. `Map`, `Set`, `Date` and `undefined` are
-fine in a human-review checkpoint. Test your outputs with `encodeNodeCheckpoint`
+restored as they were. Test your outputs with `encodeNodeCheckpoint`
 from `@fuguejs/host`.
 
 Fan lookup/save use the current persisted **parent `freshnessExecutionEpoch`**

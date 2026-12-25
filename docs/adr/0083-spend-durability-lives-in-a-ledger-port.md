@@ -3,7 +3,7 @@
 ## Status
 Accepted
 
-Amended by [0126](0126-the-host-stores-no-node-output-that-nothing-reads.md) (2026-12-25): the combined checkpoint and spend write is gone; a human-review run renews its spend through `retainSpend`.
+Amended by [0126](0126-the-host-stores-no-node-output-that-nothing-reads.md) (2026-12-25): the combined checkpoint and spend write is gone; a human-review run renews its spend through `retainSpend`. The per-node keys that could have collided with `$spend` are gone too, with the tests that ruled it out.
 
 ## Date
 2026-08-27

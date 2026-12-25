@@ -619,6 +619,19 @@ describe("createRunExecutor — channel split (err vs failed)", () => {
     }
   });
 
+  it("logs whether a slice failed while it was set up or while its nodes ran", async () => {
+    const messages: string[] = [];
+    const logger = { ...silentLog, error: (message: string) => void messages.push(message) };
+    await runWithSetupFault(new Error("infra exploded"), logger);
+
+    const dag = singleNodeDag((async () => { throw new Error("node blew up"); }) as never);
+    const reg = registered(dag);
+    const exec = makeExecutor({ sharedInfra: sharedInfra(), getRegisteredDag: () => reg, logger });
+    await exec.run(runReq(dag, await seedJobLike(dag, null), null));
+
+    expect(messages).toEqual(["hitl: run slice setup failed", "hitl: run slice failed"]);
+  });
+
   it("a throwing failure logger cannot replace the original failed outcome", async () => {
     const result = await runWithSetupFault(new Error("original setup failure"), {
       info: () => {},
@@ -809,6 +822,44 @@ describe("createRunExecutor — the park seam: a node needing re-authorization p
     expect(await exec.run(runReq(dag, job, input))).toEqual(ok({ kind: "completed", output: [2, 4, 6, 8] }));
     // The first slice ran every index; the resume ran only the unacknowledged ones.
     expect([...runs].sort((a, b) => a - b)).toEqual([1, 2, 2, 3, 4, 4]);
+  });
+
+  it("ADR-0126: a resumed map gathers a finished child's Date and Set as the child returned them", async () => {
+    let refuse = true;
+    const runs: number[] = [];
+    const childOutput = z.object({ at: z.date(), tags: z.set(z.string()) });
+    const outputOf = (n: number) => ({ at: new Date(n), tags: new Set([`t${n}`]) });
+    const child = defineDag({
+      id: "child",
+      nodes: {
+        work: createFetchNode({
+          id: "work", inputSchema: z.number(), outputSchema: childOutput,
+          fetch: async (n) => {
+            runs.push(n);
+            return refuse && n === 2 ? err(REAUTHORIZATION) : ok(outputOf(n));
+          },
+        }),
+      },
+      edges: [{ from: DAG_INPUT, to: "work" }],
+      outputNodeId: "work",
+    });
+    const fan = createMapNode({
+      id: "fan", inputSchema: z.object({ items: z.array(z.number()) }), outputSchema: z.array(childOutput),
+      widthFrom: "items", maxWidth: 8, child, childOutputSchema: childOutput, reduce: (values) => ok([...values]),
+      childConcurrency: 1,
+    });
+    const dag = defineDag({ id: "exec-dag", nodes: { fan }, edges: [{ from: DAG_INPUT, to: "fan" }], outputNodeId: "fan" });
+    const reg = registered(dag);
+    const exec = makeExecutor({ sharedInfra: { ...sharedInfra(), redis: checkpointingRedis() }, getRegisteredDag: () => reg });
+    const input = { items: [1, 2] };
+    const job = await seedJobLike(dag, input);
+
+    const parked = await exec.run(runReq(dag, job, input));
+    expect(parked.ok && parked.value.kind).toBe("awaiting-reauthorization");
+    refuse = false;
+    expect(await exec.run(runReq(dag, job, input))).toEqual(ok({ kind: "completed", output: [outputOf(1), outputOf(2)] }));
+    // The first child was read back from the store, not run again.
+    expect(runs).toEqual([1, 2, 2]);
   });
 
   it("ADR-0111: a refused cause naming a claims challenge parks with that challenge; one naming none parks with no claims key", () => {
@@ -1190,7 +1241,11 @@ describe("createRunExecutor — what a slice stores (ADR-0126)", () => {
 
   it("fails a budgeted run whose spend cannot be renewed, before that checkpoint is saved", async () => {
     const { outcome, order } = await runRecording(Promise.resolve(err({ kind: "redis-unavailable", operation: "EXPIRE" })), { calls: 1 });
-    expect(outcome.ok && outcome.value.kind).toBe("failed");
+    expect(outcome).toMatchObject({ ok: true, value: { kind: "failed", error: {
+      kind: "node-crash",
+      retriability: "non-retriable",
+      message: expect.stringContaining("checkpoint persistence failed"),
+    } } });
     expect(order).not.toContain("save");
   });
 

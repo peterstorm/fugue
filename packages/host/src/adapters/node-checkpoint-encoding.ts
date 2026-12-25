@@ -1,7 +1,7 @@
 /**
  * What a node output must be to survive a resume (ADR-0091, ADR-0126): a
- * human-review run is restored from saved bytes, so an output those bytes would
- * change is refused when the run saves it. Proved by an allocation-free walk
+ * human-review run and a partial fan are restored from `toJson` bytes, so an
+ * output those bytes would change is refused when it is saved. Proved by an allocation-free walk
  * rather than a parsed second copy (an output can be the whole response).
  */
 
