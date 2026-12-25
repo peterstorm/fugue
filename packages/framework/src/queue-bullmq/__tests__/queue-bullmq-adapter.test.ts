@@ -653,6 +653,29 @@ describe("createBullMQBackend — onFailed + onError handlers", () => {
     await queue.close();
   });
 
+  redisIt("a job enqueued without attempts gets the queue's defaultAttempts, and its own count overrides them", async () => {
+    const backend = createBullMQBackend(REDIS_URL!);
+    const queueName = `${RUN_ID}-default-attempts`;
+    const runs: number[] = [];
+    const exhausted: string[] = [];
+
+    const queue = backend.createQueue<S, C>(queueName, { defaultAttempts: 3 });
+    const worker = backend.createWorker<S, C>(queueName, async (job: JobLike<S, unknown, C>) => {
+      runs.push(job.data.context.value);
+      throw new Error("deliberate test failure");
+    });
+    worker.onExhausted(async (id) => { exhausted.push(id); });
+
+    await queue.enqueue("default", { state: { kind: "pending" }, context: { value: 1 } });
+    await queue.enqueue("own", { state: { kind: "pending" }, context: { value: 2 } }, { attempts: 2 });
+    await waitFor(() => exhausted.length === 2);
+
+    await worker.close();
+    await queue.close();
+
+    expect(runs.toSorted()).toEqual([1, 1, 1, 2, 2]);
+  });
+
   redisIt("onError fires when onFailed handler rejects — errorEvents populated", async () => {
     const backend = createBullMQBackend(REDIS_URL!);
     const queueName = `${RUN_ID}-onerror`;

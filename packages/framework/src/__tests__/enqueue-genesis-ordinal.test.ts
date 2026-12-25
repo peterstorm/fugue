@@ -95,6 +95,16 @@ describe("BullMQ enqueue codec — enqueue starts a fresh run at genesis (no Red
     ]);
   });
 
+  // BullMQ copies these options over the queue's defaults, so a present `attempts: undefined` erases `defaultAttempts`.
+  it("the queue handle hands BullMQ only the options the caller set", async () => {
+    const queue = recordingQueue();
+    const handle = queueHandleOver<S, C>(queue, "genesis-q");
+    await handle.enqueue("j1", strayEnvelope());
+    await handle.enqueue("j2", strayEnvelope(), { delayMs: 50 });
+
+    expect(queue.added.map(({ opts }) => Object.entries(opts))).toEqual([[], [["delay", 50]]]);
+  });
+
   it("the queue handle names the queue and job of a refused enqueue, keeping BullMQ's error as the cause", async () => {
     const refusal = new Error("connection refused");
     const queue = recordingQueue(refusal);
