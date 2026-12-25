@@ -13,7 +13,18 @@ export interface ConversationReference {
 }
 
 /**
- * The default reference records the most recently observed bot channel for
+ * What claiming a team's review channel came to. `held-elsewhere`: another of
+ * the team's channels already holds it, and nothing was written.
+ */
+export type TeamReferenceClaim = "claimed" | "renewed" | "held-elsewhere";
+
+/** Where the bot was removed from: one channel, or the whole team with every channel in it. */
+export type BotRemoval =
+  | { readonly kind: "channel"; readonly conversationId: string }
+  | { readonly kind: "team" };
+
+/**
+ * The default reference records the channel the bot was last added to, for
  * operational use; per-team references (FR-041) route a team's cards to its own
  * channel. Routing is a confidentiality measure, not the action gate (that is
  * click-time authorization). Review delivery never falls back to the default.
@@ -21,7 +32,10 @@ export interface ConversationReference {
 export interface ConversationStorePort {
   saveDefaultReference(ref: ConversationReference): Promise<Result<void, HostError>>;
   getDefaultReference(): Promise<Result<ConversationReference | null, HostError>>;
-  saveTeamReference(team: string, ref: ConversationReference): Promise<Result<void, HostError>>;
+  /** The first channel keeps the team's reviews until the bot is removed from it; that channel's own claim renews its reference. */
+  claimTeamReference(team: string, ref: ConversationReference): Promise<Result<TeamReferenceClaim, HostError>>;
+  /** `true` when the removal took the team's review channel away. */
+  releaseTeamReference(team: string, removal: BotRemoval): Promise<Result<boolean, HostError>>;
   /** `ok(null)` when the team has none. */
   getTeamReference(team: string): Promise<Result<ConversationReference | null, HostError>>;
 }
@@ -29,6 +43,17 @@ export interface ConversationStorePort {
 export interface BotConnectorPort {
   sendToConversation(ref: ConversationReference, activity: unknown): Promise<Result<void, HostError>>;
 }
+
+/**
+ * Edits a message the bot posted, for everyone who sees it. The card that
+ * answers a click reaches only its clicker (seen live, 2026-12-25).
+ */
+export interface MessageEditPort {
+  editMessage(message: PostedMessage, activity: unknown): Promise<Result<void, HostError>>;
+}
+
+/** `activityId` is the message's own id: a click on its card carries it as `replyToId`. */
+export type PostedMessage = Pick<ConversationReference, "serviceUrl" | "conversationId"> & { readonly activityId: string };
 
 /** A client fault (bad/expired/foreign token) vs an infra fault (JWKS fetch failed). */
 export type BotAuthError =

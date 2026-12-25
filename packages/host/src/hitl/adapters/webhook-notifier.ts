@@ -14,7 +14,7 @@ import type { HostError } from "../../domain/host-error.js";
 import type { HumanReviewNotifierPort } from "../ports.js";
 import type { RunNotification } from "../types.js";
 import type { ReviewPageLink } from "./notification-content.js";
-import { ADAPTIVE_CARD_CONTENT_TYPE, adaptiveCard, notificationContentOf, openReviewAction, reviewPath } from "./notification-content.js";
+import { adaptiveCard, cardMessage, notificationContentOf, openReviewAction, reviewPath } from "./notification-content.js";
 
 export interface WebhookHttp {
   /** Resolves to the HTTP status; rejects only on a transport-level failure. */
@@ -39,10 +39,7 @@ export const buildAdaptiveCardPayload = (
     notification.kind === "reauthorization-required"
       ? { type: "Action.OpenUrl", title: "View run", url: `${base}/runs/${encodeURIComponent(notification.runId)}` }
       : openReviewAction(reviewPage?.(notification.runId) ?? `${base}${reviewPath(notification.runId)}`);
-  return {
-    type: "message",
-    attachments: [{ contentType: ADAPTIVE_CARD_CONTENT_TYPE, content: adaptiveCard(notificationContentOf(notification, reviewPage).body, [link]) }],
-  };
+  return cardMessage(adaptiveCard(notificationContentOf(notification, reviewPage).body, [link]));
 };
 
 /**

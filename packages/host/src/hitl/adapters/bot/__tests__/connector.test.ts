@@ -131,6 +131,28 @@ describe("createBotConnector", () => {
     }
   });
 
+  it("edits a posted message with a PUT to it, under the same token as a send", async () => {
+    const calls = installFetch((url) => (url === TOKEN_URL ? resp(200, tokenBody(3600)) : resp(200, {})));
+    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
+    expect(await connector.editMessage({ ...ref, activityId: "17/29" }, { type: "message" })).toEqual({ ok: true, value: undefined });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.url).toBe("https://smba.trafficmanager.net/amer/v3/conversations/19%3Aabc/activities/17%2F29");
+    expect(calls[1]?.init).toEqual({
+      method: "PUT",
+      headers: { "content-type": "application/json", authorization: "Bearer tok-3600" },
+      body: '{"type":"message"}',
+    });
+  });
+
+  it("maps an edit non-2xx to notification-failed, and never sends its token to an untrusted serviceUrl", async () => {
+    const calls = installFetch((url) => (url === TOKEN_URL ? resp(200, tokenBody(3600)) : resp(404, {})));
+    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
+    const untrusted = await connector.editMessage({ serviceUrl: "https://attacker.example.com/", conversationId: "19:x", activityId: "1" }, {});
+    expect(untrusted.ok).toBe(false);
+    expect(calls).toHaveLength(0);
+    expect(await connector.editMessage({ ...ref, activityId: "1" }, {})).toEqual({ ok: false, error: { kind: "notification-failed", operation: "bot edit HTTP 404" } });
+  });
+
   it("refuses to send to an untrusted serviceUrl WITHOUT acquiring a token", async () => {
     let tokenFetches = 0;
     installFetch((url) => { if (url === TOKEN_URL) tokenFetches++; return resp(200, tokenBody(3600)); });

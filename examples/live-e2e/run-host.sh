@@ -84,7 +84,10 @@ if [ -s "$TEAMS_JSON" ] && [ "${E2E_HITL_TRANSPORT:-bot}" != webhook ]; then
   BOT_APP_PASSWORD="$(jq -r .botAppPassword "$TEAMS_JSON")"
   BOT_TOKEN_URL="$(jq -r .botTokenUrl "$TEAMS_JSON")"
   E2E_TEAM_ID="${E2E_TEAM:-e2e}"
-  HITL_APPROVER_TEAMS="${E2E_HITL_APPROVER_TEAMS:-$(jq -c --arg t "$E2E_TEAM_ID" '{(.user.oid): [$t]}' "$TENANT_JSON")}"
+  # The test user, and with approver.json (provision-approver.sh) the two accounts that can sign in to Teams.
+  APPROVER_OIDS=$(jq -r .user.oid "$TENANT_JSON")
+  [ -s "$E2E_STATE/approver.json" ] && APPROVER_OIDS+=" $(jq -r .oid "$E2E_STATE/approver.json") $(jq -r .employee.oid "$E2E_STATE/frontend.json")"
+  HITL_APPROVER_TEAMS="${E2E_HITL_APPROVER_TEAMS:-$(jq -nc --arg t "$E2E_TEAM_ID" --arg o "$APPROVER_OIDS" '$o | split(" ") | map({(.): [$t]}) | add')}"
   HITL_TEAM_CHANNELS="$(jq -c --arg t "$E2E_TEAM_ID" 'if .teamId then {(.teamId): $t} else {} end' "$TEAMS_JSON")"
   export BOT_APP_ID BOT_APP_PASSWORD BOT_TOKEN_URL HITL_APPROVER_TEAMS HITL_TEAM_CHANNELS
   [ -n "${HOST_PUBLIC_URL:-}" ] && export HITL_APPROVAL_BASE_URL="$HOST_PUBLIC_URL"

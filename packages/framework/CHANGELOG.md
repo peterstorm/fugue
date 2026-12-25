@@ -9,6 +9,19 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A team's Teams reviews stay in one channel.** The host stored the channel of every
+  membership event, so adding the bot to a second channel moved the team's reviews there,
+  and removing it again made every later review fail. The first channel now keeps them until
+  the bot is removed from it. To move them, remove the bot there, then add it elsewhere.
+- **Every approver sees that a review was decided.** Only the person who clicked saw the
+  card change; everyone else kept an open card with working buttons. The bot now edits the
+  message for the whole channel. A late click no longer replaces the clicker's card, so it
+  keeps saying who decided. A card decided outside Teams still keeps its buttons.
+- **A review is one message in Teams.** The line about the acting principal was posted as a
+  separate message; it is on the card. The notification now names the run and the node.
+
 ## [0.10.0] — 2026-12-25
 
 ### Changed

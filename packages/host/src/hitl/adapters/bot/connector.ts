@@ -1,7 +1,7 @@
 /**
  * Production BotConnector (ADR-0060): posts a proactive activity to the Bot
- * Framework connector service over `fetch` with an app-only client_credentials
- * token, cached until shortly before expiry. The app password is read from
+ * Framework connector service, or edits one it posted, over `fetch` with an
+ * app-only client_credentials token, cached until shortly before expiry. The app password is read from
  * config and never logged.
  */
 
@@ -10,7 +10,7 @@ import type { Result } from "@fuguejs/framework";
 import { z } from "zod";
 import type { HostError } from "../../../domain/host-error.js";
 import type { LogPort } from "../../../ports.js";
-import type { BotConnectorPort, ConversationReference } from "./ports.js";
+import type { BotConnectorPort, ConversationReference, MessageEditPort } from "./ports.js";
 import { isTrustedBotServiceUrl } from "./trusted-host.js";
 
 interface BotConnectorConfig {
@@ -93,35 +93,48 @@ const fetchTokenResponse = async (request: TokenRequest): Promise<Result<TokenRe
     : err(notificationFailed("bot token response missing access_token/expires_in"));
 };
 
-const postActivity = async (
-  ref: ConversationReference,
+type Conversation = Pick<ConversationReference, "serviceUrl" | "conversationId">;
+
+/** One write to a conversation: a new message, or an edit of the one named. */
+type ActivityWrite = { readonly kind: "send" } | { readonly kind: "edit"; readonly activityId: string };
+
+const LABELS = {
+  send: { refused: "hitl/bot: refusing proactive send to untrusted serviceUrl", failed: "hitl/bot: proactive send failed" },
+  edit: { refused: "hitl/bot: refusing message edit at untrusted serviceUrl", failed: "hitl/bot: message edit failed" },
+} as const;
+
+const writeActivity = async (
+  conversation: Conversation,
+  write: ActivityWrite,
   activity: unknown,
   token: string,
   logger?: LogPort,
 ): Promise<Result<void, HostError>> => {
-  const url = `${ref.serviceUrl.replace(/\/$/, "")}/v3/conversations/${encodeURIComponent(ref.conversationId)}/activities`;
+  const activities = `${conversation.serviceUrl.replace(/\/$/, "")}/v3/conversations/${encodeURIComponent(conversation.conversationId)}/activities`;
+  const [method, url] = write.kind === "send" ? ["POST", activities] : ["PUT", `${activities}/${encodeURIComponent(write.activityId)}`];
+  const { failed } = LABELS[write.kind];
   let res: Response;
   try {
     res = await fetch(url, {
-      method: "POST",
+      method,
       headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
       body: JSON.stringify(activity),
     });
   } catch (e) {
-    logger?.error?.("hitl/bot: proactive send failed", {
-      conversationId: ref.conversationId,
+    logger?.error?.(failed, {
+      conversationId: conversation.conversationId,
       error: safeErrorMessage(e),
     });
-    return err(notificationFailed(`bot send: ${safeErrorMessage(e)}`));
+    return err(notificationFailed(`bot ${write.kind}: ${safeErrorMessage(e)}`));
   }
   if (res.status < 200 || res.status >= 300) {
-    logger?.error?.("hitl/bot: proactive send failed", { status: res.status, conversationId: ref.conversationId });
-    return err(notificationFailed(`bot send HTTP ${res.status}`));
+    logger?.error?.(failed, { status: res.status, conversationId: conversation.conversationId });
+    return err(notificationFailed(`bot ${write.kind} HTTP ${res.status}`));
   }
   return ok(undefined);
 };
 
-export const createBotConnector = (config: BotConnectorConfig, logger?: LogPort): BotConnectorPort => {
+export const createBotConnector = (config: BotConnectorConfig, logger?: LogPort): BotConnectorPort & MessageEditPort => {
   const request: TokenRequest = {
     tokenUrl: config.tokenUrl ?? DEFAULT_TOKEN_URL,
     scope: config.scope ?? DEFAULT_SCOPE,
@@ -140,16 +153,19 @@ export const createBotConnector = (config: BotConnectorConfig, logger?: LogPort)
     return ok(cached.token);
   };
 
+  const authorizedWrite = async (conversation: Conversation, write: ActivityWrite, activity: unknown): Promise<Result<void, HostError>> => {
+    // The only check of a click's serviceUrl; for a send, defence-in-depth behind the capture path's.
+    if (!isTrustedBotServiceUrl(conversation.serviceUrl)) {
+      logger?.error?.(LABELS[write.kind].refused, { serviceUrl: conversation.serviceUrl });
+      return err(notificationFailed(`bot ${write.kind}: untrusted serviceUrl '${conversation.serviceUrl}'`));
+    }
+    const tokenRes = await getToken();
+    if (!tokenRes.ok) return err(tokenRes.error);
+    return writeActivity(conversation, write, activity, tokenRes.value, logger);
+  };
+
   return {
-    async sendToConversation(ref: ConversationReference, activity): Promise<Result<void, HostError>> {
-      // Defence-in-depth: the inbound capture path also allowlists the serviceUrl.
-      if (!isTrustedBotServiceUrl(ref.serviceUrl)) {
-        logger?.error?.("hitl/bot: refusing proactive send to untrusted serviceUrl", { serviceUrl: ref.serviceUrl });
-        return err(notificationFailed(`bot send: untrusted serviceUrl '${ref.serviceUrl}'`));
-      }
-      const tokenRes = await getToken();
-      if (!tokenRes.ok) return err(tokenRes.error);
-      return postActivity(ref, activity, tokenRes.value, logger);
-    },
+    sendToConversation: (ref, activity) => authorizedWrite(ref, { kind: "send" }, activity),
+    editMessage: ({ activityId, ...conversation }, activity) => authorizedWrite(conversation, { kind: "edit", activityId }, activity),
   };
 };
