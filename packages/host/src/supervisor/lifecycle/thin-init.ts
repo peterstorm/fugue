@@ -1,8 +1,8 @@
 /**
  * thin-init: the minimal PID 1 for the multi-tenant pod (AD-2). It parents the
- * supervisor and restarts it on any exit (within a crash-loop budget), so a
- * supervisor restart does not kill the workers: they are re-parented to PID 1 and
- * the new supervisor re-adopts them from the registry (multi-tenant spec
+ * supervisor and restarts it on any exit outside pod shutdown (within a crash-loop
+ * budget), so a supervisor restart does not kill the workers: they are re-parented
+ * to PID 1 and the new supervisor re-adopts them from the registry (multi-tenant spec
  * FR-019/FR-020, SC-006). As PID 1 it must also reap zombies.
  *
  * The production binary is `main-thin-init.ts` with `createBunInitProcessAdapter`.
@@ -15,6 +15,7 @@
  */
 
 import { match } from "ts-pattern";
+import { logWithoutThrowing } from "../../diagnostic-logging.js";
 import type { LogPort } from "../../ports.js";
 
 export interface RestartBudget {
@@ -66,7 +67,8 @@ export const decideSupervisorRestart = (
 /**
  * What one reap cycle left behind. `none-left` is the kernel's word (ECHILD) that
  * this process has no child, running or zombie; as PID 1 that covers every worker,
- * since orphans re-parent to it. `unknown` is a failed `waitpid` call.
+ * since orphans re-parent to it. `unknown` means that the reap cycle threw (an FFI
+ * fault), so nothing is known about the children.
  */
 export type ReapOutcome = "none-left" | "still-running" | "unknown";
 
@@ -97,7 +99,8 @@ export interface ThinInitConfig {
 /**
  * Keep the supervisor alive within the crash-loop budget, never killing the
  * workers. Resolves when the budget is exhausted (the caller exits the pod) or when
- * the supervisor has exited during pod shutdown (the caller awaits the workers).
+ * the supervisor has exited during pod shutdown (the shutdown handler in
+ * main-thin-init.ts then owns the wait for the workers and the exit).
  * The continuous SIGCHLD reaper belongs to the binary; this loop only reaps once
  * after each supervisor exit.
  */
@@ -115,7 +118,11 @@ export const runThinInit = async (
     // Clear orphans that exited while the supervisor was down; live workers are
     // re-adopted by the next supervisor.
     proc.reapZombies();
-    if (proc.isTerminating()) break;
+    if (proc.isTerminating()) {
+      // The supervisor cannot report its own kill or crash.
+      if (code !== 0) logWithoutThrowing(logger, "warn", "[thin-init] supervisor exited abnormally during pod shutdown", { exitCode: code });
+      break;
+    }
 
     const decision = decideSupervisorRestart(budget, now());
     budget = decision.budget;

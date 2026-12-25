@@ -126,6 +126,23 @@ describe("runThinInit (faked process seams)", () => {
     expect(logs).toEqual([]);
   });
 
+  test.each([[1], [137], [null]])("a supervisor that exits with %p during pod shutdown is reported, not restarted", async (code) => {
+    let terminating = false;
+    const warnings: unknown[] = [];
+    const proc: InitProcessPort = {
+      spawnSupervisor: () => {
+        terminating = true;
+        return { exited: Promise.resolve(code) };
+      },
+      reapZombies: () => "none-left",
+      isTerminating: () => terminating,
+      onSigchld: () => () => {},
+    };
+    const logger = { info: () => {}, warn: (msg: string, data?: unknown) => { warnings.push([msg, data]); }, error: () => {} };
+    expect(await runThinInit(proc, { maxRestartsPerWindow: 5, windowMs: 60_000 }, () => 0, logger)).toEqual({ stoppedReason: "shutdown" });
+    expect(warnings).toEqual([["[thin-init] supervisor exited abnormally during pod shutdown", { exitCode: code }]]);
+  });
+
   test("a shutdown that began before the loop never spawns a supervisor", async () => {
     const proc: InitProcessPort = {
       spawnSupervisor: () => { throw new Error("must not spawn during shutdown"); },

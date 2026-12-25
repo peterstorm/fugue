@@ -1,21 +1,22 @@
 /**
  * Standalone harness — NOT a `*.test.ts`, so the test glob never auto-runs it.
- * `bun-init-process-adapter.test.ts` invokes it under `unshare -rpf --mount-proc`:
- * the REAL `main-thin-init.ts` binary runs as PID 1 of a throwaway PID namespace,
- * with a fake supervisor and one worker, and is stopped by SIGTERM.
+ * `bun-init-process-adapter.test.ts` runs the REAL `main-thin-init.ts` binary in
+ * this process with a fake supervisor, which is stopped by SIGTERM or crash-loops.
  *
  * The binary starts the `main-supervisor.ts` beside its own script path, so this
  * writes the fake one into a temp dir and points `process.argv[1]` there.
  *
- * argv[2]: how long the worker drains after SIGTERM, in ms.
+ * argv[2]: which fake supervisor. "leaves-worker" needs `unshare -rpf --mount-proc`:
+ *   only PID 1 inherits and signals the worker. The others run in any process.
+ * argv[3]: for "leaves-worker", how long the worker drains after SIGTERM, in ms.
  * Emits machine-readable `RESULT …` lines the test parses.
  */
 
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const drainMs = Number(process.argv[2]);
+const drainMs = Number(process.argv[3] ?? 0);
 const dir = mkdtempSync(join(tmpdir(), "thininit-shutdown-"));
 const worker = join(dir, "worker.ts");
 const workerReady = join(dir, "worker-ready");
@@ -28,18 +29,36 @@ await Bun.write(${JSON.stringify(workerReady)}, "1");
 setInterval(() => {}, 1000);
 `,
 );
-// Like the real supervisor, it exits at once on SIGTERM and leaves the worker to PID 1.
-writeFileSync(
-  join(dir, "main-supervisor.ts"),
-  `process.on("SIGTERM", () => process.exit(0));
+
+const stopInit = `console.info("RESULT signalledAt=" + Date.now());
+process.kill(process.ppid, "SIGTERM");
+`;
+const supervisors: Readonly<Record<string, string>> = {
+  // Like the real supervisor, it exits at once on SIGTERM and leaves the worker to PID 1.
+  "leaves-worker": `process.on("SIGTERM", () => process.exit(0));
 Bun.spawn(["bun", "run", ${JSON.stringify(worker)}], { stdout: "inherit", stderr: "inherit" });
 while (!(await Bun.file(${JSON.stringify(workerReady)}).exists())) await Bun.sleep(20);
-console.info("RESULT signalledAt=" + Date.now());
-process.kill(1, "SIGTERM");
-setInterval(() => {}, 1000);
+${stopInit}setInterval(() => {}, 1000);
 `,
-);
+  "fails-its-stop-after-1s": `process.on("SIGTERM", async () => { await Bun.sleep(1000); process.exit(5); });
+${stopInit}setInterval(() => {}, 1000);
+`,
+  // Ends itself in the end, so that nothing outlives the test.
+  "ignores-sigterm": `process.on("SIGTERM", () => {});
+${stopInit}setTimeout(() => process.exit(0), 4000);
+`,
+  "crash-loops": `process.exit(3);
+`,
+};
+const supervisor = supervisors[process.argv[2] ?? ""];
+if (supervisor === undefined) throw new Error(`unknown fake supervisor: ${process.argv[2]}`);
+writeFileSync(join(dir, "main-supervisor.ts"), supervisor);
 
-console.info("RESULT pid=" + process.pid); // 1 inside the namespace
+process.on("exit", () => {
+  console.info("RESULT exitedAt=" + Date.now());
+  rmSync(dir, { recursive: true });
+});
+console.info("RESULT dir=" + dir);
+console.info("RESULT pid=" + process.pid); // 1 inside a namespace
 process.argv[1] = join(dir, "main-thin-init.ts");
 await import("../../../main-thin-init.js");
