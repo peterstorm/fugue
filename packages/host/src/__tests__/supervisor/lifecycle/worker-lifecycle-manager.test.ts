@@ -868,6 +868,71 @@ describe("createWorkerLifecycle: liveness sweep for re-adopted workers (SC-006, 
 // would keep the tenant unavailable forever; the liveness sweep hard-stops it
 // once `drainKillAfterMs` has passed since the drain began.
 
+describe("createWorkerLifecycle: stopSpawning (pod shutdown)", () => {
+  test("a live worker that exits is forgotten, not restarted; until then it is still served", async () => {
+    const { fake, lc, spawned } = acmeLifecycle();
+    await lc.ensureWorker(tid("acme"));
+    lc.stopSpawning();
+    expect((await lc.ensureWorker(tid("acme"))).ok).toBe(true);
+    spawned[0]!.exit(0);
+    await flushMicrotasks();
+    expect(spawned).toHaveLength(1);
+    expect(lc.liveWorkerCount()).toBe(0);
+    expect(fake.store.has(`${WORKER_KEY_PREFIX}acme`)).toBe(false);
+  });
+
+  test("a cold tenant is refused without a process, and its slot is released", async () => {
+    const { lc, spawned } = acmeLifecycle();
+    lc.stopSpawning();
+    const r = await lc.ensureWorker(tid("acme"));
+    expect(!r.ok && r.error.kind).toBe("worker-unavailable");
+    expect(spawned).toHaveLength(0);
+    expect(lc.liveWorkerCount()).toBe(0);
+  });
+
+  /** A tenant whose spawn is held open at `pause` until the test releases it. */
+  const heldSpawn = (pause: "acl" | "boot") => {
+    const held = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    const hold = async (): Promise<void> => { reached.resolve(); await held.promise; };
+    const seams = makeSpawn();
+    const lc = createWorkerLifecycle({
+      ...seams,
+      registry: createWorkerRegistry(createInMemoryWorkerRedisFake().redis, async () => true),
+      probe: async () => { if (pause === "boot") await hold(); return true; },
+      tenants: tenantsView({ acme: { eagerPin: false } }),
+      clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
+      provisionRedisAcl: async (tenant) => {
+        if (pause === "acl") await hold();
+        return ok({ username: `fugue-tenant-${tenant}`, password: "minted-secret-256", tenant });
+      },
+    });
+    return { lc, seams, reached: reached.promise, release: held.resolve };
+  };
+
+  test("a spawn still waiting for its credential when the shutdown begins starts no process", async () => {
+    const { lc, seams, reached, release } = heldSpawn("acl");
+    const ensured = lc.ensureWorker(tid("acme"));
+    await reached;
+    lc.stopSpawning();
+    release();
+    expect((await ensured).ok).toBe(false);
+    expect(seams.spawned).toHaveLength(0);
+    expect(lc.liveWorkerCount()).toBe(0);
+  });
+
+  test("a worker still booting when the shutdown begins is killed: it may have missed the drain signal", async () => {
+    const { lc, seams, reached, release } = heldSpawn("boot");
+    const ensured = lc.ensureWorker(tid("acme"));
+    await reached;
+    lc.stopSpawning();
+    release();
+    expect((await ensured).ok).toBe(false);
+    expect(seams.signalled).toContainEqual({ pid: seams.spawned[0]!.pid, sig: "SIGKILL" });
+    expect(lc.liveWorkerCount()).toBe(0);
+  });
+});
+
 describe("createWorkerLifecycle: drain kill deadline (FR-017, FR-004)", () => {
   /** acme live and draining (SIGTERM sent) under a controllable clock. */
   const drainingAcme = async () => {

@@ -177,6 +177,10 @@ Key invariants:
   `THIN_INIT_SHUTDOWN_GRACE_MS`, which defaults to what a worker may take to stop
   (`DRAIN_TIMEOUT_MS` plus 15 s of teardown). Up to 0.9.2 PID 1 always waited a
   fixed 10 s: too long for an idle pod, and too short for a 30 s drain.
+- **On pod shutdown, the supervisor answers its open requests before it exits.** It
+  stops accepting connections and waits up to `DRAIN_TIMEOUT_MS`, the time the
+  workers have for the runs behind those requests. It starts and restarts no
+  worker meanwhile, since that worker would have missed the drain signal.
 - **The registry is the source of truth for "who is alive."** Re-adoption is a
   deterministic reconcile (enumerate → probe → adopt/prune), not a guess. The
   supervisor's in-memory map is reconstructed from durable state on every restart.

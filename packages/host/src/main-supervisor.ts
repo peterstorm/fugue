@@ -498,8 +498,8 @@ const startSupervisor = (wiring: SupervisorWiring, logger: LogPort) =>
     onRedisProbeEdge: (dead: boolean) => wiring.registry.markRedisDegraded(dead),
     logger,
     clock: () => Date.now(),
-    // Deliberately no worker drain (AD-2): workers survive a supervisor bounce and
-    // are re-adopted on restart. Per-tenant drain (FR-017) has its own triggers.
+    // Deliberately no worker drain (AD-2): on pod shutdown the thin-init signals the
+    // workers itself. Per-tenant drain (FR-017) has its own triggers.
     onShutdown: async () => {
       for (const timer of wiring.sweepTimers) clearInterval(timer);
       await wiring.redisBundle.disconnect();

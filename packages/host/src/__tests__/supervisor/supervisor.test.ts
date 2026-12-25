@@ -100,6 +100,7 @@ const lifecycleLive = (udsPath: string): WorkerLifecyclePort => ({
   liveWorkerCount: () => 1,
   idleEvictSweep: async () => [],
   livenessSweep: async () => [],
+  stopSpawning: () => {},
 });
 
 // Records every tenant id passed to `ensureWorker`, while delegating to a live
@@ -132,6 +133,7 @@ const lifecycleDown: WorkerLifecyclePort = {
   liveWorkerCount: () => 0,
   idleEvictSweep: async () => [],
   livenessSweep: async () => [],
+  stopSpawning: () => {},
 };
 
 const aliveRedis: RedisConnectivityPort = { ping: async () => ok(undefined) };
@@ -141,6 +143,7 @@ const baseConfig = {
   WORKER_UDS_DIR: "/run/fugue",
   FUGUE_SUPERVISOR_HMAC_KEY: KEY,
   REDIS_PROBE_INTERVAL_MS: 1_000_000, // effectively never fires during the test
+  DRAIN_TIMEOUT_MS: 5_000,
 } as unknown as HostConfig;
 
 /** Auth whose store resolves `token` to acme's team, as every acme request below presents it. */
@@ -447,6 +450,77 @@ describe("createSupervisor — injected clock stamps lifecycle transitions", () 
     } finally {
       await sup.value.shutdown();
     }
+  });
+});
+
+describe("createSupervisor — shutdown answers the open requests first", () => {
+  const TOKEN = teamToken("acmeopenrequests");
+
+  /** A supervisor on a real port whose worker answers only when the test says so. */
+  const withWaitingCaller = async (drainTimeoutMs: number) => {
+    const events: string[] = [];
+    const warnings: { msg: string; data?: Record<string, unknown> }[] = [];
+    let workerAnswers = (_response: Response): void => {};
+    const reached = Promise.withResolvers<void>();
+    const sup = await createSupervisor(buildDeps({
+      config: { ...baseConfig, DRAIN_TIMEOUT_MS: drainTimeoutMs },
+      auth: acmeAuth(TOKEN),
+      registryView: registryViewOf([makeTenant("acme")]),
+      lifecycle: { ...lifecycleLive("/run/fugue/acme.sock"), stopSpawning: () => { events.push("stop-spawning"); } },
+      transport: () => new Promise((resolve) => {
+        workerAnswers = (response) => resolve(ok(response));
+        reached.resolve();
+      }),
+      logger: { ...silentLog, warn: (msg, data) => { warnings.push({ msg, data }); } },
+      onShutdown: async () => { events.push("cleanup"); },
+    }));
+    if (!sup.ok) throw new Error("supervisor boot failed");
+    const url = `http://127.0.0.1:${sup.value.server?.port}`;
+    const caller = fetch(`${url}/runs/dag1`, { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` }, body: "{}" });
+    await reached.promise;
+    return { sup: sup.value, url, caller, events, warnings, workerAnswers: (r: Response) => workerAnswers(r) };
+  };
+
+  it("a caller waiting for a run gets its answer; cleanup and the end of shutdown wait for it", async () => {
+    const { sup, url, caller, events, warnings, workerAnswers } = await withWaitingCaller(5_000);
+    const stopped = sup.shutdown().then(() => { events.push("stopped"); });
+    await Bun.sleep(50);
+    expect(events).toEqual(["stop-spawning"]);
+    expect(sup.getState().phase).toBe("draining");
+    await expect(fetch(`${url}/health`)).rejects.toThrow(); // no new connection is accepted
+
+    workerAnswers(new Response("x".repeat(500_000), { status: 200 }));
+    const answer = await caller;
+    expect(answer.status).toBe(200);
+    expect((await answer.text()).length).toBe(500_000); // sent in full, not cut at the exit
+    await stopped;
+    expect(events).toEqual(["stop-spawning", "cleanup", "stopped"]);
+    expect(sup.getState().phase).toBe("stopped");
+    expect(warnings).toEqual([]);
+  });
+
+  it("a second signal joins the running shutdown instead of cutting it short", async () => {
+    const { sup, caller, events, workerAnswers } = await withWaitingCaller(5_000);
+    const first = sup.shutdown();
+    let secondDone = false;
+    const second = sup.shutdown().then(() => { secondDone = true; });
+    await Bun.sleep(50);
+    expect(secondDone).toBe(false);
+    workerAnswers(new Response("done"));
+    expect(await (await caller).text()).toBe("done");
+    await Promise.all([first, second]);
+    expect(events).toEqual(["stop-spawning", "cleanup"]);
+  });
+
+  it("a request that never ends holds the shutdown only for DRAIN_TIMEOUT_MS, and is reported", async () => {
+    const { sup, caller, events, warnings, workerAnswers } = await withWaitingCaller(100);
+    const startedAt = performance.now();
+    await sup.shutdown();
+    expect(performance.now() - startedAt).toBeGreaterThanOrEqual(95);
+    expect(events).toEqual(["stop-spawning", "cleanup"]);
+    expect(warnings).toEqual([{ msg: "[supervisor] drain timeout — closing connections that are still open", data: { openRequests: 1, timeoutMs: 100 } }]);
+    workerAnswers(new Response("late"));
+    await caller;
   });
 });
 

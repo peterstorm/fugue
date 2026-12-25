@@ -117,6 +117,8 @@ interface LifecycleState {
    * entry; an overlapping tick is skipped, not joined.
    */
   readonly livenessSweeps: SkipIfRunning<readonly TenantId[]>;
+  /** See `WorkerLifecyclePort.stopSpawning`. */
+  readonly podStop: { begun: boolean };
 }
 
 /**
@@ -215,6 +217,7 @@ const waitForUds = async (ctx: LifecycleCtx, record: WorkerRecord): Promise<bool
       });
       alive = false;
     }
+    if (ctx.podStop.begun) return false; // a booting worker holds no work, so it is aborted
     if (alive) return true;
     if (ctx.clock() >= deadline) return false;
     await sleep(ctx.config.spawnReadyPollMs);
@@ -271,6 +274,11 @@ const spawnWorkerProcess = async (
   extraEnv: Readonly<Record<string, string>> | undefined,
 ): Promise<Result<WorkerHandle, HostError>> => {
   const { config } = ctx;
+  if (ctx.podStop.begun) {
+    ctx.logger.info("[worker-lifecycle] pod is shutting down — refusing new worker", { tenant });
+    ctx.workers.release(tenant);
+    return err(workerUnavailable(tenant));
+  }
   const spawnResult = await ctx.spawn.spawn({
     tenant,
     secretsRef: spawnCfg.secretsRef, // reference only (multi-tenant spec FR-005)
@@ -462,6 +470,12 @@ const onCrash = async (
   const { logger } = ctx;
   const current = ctx.workers.get(tenant);
   if (current === undefined) return ok(undefined);
+  if (ctx.podStop.begun) {
+    logger.info("[worker-lifecycle] worker exited during pod shutdown — not restarting", { tenant, exitCode });
+    ctx.workers.release(tenant);
+    await removeRecord(ctx, tenant);
+    return ok(undefined);
+  }
   const crashed = ctx.lifecycle.crash(current, exitCode, ctx.clock());
   if (!crashed.ok) {
     logger.warn("[worker-lifecycle] crash from non-crashable phase — dropping entry", { tenant, phase: current.phase });
@@ -651,6 +665,7 @@ export const createWorkerLifecycle = (deps: WorkerLifecycleDeps): WorkerLifecycl
     workers: createWorkerTable((state) => lifecycle.occupiesSlot(state)),
     spawns: singleFlight(),
     livenessSweeps: skipIfRunning(),
+    podStop: { begun: false },
   };
 
   return {
@@ -662,5 +677,6 @@ export const createWorkerLifecycle = (deps: WorkerLifecycleDeps): WorkerLifecycl
     liveWorkerCount: () => ctx.workers.liveCount(),
     idleEvictSweep: () => idleEvictSweep(ctx),
     livenessSweep: () => livenessSweep(ctx),
+    stopSpawning: () => { ctx.podStop.begun = true; },
   };
 };

@@ -62,6 +62,7 @@ const lifecycleLiveByTenant = (sockOf: (t: TenantId) => string): WorkerLifecycle
   liveWorkerCount: () => 1,
   idleEvictSweep: async () => [],
   livenessSweep: async () => [],
+  stopSpawning: () => {},
 });
 
 /**

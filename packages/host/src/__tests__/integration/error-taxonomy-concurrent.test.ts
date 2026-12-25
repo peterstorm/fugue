@@ -141,6 +141,7 @@ describe("Integration — per-tenant error taxonomy under concurrency (SC-012)",
       liveWorkerCount: () => registered.length,
       idleEvictSweep: async () => [],
       livenessSweep: async () => [],
+      stopSpawning: () => {},
     };
 
     const registryView: TenantRegistryView = {

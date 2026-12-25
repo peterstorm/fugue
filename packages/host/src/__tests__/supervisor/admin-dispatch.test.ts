@@ -67,6 +67,9 @@ const recordingLifecycle = (): RecordingLifecycle => {
     onCrash: async () => ok(undefined),
     reconcileReadopt: async () => ok({ adopted: [], pruned: [] }),
     liveWorkerCount: () => 0,
+    idleEvictSweep: async () => [],
+    livenessSweep: async () => [],
+    stopSpawning: () => {},
   };
 };
 

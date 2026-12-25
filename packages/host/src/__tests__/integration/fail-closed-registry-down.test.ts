@@ -75,6 +75,7 @@ const lifecycleAlwaysLive: WorkerLifecyclePort = {
   liveWorkerCount: () => 0,
   idleEvictSweep: async () => [],
   livenessSweep: async () => [],
+  stopSpawning: () => {},
 };
 
 

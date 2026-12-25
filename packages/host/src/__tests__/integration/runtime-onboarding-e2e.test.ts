@@ -134,6 +134,7 @@ describe("Integration — runtime onboarding e2e (SC-004, FR-036, US1)", () => {
       liveWorkerCount: () => activeTeams().size,
       idleEvictSweep: async () => [],
       livenessSweep: async () => [],
+      stopSpawning: () => {},
     };
 
     // NEW-run admission bound to resolveForNewRun (registry seam).

@@ -55,6 +55,7 @@ const recordingLifecycle = (opts: { failEvict?: boolean } = {}): RecordingLifecy
     liveWorkerCount: () => 0,
     idleEvictSweep: async () => [],
     livenessSweep: async () => [],
+    stopSpawning: () => {},
   };
 };
 
