@@ -49,8 +49,8 @@ export interface DagRegistrationMeta {
 export interface DagRegistration {
   readonly dag: DagDef;
   readonly inputSchema: z.ZodType<unknown>;
-  readonly route?: string;
-  readonly config?: DagRegistrationConfig;
+  readonly route?: string | undefined;
+  readonly config?: DagRegistrationConfig | undefined;
   readonly meta?: DagRegistrationMeta;
 }
 

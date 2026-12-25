@@ -48,7 +48,7 @@ const alwaysDead: UdsLivenessProbe = async () => false;
 interface CapturedLog {
   readonly level: "info" | "warn" | "error";
   readonly msg: string;
-  readonly data?: Record<string, unknown>;
+  readonly data?: Record<string, unknown> | undefined;
 }
 const capturingLogPort = (): { logger: LogPort; logs: CapturedLog[] } => {
   const logs: CapturedLog[] = [];

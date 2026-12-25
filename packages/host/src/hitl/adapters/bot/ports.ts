@@ -8,8 +8,8 @@ export interface ConversationReference {
   readonly serviceUrl: string;
   readonly conversationId: string;
   /** Informational, e.g. "msteams". */
-  readonly channelId?: string;
-  readonly botId?: string;
+  readonly channelId?: string | undefined;
+  readonly botId?: string | undefined;
 }
 
 /**

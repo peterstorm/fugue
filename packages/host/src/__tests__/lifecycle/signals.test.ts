@@ -26,7 +26,7 @@ import type { LogPort } from "../../ports.js";
 
 // ── Fakes ──────────────────────────────────────────────────────────────────
 
-type LogLine = { readonly level: string; readonly msg: string; readonly data?: Record<string, unknown> };
+type LogLine = { readonly level: string; readonly msg: string; readonly data?: Record<string, unknown> | undefined };
 
 const createTestLogger = (): { readonly logger: LogPort; readonly logs: LogLine[] } => {
   const logs: LogLine[] = [];

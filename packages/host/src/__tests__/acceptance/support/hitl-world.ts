@@ -640,11 +640,11 @@ export type HitlWorldOptions = {
   /** The wiring's audit channel. */
   readonly audit: LogPort;
   /** The in-memory Redis behind the world; a fresh one unless rebooting over an earlier world's. */
-  readonly storage?: InMemoryRedis;
+  readonly storage?: InMemoryRedis | undefined;
   /** The Redis port every adapter is given: `storage.redis`, or a decoration of it. */
   readonly redis?: RedisPort & HitlRedisPort;
-  readonly ledger?: CredentialLedger;
-  readonly issued?: IssuedTokens;
+  readonly ledger?: CredentialLedger | undefined;
+  readonly issued?: IssuedTokens | undefined;
   /** composed: createRunContextFactory and createDagExecutor; unreached: a world that only runs HITL DAGs. */
   readonly syncPath: "composed" | "unreached";
   /** Mount POST /runs/:runId/delegation (createReauthorizeRunHandler). */

@@ -37,7 +37,7 @@ export interface ToolSpanMeta {
   readonly toolCallId: string;
   readonly toolType?: string;
   /** The model that requested this tool call (for attribution). */
-  readonly model?: string;
+  readonly model?: string | undefined;
 }
 
 const setLlmAttributes = (meta: LlmSpanMeta): void => {
@@ -125,9 +125,9 @@ export const setLlmRequestAttributes = (params: LlmRequestParams): void => {
 };
 
 export interface LlmResponseMeta {
-  readonly model?: string;
-  readonly id?: string;
-  readonly finishReasons?: ReadonlyArray<string>;
+  readonly model?: string | undefined;
+  readonly id?: string | undefined;
+  readonly finishReasons?: ReadonlyArray<string> | undefined;
 }
 
 /** Set OTel GenAI response attributes on the currently-active LLM span. */

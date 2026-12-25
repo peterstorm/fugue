@@ -87,7 +87,7 @@ export interface LlmRequest<O> {
    * default. Cannot be combined with `thinking` on OpenAI.
    */
   readonly temperature?: number;
-  readonly signal?: AbortSignal;
+  readonly signal?: AbortSignal | undefined;
   /**
    * Provider-side prompt caching; omitted means `{ kind: "none" }`. Anthropic
    * honours it; OpenAI caches automatically and ignores it. The pipeline still
@@ -104,7 +104,7 @@ export interface LlmRequest<O> {
 /** A completed LLM call: the parsed output plus the call's `TokenUsage`. */
 export interface LlmResponse<O> extends TokenUsage {
   readonly output: O;
-  readonly thinking?: string;
+  readonly thinking?: string | undefined;
   readonly rawText: string;
 }
 
@@ -140,23 +140,23 @@ export interface SendWithToolsRequest<O> {
   /** Final structured-output schema. */
   readonly schema: z.ZodType<O>;
   /** Cap on tool-use turns. Default 10. Exceed → Err({ kind: "node-crash", retriability: "non-retriable" }). */
-  readonly maxIterations?: number;
+  readonly maxIterations?: number | undefined;
   /** Total wall-clock deadline across all turns (ms). Default: unlimited. Exceed → Err({ kind: "transient" }). */
   readonly deadlineMs?: number;
   /**
    * Anthropic ignores this in `sendWithTools` (extended thinking requires
    * streaming, not yet implemented). OpenAI maps it to `reasoning.effort: "high"`.
    */
-  readonly thinking?: { type: "enabled"; budgetTokens: number };
+  readonly thinking?: { type: "enabled"; budgetTokens: number } | undefined;
   /** Cancellation. Aborted mid-loop returns Err({ kind: "aborted" }). */
-  readonly signal?: AbortSignal;
+  readonly signal?: AbortSignal | undefined;
   /** Provider-side prompt caching; omitted means `{ kind: "none" }`. */
-  readonly cache?: ConversationCachePolicy;
+  readonly cache?: ConversationCachePolicy | undefined;
   /**
    * Tool-choice hint. Default `auto` (model decides).
    * `any` forces a tool call on the first turn; `none` disables tools.
    */
-  readonly toolChoice?: "auto" | "any" | "none";
+  readonly toolChoice?: "auto" | "any" | "none" | undefined;
   /** DAG node identifier for error attribution. */
   readonly nodeId: NodeId;
 }

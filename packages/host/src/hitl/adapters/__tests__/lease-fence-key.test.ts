@@ -78,7 +78,7 @@ describe("HITL lease-fence key", () => {
       newLockToken: () => "queue-owner",
     });
 
-    const observed: { lockHolder?: string; statusWrite?: unknown } = {};
+    const observed: { lockHolder?: string | undefined; statusWrite?: unknown } = {};
     queue.startWorker(async (lease: RunLease) => {
       observed.lockHolder = kv.get(runLeaseKey(TENANT, lease.runId));
       observed.statusWrite = await store.setStatus(lease, { kind: "running" });

@@ -45,7 +45,7 @@ export interface RouterDeps extends RunDagDeps, AuthMiddlewareDeps, ServedReview
   /** Read lazily: the host assigns the handles during boot, after this router is built. */
   readonly capabilityHealthDeps: CapabilityHealthHandlerDeps;
   /** Inbound Bot Framework activity handler (ADR-0060); undefined when the in-Teams transport isn't configured. */
-  readonly teamsBot?: (input: { authHeader: string | undefined; activity: unknown }) => Promise<{ status: number; body?: unknown }>;
+  readonly teamsBot?: ((input: { authHeader: string | undefined; activity: unknown }) => Promise<{ status: number; body?: unknown }>) | undefined;
 }
 
 type Router = Hono<HostEnv>;

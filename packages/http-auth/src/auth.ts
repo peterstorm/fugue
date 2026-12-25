@@ -239,7 +239,7 @@ const mintToken = async (
       method: "POST",
       headers,
       body: buildGrantBody(auth),
-      signal: controller?.signal,
+      ...(controller !== undefined ? { signal: controller.signal } : {}),
     });
 
     if (!response.ok) {
@@ -298,9 +298,9 @@ interface TokenProviderDeps {
   readonly auth: AuthConfig;
   readonly fetch: FetchLike;
   /** Epoch-ms clock; defaults to `Date.now`. */
-  readonly now?: () => number;
+  readonly now?: (() => number) | undefined;
   /** Default mint timeout when `auth.timeoutMs` is absent. */
-  readonly defaultTimeoutMs?: number;
+  readonly defaultTimeoutMs?: number | undefined;
 }
 
 const isTokenFresh = (entry: CachedToken, now: () => number): Result<boolean, FrameworkError> => {

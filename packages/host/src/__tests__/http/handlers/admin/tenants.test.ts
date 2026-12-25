@@ -39,7 +39,7 @@ const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
 interface RecordingLifecycle extends WorkerLifecyclePort {
   readonly evicted: readonly TenantId[];
 }
-const recordingLifecycle = (opts: { failEvict?: boolean } = {}): RecordingLifecycle => {
+const recordingLifecycle = (opts: { failEvict?: boolean | undefined } = {}): RecordingLifecycle => {
   const evicted: TenantId[] = [];
   return {
     evicted,
@@ -53,7 +53,7 @@ const recordingLifecycle = (opts: { failEvict?: boolean } = {}): RecordingLifecy
 interface RecordingTokenStore extends TokenStorePort {
   readonly revoked: readonly string[];
 }
-const recordingTokenStore = (opts: { failRevoke?: boolean } = {}): RecordingTokenStore => {
+const recordingTokenStore = (opts: { failRevoke?: boolean | undefined } = {}): RecordingTokenStore => {
   const revoked: string[] = [];
   return {
     get revoked() { return revoked as readonly string[]; },

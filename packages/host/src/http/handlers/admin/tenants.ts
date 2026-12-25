@@ -181,7 +181,7 @@ const handleDeregister = async (
 };
 
 /** `/admin/tenants` or `/admin/tenants/:id`; anything else is not this route. */
-const parseAdminTenantsPath = (pathname: string): { isRoute: boolean; idSegment?: string } => {
+const parseAdminTenantsPath = (pathname: string): { isRoute: boolean; idSegment?: string | undefined } => {
   const parts = pathname.replace(/\/+$/, "").split("/").filter((p) => p.length > 0);
   if (parts.length < 2 || parts[0] !== "admin" || parts[1] !== "tenants") return { isRoute: false };
   if (parts.length === 2) return { isRoute: true };

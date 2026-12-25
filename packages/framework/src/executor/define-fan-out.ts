@@ -24,9 +24,9 @@ export interface FanOutDagConfig {
   readonly source: DagDef["nodes"][number];
   readonly branches: NonEmptyNodeList;
   readonly join?: DagDef["nodes"][number];
-  readonly evalJudges?: readonly EvalJudgeNodeDef[];
-  readonly defaultRetryLimit?: number;
-  readonly retryLimits?: Readonly<Record<string, number>>;
+  readonly evalJudges?: readonly EvalJudgeNodeDef[] | undefined;
+  readonly defaultRetryLimit?: number | undefined;
+  readonly retryLimits?: Readonly<Record<string, number>> | undefined;
 }
 
 /**

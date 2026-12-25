@@ -118,7 +118,7 @@ interface ClassifyOpts {
   /** True when the request-level timeout fired. */
   readonly timedOut?: boolean;
   /** True when the caller's own signal was aborted (not our timeout). */
-  readonly callerAborted?: boolean;
+  readonly callerAborted?: boolean | undefined;
   readonly timeoutMs?: number;
   /**
    * Provider-specific abort predicate, checked in addition to `isAbort`:

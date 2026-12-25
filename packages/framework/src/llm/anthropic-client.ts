@@ -100,7 +100,7 @@ const cacheControlOf = (plan: PromptCachePlan): Anthropic.CacheControlEphemeral 
 const systemParamFor = (
   system: string,
   plan: PromptCachePlan,
-): Anthropic.MessageCreateParams["system"] => {
+): NonNullable<Anthropic.MessageCreateParams["system"]> => {
   const cacheControl = plan.systemBreakpoint ? cacheControlOf(plan) : undefined;
   return cacheControl === undefined
     ? system
@@ -268,7 +268,7 @@ export class AnthropicLlmClient implements LlmClient {
       // breakpoint never traps volatile content (rule 3 in `prompt-cache.ts`).
       const plan = planPromptCache(req.cache);
 
-      const params: Anthropic.MessageCreateParams = {
+      const params: Anthropic.MessageCreateParamsNonStreaming = {
         model: req.model,
         max_tokens: ANTHROPIC_MAX_TOKENS,
         system: systemParamFor(req.system, plan),
@@ -365,7 +365,7 @@ export class AnthropicLlmClient implements LlmClient {
               system: systemParam,
               messages: [...withTurnBreakpoint(messages, turnCacheControl)],
               tools: toolSpecs,
-              tool_choice: toolChoice,
+              ...(toolChoice !== undefined ? { tool_choice: toolChoice } : {}),
             },
             { signal },
           );

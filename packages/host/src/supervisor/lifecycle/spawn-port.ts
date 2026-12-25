@@ -20,7 +20,7 @@ export interface WorkerSpawnSpec {
   /** The UDS socket the worker will bind (`workerSocketPath(udsDir, tenant)`). */
   readonly udsPath: string;
   /** Per-worker V8 heap cap (MB) as `--max-old-space-size`, so a runaway tenant OOMs alone (AD-9). */
-  readonly heapCapMb?: number;
+  readonly heapCapMb?: number | undefined;
   /** Merged into the child env; the adapter always also sets TENANT_ID, FUGUE_SECRETS_REF, WORKER_UDS_DIR. */
   readonly extraEnv?: Readonly<Record<string, string>>;
 }

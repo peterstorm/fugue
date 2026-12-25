@@ -25,3 +25,9 @@ export const buildSignal = (
   if (signals.length === 1) return signals[0];
   return AbortSignal.any(signals);
 };
+
+/** `buildSignal` as the `fetch` init field; no key when there is no signal. */
+export const signalField = (opts: SignalCarrier | undefined, timeoutMs: number): SignalCarrier => {
+  const signal = buildSignal(opts, timeoutMs);
+  return signal === undefined ? {} : { signal };
+};

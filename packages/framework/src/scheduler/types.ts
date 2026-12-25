@@ -7,7 +7,7 @@ export interface TaskConfig {
   /** How long (ms) after a scheduled fire the task is still valid to enqueue */
   readonly validForMs: number;
   /** IDs of tasks this task depends on (dependents run after this task completes) */
-  readonly dependsOn?: readonly string[];
+  readonly dependsOn?: readonly string[] | undefined;
 }
 
 /** All known tasks, by id. */

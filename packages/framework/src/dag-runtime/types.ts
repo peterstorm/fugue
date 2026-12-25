@@ -17,7 +17,7 @@ export type HumanAction =
   | { readonly kind: "approve"; readonly actor?: string }
   | { readonly kind: "approve-with-edit"; readonly newOutput: unknown; readonly actor?: string }
   | { readonly kind: "reject"; readonly reason: string; readonly actor?: string }
-  | { readonly kind: "reroute"; readonly targetNodeId: NodeId; readonly reason?: string; readonly actor?: string };
+  | { readonly kind: "reroute"; readonly targetNodeId: NodeId; readonly reason?: string | undefined; readonly actor?: string };
 
 /**
  * What an `onHumanReview` hook returns (ADR-0060): a settled `HumanAction`, or
@@ -114,9 +114,9 @@ type WaveFailurePayload = {
   readonly nodeId: NodeId;
   readonly error: FrameworkError;
   /** Outputs of siblings that completed in the same wave before this failure. */
-  readonly partialOutputs?: ReadonlyMap<NodeId, unknown>;
+  readonly partialOutputs?: ReadonlyMap<NodeId, unknown> | undefined;
   /** Siblings of `nodeId` that also failed in the same wave. */
-  readonly coFailedNodeIds?: ReadonlyArray<NodeId>;
+  readonly coFailedNodeIds?: ReadonlyArray<NodeId> | undefined;
 };
 
 export type DagEvent =
@@ -132,7 +132,7 @@ export type DagEvent =
        */
       readonly routingDecisions: ReadonlyMap<NodeId, Decision>;
       /** Extracted confidence, so the transition layer can call `decideRoute` without closures. */
-      readonly confidenceValues?: ReadonlyMap<NodeId, import("../types/confidence.js").Confidence | null>;
+      readonly confidenceValues?: ReadonlyMap<NodeId, import("../types/confidence.js").Confidence | null> | undefined;
       /** Latest captured read witness per resource, folded into durable run state. */
       readonly priorWitnesses?: ReadonlyMap<string, Witness>;
       /** Nodes whose post-wave freshness bookkeeping is durably complete. */

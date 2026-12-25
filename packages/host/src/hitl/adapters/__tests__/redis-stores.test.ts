@@ -1286,7 +1286,7 @@ describe("RedisRunStore", () => {
 
   it("rejects malformed stored checkpoint bytes with a guarded corruption diagnostic", async () => {
     const { redis, seed } = seedableRedis();
-    const diagnostics: Array<{ readonly message: string; readonly data?: Record<string, unknown> }> = [];
+    const diagnostics: Array<{ readonly message: string; readonly data?: Record<string, unknown> | undefined }> = [];
     seed("fugue:tenant-a:hitl:run:run-1", seededRun());
     seed("fugue:tenant-a:hitl:ckpt:run-1", "{not-json");
     const store = createRedisRunStore(redis, TENANT, cfg, {
@@ -1857,7 +1857,7 @@ describe("RedisRunStore — active-run index (ADR-0074)", () => {
 
   it("a well-formed checkpoint-only remnant is held, and each scan warns naming the run and the remnant's kind", async () => {
     const { redis, kv, sets } = setBackedRedis();
-    const warnings: Array<{ readonly message: string; readonly data?: Record<string, unknown> }> = [];
+    const warnings: Array<{ readonly message: string; readonly data?: Record<string, unknown> | undefined }> = [];
     const logger: LogPort = { info() {}, warn(message, data) { warnings.push({ message, data }); }, error() {} };
     const store = createRedisRunStore(redis, TENANT, cfg, logger);
     for (const runId of ["prepared", "enveloped", "live"]) await store.create(record({ runId: runId as RunId }));
@@ -1880,7 +1880,7 @@ describe("RedisRunStore — active-run index (ADR-0074)", () => {
 
   it("a corrupt checkpoint-only remnant is held, its corruption logged: it never fails the index scan", async () => {
     const { redis, kv, sets } = setBackedRedis();
-    const diagnostics: Array<{ readonly message: string; readonly data?: Record<string, unknown> }> = [];
+    const diagnostics: Array<{ readonly message: string; readonly data?: Record<string, unknown> | undefined }> = [];
     const logger: LogPort = {
       info() {},
       warn() {},
@@ -2082,7 +2082,7 @@ describe.skipIf(liveRedisUrl === undefined)("RedisRunStore — active-run index 
     const liveTenant = mkTenant(`remnant-${crypto.randomUUID()}`);
     const keys = (runId: string): readonly string[] =>
       ["run", "ckpt", "exec", "lease"].map((part) => `fugue:${liveTenant}:hitl:${part}:${runId}`);
-    const diagnostics: Array<{ readonly message: string; readonly data?: Record<string, unknown> }> = [];
+    const diagnostics: Array<{ readonly message: string; readonly data?: Record<string, unknown> | undefined }> = [];
     const logger: LogPort = { info() {}, warn() {}, error(message, data) { diagnostics.push({ message, data }); } };
     try {
       const store = createRedisRunStore(requireHitlRedisPort(redis), liveTenant, { ttlSec: 60 }, logger);

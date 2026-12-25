@@ -269,7 +269,7 @@ interface RunNodeOpts {
    * Listed nodes skip execution; the cached value is re-validated against
    * `outputSchema` (a deploy may have tightened it since the checkpoint).
    */
-  readonly checkpoint?: Map<string, unknown>;
+  readonly checkpoint?: Map<string, unknown> | undefined;
   /** Clock for event timestamps and node duration; defaults to `Date.now`. */
   readonly now?: () => number;
   /**
@@ -277,7 +277,7 @@ interface RunNodeOpts {
    * `node-start`, only when the node actually runs — and merged over the base
    * context for this node only. A refusal fails the node closed before `run`.
    */
-  readonly minting?: MintingAuthority;
+  readonly minting?: MintingAuthority | undefined;
 }
 
 /**

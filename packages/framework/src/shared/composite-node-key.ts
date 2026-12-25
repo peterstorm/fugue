@@ -26,25 +26,25 @@ import { safeDiagnosticRender } from "../types/safe-error.js";
 export const DEFAULT_NODE_NAMESPACE = "dag";
 
 type CanonicalNodeKeyOpts = {
-  readonly namespace?: never;
-  readonly index?: never;
-  readonly attempt?: never;
+  readonly namespace?: undefined;
+  readonly index?: undefined;
+  readonly attempt?: undefined;
 };
 
 type IndexedNodeKeyOpts = {
   /** Defaults to `DEFAULT_NODE_NAMESPACE`. Must match `ID_PATTERN`. */
-  readonly namespace?: string;
+  readonly namespace?: string | undefined;
   /** Instance index for mapped/fan-out node instances; non-negative safe integer (default 0). */
   readonly index: number;
   /** Retry/attempt counter; non-negative safe integer (default 0). */
-  readonly attempt?: number;
+  readonly attempt?: number | undefined;
 };
 
 type AttemptedNodeKeyOpts = {
   /** Defaults to `DEFAULT_NODE_NAMESPACE`. Must match `ID_PATTERN`. */
-  readonly namespace?: string;
+  readonly namespace?: string | undefined;
   /** Instance index for mapped/fan-out node instances; non-negative safe integer (default 0). */
-  readonly index?: number;
+  readonly index?: number | undefined;
   /** Retry/attempt counter; non-negative safe integer (default 0). */
   readonly attempt: number;
 };
@@ -66,9 +66,9 @@ export type CompositeNodeKeyOpts =
  * entry — so it is rejected rather than folded.
  */
 const assertNoNamespaceAlone = (opts: {
-  readonly namespace?: string;
-  readonly index?: number;
-  readonly attempt?: number;
+  readonly namespace?: string | undefined;
+  readonly index?: number | undefined;
+  readonly attempt?: number | undefined;
 }): void => {
   if (opts.namespace !== undefined && opts.index === undefined && opts.attempt === undefined) {
     throw new Error(

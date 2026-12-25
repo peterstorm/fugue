@@ -31,7 +31,7 @@ import type { TokenUsage } from "./token-usage.js";
 import { safeDiagnosticRender, safeErrorMessage } from "./safe-error.js";
 import { aadstsCodeSchema, omitAadsts } from "./aadsts-code.js";
 import type { AadstsCode, WithoutAadsts } from "./aadsts-code.js";
-import { claimsChallengeSchema } from "./claims-challenge.js";
+import { claimsChallengeSchema, claimsField } from "./claims-challenge.js";
 import type { ClaimsChallenge } from "./claims-challenge.js";
 
 /** A single unsatisfied capability declaration: which node required which capability. */
@@ -69,9 +69,9 @@ declare const __federationRejectedCauseBrand: unique symbol;
 /**
  * A federation rejection, with Entra's AADSTS code or with no `aadsts` key at
  * all — never an own `aadsts: undefined`, which `isFrameworkError`'s exact
- * own-data comparison would refuse. Without exactOptionalPropertyTypes no
- * literal type can forbid that, so the cause is branded and minted only by
- * `federationRejectedCause`.
+ * own-data comparison would refuse. A consumer may compile without
+ * exactOptionalPropertyTypes, where no literal type can forbid that, so the
+ * cause is branded and minted only by `federationRejectedCause`.
  */
 export type FederationRejectedCause = (
   | { readonly kind: "federation-rejected"; readonly reason: FederationRejectionReason }
@@ -217,7 +217,7 @@ export type FrameworkError =
    * refused capability merge): server-side, never the caller's. For a request
    * the DAG refuses on purpose, use `request-rejected`.
    */
-  | { readonly kind: "validation"; readonly nodeId: NodeId; readonly message: string; readonly path?: string }
+  | { readonly kind: "validation"; readonly nodeId: NodeId; readonly message: string; readonly path?: string | undefined }
   | {
       /**
        * The caller's request passed the DAG's `inputSchema` but the DAG's own
@@ -247,14 +247,14 @@ export type FrameworkError =
       /** ISO 8601 UTC timestamp, a string so the error round-trips through JSON. */
       readonly expiredAt: string;
     }
-  | { readonly kind: "checkpoint-corrupt"; readonly runId: RunId; readonly nodeId?: NodeId; readonly message: string }
+  | { readonly kind: "checkpoint-corrupt"; readonly runId: RunId; readonly nodeId?: NodeId | undefined; readonly message: string }
   | {
       readonly kind: "checkpoint-version-mismatch";
       readonly runId: RunId;
       readonly expected: string;
       readonly actual: string | undefined;
       /** The nodes and fields whose change refuses the resume, when the checkpoint carries a behaviour manifest. */
-      readonly changes?: readonly [BehaviourChange, ...BehaviourChange[]];
+      readonly changes?: readonly [BehaviourChange, ...BehaviourChange[]] | undefined;
     }
   | CheckpointWriteFailedError
   | { readonly kind: "prompt-not-found"; readonly promptName: string; readonly reason: string }
@@ -268,25 +268,25 @@ export type FrameworkError =
        * malformed filename inputs), so `retriabilityOf` fast-fails it.
        * `"transient"`/absent: environment failures (fs/lock) replay may clear.
        */
-      readonly failureClass?: "transient" | "permanent";
+      readonly failureClass?: "transient" | "permanent" | undefined;
     }
   | {
       readonly kind: "node-crash";
       readonly nodeId: NodeId;
       readonly message: string;
-      readonly stack?: string;
+      readonly stack?: string | undefined;
       /** `"non-retriable"` fast-fails without consuming the retry budget; use it for deterministic failures. */
       readonly retriability: Retriability;
       /** HTTP status when the crash originated from an HTTP response; absent otherwise. */
-      readonly httpStatus?: number;
+      readonly httpStatus?: number | undefined;
       /** Tokens the failed call already consumed (FR-001); absent when none were. */
-      readonly usage?: PartialTokenUsage;
+      readonly usage?: PartialTokenUsage | undefined;
     }
   | { readonly kind: "cycle-detected"; readonly nodeIds: readonly NodeId[] }
   | {
       readonly kind: "aborted";
       readonly reason: string;
-      readonly usage?: PartialTokenUsage;
+      readonly usage?: PartialTokenUsage | undefined;
     }
   | { readonly kind: "rejected"; readonly nodeId: NodeId; readonly reason: string }
   | { readonly kind: "invalid-reroute"; readonly targetNodeId: NodeId; readonly message: string }
@@ -294,8 +294,8 @@ export type FrameworkError =
       readonly kind: "transient";
       readonly nodeId: NodeId;
       readonly message: string;
-      readonly httpStatus?: number;
-      readonly usage?: PartialTokenUsage;
+      readonly httpStatus?: number | undefined;
+      readonly usage?: PartialTokenUsage | undefined;
     }
   | { readonly kind: "missing-default-edge"; readonly nodeId: NodeId }
   | {
@@ -385,7 +385,7 @@ export type FrameworkError =
        */
       readonly kind: "policy-refusal";
       readonly scope: string;
-      readonly agentClientId?: string;
+      readonly agentClientId?: string | undefined;
     }
   | {
       /**
@@ -580,7 +580,10 @@ const persistedAuthorityChangeSchema = z.object({
 });
 const persistedNamesSchema = z.tuple([z.string()], z.string());
 const persistedReauthorizationRequiredSchema = z.discriminatedUnion("reason", [
-  z.object({ kind: z.literal("reauthorization-required"), reason: z.literal("refused"), claims: claimsChallengeSchema.optional() }),
+  // Rebuilt through `claimsField`: no challenge recovers with no `claims` key.
+  z
+    .object({ kind: z.literal("reauthorization-required"), reason: z.literal("refused"), claims: claimsChallengeSchema.optional() })
+    .transform(({ kind, reason, claims }) => ({ kind, reason, ...claimsField(claims) })),
   z.object({ kind: z.literal("reauthorization-required"), reason: z.enum(CUSTODY_REAUTHORIZATION_REASONS) }),
 ]);
 const persistedAuthorityUnavailableCauseSchema = z.discriminatedUnion("kind", [

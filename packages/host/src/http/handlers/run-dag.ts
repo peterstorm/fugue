@@ -74,7 +74,7 @@ import { DELEGATED_AUTHORIZATION_HEADER, parseDelegatedTokenHeader } from "../de
 
 export interface RunDagDeps {
   /** Durable HITL run service (ADR-0060); when undefined a HITL DAG is refused 501. */
-  readonly hitl?: HitlRunService;
+  readonly hitl?: HitlRunService | undefined;
   readonly admitRunAuthority: AdmitRunAuthorityFn;
   /** The route's whole view of the run-authority lifecycle. */
   readonly runAuthority: SyncRunBracket;
@@ -98,7 +98,7 @@ export interface RunDagDeps {
   ) => Promise<Result<O, FrameworkError>>;
   readonly clock: () => number;
   readonly newRunId?: () => RunId;
-  readonly logger?: LogPort;
+  readonly logger?: LogPort | undefined;
 }
 
 /**

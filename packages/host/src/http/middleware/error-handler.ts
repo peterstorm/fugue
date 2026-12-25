@@ -108,7 +108,7 @@ const detailsFor = (error: HostError): JsonSafeTree | undefined => {
 /** The correlation ids this HostError variant carries, if any. */
 const correlationFor = (
   error: HostError,
-): { readonly dagId?: string; readonly runId?: string } => {
+): { readonly dagId?: string | undefined; readonly runId?: string | undefined } => {
   const stringField = (field: "dagId" | "runId"): string | undefined => {
     const value: unknown = Reflect.get(error, field);
     return typeof value === "string" ? value : undefined;

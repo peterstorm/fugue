@@ -91,8 +91,8 @@ async function executeRequest<T>(
     const response = await fetch(fullUrl, {
       method,
       headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: controller?.signal,
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: controller?.signal ?? null,
     });
 
     if (!response.ok) {

@@ -21,7 +21,7 @@ export interface PostWaveContext {
   readonly dagId: DagId;
   readonly nowFn: () => number;
   readonly freshnessIndex: FreshnessIndex;
-  readonly witnessAccumulator?: Map<string, Witness>;
+  readonly witnessAccumulator?: Map<string, Witness> | undefined;
 }
 
 /** Exactly what a `node-error` emission needs, so callers outside the post-wave pipeline share the emitter. */

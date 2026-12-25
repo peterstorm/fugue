@@ -156,7 +156,7 @@ interface WorkerBroadcastSeams {
   readonly enumerate: () => readonly string[];
   /** May throw (ESRCH, EPERM). */
   readonly kill: (pid: number, sig: "SIGTERM" | "SIGINT") => void;
-  readonly logger?: LogPort;
+  readonly logger?: LogPort | undefined;
 }
 
 /**

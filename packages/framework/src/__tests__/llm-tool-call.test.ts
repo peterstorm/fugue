@@ -351,7 +351,7 @@ interface RecordedSpan {
   readonly spanId: string;
   readonly parentSpanId: string | undefined;
   readonly attributes: Record<string, unknown>;
-  readonly statusCode?: string;
+  readonly statusCode?: string | undefined;
 }
 
 let spanIdCounter = 0;

@@ -389,7 +389,7 @@ describe("the app path", () => {
       message: "realm answered transient status 503",
     });
     expect(egressOf(w)).toEqual({ ...NO_EGRESS, mint: 1 });
-    w.script.mint = undefined;
+    delete w.script.mint;
     expectHandle(await mint("send-again", [MAIL_SEND]));
     expect(egressOf(w)).toEqual({ ...NO_EGRESS, mint: 2, app: 1 });
   });
@@ -451,7 +451,7 @@ describe("the app path", () => {
         },
       },
     ]);
-    w.script.app = undefined;
+    delete w.script.app;
     expectHandle(await mint("send", [MAIL_SEND]));
     expect(w.calls.app).toHaveLength(2);
     w.script.redeem = () => {

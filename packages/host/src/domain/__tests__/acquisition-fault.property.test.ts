@@ -62,7 +62,7 @@ import type { AdmittedCapability, DelegationNotEstablishedReason, NonEmptyArray 
 const delegatedCapability = (name: string): AdmittedCapability => admitted(name, "delegated");
 
 const AGENT = "agent-SENTINEL-client" as AgentClientId;
-const AADSTS_700212 = parseAadstsCode(700212);
+const AADSTS_700212 = parseAadstsCode(700212)!;
 const MAIL_SEND = delegatedCapability("msgraph:mail.send");
 const SITES_READ = delegatedCapability("msgraph:sites.read");
 
@@ -235,7 +235,7 @@ describe("frameworkErrorOf — the projection table, row by row", () => {
   test("federation-rejected with no code → federation-rejected{reason}, no own aadsts key, even from a fault holding an own undefined", () => {
     for (const fault of [
       { kind: "federation-rejected", reason: "unknown" },
-      { kind: "federation-rejected", reason: "unknown", aadsts: undefined },
+      { kind: "federation-rejected", reason: "unknown", aadsts: undefined } as unknown as AcquisitionFault,
     ] as const) {
       const projected = frameworkErrorOf(failed(fault), AGENT);
       expect(projected.kind === "authority-unavailable" ? Object.keys(projected.cause).sort() : []).toEqual(["kind", "reason"]);

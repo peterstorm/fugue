@@ -20,7 +20,7 @@ import type { TokenStorePort, LogPort } from "../ports.js";
 export interface AuthDeps {
   readonly adminToken: string;
   readonly tokenStore: TokenStorePort;
-  readonly realmJwt?: RealmJwtDeps;
+  readonly realmJwt?: RealmJwtDeps | undefined;
   readonly logger?: LogPort;
   /** UNIX-seconds clock for `exp` checks; defaults to wall clock. */
   readonly now?: () => number;

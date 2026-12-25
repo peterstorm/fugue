@@ -30,7 +30,7 @@ interface TurnResult extends TokenUsage {
   readonly toolCalls: readonly ToolCall[];
   /** Text content from the model (present on final-answer turns). */
   readonly textContent: string | undefined;
-  readonly thinking?: string;
+  readonly thinking?: string | undefined;
 }
 
 /** Provider-specific adapter between its SDK wire format and the loop types. */
@@ -47,8 +47,8 @@ interface ToolUseLoopConfig<O> {
   readonly schema: z.ZodType<O>;
   readonly tools: readonly ToolDef<any, any>[];
   readonly maxIterations: number;
-  readonly deadlineMs?: number;
-  readonly signal?: AbortSignal;
+  readonly deadlineMs?: number | undefined;
+  readonly signal?: AbortSignal | undefined;
   /** Injectable clock for deadline enforcement. Defaults to `Date.now`. */
   readonly now?: () => number;
 }

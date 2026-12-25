@@ -528,15 +528,15 @@ describe("fast-check properties", () => {
     attempt: maybeInt,
   });
 
-  const toOpts = (a: { readonly nodeId: string; readonly namespace?: string; readonly index?: number; readonly attempt?: number }): CompositeNodeKeyOpts =>
+  const toOpts = (a: { readonly nodeId: string; readonly namespace?: string | undefined; readonly index?: number | undefined; readonly attempt?: number | undefined }): CompositeNodeKeyOpts =>
     optsOf(a.namespace, a.index, a.attempt);
 
-  const isCanonical = (a: { readonly index?: number; readonly attempt?: number }): boolean =>
+  const isCanonical = (a: { readonly index?: number | undefined; readonly attempt?: number | undefined }): boolean =>
     a.index === undefined && a.attempt === undefined;
 
   /** Valid addresses only: a namespace WITHOUT index/attempt is ambiguous and
    *  refused by the codec (ADR-0075 — the shape is unrepresentable). */
-  const isValidAddress = (a: { readonly namespace?: string; readonly index?: number; readonly attempt?: number }): boolean =>
+  const isValidAddress = (a: { readonly namespace?: string | undefined; readonly index?: number | undefined; readonly attempt?: number | undefined }): boolean =>
     !isCanonical(a) || a.namespace === undefined;
 
   it("parse(encode(a)) = a for every generated valid address", () => {

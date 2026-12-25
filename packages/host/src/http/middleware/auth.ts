@@ -34,9 +34,9 @@ export interface AuthMiddlewareDeps {
   /** ADMIN_TOKEN */
   readonly adminToken: string;
   readonly tokenStore: TokenStorePort;
-  readonly logger?: import("../../ports.js").LogPort;
+  readonly logger?: import("../../ports.js").LogPort | undefined;
   /** Omitted: a JWT-shaped token falls through to a 401 (fail closed). */
-  readonly realmJwt?: RealmJwtDeps;
+  readonly realmJwt?: RealmJwtDeps | undefined;
   /** UNIX-seconds clock for `exp` checks; defaults to wall clock. */
   readonly now?: () => number;
 }

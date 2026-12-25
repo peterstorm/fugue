@@ -43,7 +43,7 @@ export type HostError =
   | { readonly kind: "git-pull-failed"; readonly message: string }
   | { readonly kind: "git-timeout"; readonly operation: string }
   | { readonly kind: "git-spawn-failed"; readonly operation: string; readonly message: string }
-  | { readonly kind: "import-failed"; readonly path: string; readonly message: string; readonly stack?: string }
+  | { readonly kind: "import-failed"; readonly path: string; readonly message: string; readonly stack?: string | undefined }
   | { readonly kind: "validation-failed"; readonly path: string; readonly issues: readonly ZodIssue[] }
   | { readonly kind: "no-default-export"; readonly path: string }
   | { readonly kind: "dag-not-found"; readonly dagId: DagId; readonly available: readonly DagId[] }

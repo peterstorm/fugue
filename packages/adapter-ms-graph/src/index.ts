@@ -21,7 +21,7 @@
 
 import { z } from "zod";
 import { encodePathSegments } from "./path-encoding.js";
-import { buildSignal } from "./request-signal.js";
+import { signalField } from "./request-signal.js";
 import { match } from "ts-pattern";
 import type { Result, FrameworkError, CapabilityHandle } from "@fuguejs/framework";
 import { ok, err, nodeId, frameworkError, safeErrorMessage } from "@fuguejs/framework";
@@ -173,7 +173,7 @@ const graphGet = async (
     const res = await fetchImpl(url, {
       method: "GET",
       headers: { Authorization: `Bearer ${token}`, Accept: accept },
-      signal: buildSignal(opts, timeoutMs),
+      ...signalField(opts, timeoutMs),
       // Graph `/content` 302-redirects to a short-lived pre-authenticated URL on
       // a foreign storage host. Follow manually so the bearer token is not
       // forwarded off the Graph origin; the target authenticates by its signed query.
@@ -187,7 +187,7 @@ const graphGet = async (
       const redirected = await fetchImpl(location, {
         method: "GET",
         headers: { Accept: accept }, // deliberately no Authorization on the off-origin hop
-        signal: buildSignal(opts, timeoutMs),
+        ...signalField(opts, timeoutMs),
         redirect: "follow",
       });
       if (!redirected.ok) return err(mapGraphStatus(redirected.status, url));

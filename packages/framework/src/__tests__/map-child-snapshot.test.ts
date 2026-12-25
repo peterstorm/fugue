@@ -261,7 +261,7 @@ describe("mapped child eligibility covers the owned execution snapshot", () => {
     const f = fixture();
     let reads = 0;
     let extractorCalls = 0;
-    const sideEffects: SideEffectProfile = {
+    const sideEffects = {
       kind: "reads", resource,
       get extractWitness() {
         return ++reads <= 2 ? undefined : () => {
@@ -269,7 +269,7 @@ describe("mapped child eligibility covers the owned execution snapshot", () => {
           return witnessValue("version", "v1");
         };
       },
-    };
+    } as SideEffectProfile;
     const parsed = f.parse({ ...f.child, nodes: [{ ...f.work, sideEffects }] });
     await f.execute(parsed);
     expect(parsed).toMatchObject({ ok: false, error: { kind: "validation" } });
@@ -282,10 +282,10 @@ describe("mapped child eligibility covers the owned execution snapshot", () => {
       const f = fixture();
       let reads = 0;
       const extract = () => witnessValue("version", "v1");
-      const sideEffects: SideEffectProfile = {
+      const sideEffects = {
         kind: "reads", resource,
         get extractWitness() { return ++reads > safeReads ? extract : undefined; },
-      };
+      } as SideEffectProfile;
       const parsed = f.parse({ ...f.child, nodes: [{ ...f.work, sideEffects }] });
       if (!parsed.ok) {
         expect(parsed.error.kind).toBe("validation");
@@ -304,7 +304,7 @@ describe("mapped child eligibility covers the owned execution snapshot", () => {
     const f = fixture();
     let reads = 0;
     const review = withHumanReview(f.work, { prompt: "Approve?" }).humanReview;
-    const work = { ...f.work, get humanReview() { return ++reads === 1 ? undefined : review; } };
+    const work = { ...f.work, get humanReview() { return ++reads === 1 ? undefined : review; } } as typeof f.work;
     const parsed = f.parse({ ...f.child, nodes: [work] });
     await f.execute(parsed);
     expect(parsed).toMatchObject({ ok: false, error: { kind: "validation" } });

@@ -69,7 +69,7 @@ export const errorResponse = (
   status: number,
   error: string,
   message: string,
-  opts?: { details?: unknown; dagId?: string; runId?: string; headers?: Record<string, string> },
+  opts?: { details?: unknown; dagId?: string | undefined; runId?: string | undefined; headers?: Record<string, string> | undefined },
 ): Response => {
   const body: ErrorResponse = {
     ok: false,

@@ -198,7 +198,7 @@ export const replayRun = async (recording: RunRecording, scenario: ReplayScenari
     dagId: dag.id,
     logger: scenario.logger ?? { warn: () => {}, error: () => {} },
     // A bag held in a variable type-checks with a cache in it.
-    capabilities: { ...capabilities, cache: undefined, checkpointer: inMemoryCheckpointer() },
+    capabilities: { ...capabilities, cache: null, checkpointer: inMemoryCheckpointer() },
   });
   let judged: Promise<BackgroundResult> | undefined;
   const result = await runDag<unknown, unknown>(planned.value, recording.outputs.get(DAG_INPUT), ctx, {

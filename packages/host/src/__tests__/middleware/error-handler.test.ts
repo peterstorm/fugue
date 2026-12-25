@@ -32,7 +32,7 @@ import type {
 // ── Test Logger ────────────────────────────────────────────────────────────
 
 const createTestLogger = () => {
-  const logs: Array<{ msg: string; data?: Record<string, unknown> }> = [];
+  const logs: Array<{ msg: string; data?: Record<string, unknown> | undefined }> = [];
   const logger: ErrorHandlerLogger = {
     error: (msg, data) => { logs.push({ msg, data }); },
   };

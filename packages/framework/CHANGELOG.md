@@ -9,6 +9,16 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- Fugue's source now compiles under TypeScript's `exactOptionalPropertyTypes`, so a
+  project that sets it no longer gets errors from Fugue. Options that Fugue itself
+  passes on as `undefined` say so in their type (`signal?: AbortSignal | undefined`).
+  Without the setting, your code compiles as before.
+- `isFrameworkError` refuses a `reauthorization-required` cause that holds an own
+  `claims: undefined`, as it already did for `aadsts`. Leave the key out, as Fugue
+  does. `asFrameworkError` still recovers such an error, without the key.
+
 ## [0.9.3] — 2026-12-25
 
 ### Fixed

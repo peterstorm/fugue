@@ -166,7 +166,7 @@ const readContent = async (
   try {
     // A mid-read abort maps to `aborted`, not a transient fs fault, matching
     // the ms-graph adapter.
-    return ok(await fs.readFile(absolutePath, { signal: opts?.signal }));
+    return ok(await fs.readFile(absolutePath, opts?.signal !== undefined ? { signal: opts.signal } : {}));
   } catch (e) {
     if (isAbort(e) || opts?.signal?.aborted) return err(abortedErr(absolutePath));
     return err(mapFsError(e, absolutePath));

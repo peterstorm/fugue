@@ -51,7 +51,7 @@ const lockKey = (runId: string, tenant: TenantId = TENANT) => `fugue:${tenant}:h
 const fakeRedis = (preset: Record<string, string> = {}) => {
   const { redis: base, kv: m } = createInMemoryHitlRedis({ preset });
   const calls = {
-    setNx: [] as { key: string; value: string; opts?: { expiresInSec?: number } }[],
+    setNx: [] as { key: string; value: string; opts?: { expiresInSec?: number } | undefined }[],
     del: [] as string[],
     compareAndDelete: [] as { key: string; expected: string }[],
     compareAndExpire: [] as { key: string; expected: string; ttlSec: number }[],
@@ -69,7 +69,7 @@ const fakeRedis = (preset: Record<string, string> = {}) => {
 // ── fake QueueBackend: captures the worker fn + records enqueues ───────────────
 const fakeBackend = (enqueueFailure?: unknown) => {
   let workerFn: ((job: JobLike<RunId, unknown, { readonly tenant: TenantId }>) => Promise<void>) | undefined;
-  const enqueued: { id: string; delayMs?: number }[] = [];
+  const enqueued: { id: string; delayMs?: number | undefined }[] = [];
   let queueOpts: QueueOpts | undefined;
   const backend: QueueBackend = {
     createQueue(_name, opts) {
@@ -411,11 +411,12 @@ describe("createRunQueue — single-flight lock", () => {
       async set(key, value) { base.m.set(key, value); return ok("OK"); },
       async scan() { return ok({ cursor: "0", keys: [...base.m.keys()] }); },
     };
-    const incomplete: RedisPort = { ...complete, compareAndExpire: undefined };
+    const { compareAndExpire: _renewal, ...withoutRenewal } = complete;
+    const { setAllIfValues: _commit, ...withoutCommit } = complete;
 
-    expect(() => requireHitlRedisPort(incomplete)).toThrow("compareAndExpire");
+    expect(() => requireHitlRedisPort(withoutRenewal)).toThrow("compareAndExpire");
     // The re-authorization commit's all-or-nothing write is a HITL capability too.
-    expect(() => requireHitlRedisPort({ ...complete, setAllIfValues: undefined })).toThrow("setAllIfValues");
+    expect(() => requireHitlRedisPort(withoutCommit)).toThrow("setAllIfValues");
     const narrowed = requireHitlRedisPort(complete);
     // @ts-expect-error — tenant-scoped HITL code cannot enumerate Redis keys.
     void narrowed.scan;

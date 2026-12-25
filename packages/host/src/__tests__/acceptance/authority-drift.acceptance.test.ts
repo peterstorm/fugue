@@ -300,7 +300,7 @@ type Carried = {
   readonly storage: InMemoryRedis;
   readonly ledger: CredentialLedger;
   readonly issued?: IssuedTokens;
-  readonly custodyKeys?: string;
+  readonly custodyKeys?: string | undefined;
 };
 
 type Host = {

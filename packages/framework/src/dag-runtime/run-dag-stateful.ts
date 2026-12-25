@@ -95,54 +95,54 @@ export interface DagRunOpts<P extends FrameworkError = FrameworkError>
    * the first in wave order instead of failing; a resume re-runs only the parked
    * node(s) and unfinished siblings. Omitted ⇒ nothing parks.
    */
-  readonly parkOn?: ParkOn<P>;
+  readonly parkOn?: ParkOn<P> | undefined;
   /**
    * Durable job backend; in-memory when omitted. Typed against the
    * serialization-safe context — live DAG-derived fields are re-injected on read.
    */
-  readonly jobLike?: JobLike<DagPhase, unknown, DagMachineContextPersisted>;
+  readonly jobLike?: JobLike<DagPhase, unknown, DagMachineContextPersisted> | undefined;
   /** Called when the DAG enters `awaiting-human`; the outcome is delivered as `human-responded`. */
-  readonly onHumanReview?: (req: {
+  readonly onHumanReview?: ((req: {
     nodeId: NodeId;
     output: unknown;
     prompt: NonEmptyString;
-  }) => Promise<HumanReviewOutcome>;
+  }) => Promise<HumanReviewOutcome>) | undefined;
   /**
    * ADR-0060 effectively-once decision consumption: called with the gate's
    * `nodeId` only after the post-gate transition is durably checkpointed, so a
    * crash before the checkpoint re-reads the decision on resume.
    */
-  readonly onDecisionConsumed?: (nodeId: NodeId) => void | Promise<void>;
+  readonly onDecisionConsumed?: ((nodeId: NodeId) => void | Promise<void>) | undefined;
   /** Per-node retry limits, taking precedence over `DagDef.retryLimits`. */
-  readonly retryLimits?: Readonly<Record<string, number>>;
+  readonly retryLimits?: Readonly<Record<string, number>> | undefined;
   /** When supplied, eval-judges run in the background after the run resolves `ok`; otherwise before. */
-  readonly onBackground?: (p: Promise<BackgroundResult>) => void;
+  readonly onBackground?: ((p: Promise<BackgroundResult>) => void) | undefined;
   /**
    * Crash-resume replay: listed nodes are skipped on first encounter after their
    * cached output re-validates against the current `outputSchema`; a failed
    * re-validation aborts the run with a `validation` error.
    */
-  readonly resumeCheckpoint?: Map<string, unknown>;
+  readonly resumeCheckpoint?: Map<string, unknown> | undefined;
   /** RNG for retry-backoff jitter; defaults to `Math.random`. */
-  readonly random?: () => number;
+  readonly random?: (() => number) | undefined;
   /**
    * One index for the whole run, including mapped children. Child freshness
    * extractors are unsupported until witnesses can represent mapped addresses.
    */
-  readonly freshnessIndex?: FreshnessIndex;
+  readonly freshnessIndex?: FreshnessIndex | undefined;
   /**
    * Per-invocation minting authority. Each node's `requires` are minted through
    * the broker at dispatch, and run-start validation treats `broker.provides()`
    * capabilities as satisfied; pairing broker with origin guarantees that mint can happen.
    */
-  readonly minting?: MintingAuthority;
+  readonly minting?: MintingAuthority | undefined;
   /**
    * Host-wide operator ceiling on map-fan child concurrency (FR-030, AD-8):
    * effective concurrency is `min(authored, cap)`. Operator configuration only
    * (FR-034), branded by the host's config parse (FR-032). Omitted ⇒
    * `DEFAULT_FAN_CONCURRENCY_CAP`.
    */
-  readonly fanConcurrencyCap?: FanConcurrencyCap;
+  readonly fanConcurrencyCap?: FanConcurrencyCap | undefined;
 }
 
 const snapshotOrigin = (
@@ -355,7 +355,7 @@ interface PreparedRun {
   readonly effectiveDag: DagDef;
   readonly validatedCtx: ValidatedNodeContext;
   readonly emitRunEnd: (status: "ok" | "error") => void;
-  readonly minting?: MintingAuthority;
+  readonly minting?: MintingAuthority | undefined;
 }
 
 const prepareDagRun = (
@@ -461,7 +461,7 @@ interface TerminalDeps<P extends FrameworkError> {
   readonly nodeCtx: NodeContext;
   readonly meta: DagRunMeta;
   readonly emitRunEnd: (status: "ok" | "error") => void;
-  readonly opts?: DagRunOpts<P>;
+  readonly opts?: DagRunOpts<P> | undefined;
 }
 
 /**

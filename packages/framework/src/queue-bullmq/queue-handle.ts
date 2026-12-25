@@ -13,17 +13,23 @@ export type BullQueuePort = {
   readonly close: () => Promise<void>;
 };
 
+/**
+ * Only the options the caller set: BullMQ copies them over the queue's defaults,
+ * so a present `attempts: undefined` would erase `defaultAttempts`.
+ */
+const jobOptionsOf = ({ priority, delayMs, attempts, jobId }: EnqueueOpts = {}): JobsOptions => ({
+  ...(priority !== undefined ? { priority } : {}),
+  ...(delayMs !== undefined ? { delay: delayMs } : {}),
+  ...(attempts !== undefined ? { attempts } : {}),
+  // BullMQ dedups a jobId only while the original is waiting/delayed/active.
+  ...(jobId !== undefined ? { jobId } : {}),
+});
+
 /** The QueueHandle `createQueue` hands a producer, over `queue` named `name`. */
 export const queueHandleOver = <S, C>(queue: BullQueuePort, name: string): QueueHandle<S, C> => ({
   async enqueue(id: string, data: { state: S; context: C }, opts?: EnqueueOpts): Promise<void> {
     try {
-      await queue.add(id, enqueuedJobData(data), {
-        priority: opts?.priority,
-        delay: opts?.delayMs,
-        attempts: opts?.attempts,
-        // BullMQ dedups a jobId only while the original is waiting/delayed/active.
-        jobId: opts?.jobId,
-      });
+      await queue.add(id, enqueuedJobData(data), jobOptionsOf(opts));
     } catch (err) {
       throw new Error(
         `[BullMQ] enqueue failed for queue "${name}" job "${id}": ${err instanceof Error ? err.message : String(err)}`,

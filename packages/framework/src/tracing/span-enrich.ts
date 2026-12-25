@@ -29,7 +29,7 @@ import {
 
 export interface EnrichLlmSpanOpts {
   readonly model: string;
-  readonly promptName?: string;
+  readonly promptName?: string | undefined;
   /** Fingerprint of the prompt sources — ties a trace to the prompt version that produced it. */
   readonly promptHash?: string;
   readonly system: string;
@@ -38,15 +38,15 @@ export interface EnrichLlmSpanOpts {
   /** Drives `ai.prompt_cache.policy` and `ai.prompt_cache.effective`, which expose a policy that did nothing. */
   readonly cachePolicy?: ConversationCachePolicy["kind"];
   /** TTL of any cache entry this call wrote — sets the write premium in the cost. */
-  readonly cacheWriteTtl?: CacheTtl;
-  readonly thinking?: string;
+  readonly cacheWriteTtl?: CacheTtl | undefined;
+  readonly thinking?: string | undefined;
   /** The client's provider (`LlmClient.provider`); absent → `gen_ai.system = unknown`, no provider name. */
-  readonly provider?: GenAiProvider;
+  readonly provider?: GenAiProvider | undefined;
   /**
    * Applied to prompt/thinking before attaching to spans; `null`/`undefined`
    * fully redacts. Use `piiScrubber` or `IDENTITY_FILTER`.
    */
-  readonly contentFilter?: ContentFilter | null;
+  readonly contentFilter?: ContentFilter | null | undefined;
 }
 
 type CostBreakdown = ReturnType<typeof costBreakdownUsd>;

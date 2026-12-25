@@ -79,7 +79,7 @@ export interface RunOptions<P extends FrameworkError = FrameworkError> {
    * node's context only; a refusal fails the node closed. The framework never
    * inspects scope names.
    */
-  readonly minting?: MintingAuthority;
+  readonly minting?: MintingAuthority | undefined;
   /**
    * Host-wide operator ceiling on map fan child concurrency (FR-030, AD-8):
    * effective concurrency is `min(authored, cap)` (FR-033). The operator

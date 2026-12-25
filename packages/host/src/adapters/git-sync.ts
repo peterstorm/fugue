@@ -73,7 +73,7 @@ const runBoundedProcess = async (
   // Own process group, so timeout cleanup also reaches descendants (git
   // transports, package managers) that would hold sockets or stdio open.
   const proc = Bun.spawn([...command], {
-    cwd,
+    ...(cwd !== undefined ? { cwd } : {}),
     stdout: "pipe",
     stderr: "pipe",
     detached: true,

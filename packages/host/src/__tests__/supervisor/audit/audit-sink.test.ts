@@ -154,7 +154,7 @@ describe("auditRecordToFields (stream serialization)", () => {
 
 describe("log sink", () => {
   it("emits one info line per record with structured data", async () => {
-    const lines: Array<{ msg: string; data?: Record<string, unknown> }> = [];
+    const lines: Array<{ msg: string; data?: Record<string, unknown> | undefined }> = [];
     const logger: LogPort = { info: (msg, data) => lines.push({ msg, data }), warn: () => {}, error: () => {} };
     const sink = createLogAuditSink(logger);
     await sink.record(rec());
@@ -271,7 +271,7 @@ describe("compound sink", () => {
   });
 
   it("logs a rejecting sink (never-throw contract violation) via the logger, with the reason", async () => {
-    const errors: { msg: string; meta?: Record<string, unknown> }[] = [];
+    const errors: { msg: string; meta?: Record<string, unknown> | undefined }[] = [];
     const logger: LogPort = {
       info: () => {},
       warn: () => {},

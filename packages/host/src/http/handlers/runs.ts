@@ -41,9 +41,9 @@ import type { RouteStep } from "../route-step.js";
 import { runAuthorityRefusedResponse } from "../run-authority-refused-response.js";
 
 interface RunsHandlerDeps {
-  readonly hitl?: HitlRunService;
+  readonly hitl?: HitlRunService | undefined;
   /** Where a refusal at a server status leaves its operator line (IN-28). */
-  readonly logger?: LogPort;
+  readonly logger?: LogPort | undefined;
 }
 
 /** A parked refusal's claims challenge (ADR-0111); none for a custody reason. */

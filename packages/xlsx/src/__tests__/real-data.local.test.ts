@@ -144,7 +144,7 @@ describe("real-data differential gate", () => {
 
     const requiredBadHeaderRow = await divergencesOf(
       bytes,
-      workbookWith([{ label: "header past the data", opts: { sheet: firstSheet, headerRow: 100_000 }, presence: "required" }]),
+      workbookWith([{ label: "header past the data", opts: { sheet: firstSheet!, headerRow: 100_000 }, presence: "required" }]),
     );
     expect(requiredBadHeaderRow.map((f) => [f.read, f.finding.kind])).toEqual([
       ["header past the data", "required-read-empty"],

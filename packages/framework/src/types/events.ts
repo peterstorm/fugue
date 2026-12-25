@@ -56,11 +56,11 @@ export interface NodeErrorEvent {
   readonly runId: RunId;
   readonly dagId: DagId;
   readonly nodeId: NodeId;
-  readonly sideEffects?: SideEffectProfile;
+  readonly sideEffects?: SideEffectProfile | undefined;
   readonly timestamp: Date;
   /** Human-readable summary for display. */
   readonly error: string;
-  readonly stack?: string;
+  readonly stack?: string | undefined;
   /** Structured error, so consumers match on `kind` instead of parsing `error`. */
   readonly frameworkError: FrameworkError;
 }

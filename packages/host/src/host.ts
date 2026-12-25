@@ -130,7 +130,7 @@ export interface HostDeps {
    * For the durable HITL engine (ADR-0060). HITL needs this and a notifier
    * transport; absent either, a `humanReview` DAG is refused with 501.
    */
-  readonly queueBackend?: QueueBackend;
+  readonly queueBackend?: QueueBackend | undefined;
   /**
    * The identity subsystem's network edges: the only substitutable seam in the
    * run-authority wiring. Unset → `fetchIdentityTransports`.
@@ -781,7 +781,7 @@ const listen = (
   config: HostConfig,
   unixPath: string | undefined,
   fetchHandler: FetchHandler,
-): { stop: () => void; port?: number } => {
+): { stop: () => void; port?: number | undefined } => {
   const maxRequestBodySize = 10 * 1024 * 1024; // 10MB — prevents request body DoS
   return unixPath !== undefined
     ? Bun.serve({ fetch: fetchHandler, unix: unixPath, maxRequestBodySize })
@@ -863,7 +863,7 @@ const bindHttpServer = async (
   const fetchHandler = createFetchHandler(app, deps, routedTenant);
 
   // `Bun.serve` may throw before assigning; the catch must ask "did we bind?".
-  let bunServer: { stop: () => void; port?: number } | undefined;
+  let bunServer: ReturnType<typeof listen> | undefined;
   try {
     bunServer = listen(config, unixPath, fetchHandler);
     await restrictSocket(unixPath);

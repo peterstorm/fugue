@@ -90,12 +90,7 @@ export interface HttpAuthConfig {
 
 /** The platform `fetch`, confined to this adapter behind `FetchLike`. */
 const platformFetch: FetchLike = async (url, init) => {
-  const response = await fetch(url, {
-    method: init.method,
-    headers: init.headers,
-    body: init.body,
-    signal: init.signal,
-  });
+  const response = await fetch(url, init);
   return {
     ok: response.ok,
     status: response.status,
