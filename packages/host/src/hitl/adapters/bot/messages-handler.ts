@@ -26,8 +26,7 @@
  * review channel (other membership changes are ignored); invoke
  * adaptiveCard/action with our verb → one approval attempt (FR-028) keyed by
  * the activity id, always answered 200 so Teams does not retry, and a decision
- * edits the card for the whole channel; anything else
- * → 200 no-op.
+ * edits the card for the whole channel; anything else → 200 no-op.
  */
 
 import { match } from "ts-pattern";
@@ -41,10 +40,20 @@ import { parseEntraObjectId } from "../../../domain/entra-guid.js";
 import type { EntraObjectId } from "../../../domain/run-authority-contract.js";
 import { teamsApproverIn } from "../../identity.js";
 import type { ApproverTeams } from "../../identity.js";
-import type { BotRemoval, ConversationReference, ConversationStorePort, MessageEditPort, PostedMessage, VerifyBotToken } from "./ports.js";
+import { parseTeamsMessageId } from "./ports.js";
+import type {
+  BotRemoval,
+  ConversationReference,
+  ConversationStorePort,
+  MessageEditPort,
+  PostedMessage,
+  TeamsMessageId,
+  VerifyBotToken,
+} from "./ports.js";
 import { cardMessage } from "../notification-content.js";
 import { REVIEW_VERB, buildResolvedCard } from "./card.js";
 import { isTrustedBotServiceUrl } from "./trusted-host.js";
+import { formatHostError } from "../../../domain/host-error.js";
 import { isJsonObject } from "../../json-object.js";
 
 interface BotMessagesDeps {
@@ -80,7 +89,7 @@ interface ParsedActivity {
   /** A redelivered click carries the same id. */
   readonly activityId: TeamsActivityId | undefined;
   /** The message a clicked card is in. */
-  readonly replyToId: string | undefined;
+  readonly messageId: TeamsMessageId | undefined;
   readonly type: string | undefined;
   readonly name: string | undefined;
   /** What an `installationUpdate` did. */
@@ -117,9 +126,10 @@ const parseClickerObjectId = (raw: unknown): ClickerObjectId => {
 const parseActivity = (raw: unknown): ParsedActivity => {
   const activity = obj(raw);
   const activityId = parseTeamsActivityId(activity.id);
+  const messageId = parseTeamsMessageId(activity.replyToId);
   return {
     activityId: activityId.ok ? activityId.value : undefined,
-    replyToId: str(activity.replyToId),
+    messageId: messageId.ok ? messageId.value : undefined,
     type: str(activity.type),
     name: str(activity.name),
     action: str(activity.action),
@@ -178,7 +188,7 @@ export const handleBotActivity = async (
   const activity = parseActivity(input.activity);
   const membership = botMembershipOf(activity);
   if (membership.kind === "added") return handleBotAdded(deps, activity);
-  if (membership.kind === "removed") return handleBotRemoved(deps, activity.aadGroupId, membership.from);
+  if (membership.kind === "removed") return handleBotRemoved(deps, activity, membership.from);
 
   const click = parseReviewClick(activity);
   if (!click.ok) return refuseClick(deps, click.error);
@@ -209,7 +219,15 @@ const botMembershipOf = ({ type, action, recipientId, conversationId, membersAdd
 const mappedTeamOf = (deps: BotMessagesDeps, aadGroupId: string | undefined): string | undefined =>
   aadGroupId !== undefined && Object.hasOwn(deps.teamChannels, aadGroupId) ? deps.teamChannels[aadGroupId] : undefined;
 
-const handleBotRemoved = async (deps: BotMessagesDeps, aadGroupId: string | undefined, from: BotRemoval): Promise<BotResponse> => {
+const handleBotRemoved = async (
+  deps: BotMessagesDeps,
+  { aadGroupId, conversationId }: ParsedActivity,
+  from: BotRemoval,
+): Promise<BotResponse> => {
+  if (aadGroupId === undefined) {
+    deps.logger?.warn?.("hitl/bot: the bot was removed, but the activity names no team — no review channel given up", { conversationId });
+    return { status: 200 };
+  }
   const team = mappedTeamOf(deps, aadGroupId);
   if (team === undefined) return { status: 200 };
   const released = await deps.conversations.releaseTeamReference(team, from);
@@ -299,10 +317,10 @@ type ClickRejection =
   | MalformedClick
   | { readonly kind: "unknown-decision"; readonly decision: string; readonly runId: RunId; readonly nodeId: NodeId };
 
-const clickedMessageOf = ({ serviceUrl, conversationId, replyToId }: ParsedActivity): PostedMessage | undefined =>
-  serviceUrl === undefined || conversationId === undefined || replyToId === undefined
+const clickedMessageOf = ({ serviceUrl, conversationId, messageId }: ParsedActivity): PostedMessage | undefined =>
+  serviceUrl === undefined || conversationId === undefined || messageId === undefined
     ? undefined
-    : { serviceUrl, conversationId, activityId: replyToId };
+    : { serviceUrl, conversationId, messageId };
 
 const parseReviewClick = (activity: ParsedActivity): Result<ReviewClick, ClickRejection> => {
   const isCardAction = activity.type === "invoke" && activity.name === "adaptiveCard/action";
@@ -438,18 +456,23 @@ const warnRefused = (deps: BotMessagesDeps, click: ReviewClick, clicker: TeamsCl
 /**
  * The answer to a click changes the card for its clicker alone, so the message
  * is edited too: every other approver would go on seeing an open review. A
- * failure is the connector's to log and changes nothing decided; a redelivered
- * click edits again.
+ * failure changes nothing decided; a redelivered click edits again.
  */
 const showDecisionToChannel = async (deps: BotMessagesDeps, click: ReviewClick): Promise<void> => {
-  const edited = click.message === undefined ? undefined : await deps.messages.editMessage(click.message, cardMessage(decidedCardOf(click)));
-  if (edited?.ok !== true) {
-    deps.logger?.warn?.("hitl/bot: the review card still looks open to everyone but the approver who decided it", {
-      runId: click.runId,
-      cause: edited === undefined ? "click-names-no-message" : edited.error.kind,
-    });
-  }
+  const warnStillOpen = (cause: string): void => {
+    deps.logger?.warn?.("hitl/bot: the review card still looks open to everyone but the approver who decided it", { runId: click.runId, cause });
+  };
+  if (click.message === undefined) return warnStillOpen("the click names no message");
+  const edited = await deps.messages.editMessage(click.message, cardMessage(decidedCardOf(click)));
+  if (!edited.ok) warnStillOpen(formatHostError(edited.error));
 };
+
+/** Whether the click's gate now stands decided as this click says. */
+const decidedByClick = ({ outcome }: ApprovalAnswer): boolean =>
+  match(outcome)
+    .with("accepted", "duplicate", () => true)
+    .with("not-pending", "unauthorized", "run-unknown", () => false)
+    .exhaustive();
 
 const attemptReviewClick = async (deps: BotMessagesDeps, click: ReviewClick): Promise<BotResponse> => {
   const clicker = clickerOf(deps.approverTeams, click.clickerId);
@@ -459,9 +482,7 @@ const attemptReviewClick = async (deps: BotMessagesDeps, click: ReviewClick): Pr
     return messageInvokeResponse("Failed to record the decision; please retry.");
   }
   warnRefused(deps, click, clicker, recorded.value);
-  if (recorded.value.outcome === "accepted" || recorded.value.outcome === "duplicate") {
-    // Not awaited: the decision stands, and Teams reports an error to a clicker it answers late.
-    void showDecisionToChannel(deps, click);
-  }
+  // Not awaited: the decision stands, and Teams reports an error to a clicker it answers late.
+  if (decidedByClick(recorded.value)) void showDecisionToChannel(deps, click);
   return replyOf(click, recorded.value);
 };

@@ -15,6 +15,8 @@ pre-1.0, so a minor bump may carry breaking changes.
   membership event, so adding the bot to a second channel moved the team's reviews there,
   and removing it again made every later review fail. The first channel now keeps them until
   the bot is removed from it. To move them, remove the bot there, then add it elsewhere.
+  **After upgrading,** a team keeps the channel the old version stored last. If that is the
+  wrong one, remove the app from the team and add it again.
 - **Every approver sees that a review was decided.** Only the person who clicked saw the
   card change; everyone else kept an open card with working buttons. The bot now edits the
   message for the whole channel. A late click no longer replaces the clicker's card, so it

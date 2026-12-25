@@ -4,10 +4,17 @@
 
 import { describe, it, expect, afterEach } from "bun:test";
 import { createBotConnector } from "../connector.js";
-import type { ConversationReference } from "../ports.js";
+import { parseTeamsMessageId } from "../ports.js";
+import type { ConversationReference, TeamsMessageId } from "../ports.js";
 
 const TOKEN_URL = "https://login.example/token";
 const ref: ConversationReference = { serviceUrl: "https://smba.trafficmanager.net/amer/", conversationId: "19:abc" };
+
+const messageId = (raw: string): TeamsMessageId => {
+  const parsed = parseTeamsMessageId(raw);
+  if (!parsed.ok) throw new Error(parsed.error);
+  return parsed.value;
+};
 
 type Resp = { ok: boolean; status: number; json: () => Promise<unknown> };
 const resp = (status: number, body: unknown): Resp => ({ ok: status >= 200 && status < 300, status, json: async () => body });
@@ -134,7 +141,7 @@ describe("createBotConnector", () => {
   it("edits a posted message with a PUT to it, under the same token as a send", async () => {
     const calls = installFetch((url) => (url === TOKEN_URL ? resp(200, tokenBody(3600)) : resp(200, {})));
     const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
-    expect(await connector.editMessage({ ...ref, activityId: "17/29" }, { type: "message" })).toEqual({ ok: true, value: undefined });
+    expect(await connector.editMessage({ ...ref, messageId: messageId("17/29") }, { type: "message" })).toEqual({ ok: true, value: undefined });
     expect(calls).toHaveLength(2);
     expect(calls[1]?.url).toBe("https://smba.trafficmanager.net/amer/v3/conversations/19%3Aabc/activities/17%2F29");
     expect(calls[1]?.init).toEqual({
@@ -147,10 +154,21 @@ describe("createBotConnector", () => {
   it("maps an edit non-2xx to notification-failed, and never sends its token to an untrusted serviceUrl", async () => {
     const calls = installFetch((url) => (url === TOKEN_URL ? resp(200, tokenBody(3600)) : resp(404, {})));
     const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
-    const untrusted = await connector.editMessage({ serviceUrl: "https://attacker.example.com/", conversationId: "19:x", activityId: "1" }, {});
+    const untrusted = await connector.editMessage({ serviceUrl: "https://attacker.example.com/", conversationId: "19:x", messageId: messageId("1") }, {});
     expect(untrusted.ok).toBe(false);
     expect(calls).toHaveLength(0);
-    expect(await connector.editMessage({ ...ref, activityId: "1" }, {})).toEqual({ ok: false, error: { kind: "notification-failed", operation: "bot edit HTTP 404" } });
+    expect(await connector.editMessage({ ...ref, messageId: messageId("1") }, {})).toEqual({ ok: false, error: { kind: "notification-failed", operation: "bot edit HTTP 404" } });
+  });
+
+  it("an id that no URL can carry is a notification-failed Result, never a throw", async () => {
+    const calls = installFetch(() => resp(200, tokenBody(3600)));
+    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
+    const results = [
+      await connector.editMessage({ ...ref, messageId: messageId("\ud800") }, {}),
+      await connector.sendToConversation({ ...ref, conversationId: "\ud800" }, {}),
+    ];
+    expect(results.map((r) => !r.ok && r.error.kind)).toEqual(["notification-failed", "notification-failed"]);
+    expect(calls.map((c) => c.url)).toEqual([TOKEN_URL]);
   });
 
   it("refuses to send to an untrusted serviceUrl WITHOUT acquiring a token", async () => {

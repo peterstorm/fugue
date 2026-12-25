@@ -10,7 +10,7 @@ import type { Result } from "@fuguejs/framework";
 import { z } from "zod";
 import type { HostError } from "../../../domain/host-error.js";
 import type { LogPort } from "../../../ports.js";
-import type { BotConnectorPort, ConversationReference, MessageEditPort } from "./ports.js";
+import type { BotConnectorPort, ConversationReference, MessageEditPort, TeamsMessageId } from "./ports.js";
 import { isTrustedBotServiceUrl } from "./trusted-host.js";
 
 interface BotConnectorConfig {
@@ -96,12 +96,20 @@ const fetchTokenResponse = async (request: TokenRequest): Promise<Result<TokenRe
 type Conversation = Pick<ConversationReference, "serviceUrl" | "conversationId">;
 
 /** One write to a conversation: a new message, or an edit of the one named. */
-type ActivityWrite = { readonly kind: "send" } | { readonly kind: "edit"; readonly activityId: string };
+type ActivityWrite = { readonly kind: "send" } | { readonly kind: "edit"; readonly messageId: TeamsMessageId };
 
 const LABELS = {
   send: { refused: "hitl/bot: refusing proactive send to untrusted serviceUrl", failed: "hitl/bot: proactive send failed" },
   edit: { refused: "hitl/bot: refusing message edit at untrusted serviceUrl", failed: "hitl/bot: message edit failed" },
 } as const;
+
+/** Throws on an id that is not well-formed text: `encodeURIComponent` refuses a lone surrogate. */
+const requestLineOf = ({ serviceUrl, conversationId }: Conversation, write: ActivityWrite): { readonly method: "POST" | "PUT"; readonly url: string } => {
+  const activities = `${serviceUrl.replace(/\/$/, "")}/v3/conversations/${encodeURIComponent(conversationId)}/activities`;
+  return write.kind === "send"
+    ? { method: "POST", url: activities }
+    : { method: "PUT", url: `${activities}/${encodeURIComponent(write.messageId)}` };
+};
 
 const writeActivity = async (
   conversation: Conversation,
@@ -110,11 +118,10 @@ const writeActivity = async (
   token: string,
   logger?: LogPort,
 ): Promise<Result<void, HostError>> => {
-  const activities = `${conversation.serviceUrl.replace(/\/$/, "")}/v3/conversations/${encodeURIComponent(conversation.conversationId)}/activities`;
-  const [method, url] = write.kind === "send" ? ["POST", activities] : ["PUT", `${activities}/${encodeURIComponent(write.activityId)}`];
   const { failed } = LABELS[write.kind];
   let res: Response;
   try {
+    const { method, url } = requestLineOf(conversation, write);
     res = await fetch(url, {
       method,
       headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
@@ -166,6 +173,6 @@ export const createBotConnector = (config: BotConnectorConfig, logger?: LogPort)
 
   return {
     sendToConversation: (ref, activity) => authorizedWrite(ref, { kind: "send" }, activity),
-    editMessage: ({ activityId, ...conversation }, activity) => authorizedWrite(conversation, { kind: "edit", activityId }, activity),
+    editMessage: ({ messageId, ...conversation }, activity) => authorizedWrite(conversation, { kind: "edit", messageId }, activity),
   };
 };

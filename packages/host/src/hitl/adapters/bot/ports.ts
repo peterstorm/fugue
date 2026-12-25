@@ -1,5 +1,6 @@
 /** Bot Framework ports (ADR-0060): where to post, how to post, and inbound token verification. */
 
+import { err, ok } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../../../domain/host-error.js";
 
@@ -52,8 +53,14 @@ export interface MessageEditPort {
   editMessage(message: PostedMessage, activity: unknown): Promise<Result<void, HostError>>;
 }
 
-/** `activityId` is the message's own id: a click on its card carries it as `replyToId`. */
-export type PostedMessage = Pick<ConversationReference, "serviceUrl" | "conversationId"> & { readonly activityId: string };
+declare const teamsMessageIdBrand: unique symbol;
+/** A posted message's own activity id: a click on its card carries it as `replyToId`, beside the click's own id. */
+export type TeamsMessageId = string & { readonly [teamsMessageIdBrand]: "TeamsMessageId" };
+
+export const parseTeamsMessageId = (raw: unknown): Result<TeamsMessageId, "teams-message-id-invalid"> =>
+  typeof raw === "string" && raw.length > 0 ? ok(raw as TeamsMessageId) : err("teams-message-id-invalid");
+
+export type PostedMessage = Pick<ConversationReference, "serviceUrl" | "conversationId"> & { readonly messageId: TeamsMessageId };
 
 /** A client fault (bad/expired/foreign token) vs an infra fault (JWKS fetch failed). */
 export type BotAuthError =

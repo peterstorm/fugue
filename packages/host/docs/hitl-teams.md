@@ -158,7 +158,7 @@ A team has one review channel: the first one the bot is added to.
 - **A private channel** needs the app added to it: *Manage channel → Apps*. Installing the
   app in the team does not cover it, and posting there is refused with a 403.
 - **If the review channel is deleted**, remove the app from the team and add it again.
-  Teams does not tell the bot about a deleted private channel.
+  The host does not act on a deleted channel, and Teams sends nothing for a private one.
 
 ### Verify
 
@@ -185,9 +185,10 @@ A team has one review channel: the first one the bot is added to.
   host.
 - A decision is only ever consumed once, at the gate it targets; a click on an
   already-resolved run records nothing. Only its clicker is told.
-- A decision made in Teams edits the card for the whole channel. **A decision made
-  outside Teams does not:** the card keeps its buttons, and a click on it says that
-  the review is over.
+- A decision made in Teams edits the card for the whole channel. If the edit fails, the
+  decision stands, the card looks open to everyone else, and the host logs why.
+- **A decision made outside Teams does not change the card:** it keeps its buttons, and
+  a click on it says that the review is over.
 - A double-click / double-approval cannot double-run side-effecting nodes — a
   single-flight Redis lock serialises processing per run.
 

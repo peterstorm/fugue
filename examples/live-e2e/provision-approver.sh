@@ -4,15 +4,15 @@
 #
 # Creates (or reuses) an ordinary Entra user, fugue-e2e-approver, with a
 # generated password and a Microsoft 365 Business Basic licence (Teams), and
-# makes it a member of the e2e team beside the employee of
-# provision-frontend.sh. run-host.sh then maps both as approvers.
+# makes it and the employee of provision-frontend.sh members of the e2e team.
+# run-host.sh then maps both as approvers.
 #
 # Records $E2E_STATE/approver.json (mode 600): the account's UPN, object id and
 # password, and later its authenticator secret (totpSecret), which its first
 # browser sign-in registers. The password reaches the Azure CLI through a
 # mode-600 file and jq through the environment, never a command line.
 #
-# Env: E2E_STATE (required; tenant.json, teams.json and frontend.json present),
+# Env: E2E_STATE (required; teams.json and frontend.json present),
 #      AZ (default az; logged in as an admin of the test tenant).
 set -euo pipefail
 : "${E2E_STATE:?}"
@@ -45,7 +45,9 @@ fi
 
 SKU=$(rest get "$V1/subscribedSkus" | jq -r --arg s "$BUSINESS_BASIC" '.value[] | select(.skuPartNumber==$s) | .skuId')
 [ -n "$SKU" ] || { echo "the tenant has no $BUSINESS_BASIC licence, which Teams needs" >&2; exit 1; }
-[ "$(rest get "$V1/users/$USER_ID/licenseDetails" | jq --arg s "$SKU" '[.value[] | select(.skuId==$s)] | length')" != 0 ] \
+# Assigned first: a failed lookup inside [ … ] would read as licensed.
+LICENCES=$(rest get "$V1/users/$USER_ID/licenseDetails" | jq --arg s "$SKU" '[.value[] | select(.skuId==$s)] | length')
+[ "$LICENCES" != 0 ] \
   || retry rest post "$V1/users/$USER_ID/assignLicense" --body "$(jq -nc --arg s "$SKU" '{addLicenses:[{skuId:$s}], removeLicenses:[]}')" >/dev/null
 
 TEAM=$(jq -r .teamId "$E2E_STATE/teams.json")

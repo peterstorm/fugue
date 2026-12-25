@@ -18,6 +18,7 @@ import { buildResolvedCard, buildReviewCard, REVIEW_VERB } from "../card.js";
 import type { ResolvedReview } from "../card.js";
 import { buildReauthorizationMessage, buildReviewMessage, createBotFrameworkNotifier } from "../notifier.js";
 import { createInMemoryConversationStore, createRedisConversationStore } from "../conversation-store.js";
+import { parseTeamsMessageId } from "../ports.js";
 import type { BotConnectorPort, ConversationStorePort, MessageEditPort, PostedMessage, VerifyBotToken } from "../ports.js";
 import { handleBotActivity } from "../messages-handler.js";
 import type { BotResponse } from "../messages-handler.js";
@@ -26,7 +27,6 @@ import { markTeam } from "../../../../domain/auth.js";
 import { unbrokeredAccessOf } from "../../../../domain/run-authority.js";
 import { recordedAs } from "../../../../domain/__tests__/fixtures/admitted-run.js";
 import { epochMsOf } from "../../../../domain/duration.js";
-import type { RedisPort } from "../../../../ports.js";
 import { createMemoryRedis } from "../../../../adapters/__tests__/fixtures/memory-redis.js";
 import type { HostError } from "../../../../domain/host-error.js";
 import { tenantId } from "../../../../domain/tenant.js";
@@ -539,6 +539,15 @@ describe("bot messages handler", () => {
     expect(await salesChannelOf(held)).toBe(GENERAL);
   });
 
+  it("a removal that names no team gives nothing up, and says so", async () => {
+    const conversations = createInMemoryConversationStore();
+    const { logger, warnings } = warningLogger();
+    await deliver(conversations, botAdded(GENERAL));
+    expect(await deliver(conversations, { ...botRemoved(GENERAL), channelData: {} }, logger)).toBe(200);
+    expect(await salesChannelOf(conversations)).toBe(GENERAL);
+    expect(warnings).toEqual([{ message: "hitl/bot: the bot was removed, but the activity names no team — no review channel given up", data: { conversationId: GENERAL } }]);
+  });
+
   it("returns 503 when the review channel could not be given up, so Bot Framework sends the removal again", async () => {
     const conversations: ConversationStorePort = {
       ...createInMemoryConversationStore(),
@@ -660,8 +669,10 @@ describe("bot messages handler", () => {
     const res = await clickInChannel({ messages }, fakeHitl(suspendedRecord(), () => ({ outcome, view: viewOf(suspendedRecord()) })));
     const decided = (res.body as { value: unknown }).value;
     expect(JSON.stringify(decided)).toContain("Approved by Alice.");
+    const messageId = parseTeamsMessageId("message-1");
+    if (!messageId.ok) throw new Error(messageId.error);
     expect(edits).toEqual([{
-      message: { serviceUrl: TRUSTED_SERVICE_URL, conversationId: GENERAL, activityId: "message-1" },
+      message: { serviceUrl: TRUSTED_SERVICE_URL, conversationId: GENERAL, messageId: messageId.value },
       activity: { type: "message", attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content: decided }] },
     }]);
   });
@@ -675,11 +686,14 @@ describe("bot messages handler", () => {
   });
 
   it.each([
-    ["the edit fails", inChannel, "notification-failed"],
-    ["the click names no message", { ...inChannel, replyToId: undefined }, "click-names-no-message"],
+    ["the edit fails", inChannel, expect.stringContaining("bot token endpoint HTTP 401")],
+    ["the click names no message", { ...inChannel, replyToId: undefined }, "the click names no message"],
+    ["the click names an empty message id", { ...inChannel, replyToId: "" }, "the click names no message"],
+    ["the click names no service URL", { ...inChannel, serviceUrl: undefined }, "the click names no message"],
+    ["the click names no conversation", { ...inChannel, conversation: undefined }, "the click names no message"],
   ])("when %s the clicker still gets the outcome, and a warning says the card looks open to the others", async (_label, activity, cause) => {
     const { logger, warnings } = warningLogger();
-    const { messages } = recordingEdits(err({ kind: "notification-failed", operation: "bot edit HTTP 500" }));
+    const { messages } = recordingEdits(err({ kind: "notification-failed", operation: "bot token endpoint HTTP 401" }));
     const res = await clickInChannel({ messages, logger }, undefined, activity);
     expect(JSON.stringify(res.body)).toContain("Approved by Alice.");
     await Promise.resolve();
@@ -1042,7 +1056,7 @@ describe("createRedisConversationStore", () => {
   });
 
   it("propagates a Redis get failure", async () => {
-    const broken: RedisPort = { ...createMemoryRedis().port, async get(): Promise<Result<string | null, HostError>> { return err({ kind: "redis-unavailable", operation: "GET" }); } };
+    const broken = { ...createMemoryRedis().port, async get(): Promise<Result<string | null, HostError>> { return err({ kind: "redis-unavailable", operation: "GET" }); } };
     const store = createRedisConversationStore(broken, TENANT);
     const got = await store.getDefaultReference();
     expect(got.ok).toBe(false);
@@ -1122,6 +1136,81 @@ describe("createRedisConversationStore", () => {
     const store = createStore();
     const claims = await Promise.all(["19:a", "19:b"].map((id) => store.claimTeamReference("sales", refIn(id))));
     expect(claims.map((c) => c.ok && c.value).toSorted()).toEqual(["claimed", "held-elsewhere"]);
+  });
+
+  const SALES_KEY = "fugue:tenant-a:hitl:bot:convref:team:sales";
+  /** A Redis store in which another writer acts once, right after the store first reads the team's key. */
+  const storeRacing = (meanwhile: (other: ConversationStorePort) => Promise<unknown>) => {
+    const { port } = createMemoryRedis();
+    const other = createRedisConversationStore(port, TENANT);
+    let raced = false;
+    const store = createRedisConversationStore({
+      ...port,
+      get: async (key) => {
+        const read = await port.get(key);
+        if (!raced) { raced = true; await meanwhile(other); }
+        return read;
+      },
+    }, TENANT);
+    return { store, other };
+  };
+
+  it("a renewal never undoes a removal and another channel's claim made while it was reading", async () => {
+    const { store, other } = storeRacing(async (o) => {
+      await o.releaseTeamReference("sales", { kind: "team" });
+      await o.claimTeamReference("sales", refIn("19:b"));
+    });
+    await other.claimTeamReference("sales", refIn("19:a"));
+    expect(await store.claimTeamReference("sales", refIn("19:a"))).toEqual(ok("held-elsewhere"));
+    expect(await salesChannelOf(other)).toBe("19:b");
+  });
+
+  it("a renewal whose channel was removed while it was reading claims it again", async () => {
+    const { store, other } = storeRacing((o) => o.releaseTeamReference("sales", { kind: "team" }));
+    await other.claimTeamReference("sales", refIn("19:a"));
+    expect(await store.claimTeamReference("sales", refIn("19:a"))).toEqual(ok("claimed"));
+  });
+
+  it("a channel removal keeps a reference written while it was reading", async () => {
+    const moved = refIn("19:a", "https://smba.trafficmanager.net/emea/");
+    const { store, other } = storeRacing((o) => o.claimTeamReference("sales", moved));
+    await other.claimTeamReference("sales", refIn("19:a"));
+    expect(await store.releaseTeamReference("sales", { kind: "channel", conversationId: "19:a" })).toEqual(ok(false));
+    expect(await other.getTeamReference("sales")).toEqual(ok(moved));
+  });
+
+  it("a claim on a key that keeps vanishing gives up with an error after three tries, so the event is sent again", async () => {
+    let tries = 0;
+    const { port } = createMemoryRedis();
+    const store = createRedisConversationStore({ ...port, setNx: async () => { tries += 1; return ok(false); } }, TENANT);
+    expect(await store.claimTeamReference("sales", refIn("19:a"))).toEqual(err({ kind: "redis-unavailable", operation: `claim ${SALES_KEY}: it kept changing` }));
+    expect(tries).toBe(3);
+  });
+
+  const DOWN: HostError = { kind: "redis-unavailable", operation: "test" };
+  const down = async () => err(DOWN);
+  const claimSales = (store: ConversationStorePort) => store.claimTeamReference("sales", refIn("19:a"));
+  const removeChannel = (store: ConversationStorePort) => store.releaseTeamReference("sales", { kind: "channel", conversationId: "19:a" });
+  const removeTeam = (store: ConversationStorePort) => store.releaseTeamReference("sales", { kind: "team" });
+  it.each([
+    ["a claim's create", { setNx: down }, claimSales],
+    ["a claim's read", { get: down }, claimSales],
+    ["a claim's renewal", { setAllIfValues: down }, claimSales],
+    ["a channel removal's read", { get: down }, removeChannel],
+    ["a channel removal's delete", { compareAndDelete: down }, removeChannel],
+    ["a team removal's delete", { del: down }, removeTeam],
+  ])("a Redis failure of %s is the store's error, never an ok", async (_label, broken, act) => {
+    const { port } = createMemoryRedis();
+    await claimSales(createRedisConversationStore(port, TENANT));
+    expect(await act(createRedisConversationStore({ ...port, ...broken }, TENANT))).toEqual(err(DOWN));
+  });
+
+  it("a renewed reference still never expires", async () => {
+    const redis = createMemoryRedis();
+    const store = createRedisConversationStore(redis.port, TENANT);
+    await claimSales(store);
+    expect(await claimSales(store)).toEqual(ok("renewed"));
+    expect(redis.ttlSecOf(SALES_KEY)).toBeUndefined();
   });
 
   it("a corrupt team reference refuses a claim, and taking the app out of the team clears it", async () => {
