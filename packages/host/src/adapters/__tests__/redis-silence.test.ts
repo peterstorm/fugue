@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import type { AddressInfo, Socket } from "node:net";
 import { describe, expect, it } from "bun:test";
 import { isErr, isOk } from "@fuguejs/framework";
-import { createRedisConnectivity, REDIS_COMMAND_TIMEOUT_MS } from "../redis-connectivity.js";
+import { createRedisConnectivity, defaultIoredisFactory, REDIS_COMMAND_TIMEOUT_MS } from "../redis-connectivity.js";
 
 const REPLIES: Readonly<Record<string, string>> = { ping: "+PONG\r\n", info: "$0\r\n\r\n", get: "$5\r\nowner\r\n", multi: "+OK\r\n", del: "+QUEUED\r\n", exec: "*1\r\n:1\r\n" };
 
@@ -47,11 +47,19 @@ const startServer = async () => {
 
 const connected = async () => {
   const server = await startServer();
-  const bundle = await createRedisConnectivity(server.url, undefined, undefined, { info: () => {}, warn: () => {}, error: () => {} });
+  const dial = await defaultIoredisFactory();
+  let driver: ReturnType<typeof dial> | undefined;
+  const bundle = await createRedisConnectivity(server.url, undefined, (url, options) => (driver = dial(url, options)), { info: () => {}, warn: () => {}, error: () => {} });
   if (!bundle.ok) throw new Error("no client");
   expect(isOk(await bundle.value.port.ping())).toBe(true);
+  /** Cuts the connection and waits until the driver knows: before that, it sends commands into the dead socket. */
+  const loseConnection = async () => {
+    const noticed = new Promise<void>((resolve) => { driver!.once("close", resolve); });
+    server.cut();
+    await noticed;
+  };
   const end = async () => { await bundle.value.disconnect().catch(() => {}); server.close(); };
-  return { server, ...bundle.value, end };
+  return { server, ...bundle.value, loseConnection, end };
 };
 
 describe.concurrent("commands left unanswered", () => {
@@ -91,11 +99,10 @@ describe.concurrent("commands left unanswered", () => {
 
 describe("a Redis that goes away", () => {
   it("never receives a command that was reported as failed while reconnecting", async () => {
-    const { server, port, redis, end } = await connected();
+    const { server, port, redis, loseConnection, end } = await connected();
     // The new connection opens but cannot become ready.
     server.hold("info");
-    server.cut();
-    await Bun.sleep(50);
+    await loseConnection();
     const result = await redis.setNx("lock", "me", { expiresInSec: 30 });
     expect(isErr(result) && JSON.stringify(result.error)).toContain("Redis is not connected");
     server.release();
@@ -105,17 +112,15 @@ describe("a Redis that goes away", () => {
   }, 15_000);
 
   it("a command issued during an ordinary reconnect waits for it and succeeds", async () => {
-    const { server, redis, end } = await connected();
-    server.cut();
-    await Bun.sleep(10);
+    const { redis, loseConnection, end } = await connected();
+    await loseConnection();
     expect(await redis.get("k")).toEqual({ ok: true, value: "owner" });
     await end();
   });
 
   it("disconnecting is then not a failure, and does not reconnect", async () => {
-    const { server, disconnect } = await connected();
-    server.cut();
-    await Bun.sleep(10);
+    const { server, disconnect, loseConnection } = await connected();
+    await loseConnection();
     await disconnect();
     await Bun.sleep(150);
     expect(server.connections()).toBe(0);
