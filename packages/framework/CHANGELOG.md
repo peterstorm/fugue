@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-25
+
 ### Changed
 
 - **The host no longer stores every node's output in Redis.** It wrote each output on
@@ -19,6 +21,10 @@ pre-1.0, so a minor bump may carry breaking changes.
 - **Breaking for a custom `RedisPort`:** the combined checkpoint and spend write is
   replaced by `retainSpend`. Without it, a run's LLM spend is kept in process memory,
   and the host logs an error.
+- A human-review run whose node output JSON would change now fails as a `node-crash` that
+  is not retried, when the run saves it. It failed as `checkpoint-write-failed` at the node.
+- If you go back to 0.9 while a map is paused, 0.9 reads the `Date`, `Map`, `Set` and
+  `undefined` values its children stored under 0.10 in a tagged form. Let maps finish first.
 
 ### Fixed
 
