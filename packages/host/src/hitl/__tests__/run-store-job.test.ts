@@ -218,6 +218,39 @@ describe("makeRunStoreJobLike", () => {
     expect(job.checkpointFailure()).toEqual({ kind: "redis-unavailable", operation: "saveCheckpoint" });
   });
 
+  // A resumed run reads its earlier outputs back from these bytes (ADR-0126).
+  it.each([
+    ["a non-finite number", { score: Number.NaN }],
+    ["negative zero", { delta: -0 }],
+    ["a symbol key", { rows: 1, [Symbol("source")]: "crm" }],
+    ["a function", { run: () => 1 }],
+  ])("REFUSES to save a node output with %s, which a resume would read back changed", async (_label, output) => {
+    const { port, saved } = fakeStore(() => Promise.resolve(ok(undefined)));
+    const job = expectJob(jobOver(port, initial));
+    const jobLike = await startJob(job);
+    const next = envelope("awaiting-human");
+    const altered = { ...next, context: { ...next.context, outputs: new Map<NodeId, unknown>([["fetch" as NodeId, output]]) } };
+
+    await expect(jobLike.updateData(altered)).rejects.toThrow(/node output cannot be saved exactly/);
+
+    expect(saved).toEqual([]);
+    expect(jobLike.data).toEqual(fromJson(initial) as Envelope);
+    expect(job.checkpointFailure()).toMatchObject({
+      kind: "internal-invariant-violated",
+      message: expect.stringContaining("output of node 'fetch' would not survive a resume"),
+    });
+  });
+
+  it("saves a node output with Map, Set, Date and undefined exactly", async () => {
+    const { port, saved } = fakeStore(() => Promise.resolve(ok(undefined)));
+    const jobLike = await startJob(expectJob(jobOver(port, initial)));
+    const next = envelope("awaiting-human");
+    const output = { byId: new Map([["a", new Set([1])]]), at: new Date(0), missing: undefined };
+    await jobLike.updateData({ ...next, context: { ...next.context, outputs: new Map<NodeId, unknown>([["fetch" as NodeId, output]]) } });
+    const reread = await startJob(expectJob(jobOver(port, saved[0] ?? "")));
+    expect(reread.data.context.outputs.get("fetch" as NodeId)).toEqual(output);
+  });
+
   it("REJECTS a checkpoint with malformed JSON (parse-don't-validate)", () => {
     const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
     const result = jobOver(port, "{not json");

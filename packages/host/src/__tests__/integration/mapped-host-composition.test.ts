@@ -27,7 +27,7 @@ import type {
 import { accessOf, originOf } from "../../domain/run-authority.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { composeRunAuthorityWiring } from "../../adapters/run-authority-wiring.js";
-import { buildCacheKey, buildCheckpointKey, buildCheckpointNodesKey, buildSpendKey } from "../../domain/cache-keys.js";
+import { buildCacheKey, buildCheckpointMetaKey, buildCheckpointNodesKey, buildSpendKey } from "../../domain/cache-keys.js";
 import type { HostConfig } from "../../domain/config.js";
 import { freeze, type RegisteredDag } from "../../domain/registry.js";
 import { composeHitlRunService, createDagExecutor, syncRunOptions } from "../../adapters/run-composition.js";
@@ -282,14 +282,10 @@ describe.skipIf(!redisUrl)("mapped child composition — actual host factory + r
     for (const event of events) expect(event.timestamp.getTime()).toBe(4321);
     expect(await redis.get(buildCacheKey(tenant, registered.id, "child-key"))).toBe("4");
     expect(await redis.keys(`fugue:${tenant}:structural-child:*`)).toEqual([]);
-    expect(fromJson((await redis.get(buildCheckpointKey(tenant, registered.id, id, nodeId("step"))))!)).toEqual({ items: [1, 2] });
-    for (const [map, outputs] of [["a", [2, 4]], ["b", [4, 8]]] as const) {
-      for (const [index, output] of outputs.entries()) {
-        const key = `fugue:${tenant}:resource-root:${id}:${map}@step@${index}@0`;
-        expect(fromJson((await redis.get(key))!)).toBe(output);
-        expect(await redis.ttl(key)).toBeGreaterThan(0);
-      }
-    }
+    // The fans' readable records are all the run leaves: no node output of its own (ADR-0126).
+    expect((await redis.keys(`fugue:${tenant}:resource-root:${id}:*`)).sort()).toEqual(
+      [buildCheckpointMetaKey(tenant, registered.id, id), buildCheckpointNodesKey(tenant, registered.id, id)].sort(),
+    );
   }));
 
   it("aborting the root signal during a child prevents later child egress", async () => live(async ({ infra, tenant }) => {

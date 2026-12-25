@@ -135,7 +135,8 @@ Standalone host (`main.ts`)                 Routed multi-tenant worker (`acme`)
         ├─ fugue:default:teams:<team>                  ├─ fugue:acme:teams:<team>
         ├─ fugue:default:teams-index                   ├─ fugue:acme:teams-index
         ├─ fugue:default:<dagId>:cache:<key>           ├─ fugue:acme:<dagId>:cache:<key>
-        ├─ fugue:default:<dagId>:<runId>:<nodeId>      ├─ fugue:acme:<dagId>:<runId>:<nodeId>
+        ├─ fugue:default:<dagId>:<runId>:$meta         ├─ fugue:acme:<dagId>:<runId>:$meta
+        ├─ fugue:default:<dagId>:<runId>:$nodes        ├─ fugue:acme:<dagId>:<runId>:$nodes
         └─ fugue:default:<dagId>:<runId>:$spend        └─ fugue:acme:<dagId>:<runId>:$spend
 ```
 

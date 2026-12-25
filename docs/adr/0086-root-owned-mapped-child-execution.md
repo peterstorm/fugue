@@ -8,6 +8,8 @@ PR-D1): the sequential fan described under
 projection. See the amendment note at the end of *Bounded v1 refusal and
 cancellation*. Everything else here stands.
 
+Amended by [0126](0126-the-host-stores-no-node-output-that-nothing-reads.md) (2026-12-25): the host no longer writes root or child node outputs, so their STRING keys are gone. Fan completions are unchanged.
+
 ## Date
 2026-09-08
 

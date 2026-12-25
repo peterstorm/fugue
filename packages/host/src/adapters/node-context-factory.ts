@@ -2,10 +2,10 @@
  * NodeContext factory: per-run contexts over shared clients, with per-run
  * metering and budget state.
  *
- * @satisfies FR-013 — cache keys under fugue:<tenant>:<dagId>:cache:<key>; checkpoint
- *   keys under fugue:<tenant>:<dagId>:<runId>:<nodeId> or a mapped
- *   `<map>@<node>@<index>@<epoch>` address (F1 PR-B), plus the checkpointer's
- *   `$meta` / `$nodes` aggregates beneath the same prefix
+ * No per-node output is written: nothing would read it (ADR-0126).
+ *
+ * @satisfies FR-013 — cache keys under fugue:<tenant>:<dagId>:cache:<key>; the
+ *   checkpointer's `$meta` / `$nodes` under fugue:<tenant>:<dagId>:<runId>:
  * @satisfies FR-032 — caller-created runId and AbortSignal are threaded unchanged
  * @satisfies FR-041 — per-DAG TTL overrides apply to cache/checkpoint entries
  * @satisfies SC-008 (host spec: cross-DAG cache isolation; not the
@@ -14,12 +14,9 @@
 
 import type {
   ContextCacheAdapter,
-  CheckpointWriter,
-  MappedChildScope,
   CacheLookup,
   DagId,
   RunId,
-  NodeId,
   Result,
   FrameworkError,
   PromptAccess,
@@ -34,7 +31,6 @@ import {
   parseSpend,
   safeErrorMessage,
 } from "@fuguejs/framework";
-import { encodeNodeCheckpoint } from "./node-checkpoint-encoding.js";
 import type { RegisteredDag } from "../domain/registry.js";
 import type { RunAuthority } from "../domain/run-authority-contract.js";
 import type { RedisPort, SharedInfra, LogPort, SpendLedgerPort } from "../ports.js";
@@ -57,7 +53,7 @@ interface ResolvedTtl {
   readonly checkpointTtlSec: number;
 }
 
-import { buildCacheKey, buildCheckpointKey, buildSpendKey } from "../domain/cache-keys.js";
+import { buildCacheKey } from "../domain/cache-keys.js";
 import type { TenantId } from "../domain/cache-keys.js";
 import { tenantId } from "../domain/tenant.js";
 import { formatHostError } from "../domain/host-error.js";
@@ -114,7 +110,6 @@ const serializeCacheValue = (value: unknown): Result<string, string> => {
 };
 
 type GuardedReport = ReturnType<typeof guardedReporter>;
-type FailureEscalator = ReturnType<typeof failureEscalator>;
 
 /** Reads degrade to a miss on any Redis failure or corrupted entry. */
 const namespacedCacheGet = (
@@ -220,97 +215,6 @@ export const createNamespacedCache = (
 };
 
 /**
- * Checkpoint writer under the tenant + DAG + run namespace, with the DAG's checkpoint TTL.
- *
- * @satisfies FR-013, FR-041
- */
-export const createNamespacedCheckpointWriter = (
-  redis: RedisPort,
-  tenant: TenantId,
-  dagId: DagId,
-  runId: RunId,
-  checkpointTtlSec: number,
-  logger: LogPort,
-  commitCheckpointAndRetainSpend?: (
-    checkpointKey: string,
-    checkpointValue: string,
-  ) => Promise<Result<string | null, HostError>>,
-): CheckpointWriter => {
-  const report = guardedReporter(logger);
-  const writeFailures = failureEscalator({
-    warnMessage: "Checkpoint write failed — Redis error",
-    errorMessage: "Checkpoint write failures exceeded threshold — Redis may be degraded",
-    report,
-  });
-  const persist = checkpointPersister(redis, checkpointTtlSec, commitCheckpointAndRetainSpend);
-  return {
-    write: namespacedCheckpointWrite({ tenant, dagId, runId }, persist, report, writeFailures),
-  };
-};
-
-interface RunKeyspace {
-  readonly tenant: TenantId;
-  readonly dagId: DagId;
-  readonly runId: RunId;
-}
-
-/** The spend-retaining commit when one is wired, else a set with the checkpoint TTL. */
-const checkpointPersister = (
-  redis: RedisPort,
-  checkpointTtlSec: number,
-  commit: CheckpointCommit | undefined,
-): CheckpointCommit =>
-  commit ?? ((key, value) => redis.set(key, value, { expiresInSec: checkpointTtlSec }));
-
-const namespacedCheckpointWrite = (
-  { tenant, dagId, runId }: RunKeyspace,
-  persist: CheckpointCommit,
-  report: GuardedReport,
-  writeFailures: FailureEscalator,
-) => {
-  /**
-   * Logs the full context and returns a generic error: driver text and
-   * `formatHostError` output carry the checkpoint key (tenant/dag/run/node), and
-   * the thrown error is rendered into HTTP responses.
-   */
-  const persistenceFailed = (key: string, nodeId: NodeId, error: string): Error => {
-    writeFailures.failed({ key, dagId, runId, nodeId: nodeId as string, error });
-    return new Error("Checkpoint persistence failed");
-  };
-
-  return async (
-    askedRunId: RunId,
-    nodeId: NodeId,
-    value: unknown,
-    scope?: MappedChildScope,
-  ): Promise<void> => {
-    if (askedRunId !== runId) {
-      throw new Error(`checkpoint writer is scoped to run ${runId} and was asked for ${askedRunId}`);
-    }
-    const fullKey = buildCheckpointKey(tenant, dagId, runId, nodeId, scope);
-    const encoded = encodeNodeCheckpoint(value);
-    if (!encoded.ok) {
-      report("warn", "Checkpoint write failed — value not serializable", {
-        key: fullKey, dagId, runId, nodeId: nodeId as string, error: encoded.error,
-      });
-      // Generic on purpose: run-node.ts surfaces this message in API
-      // responses; the detail goes to the report() above.
-      throw new Error("Checkpoint value is not serializable");
-    }
-    let setResult: Awaited<ReturnType<CheckpointCommit>>;
-    try {
-      setResult = await persist(fullKey, encoded.value);
-    } catch (error) {
-      throw persistenceFailed(fullKey, nodeId, safeErrorMessage(error));
-    }
-    if (!setResult.ok) {
-      throw persistenceFailed(fullKey, nodeId, formatHostError(setResult.error));
-    }
-    writeFailures.succeeded();
-  };
-};
-
-/**
  * The DAG's TTLs (its own, else the host defaults), converted from config ms to Redis EX seconds.
  *
  * @satisfies FR-041
@@ -363,10 +267,8 @@ const readSpendLedger = async (
   }
 };
 
-type CheckpointCommit = (
-  checkpointKey: string,
-  checkpointValue: string,
-) => Promise<Result<string | null, HostError>>;
+/** Renews the run's spend record; an authoritative ledger owns its own retention and renews nothing here. */
+type SpendRetention = () => Promise<Result<void, HostError>>;
 
 type HydratedLedger = (
   | {
@@ -379,7 +281,7 @@ type HydratedLedger = (
       readonly limits: Ceilings;
       readonly hydrated: Extract<HydratedSpend, { readonly kind: "known" }>;
     }
-) & { readonly checkpointCommit?: CheckpointCommit };
+) & { readonly retention: SpendRetention };
 
 type SpendLedgerSelectionArgs = {
   readonly shared: SharedInfra;
@@ -393,8 +295,8 @@ type SpendLedgerSelectionArgs = {
 
 /**
  * The shared spend ledger, unless it is the redis fallback and the Redis port
- * can back a durable per-run ledger: then that ledger, plus the commit that
- * writes a checkpoint and retains its spend together.
+ * can back a durable per-run ledger: then that ledger, whose records expire and
+ * are renewed through `retention`.
  */
 const selectSpendLedger = ({
   shared,
@@ -403,11 +305,9 @@ const selectSpendLedger = ({
   runId,
   ttl,
   resumableRunTtlSec,
-}: SpendLedgerSelectionArgs): {
-  readonly ledger: SpendLedgerPort;
-  readonly checkpointCommit?: CheckpointCommit;
-} => {
-  if (shared.spendLedger.metadata.role !== "redis-fallback") return { ledger: shared.spendLedger };
+}: SpendLedgerSelectionArgs): Pick<HydratedLedger, "ledger" | "retention"> => {
+  const shipped = { ledger: shared.spendLedger, retention: async () => ok(undefined) };
+  if (shared.spendLedger.metadata.role !== "redis-fallback") return shipped;
   const ledgerRedis = spendLedgerRedis(shared.redis);
   if (!ledgerRedis.ok) {
     logWithoutThrowing(
@@ -423,30 +323,19 @@ const selectSpendLedger = ({
         consequence: "per-run LLM budgets reset when this process restarts",
       },
     );
-    return { ledger: shared.spendLedger };
+    return shipped;
   }
-  const checkpointTtlSec = ttl.checkpointTtlSec;
+  const { checkpointTtlSec } = ttl;
   const spendTtlSec = Math.max(checkpointTtlSec, resumableRunTtlSec ?? checkpointTtlSec);
   const ledger = createRedisSpendLedger({ redis: ledgerRedis.value, tenant, dagId, ttlSec: spendTtlSec });
-  const spendKey = buildSpendKey(tenant, dagId, runId);
-  const checkpointCommit: CheckpointCommit = (checkpointKey, checkpointValue) =>
-    ledgerRedis.value.commitCheckpointAndRetainSpend({
-      checkpointKey,
-      checkpointValue,
-      spendKey,
-      checkpointTtlSec,
-      spendTtlSec,
-    });
-  return { ledger, checkpointCommit };
+  return { ledger, retention: () => ledger.retain(runId) };
 };
 
 const selectAndHydrateSpendLedger = async (
   args: SpendLedgerSelectionArgs,
 ): Promise<HydratedLedger> => {
   const { shared, dagId, runId, limits } = args;
-  const { ledger, checkpointCommit } = selectSpendLedger(args);
-
-  const commit = checkpointCommit !== undefined ? { checkpointCommit } : {};
+  const { ledger, retention } = selectSpendLedger(args);
 
   const prior = await readSpendLedger(ledger, runId);
   if (!prior.ok && limits !== undefined) {
@@ -462,13 +351,13 @@ const selectAndHydrateSpendLedger = async (
       runId: runId as string,
       error: formatHostError(prior.error),
     });
-    return { ledger, hydrated: { kind: "unknown" }, ...commit };
+    return { ledger, hydrated: { kind: "unknown" }, retention };
   }
 
   const hydrated = { kind: "known" as const, spend: prior.value };
   return limits === undefined
-    ? { ledger, hydrated, ...commit }
-    : { ledger, limits, hydrated, ...commit };
+    ? { ledger, hydrated, retention }
+    : { ledger, limits, hydrated, retention };
 };
 
 /** Meter each LLM handle minted under the run's minting authority against the run's one spend authority. */
@@ -531,6 +420,31 @@ const createSpendBindings = (
   };
 };
 
+/**
+ * A run whose spend record expired before its checkpoint would resume with a
+ * refilled budget, so a budgeted run stops when the renewal fails. An unbudgeted
+ * one only loses metering and goes on: the same policy as an unreadable ledger.
+ */
+const retainSpendOf = (
+  { retention, limits }: HydratedLedger,
+  logger: LogPort,
+  run: { readonly dagId: DagId; readonly runId: RunId },
+) => async (): Promise<Result<void, HostError>> => {
+  const retained = await retention();
+  if (retained.ok) return retained;
+  logWithoutThrowing(logger, limits === undefined ? "warn" : "error", "Spend retention failed", {
+    ...run,
+    error: formatHostError(retained.error),
+  });
+  return limits === undefined ? ok(undefined) : retained;
+};
+
+/** A run's context, and the renewal a resumable run performs with each checkpoint it saves. */
+export interface CreatedNodeContext extends NodeContextForDag {
+  /** Err only for a budgeted run, which must then not save its checkpoint. */
+  readonly retainSpend: () => Promise<Result<void, HostError>>;
+}
+
 /** Optional arguments; every default is the safe one. */
 export interface CreateNodeContextOptions {
   /**
@@ -565,7 +479,7 @@ export const createNodeContextForDag = async (
   signal: AbortSignal,
   runAuthority: RunAuthority,
   options: CreateNodeContextOptions = {},
-): Promise<NodeContextForDag> => {
+): Promise<CreatedNodeContext> => {
   const { routedTenant, resumableRunTtlSec } = options;
   const dagId = dag.id;
   const ttl = resolveTtl(dag);
@@ -586,12 +500,7 @@ export const createNodeContextForDag = async (
     runId,
     hydratedLedger,
   );
-  const { cache, checkpointWriter, checkpointer } = createRunStorage(
-    shared,
-    { tenant, dagId, runId },
-    ttl,
-    hydratedLedger.checkpointCommit,
-  );
+  const { cache, checkpointer } = createRunStorage(shared, { tenant, dagId, runId }, ttl);
 
   const ctx = makeNodeContext({
     runId,
@@ -601,7 +510,6 @@ export const createNodeContextForDag = async (
     llm,
     budget: authority.budget,
     cache,
-    checkpointWriter,
     signal,
     contentFilter: shared.contentFilter,
     idempotencyNamespace: tenant,
@@ -609,29 +517,27 @@ export const createNodeContextForDag = async (
     capabilities: withRunCheckpointer(capabilities, checkpointer),
   });
 
-  return { ctx, authority: runAuthority, meterMintedLlm };
+  return {
+    ctx,
+    authority: runAuthority,
+    meterMintedLlm,
+    retainSpend: retainSpendOf(hydratedLedger, shared.logger, { dagId, runId }),
+  };
 };
 
-/**
- * The run's Redis-backed storage under `fugue:<tenant>:<dagId>:<runId>`: cache,
- * checkpoint writer, and the checkpointer a map node reads back through.
- */
+interface RunKeyspace {
+  readonly tenant: TenantId;
+  readonly dagId: DagId;
+  readonly runId: RunId;
+}
+
+/** The run's Redis-backed storage: the DAG's cache, and the checkpointer a map node reads back through. */
 const createRunStorage = (
   shared: SharedInfra,
   { tenant, dagId, runId }: RunKeyspace,
   ttl: ResolvedTtl,
-  checkpointCommit: CheckpointCommit | undefined,
 ) => {
   const cache = createNamespacedCache(shared.redis, tenant, dagId, ttl.cacheTtlSec, shared.logger);
-  const checkpointWriter = createNamespacedCheckpointWriter(
-    shared.redis,
-    tenant,
-    dagId,
-    runId,
-    ttl.checkpointTtlSec,
-    shared.logger,
-    checkpointCommit,
-  );
 
   // A map node requires "checkpointer" (F1 PR-B) so a partial fan can be read
   // back on resume. Per-run because its key namespace is. A Redis port without
@@ -657,7 +563,7 @@ const createRunStorage = (
         ttl.checkpointTtlSec,
         shared.logger,
       );
-  return { cache, checkpointWriter, checkpointer };
+  return { cache, checkpointer };
 };
 
 /** Per-DAG prompts take precedence; fall back to shared (host-level) prompts. */

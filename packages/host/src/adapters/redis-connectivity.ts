@@ -406,28 +406,16 @@ const appendSpendOn = (
 
 const spendCommandsOf = (
   { client, redisCall, watchGuarded }: IoredisConnection,
-): Required<Pick<RedisPort, "appendSpend" | "commitCheckpointAndRetainSpend">> => ({
+): Required<Pick<RedisPort, "appendSpend" | "retainSpend">> => ({
   appendSpend: (append) =>
     watchGuarded(`MULTI SPEND-APPEND ${append.key}`, appendSpendOn(client, append)),
-  // Through the WATCH gate though it never watches: its EXEC would clear the
-  // WATCH of a transaction in progress on this connection.
-  commitCheckpointAndRetainSpend: (commit) => {
-    const operation = "Redis checkpoint/spend retention";
-    const commitBoth = async (): Promise<string | null> => {
-      const executed = requireTransactionResults(
-        operation,
-        await client
-          .multi()
-          .set(commit.checkpointKey, commit.checkpointValue, "EX", commit.checkpointTtlSec)
-          .expire(commit.spendKey, commit.spendTtlSec)
-          .exec(),
-        2,
-      );
-      return (executed[0]?.[1] ?? null) as string | null;
-    };
-    const describe = () => `MULTI CHECKPOINT-SPEND-RETENTION ${commit.checkpointKey} ${commit.spendKey}`;
-    return watchGuarded(operation, async () => settled(await redisCall(describe, commitBoth)));
-  },
+  // Through the WATCH gate though it never watches: touching the key would
+  // abort an append of this connection that is watching it.
+  retainSpend: ({ key, ttlSec }) =>
+    watchGuarded(`EXPIRE ${key}`, async () => {
+      const renewed = await redisCall(() => `EXPIRE ${key}`, () => client.expire(key, ttlSec));
+      return settled(renewed.ok ? ok(undefined) : renewed);
+    }),
 });
 
 /** One ioredis command connection as the complete host `RedisPort`. */

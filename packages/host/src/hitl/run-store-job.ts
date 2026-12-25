@@ -13,7 +13,8 @@
  * exhaustive `dagTransition` match, so a torn or hand-edited one is refused as
  * `internal-invariant-violated` rather than throwing a raw NonExhaustiveError.
  * `wrapDagJobLike` strips closures before `updateData`, so the serialized
- * context is plain data.
+ * context is plain data. Node outputs are the author's, so each is proved to
+ * restore exactly before it is saved (ADR-0126).
  */
 
 import { isDeepStrictEqual } from "node:util";
@@ -35,6 +36,7 @@ import type { HostError } from "../domain/host-error.js";
 import { internalInvariantViolated } from "../domain/host-error.js";
 import type { RunExecutionFence, RunExecutionJob, RunLease, RunStorePort } from "./ports.js";
 import type { ApprovalRecord, HitlDecision, RunRecord } from "./types.js";
+import { proveRestorable } from "../adapters/node-checkpoint-encoding.js";
 import { approvalRecordOf } from "./decision.js";
 import { isJsonObject } from "./json-object.js";
 import { parseStoredCheckpoint } from "./stored-checkpoint.js";
@@ -170,6 +172,15 @@ const failCheckpoint = (checkpoint: RunCheckpoint, failure: HostError, what: str
   throw new Error(`makeRunStoreJobLike: ${what} for run '${checkpoint.lease.runId}': ${failure.kind}`, { cause: failure });
 };
 
+/** The first node output that the saved checkpoint would restore as a different value, and why. */
+const alteredOutputOf = ({ context }: Envelope): { readonly nodeId: NodeId; readonly reason: string } | null => {
+  for (const [nodeId, output] of context.outputs) {
+    const restorable = proveRestorable(output);
+    if (!restorable.ok) return { nodeId, reason: restorable.error };
+  }
+  return null;
+};
+
 const sliceJobLike = (
   checkpoint: RunCheckpoint,
   fence: RunExecutionFence,
@@ -178,6 +189,17 @@ const sliceJobLike = (
     return envelopeSnapshot(toJson(checkpoint.envelope));
   },
   async updateData(d: Envelope): Promise<void> {
+    const altered = alteredOutputOf(d);
+    if (altered !== null) {
+      return failCheckpoint(
+        checkpoint,
+        internalInvariantViolated(
+          `output of node '${altered.nodeId}' would not survive a resume: ${altered.reason}`,
+          { runId: checkpoint.lease.runId, nodeId: altered.nodeId },
+        ),
+        "node output cannot be saved exactly",
+      );
+    }
     const serialized = toJson(d);
     const nextEnvelope = envelopeSnapshot(serialized);
     const approvals = [...checkpoint.approvals, ...checkpoint.staged];

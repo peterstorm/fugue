@@ -4,21 +4,20 @@
  *
  * @satisfies SC-008 — Two DAGs with same cache key get different Redis prefixes
  * @satisfies FR-031 — Cache keys prefixed fugue:<dagId>:cache:<key>
- * @satisfies FR-031 — Checkpoint keys prefixed fugue:<dagId>:<runId>:<nodeId>
+ * @satisfies FR-031 — Checkpoint keys prefixed fugue:<dagId>:<runId>:
  */
 
 import { describe, test, expect } from "bun:test";
 import { fakeInfra, mkTenant } from "../fixtures/host-boot-fakes.js";
 import { z } from "zod";
 import type { DagDef, RunId } from "@fuguejs/framework";
-import { dagId, runId as makeRunId, nodeId as makeNodeId, ok, gitSha } from "@fuguejs/framework";
+import { dagId, runId as makeRunId, ok, gitSha } from "@fuguejs/framework";
 import type { RegisteredDag } from "../../domain/registry.js";
 import {
   createNamespacedCache,
-  createNamespacedCheckpointWriter,
   createNodeContextForDag,
 } from "../../adapters/node-context-factory.js";
-import { buildCacheKey, buildCheckpointKey, cacheKeyPrefix, checkpointKeyPrefix } from "../../domain/cache-keys.js";
+import { buildCacheKey, buildCheckpointNodesKey, cacheKeyPrefix, checkpointKeyPrefix } from "../../domain/cache-keys.js";
 import type { RedisPort, LogPort } from "../../ports.js";
 // The isolation tests are authority-agnostic: the context hands the run's
 // authority through untouched, so every context here is the admin's run on an
@@ -132,16 +131,15 @@ describe("DAG cache key isolation (pure)", () => {
     expect(prefixB).toBe("fugue:test:dag-beta:cache:");
   });
 
-  test("two DAGs with same runId and nodeId produce different checkpoint keys", () => {
+  test("two DAGs with same runId produce different checkpoint keys", () => {
     const runIdVal = makeRunId("run-001");
-    const nodeIdVal = makeNodeId("fetch-data");
 
-    const keyA = buildCheckpointKey(TENANT, dagId("dag-alpha"), runIdVal, nodeIdVal);
-    const keyB = buildCheckpointKey(TENANT, dagId("dag-beta"), runIdVal, nodeIdVal);
+    const keyA = buildCheckpointNodesKey(TENANT, dagId("dag-alpha"), runIdVal);
+    const keyB = buildCheckpointNodesKey(TENANT, dagId("dag-beta"), runIdVal);
 
     expect(keyA).not.toBe(keyB);
-    expect(keyA).toBe("fugue:test:dag-alpha:run-001:fetch-data");
-    expect(keyB).toBe("fugue:test:dag-beta:run-001:fetch-data");
+    expect(keyA).toBe("fugue:test:dag-alpha:run-001:$nodes");
+    expect(keyB).toBe("fugue:test:dag-beta:run-001:$nodes");
   });
 
   test("checkpoint prefixes are distinct per DAG even with same runId", () => {
@@ -195,28 +193,6 @@ describe("DAG cache adapter isolation (integration)", () => {
 
     expect(resultA.hit).toBe(true);
     expect(resultB.hit).toBe(false);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Namespaced checkpoint writer isolation
-// ---------------------------------------------------------------------------
-
-describe("DAG checkpoint writer isolation (integration)", () => {
-  test("two checkpoint writers for different DAGs writing same node are isolated", async () => {
-    const { port: redis, store } = createMockRedis();
-    const runIdVal = makeRunId("run-shared");
-
-    const writerA = createNamespacedCheckpointWriter(redis, TENANT, dagId("dag-alpha"), runIdVal, 60, noopLogger);
-    const writerB = createNamespacedCheckpointWriter(redis, TENANT, dagId("dag-beta"), runIdVal, 60, noopLogger);
-
-    await writerA.write(runIdVal, makeNodeId("node-1"), { output: "from-alpha" });
-    await writerB.write(runIdVal, makeNodeId("node-1"), { output: "from-beta" });
-
-    // Both wrote to distinct keys
-    expect(store.size).toBe(2);
-    expect(store.get("fugue:test:dag-alpha:run-shared:node-1")).toBe(JSON.stringify({ output: "from-alpha" }));
-    expect(store.get("fugue:test:dag-beta:run-shared:node-1")).toBe(JSON.stringify({ output: "from-beta" }));
   });
 });
 

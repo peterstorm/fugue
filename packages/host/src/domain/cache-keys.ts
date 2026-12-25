@@ -13,8 +13,7 @@
  *   isolated (also across tenants).
  */
 
-import { compositeNodeKey } from "@fuguejs/framework";
-import type { DagId, RunId, NodeId, MappedChildScope } from "@fuguejs/framework";
+import type { DagId, RunId } from "@fuguejs/framework";
 
 // The one canonical `TenantId` brand, so the supervisor's resolved `Tenant.id` is the type the builders demand.
 import type { TenantId } from "./tenant.js";
@@ -37,32 +36,6 @@ export const checkpointKeyPrefix = (tenant: TenantId, dagId: DagId, runId: RunId
   `${tenantPrefix(tenant)}${dagId}:${runId}:`;
 
 /**
- * The checkpoint key for a node, optionally addressing a mapped child's node
- * output by map, index and parent execution epoch (composite codec, ADR-0075/0085).
- *
- * Canonical: `fugue:<tenant>:<rootDag>:<run>:<node>` (byte-identical, FR-F1-008).
- * Mapped: `fugue:<tenant>:<rootDag>:<run>:<map>@<node>@<index>@<epoch>`.
- * Structural child DAG identity never rebinds the host's root resource namespace.
- * `@` is outside NodeId's grammar; `$meta`, `$nodes` and `$spend` stay disjoint.
- */
-export const buildCheckpointKey = (
-  tenant: TenantId,
-  dagId: DagId,
-  runId: RunId,
-  nodeId: NodeId,
-  scope?: MappedChildScope,
-): string => {
-  const address = scope === undefined
-    ? nodeId
-    : compositeNodeKey(nodeId, {
-        namespace: scope.mapNodeId,
-        index: scope.index,
-        attempt: scope.executionEpoch,
-      });
-  return `${checkpointKeyPrefix(tenant, dagId, runId)}${address}`;
-};
-
-/**
  * `fugue:<tenant>:<dagId>:<runId>:$meta` — the STRING key holding a run's
  * checkpoint metadata (`RunMeta` plus the write time the FR-027 expiry gate is
  * measured from). `$` is outside `NodeId`'s grammar (`[A-Za-z0-9_:-]`), so no
@@ -75,11 +48,10 @@ export const buildCheckpointMetaKey = (tenant: TenantId, dagId: DagId, runId: Ru
  * `fugue:<tenant>:<dagId>:<runId>:$nodes` — the HASH of a run's readable node
  * entries, keyed by stored node address (bare `nodeId` or the ADR-0075 composite).
  *
- * Why a hash beside the per-node STRING keys: `Checkpointer.load` must return
+ * Why one hash rather than a key per node: `Checkpointer.load` must return
  * every entry for a run, and `scan` is denied on the worker credential, so the
  * only enumeration that survives the per-tenant ACL is one HGETALL of one key.
- * The string keys stay the write-only `CheckpointWriter`'s byte-identical
- * address space (FR-F1-008); this hash is what a partial fan resumes from.
+ * A partial fan resumes from it.
  */
 export const buildCheckpointNodesKey = (tenant: TenantId, dagId: DagId, runId: RunId): string =>
   `${checkpointKeyPrefix(tenant, dagId, runId)}$nodes`;

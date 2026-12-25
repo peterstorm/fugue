@@ -84,8 +84,8 @@ export type {
   SpendLedgerPort,
 } from "./ports.js";
 export { createFileSpendLedger } from "./adapters/spend-ledger-file.js";
-// The exact bytes the host persists for each node output, so a DAG repository
-// can test and benchmark its DAGs under the host's own checkpoint encoding.
+// The rule a node output must meet to survive a human-review resume, so a DAG
+// repository can test its outputs against it.
 export { encodeNodeCheckpoint } from "./adapters/node-checkpoint-encoding.js";
 
 // The host's own capability builders, so an out-of-tree consumer (e.g. a smoke

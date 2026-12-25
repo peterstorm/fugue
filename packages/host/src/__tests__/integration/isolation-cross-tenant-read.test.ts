@@ -49,7 +49,7 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { markSecretsRef } from "../../domain/tenant.js";
-import { buildCacheKey, buildCheckpointKey } from "../../domain/cache-keys.js";
+import { buildCacheKey, buildCheckpointMetaKey } from "../../domain/cache-keys.js";
 import { aclUsername } from "../../supervisor/secrets/redis-acl.js";
 import type { AclRuleToken } from "../../supervisor/secrets/redis-acl.js";
 import {
@@ -61,7 +61,7 @@ import {
 import { formatHostError } from "../../domain/host-error.js";
 import { createEnvFileSecretsSource } from "../../supervisor/secrets/env-file-secrets-source.js";
 import { buildWorkerBootstrap } from "../../worker-main.js";
-import { dagId, runId as makeRunId, nodeId as makeNodeId } from "@fuguejs/framework";
+import { dagId, runId as makeRunId } from "@fuguejs/framework";
 import { tid as mkTenant } from "../fixtures/tenant-id.js";
 
 // ── Test fixtures ─────────────────────────────────────────────────────────────
@@ -329,9 +329,7 @@ const createAclRedisServer = () => {
 describe("Layer 1 — Redis ACL: adversarial cross-tenant read/write is ZERO bytes (SC-001, FR-009/010)", () => {
   const billing = dagId("billing");
   const victimKey = buildCacheKey(VICTIM, billing, "customer:42:pan");
-  const victimCheckpointKey = buildCheckpointKey(
-    VICTIM, billing, makeRunId("run-1"), makeNodeId("charge"),
-  );
+  const victimCheckpointKey = buildCheckpointMetaKey(VICTIM, billing, makeRunId("run-1"));
   const adversaryKey = buildCacheKey(ADVERSARY, billing, "customer:42:pan");
 
   let server: ReturnType<typeof createAclRedisServer>;

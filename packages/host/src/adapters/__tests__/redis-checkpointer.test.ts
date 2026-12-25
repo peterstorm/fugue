@@ -13,6 +13,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
+import fc from "fast-check";
 import {
   dagId,
   runId as makeRunId,
@@ -528,6 +529,60 @@ describe("createNamespacedCheckpointer — totality", () => {
     expect(saved.ok).toBe(false);
     if (!saved.ok) expect(saved.error.kind).toBe("cache-error");
     expect(hashCalls).toEqual([]);
+  });
+
+  it("refuses a node output the stored bytes would change WITHOUT issuing a write (ADR-0126)", async () => {
+    for (const output of [{ score: Number.NaN }, { [Symbol("source")]: "crm" }, { run: () => 1 }]) {
+      const redis = makeRedis();
+      const saved = await subject(redis.port).checkpointer.saveNode(RUN, { ...nodeState(), output }, { index: mapIndex(0) });
+      expect(saved).toMatchObject({ ok: false, error: { kind: "cache-error", operation: "saveNode", failureClass: "permanent" } });
+      expect(redis.hashCalls).toEqual([]);
+    }
+  });
+
+  it("names the refused output's path in the log, never in the error", async () => {
+    const { checkpointer, logs } = subject(makeRedis().port);
+    const saved = await checkpointer.saveNode(RUN, nodeState({ output: { "cpr-0101011234": Number.NaN } }), { index: mapIndex(0) });
+    expect(JSON.stringify(saved)).not.toContain("cpr-0101011234");
+    expect(logs).toHaveLength(1);
+    expect(String(logs[0]?.data?.["error"])).toContain("cpr-0101011234");
+  });
+
+  it("restores Date, Map, Set and undefined in a node output exactly, so a replayed fan index equals a fresh one", async () => {
+    const { checkpointer } = subject(makeRedis().port);
+    const output = { at: new Date(0), byId: new Map([["a", 1]]), ids: new Set([1]), list: [undefined, 1], missing: undefined };
+    await checkpointer.setMeta(RUN, meta());
+    expect((await checkpointer.saveNode(RUN, nodeState({ output }), { index: mapIndex(0) })).ok).toBe(true);
+    const loaded = await checkpointer.load(RUN);
+    if (!loaded.ok || loaded.value === null) throw new Error("expected a stored run");
+    expect(loaded.value.nodes[compositeNodeKey(NODE, { index: mapIndex(0) })]?.output).toStrictEqual(output);
+  });
+
+  it("either refuses an output before any write or loads it back equal, over arbitrary values", async () => {
+    const outputs = fc.anything({ withDate: true, withMap: true, withSet: true, withBigInt: true, withTypedArray: true, withSparseArray: true, withNullPrototype: true });
+    await fc.assert(fc.asyncProperty(outputs, async (output) => {
+      const redis = makeRedis();
+      const { checkpointer } = subject(redis.port);
+      await checkpointer.setMeta(RUN, meta());
+      const saved = await checkpointer.saveNode(RUN, nodeState({ output }));
+      if (!saved.ok) {
+        expect(redis.hashCalls).toEqual([]);
+        return;
+      }
+      const loaded = await checkpointer.load(RUN);
+      if (!loaded.ok || loaded.value === null) throw new Error("expected a stored run");
+      expect(loaded.value.nodes[NODE]?.output).toStrictEqual(output);
+    }), { numRuns: 500 });
+  });
+
+  it("reads an entry an earlier version wrote as plain JSON", async () => {
+    const field = compositeNodeKey(NODE, { index: mapIndex(0) });
+    const stored = JSON.stringify({ nodeId: NODE, output: { items: [1, null, "x"] }, completedAt: "2026-12-25T00:00:00.000Z" });
+    const { checkpointer } = subject(makeRedis({ hashes: new Map([[NODES_KEY, new Map([[field, stored]])]]) }).port);
+    await checkpointer.setMeta(RUN, meta());
+    const loaded = await checkpointer.load(RUN);
+    if (!loaded.ok || loaded.value === null) throw new Error("expected a stored run");
+    expect(loaded.value.nodes[field]?.output).toStrictEqual({ items: [1, null, "x"] });
   });
 
   it("refuses metadata with an invalid start time WITHOUT issuing a write", async () => {

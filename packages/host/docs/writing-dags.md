@@ -136,39 +136,27 @@ actual child invocation; the map itself requests only `checkpointer`. Describe/
 manifest capabilities use the same bounded outer/direct-child runtime inventory's
 sorted, deduplicated union, without expanding topology or widening map `requires`.
 
-The host has two distinct checkpoint record spaces. Let
+The host keeps three records per run. Let
 `P = fugue:<tenant>:<rootDag>:<run>:`; all entries below retain that root prefix.
 
 | Record | Redis address | Meaning |
 |---|---|---|
-| Root node output | `P<nodeId>` (STRING) | Canonical write-only output; unchanged bytes. |
-| Mapped child node output | `P<mapNodeId>@<childNodeId>@<index>@<executionEpoch>` (STRING) | Actual child writer output; sibling maps, indices and generations are distinct. |
 | Fan completions | P$nodes (HASH), field `dag@<mapNodeId>@<index>@<executionEpoch>` | Readable `Checkpointer` state used to resume a partial fan. |
-| Fan checkpoint metadata | P$meta (STRING) | Run-bound Checkpointer metadata, separate from output records. |
+| Fan checkpoint metadata | P$meta (STRING) | Run-bound Checkpointer metadata. |
 | Run spend | P$spend (HASH) | Shared run spend ledger, not a node checkpoint. |
 
-`CheckpointWriter` is a framework write-only port:
-`write(runId, nodeId, value, scope?: MappedChildScope): Promise<void>`, where
-`MappedChildScope` is readonly `{ mapNodeId: NodeId; index: MapIndex;
-executionEpoch: FreshnessExecutionEpoch }`. The runtime supplies a frozen scope
-on actual child writes and no scope on root writes. `buildCheckpointKey` uses
-`compositeNodeKey(realChildNodeId, { namespace: mapNodeId, index,
-attempt: executionEpoch })`; it does not forge a NodeId or add an index-only
-suffix. `@` is outside the NodeId grammar, and reserved `$meta`/`$nodes`/`$spend`
-remain disjoint. This scope is address data, not new host authority.
-The host writer rejects a requested runId differing from its closure-bound run
-before scope/value observation, key encoding, serialization, diagnostics or any
-Redis/checkpoint-spend effect. Its `Promise<void>` rejects with
-`checkpoint writer is scoped to run <boundRun> and was asked for <askedRun>`.
-Matching-run root/mapped writes retain the keys above and existing TTL/retention;
-this guard does not make the addressable port an unforgeable capability.
+Node outputs are not stored on their own (ADR-0126). They are stored where a run
+is read back from: a human-review run's checkpoint, and a map's fan completions.
+An output stored there must come back from JSON unchanged, so `NaN`, `-0`,
+functions and symbol keys are refused. `Map`, `Set`, `Date` and `undefined` are
+restored as they were. Test your outputs with `encodeNodeCheckpoint`
+from `@fuguejs/host`.
 
 Fan lookup/save use the current persisted **parent `freshnessExecutionEpoch`**
 as `attempt`, not a retry count. Same-generation retry/replacement reuses
 acknowledged indices. Backward reroute advances the epoch before replacement
-work, including same-valued inputs and reroutes directly to the fan. The host
-writer is not read for resume; the separate readable Checkpointer is wired only
-when Redis hash operations are available. External effects without acknowledged
+work, including same-valued inputs and reroutes directly to the fan. The
+Checkpointer is wired only when Redis hash operations are available. External effects without acknowledged
 fan completion may repeat after a crash; this is not an exactly-once effect claim.
 
 **Corrupt state is not a missing index.** The mapped fan rejects every nonempty
