@@ -65,7 +65,7 @@ import { gateAdmitted, type GateRefusalReason } from "../domain/capability-gate.
 import type { DynamicsOrgHost } from "../domain/dynamics-org-host.js";
 import { servingScopeOf, type DownstreamScope, type OperationNarrowedHandle } from "../domain/capability-scope.js";
 import { revealSecret } from "../domain/redacted-secret.js";
-import { originOf, routeRequirement } from "../domain/run-authority.js";
+import { originOf, routeRequirement } from "../domain/run-authority-views.js";
 import type {
   AdmittedCapability,
   AppAccess,

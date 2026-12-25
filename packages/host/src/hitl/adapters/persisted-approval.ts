@@ -11,7 +11,7 @@ import { markTeam } from "../../domain/auth.js";
 import { epochMsOf } from "../../domain/duration.js";
 import { parseEntraObjectId, parseEntraPrincipal } from "../../domain/entra-guid.js";
 import { parseRealmSubject } from "../../domain/jwt-validation.js";
-import type { EpochMs } from "../../domain/run-authority-contract.js";
+import type { EpochMs } from "../../domain/primitives.js";
 import { parseTeamsActivityId } from "../types.js";
 import type { HttpApproverRef, TeamsActivityId, TeamsApproverRef } from "../types.js";
 

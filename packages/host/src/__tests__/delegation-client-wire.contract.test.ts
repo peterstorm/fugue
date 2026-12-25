@@ -51,7 +51,8 @@ import type { ManifestPublication } from "../domain/manifest-authority.js";
 import { tenantId } from "../domain/tenant-id.js";
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../hitl/adapters/run-store.js";
 import { createManifestHandler } from "../http/handlers/manifest.js";
-import { createCapturingLogger, createInMemoryRedis } from "./acceptance/support/identity-fakes.js";
+import { createCapturingLogger } from "./acceptance/support/capturing-sinks.js";
+import { createInMemoryRedis } from "./acceptance/support/in-memory-redis.js";
 import { agentOf, delegatingAccessFor, initiatorOf, required } from "./fixtures/delegation-fixtures.js";
 import {
   FILES_AGENT,

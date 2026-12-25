@@ -100,7 +100,7 @@ lifecycle.**
     parse of the store's own encoding of a record, which every record on
     either run store, Redis or in-memory, comes from; the codec reads the
     record's authority through `parseRunAuthority`
-    (`packages/host/src/domain/run-authority.ts`). What the brand proves is
+    (`packages/host/src/domain/run-authority-wire.ts`). What the brand proves is
     stated once, in its type doc
     ([run-authority-contract.ts](../../packages/host/src/domain/run-authority-contract.ts)).
     `RunRecord` and `RunMetadata` carry it, and what a caller
@@ -121,7 +121,7 @@ lifecycle.**
   (`packages/host/src/adapters/capability-authority.ts`) is boot-scoped and
   exposes only `forRun(bound: BoundAuthority<BrokeredRunAuthority>)`, which
   returns `{ broker, origin }`: the broker closes over `bound`, and the origin
-  is `originOf(bound.authority)` (`packages/host/src/domain/run-authority.ts`),
+  is `originOf(bound.authority)` (`packages/host/src/domain/run-authority-views.ts`),
   the only `RunAuthority → InvocationOrigin` derivation. No origin is stored
   beside an authority, so the two cannot disagree. The broker never reads
   `inv.origin`.

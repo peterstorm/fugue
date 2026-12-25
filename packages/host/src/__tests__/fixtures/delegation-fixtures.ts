@@ -32,7 +32,9 @@ import { issuerFor } from "../../domain/entra-user-token.js";
 import { parseRealmSubject } from "../../domain/jwt-validation.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
 import { boundAs } from "../../domain/__tests__/fixtures/admitted-run.js";
-import { accessOf, admitDelegatedPresentation, planRunAuthority, type Unbranded } from "../../domain/run-authority.js";
+import { accessOf } from "../../domain/run-access.js";
+import { admitDelegatedPresentation, planRunAuthority } from "../../domain/run-authority.js";
+import type { Unbranded, EpochMs } from "../../domain/primitives.js";
 import type {
   AppAccess,
   BoundAuthority,
@@ -42,7 +44,6 @@ import type {
   DelegatingEntraLeg,
   DelegationWindow,
   EntraClientId,
-  EpochMs,
   EntraObjectId,
   EntraTenantId,
   Initiator,

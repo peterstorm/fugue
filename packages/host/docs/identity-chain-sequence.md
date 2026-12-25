@@ -41,7 +41,7 @@ identities are described in [`auth.md`](./auth.md).
 A run can mix modes. Each capability in a `delegated` run's `app` map still runs
 through the agent's own credential, and each capability in its `delegated` map
 runs through the on-behalf-of credential. Neither credential can be reached
-through the other's handle. `executesAsOf` (`src/domain/run-authority.ts`) states
+through the other's handle. `executesAsOf` (`src/domain/run-authority-views.ts`) states
 the split, and approval cards print it.
 
 ## Trust boundaries

@@ -18,8 +18,8 @@
  *   - custody-keyring.ts     CustodyKeyring, CustodyKid (parseCustodyKeyring, which loadConfig calls)
  *   - delegated-custody.ts   CustodySeconds, DelegationWindow (INV-8)
  *   - entra-user-token.ts    VerifiedEntraClaims (validateEntraUserTokenClaims), issuerFor
- *   - run-authority.ts       RunAccess, UnbrokeredAccess, DelegatedTokenExpectation, VerifiedDelegationGrant,
- *                            and every Fn below
+ *   - run-access.ts          RunAccess, UnbrokeredAccess (accessOf, unbrokeredAccessOf, parseRunAccess)
+ *   - run-authority.ts       DelegatedTokenExpectation, VerifiedDelegationGrant
  *   - bound-authority.ts     BoundAuthority (one binder per source: admission, establishment,
  *                            renewal, the persisted record)
  *   - run-authority-admission.ts  AdmittedRun (admitRunAuthority)
@@ -46,19 +46,14 @@ import type { CapabilityName } from "./capability-catalog.js";
 import type { HostConfig, KeycloakClientCredentialConfig } from "./config.js";
 import type { RegisteredDag } from "./registry.js";
 import type { TenantId } from "./tenant-id.js";
-
-// ── Brands and collection shapes ─────────────────────────────────────────────
-
-declare const brand: unique symbol;
-
-/** A nominal type: `T` minted only by the builder its declaration names. */
-export type Brand<T, B extends string> = T & { readonly [brand]: B };
-
-export type NonEmptyArray<T> = readonly [T, ...T[]];
-/** size ≥ 1; branded only by the builder of the type that holds it. */
-export type NonEmptyReadonlySet<T> = Brand<ReadonlySet<T>, "NonEmptySet">;
-/** size ≥ 1; branded only inside RunAccess's builders (accessOf, parseRunAccess). */
-export type NonEmptyReadonlyMap<K, V> = Brand<ReadonlyMap<K, V>, "NonEmpty">;
+import type {
+  Brand,
+  DurationMs,
+  EpochMs,
+  NonEmptyArray,
+  NonEmptyReadonlyMap,
+  NonEmptyReadonlySet,
+} from "./primitives.js";
 
 // ── Entra identities ─────────────────────────────────────────────────────────
 
@@ -88,13 +83,6 @@ export type RunAuthorityIdentity =
   | { readonly kind: "admin" }
   | { readonly kind: "team"; readonly team: Team; readonly label: string }
   | { readonly kind: "user"; readonly sub: RealmSubject; readonly azp: string; readonly entra: EntraPrincipal };
-
-// ── Time ─────────────────────────────────────────────────────────────────────
-
-/** An instant, ms since the epoch. Every identity-subsystem clock is `() => EpochMs`. */
-export type EpochMs = Brand<number, "EpochMs">;
-/** A non-negative span of ms. No arithmetic mixes it with a bare number. */
-export type DurationMs = Brand<number, "DurationMs">;
 
 // ── Secrets ──────────────────────────────────────────────────────────────────
 
@@ -171,7 +159,7 @@ export type RawCapabilityRequirement = { readonly nodeId: NodeId; readonly capab
 export type CapabilityRequirement = { readonly nodeId: NodeId; readonly scope: CapabilityScope };
 export type RequirementRef = RawCapabilityRequirement;
 
-// ── Run access (built and read only in run-authority.ts) ─────────────────────
+// ── Run access (built only in run-access.ts) ─────────────────────
 
 /**
  * One admitted name's entry, under its mode. A delegated entry carries the

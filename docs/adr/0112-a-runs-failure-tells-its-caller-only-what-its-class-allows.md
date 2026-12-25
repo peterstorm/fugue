@@ -58,7 +58,7 @@ The first four classes are `curated`, the last two `redacted`. Two kinds are wra
 | Surface | Body | Log line (level `error`) | Fields |
 |---|---|---|---|
 | Sync run, `POST /dags/:id/run` (`packages/host/src/http/handlers/run-dag.ts`) | The disclosure, with `dagId` and `runId` | `host: DAG run failed` | `dagId`, `runId`, `kind`, `detail` |
-| Durable (HITL) run, settled failed by its slice (`packages/host/src/hitl/service.ts`) | — | `hitl: run failed`, once, when the slice settles failed | `runId`, `dagId`, `kind`, `detail` |
+| Durable (HITL) run, settled failed by its slice (`packages/host/src/hitl/process-run.ts`) | — | `hitl: run failed`, once, when the slice settles failed | `runId`, `dagId`, `kind`, `detail` |
 | `GET /runs/:runId`, a failed run (`packages/host/src/http/handlers/runs.ts`) | `error: {kind, message, details?}` from the same disclosure | None; the detail was logged when the run settled | — |
 | Supervisor (`packages/host/src/supervisor/supervisor.ts`) | `{error: <message>}` from `discloseHostError` | `[supervisor] request refused with a server fault` | `kind`, `detail` |
 

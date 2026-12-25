@@ -32,7 +32,8 @@
 import { match } from "ts-pattern";
 import type { HumanAction, NodeId, Result, RunId } from "@fuguejs/framework";
 import { ok, err, tryRunId, tryNodeId } from "@fuguejs/framework";
-import type { ApprovalAnswer, HitlRunService } from "../../service.js";
+import type { ApprovalAnswer } from "../../run-service-contract.js";
+import type { HitlRunService } from "../../service.js";
 import { parseTeamsActivityId } from "../../types.js";
 import type { ApprovalRequest, RunView, TeamsActivityId, TeamsClicker } from "../../types.js";
 import type { LogPort } from "../../../ports.js";

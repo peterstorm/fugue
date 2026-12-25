@@ -16,7 +16,7 @@ import { parseDelegatedScope } from "../delegated-scope.js";
 import { parseDynamicsOrgHost, type DynamicsOrgHost } from "../dynamics-org-host.js";
 import { parseEntraClientId, parseEntraObjectId, parseEntraTenantId } from "../entra-guid.js";
 import { parseRealmSubject } from "../jwt-validation.js";
-import type { Unbranded } from "../run-authority.js";
+import type { Unbranded, NonEmptyArray, NonEmptyReadonlySet } from "../primitives.js";
 import { cacheKeyOf, type EncodedCacheKey } from "../token-cache.js";
 import type {
   AuthorityMode,
@@ -27,8 +27,6 @@ import type {
   EntraClientId,
   EntraObjectId,
   EntraTenantId,
-  NonEmptyArray,
-  NonEmptyReadonlySet,
   RealmSubject,
 } from "../run-authority-contract.js";
 

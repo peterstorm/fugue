@@ -8,7 +8,7 @@
  */
 
 import { err, ok, type Result } from "@fuguejs/framework";
-import type { Brand } from "./run-authority-contract.js";
+import type { Brand } from "./primitives.js";
 
 /** Built only by parsePostgresUrl. */
 export type PostgresUrl = Brand<

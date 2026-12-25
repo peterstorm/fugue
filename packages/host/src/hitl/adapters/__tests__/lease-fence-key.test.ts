@@ -8,7 +8,7 @@ import type { DagId, JobLike, QueueBackend, RunId, WorkerHandle } from "@fuguejs
 import { markTeam } from "../../../domain/auth.js";
 import { tenantId } from "../../../domain/tenant.js";
 import type { TenantId } from "../../../domain/tenant.js";
-import { unbrokeredAccessOf } from "../../../domain/run-authority.js";
+import { unbrokeredAccessOf } from "../../../domain/run-access.js";
 import { createRunLeaseAuthority } from "../../ports.js";
 import type { RunLease } from "../../ports.js";
 import { tryRunTimestampMs } from "../../types.js";

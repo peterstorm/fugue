@@ -17,12 +17,13 @@ import { ok } from "@fuguejs/framework";
 import { createRedisDelegatedCustodyStore } from "../adapters/delegated-custody-store-redis.js";
 import { createRedisConnectivity, requireHitlRedisPort } from "../adapters/redis-connectivity.js";
 import { epochMsOf } from "../domain/duration.js";
-import type { DurationMs } from "../domain/run-authority-contract.js";
+import type { DurationMs } from "../domain/primitives.js";
 import { custodyKeyOf, encodeCustody } from "../domain/port/delegated-custody-store.js";
 import { tenantId, type TenantId } from "../domain/tenant-id.js";
 import type { RedisPort } from "../ports.js";
 import { purgeTenantKeyspace } from "../supervisor/lifecycle/purge-keyspace.js";
-import { createClockControl, createInMemoryRedis } from "./acceptance/support/identity-fakes.js";
+import { createClockControl } from "./acceptance/support/clock-control.js";
+import { createInMemoryRedis } from "./acceptance/support/in-memory-redis.js";
 import {
   established,
   fakeCustodyBackend,

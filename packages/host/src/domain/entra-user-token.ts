@@ -13,11 +13,11 @@ import { parseEntraObjectId, parseEntraTenantId } from "./entra-guid.js";
 import type {
   ClaimRefusal,
   EntraTenantId,
-  EpochMs,
   IssuerForFn,
   ValidateEntraUserTokenClaimsFn,
   VerifiedEntraClaims,
 } from "./run-authority-contract.js";
+import type { EpochMs } from "./primitives.js";
 
 const ENTRA_AUTHORITY = "https://login.microsoftonline.com";
 

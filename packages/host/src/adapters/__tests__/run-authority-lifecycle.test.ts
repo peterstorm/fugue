@@ -64,13 +64,13 @@ import { httpStatusFor, type HostError } from "../../domain/host-error.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
 import { boundFromEstablishment } from "../../domain/bound-authority.js";
 import { boundAs, expectDelegatedBound } from "../../domain/__tests__/fixtures/admitted-run.js";
-import { originOf, unbrokeredAccessOf } from "../../domain/run-authority.js";
+import { originOf } from "../../domain/run-authority-views.js";
+import { unbrokeredAccessOf } from "../../domain/run-access.js";
 import type {
   AdmittedRun,
   AuthorizedRun,
   BoundAuthority,
   BrokeringNow,
-  EpochMs,
   PendingPlan,
   RawCapabilityRequirement,
   RunAuthority,
@@ -79,6 +79,7 @@ import type {
   UserDelegatedAuthority,
   VerifiedDelegationGrant,
 } from "../../domain/run-authority-contract.js";
+import type { EpochMs } from "../../domain/primitives.js";
 import type { LogPort } from "../../ports.js";
 
 // ── Plans ────────────────────────────────────────────────────────────────────

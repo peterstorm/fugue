@@ -80,7 +80,8 @@ import { parseCapabilityCatalog } from "../domain/capability-catalog.js";
 import { openDelegationWindow } from "../domain/delegated-custody.js";
 import { durationOfSeconds, epochMsOf } from "../domain/duration.js";
 import { boundAs, expectDelegatedBound } from "../domain/__tests__/fixtures/admitted-run.js";
-import { originOf, unbrokeredAccessOf } from "../domain/run-authority.js";
+import { originOf } from "../domain/run-authority-views.js";
+import { unbrokeredAccessOf } from "../domain/run-access.js";
 import type {
   AuthorizedRun,
   BoundAuthority,

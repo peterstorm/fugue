@@ -16,7 +16,8 @@
 import { match } from "ts-pattern";
 import type { EntraIdentityRef, GatedCapability } from "./capability-authority-contract.js";
 import { addDuration, durationOfMs, MS_PER_SECOND } from "./duration.js";
-import type { Brand, DurationMs, EntraObjectId, EpochMs } from "./run-authority-contract.js";
+import type { Brand, DurationMs, EpochMs } from "./primitives.js";
+import type { EntraObjectId } from "./run-authority-contract.js";
 
 /**
  * Join key parts injectively whatever they contain: each part is written as

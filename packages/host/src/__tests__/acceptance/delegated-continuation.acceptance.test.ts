@@ -81,9 +81,8 @@
 import { describe, expect, test } from "bun:test";
 import { decodeJwt } from "jose";
 import { z } from "zod";
-import { DAG_INPUT, defineDag, nodeId as makeNodeId, REAUTHORIZATION_REASONS } from "@fuguejs/framework";
+import { DAG_INPUT, defineDag, nodeId as makeNodeId, REAUTHORIZATION_REASONS, toJson } from "@fuguejs/framework";
 import type { RegisteredDag } from "../../domain/registry.js";
-import { toJson } from "@fuguejs/framework";
 import { addDuration, durationOfMs, durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import {
   ACCEPTANCE_INITIATOR,
@@ -93,55 +92,50 @@ import {
   TENANT_ID,
   USER_OID,
   identityDeploymentOf,
+  CUSTODY_KEYSPACE,
+  GRAPH_CATALOG,
+  MAIL_SEND,
+  SITES_READ,
+  custodyKeyOf,
+  onBehalfOfExchanges,
+  refreshRequests,
 } from "./support/acceptance-world.js";
-import { createCapturingAuditSink, createInMemoryRedis, observeRedis, oneShotFault, stringClaim } from "./support/identity-fakes.js";
-import type { CapturingAuditSink, ClockControl, InMemoryRedis, IssuedToken, JwtClaims } from "./support/identity-fakes.js";
+import { createCapturingAuditSink } from "./support/capturing-sinks.js";
+import { createInMemoryRedis, observeRedis, oneShotFault } from "./support/in-memory-redis.js";
+import { stringClaim, issuedOfKind } from "./support/entra-token-endpoint.js";
+import type { CapturingAuditSink } from "./support/capturing-sinks.js";
+import type { ClockControl } from "./support/clock-control.js";
+import type { InMemoryRedis } from "./support/in-memory-redis.js";
+import type { IssuedToken } from "./support/entra-token-endpoint.js";
+import type { JwtClaims } from "./support/jwt-signer.js";
 import { assertCustodyCiphertextOnly, assertNoCredentialMaterial, capturedSurfaces } from "./support/credential-sentinel.js";
 import type { CustodyOpenCheck } from "./support/credential-sentinel.js";
 import { probeOutcomeOfRunView, transplantOpenCheck } from "./support/custody-transplant-probe.js";
 import { refusalSchema } from "./support/hitl-wire-schemas.js";
 import {
   APPROVER,
-  CUSTODY_KEYSPACE,
-  GRAPH_CATALOG,
   HITL_KEYSPACE,
-  MAIL_SEND,
   OUTSIDER,
-  SITES_READ,
   TEAMS_APPROVER,
-  TEAM_A_GROUP,
-  actionOnCard,
-  approvalsOf,
-  awaitReview,
-  awaitStatus,
-  buildHitlWorld,
-  capabilityNode,
   checkpointKeyOf,
-  createNodeObservation,
-  custodyAtRest,
-  custodyKeyOf,
   decodeStored,
-  eventually,
-  gatedWaveDag,
-  isRecord,
-  issuedOfKind,
-  onBehalfOfExchanges,
-  parseOrFail,
   realmUserRef,
-  refreshRequests,
-  induceParkCause,
-  registeredDag,
   runKeyOf,
-  siteReads,
   startedRunId,
-  statusOf,
-  storedRunRecord,
-  surfacesOf,
   teamsUserRef,
-  unwrap,
-  useWorldScope,
-} from "./support/hitl-world.js";
-import type { BotReply, Exchange, GraphCall, HitlWorld, NodeObservation, ParkCause, ParkLever, TeamsUser } from "./support/hitl-world.js";
+} from "./support/hitl-fixtures.js";
+import { TEAM_A_GROUP, buildHitlWorld } from "./support/hitl-world.js";
+import { eventually, actionOnCard, awaitReview, awaitStatus, statusOf } from "./support/hitl-waits.js";
+import { custodyAtRest, approvalsOf, siteReads, storedRunRecord, surfacesOf } from "./support/hitl-records.js";
+import { capabilityNode, createNodeObservation, gatedWaveDag, registeredDag } from "./support/hitl-dags.js";
+import { isRecord, parseOrFail, unwrap } from "./support/parse.js";
+import { induceParkCause } from "./support/park-causes.js";
+import { useWorldScope } from "./support/world-scope.js";
+import type { BotReply, Exchange, TeamsUser } from "./support/hitl-fixtures.js";
+import type { GraphCall } from "./support/hitl-edges.js";
+import type { ParkCause, ParkLever } from "./support/park-causes.js";
+import type { HitlWorld } from "./support/hitl-world.js";
+import type { NodeObservation } from "./support/hitl-dags.js";
 
 // ── Deployment ───────────────────────────────────────────────────────────────
 

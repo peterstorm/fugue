@@ -12,7 +12,7 @@
 
 import { afterEach, describe, expect, it } from "bun:test";
 import { fetchIdentityTransports } from "../adapters/fetch-identity-transports.js";
-import { createCapturingLogger } from "./acceptance/support/identity-fakes.js";
+import { createCapturingLogger } from "./acceptance/support/capturing-sinks.js";
 
 /** The production transports over a logger nobody reads, for the rows that assert no log. */
 const transports = () => fetchIdentityTransports(createCapturingLogger());

@@ -20,9 +20,8 @@ import type {
   ClaimRefusal,
   DelegatedTokenExpectation,
   DelegatedTokenInvalidReason,
-  EpochMs,
-  NonEmptyArray,
 } from "../run-authority-contract.js";
+import type { EpochMs, NonEmptyArray } from "../primitives.js";
 import { delegatedTokenExpectation, entraClient, entraTenant } from "./fixtures.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────

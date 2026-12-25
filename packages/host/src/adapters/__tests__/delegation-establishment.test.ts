@@ -69,12 +69,12 @@ import type {
   EntraClientId,
   EntraObjectId,
   EntraTenantId,
-  EpochMs,
   RealmSubject,
   RedactedSecret,
   UserDelegatedAuthority,
   VerifiedDelegationGrant,
 } from "../../domain/run-authority-contract.js";
+import type { EpochMs } from "../../domain/primitives.js";
 import type { TenantId } from "../../domain/tenant-id.js";
 import { admittedCapabilityIn, credentialOf, entraIdentityOf, unwrap } from "./fixtures/capability-authority-kit.js";
 import { custodyBindingFieldsOf, custodyBindingFrom } from "./fixtures/custody-binding.js";

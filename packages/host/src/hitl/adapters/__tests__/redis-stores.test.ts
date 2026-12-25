@@ -4,7 +4,14 @@
 
 import { describe, it, expect } from "bun:test";
 import { custodyKeyringOf } from "../../../adapters/__tests__/fixtures/custody-keyring.js";
-import { CUSTODY_REAUTHORIZATION_REASONS, nonEmptyString, ok, err, REAUTHORIZATION_REASONS } from "@fuguejs/framework";
+import {
+  CUSTODY_REAUTHORIZATION_REASONS,
+  nonEmptyString,
+  ok,
+  err,
+  REAUTHORIZATION_REASONS,
+  CLAIMS_CHALLENGE_MAX_LENGTH,
+} from "@fuguejs/framework";
 import type { Result, RunId, NodeId, DagId } from "@fuguejs/framework";
 import type { HitlRedisPort, LogPort } from "../../../ports.js";
 import type { HostError } from "../../../domain/host-error.js";
@@ -14,7 +21,7 @@ import type { TenantId } from "../../../domain/tenant.js";
 import { tryRunTimestampMs } from "../../types.js";
 import type { ApprovalRecord, DecidedAction, HitlDecision, QueuedRunRecord, RunTimestampMs, TeamsActivityId } from "../../types.js";
 import { approvalRecordOf } from "../../decision.js";
-import { epochMsOf } from "../../../domain/duration.js";
+import { epochMsOf, durationOfSeconds } from "../../../domain/duration.js";
 import type {
   BoundAuthority,
   EntraObjectId,
@@ -37,12 +44,11 @@ import {
 import { boundFromRenewal } from "../../../domain/bound-authority.js";
 import { parseCustodySeconds } from "../../../domain/__tests__/fixtures/custody-seconds.js";
 import { recordedAs } from "../../../domain/__tests__/fixtures/admitted-run.js";
-import { durationOfSeconds } from "../../../domain/duration.js";
 import { redactSecret } from "../../../domain/redacted-secret.js";
 import { CA_CLAIMS, CA_CLAIMS_TEXT } from "../../../domain/__tests__/fixtures/claims-challenge.js";
-import { CLAIMS_CHALLENGE_MAX_LENGTH } from "@fuguejs/framework";
 import { createCustodyCipher } from "../../../adapters/custody-cipher.js";
-import { serializeRunAuthority, unbrokeredAccessOf } from "../../../domain/run-authority.js";
+import { serializeRunAuthority } from "../../../domain/run-authority-wire.js";
+import { unbrokeredAccessOf } from "../../../domain/run-access.js";
 import type { RunStatusUpdate, WorkerStatusUpdate } from "../../run-status.js";
 import {
   createInMemoryRunLeaseAuthority,

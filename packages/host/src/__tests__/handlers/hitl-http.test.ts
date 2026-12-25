@@ -19,29 +19,42 @@ import { GENERIC_SERVER_FAULT_MESSAGE, internalInvariantViolated } from "../../d
 import { runViewOf } from "../../hitl/run-view.js";
 import type { ReauthorizationPresenter } from "../../hitl/run-view.js";
 import { describeActingPrincipal } from "../../hitl/approval-display.js";
-import { decisionAnswerOf, decisionBodyOf, rejectionOf, reviewOf, type HostAnswer } from "../../review-page/answers.js";
-import type { ApprovalAnswer, HitlRunService } from "../../hitl/service.js";
+import { decisionAnswerOf, decisionBodyOf, rejectionOf, reviewOf } from "../../review-page/answers.js";
+import type { HostAnswer } from "../../review-page/answers.js";
+import type { ApprovalAnswer } from "../../hitl/run-service-contract.js";
+import type { HitlRunService } from "../../hitl/service.js";
 import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { openDelegationWindow } from "../../domain/delegated-custody.js";
 import { parseCustodySeconds } from "../../domain/__tests__/fixtures/custody-seconds.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { attemptAtRunOf } from "../../hitl/__tests__/fixtures/identity-generators.js";
-import type { ActingPrincipal, ApprovalAttempt, ApprovalRequest, DecidedAction, RunMetadata, RunTimestampMs, RunView } from "../../hitl/types.js";
+import type {
+  ActingPrincipal,
+  ApprovalAttempt,
+  ApprovalRequest,
+  DecidedAction,
+  RunMetadata,
+  RunTimestampMs,
+  RunView,
+  RunMetadataFields,
+} from "../../hitl/types.js";
 import { tryRunTimestampMs } from "../../hitl/types.js";
 import type { RunStatus } from "../../hitl/run-status.js";
 import { initConcurrency } from "../../domain/concurrency.js";
 import { initCircuit } from "../../domain/circuit-breaker.js";
 import type { AdmittedRun, RunAuthority } from "../../domain/run-authority-contract.js";
-import { APPROVER, INITIATOR, buildHitlWorld, useWorldScope } from "../acceptance/support/hitl-world.js";
+import { APPROVER, INITIATOR } from "../acceptance/support/hitl-fixtures.js";
+import { buildHitlWorld } from "../acceptance/support/hitl-world.js";
+import { useWorldScope } from "../acceptance/support/world-scope.js";
 import { identityDeploymentOf } from "../acceptance/support/acceptance-world.js";
-import { createCapturingAuditSink, createInProcessUdsTransport } from "../acceptance/support/identity-fakes.js";
+import { createCapturingAuditSink } from "../acceptance/support/capturing-sinks.js";
+import { createInProcessUdsTransport } from "../acceptance/support/in-process-uds.js";
 import { parseDelegatedScope } from "../../domain/delegated-scope.js";
 import { agentOf, delegatingAccessFor, entraClientOf, entraTenantOf, initiatorOf, NO_APP_ACCESS, required } from "../fixtures/delegation-fixtures.js";
 import { admittedOf, lifecycleFake, UNBROKERED_AUTHORITY, UNMETERED } from "../fixtures/run-authority-fakes.js";
 import { runRouteApp } from "../fixtures/run-route.js";
 import { CA_CLAIMS } from "../../domain/__tests__/fixtures/claims-challenge.js";
 import { recordedAs } from "../../domain/__tests__/fixtures/admitted-run.js";
-import type { RunMetadataFields } from "../../hitl/types.js";
 
 const sha = gitSha("a".repeat(40));
 

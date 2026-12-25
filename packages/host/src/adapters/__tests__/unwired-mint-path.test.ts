@@ -22,7 +22,7 @@ import { mintLegsOf, planAuthorityLegs } from "../../domain/authority-legs.js";
 import { hostConfigOf, unwrap } from "../../domain/__tests__/fixtures.js";
 import type { IdentityLegKey } from "../../domain/capability-authority-contract.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
-import type { NonEmptyArray } from "../../domain/run-authority-contract.js";
+import type { NonEmptyArray } from "../../domain/primitives.js";
 
 // agentClientIdForDag mints this brand at admission; the dark path never reads it.
 const AGENT = "fugue-agent-mail" as AgentClientId;

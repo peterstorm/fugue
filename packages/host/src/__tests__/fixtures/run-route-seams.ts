@@ -25,13 +25,13 @@ import type {
   AdmittedRun,
   AuthorizedRun,
   DelegatedHeader,
-  EpochMs,
   EstablishmentRefusal,
   RunAuthority,
   RunAuthorityIdentity,
   RunAuthorityPlan,
   SyncRunEnding,
 } from "../../domain/run-authority-contract.js";
+import type { EpochMs } from "../../domain/primitives.js";
 import type { RunDagDeps } from "../../http/handlers/run-dag.js";
 import { admittedOf, lifecycleFake, UNMETERED } from "./run-authority-fakes.js";
 

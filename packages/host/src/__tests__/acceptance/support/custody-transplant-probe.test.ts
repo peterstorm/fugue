@@ -14,7 +14,7 @@ import type { ReauthorizationReason } from "../../../domain/capability-authority
 import { openedUnderForeignBinding, probeOutcomeOfMint, probeOutcomeOfRunView, transplantOpenCheck } from "./custody-transplant-probe.js";
 import type { ProbeActOutcome, TransplantProbeWorld } from "./custody-transplant-probe.js";
 import type { CustodyRecordAtRest, SealedRefreshCredentialAtRest } from "./credential-sentinel.js";
-import { createInMemoryRedis } from "./identity-fakes.js";
+import { createInMemoryRedis } from "./in-memory-redis.js";
 import { unwrap } from "./parse.js";
 
 const PROBE_KEY = "fugue:acme:authority:custody:probe-run";

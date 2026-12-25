@@ -1,5 +1,5 @@
 /**
- * The UnbrokeredAccess constructor (domain/run-authority.ts) holds the same
+ * The UnbrokeredAccess constructor (domain/run-access.ts) holds the same
  * invariant as the app and delegating accesses: the access is frozen and its
  * passThrough is a frozen copy (frozen-collections.ts), on both of its paths,
  * unbrokeredAccessOf at admission and parseRunAccess at the run store. No
@@ -10,7 +10,7 @@
 import { describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
 import { tryNodeId, type NodeId } from "@fuguejs/framework";
-import { parseRunAccess, serializeRunAccess, unbrokeredAccessOf } from "../run-authority.js";
+import { parseRunAccess, serializeRunAccess, unbrokeredAccessOf } from "../run-access.js";
 import type { AdmittedAccess, RawCapabilityRequirement } from "../run-authority-contract.js";
 
 const NODE: NodeId = (() => {

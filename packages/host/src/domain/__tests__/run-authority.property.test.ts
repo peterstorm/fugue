@@ -1,6 +1,7 @@
 /**
- * Property tests for run-authority.ts: the two-pass run-start planner and the
- * run's access (CT-1, AD-5, AD-12, AD-13, AD-9).
+ * Property tests for run-authority.ts and the modules beside it (run-access.ts,
+ * run-authority-views.ts, -drift.ts and -wire.ts): the two-pass run-start
+ * planner and the run's access (CT-1, AD-5, AD-12, AD-13, AD-9).
  *
  * Every generated value is built the way production builds it: catalogs
  * through parseCapabilityCatalog, identity topologies through parseHostConfig
@@ -43,30 +44,26 @@ import { parseDelegatedScope } from "../delegated-scope.js";
 import { issuerFor, validateEntraUserTokenClaims } from "../entra-user-token.js";
 import { boundFromEstablishment, boundFromRecord, boundFromRenewal } from "../bound-authority.js";
 import { redactSecret } from "../redacted-secret.js";
+import { accessOf, parseRunAccess, serializeRunAccess, unbrokeredAccessOf } from "../run-access.js";
 import {
-  accessOf,
   admitDelegatedPresentation,
   admitRunStart,
   agentMappingOf,
   bindAdmission,
   bindDelegatedPrincipal,
-  checkAdmittedAuthority,
   delegatedBoundOf,
   describeRunAuthority,
-  executesAsOf,
-  originOf,
-  parseRunAccess,
-  parseRunAuthority,
   planReauthorization,
   planRunAuthority,
-  requirementsOf,
-  routeRequirement,
-  serializeRunAccess,
+} from "../run-authority.js";
+import { checkAdmittedAuthority } from "../run-authority-drift.js";
+import { executesAsOf, originOf, requirementsOf, routeRequirement } from "../run-authority-views.js";
+import {
+  parseRunAuthority,
   serializeRunAuthority,
-  unbrokeredAccessOf,
   type AuthorityCorruptReason,
   type AuthorityCorruption,
-} from "../run-authority.js";
+} from "../run-authority-wire.js";
 import type {
   AdmissionRefusal,
   AdmissionStep,
@@ -83,7 +80,6 @@ import type {
   EntraClientId,
   EntraPrincipal,
   Initiator,
-  NonEmptyArray,
   PendingPlan,
   PlanRefusal,
   RawCapabilityRequirement,
@@ -96,6 +92,7 @@ import type {
   UserDelegatedAuthority,
   VerifyDelegatedStep,
 } from "../run-authority-contract.js";
+import type { NonEmptyArray } from "../primitives.js";
 import { agentClientIdOf, delegatedTokenExpectation, hostConfigOf, realmSubjectOf, unwrap } from "./fixtures.js";
 import { admittedOf, admittedWith, boundAs, recordedAs } from "./fixtures/admitted-run.js";
 

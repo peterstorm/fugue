@@ -16,9 +16,8 @@ import type { AuthorityUnavailableCause, NodeContext, FrameworkError, DagId, Cap
 import { z } from "zod";
 import { settleBeforeDeadline } from "../../domain/settle-before-deadline.js";
 import type { RunDagDeps } from "../../http/handlers/run-dag.js";
-import type { RegisteredDag } from "../../domain/registry.js";
+import type { RegisteredDag, Registry } from "../../domain/registry.js";
 import type { HostState } from "../../domain/host-state.js";
-import type { Registry } from "../../domain/registry.js";
 import { freeze } from "../../domain/registry.js";
 import { initConcurrency, acquire, withDagLimit } from "../../domain/concurrency.js";
 import type { ConcurrencyState } from "../../domain/concurrency.js";
@@ -32,7 +31,7 @@ import type {
   RunAuthorityIdentity,
 } from "../../domain/run-authority-contract.js";
 import { createDagExecutor } from "../../adapters/run-composition.js";
-import { unbrokeredAccessOf } from "../../domain/run-authority.js";
+import { unbrokeredAccessOf } from "../../domain/run-access.js";
 import { epochMsOf } from "../../domain/duration.js";
 import type { HitlRunService } from "../../hitl/service.js";
 import type { HostError } from "../../domain/host-error.js";

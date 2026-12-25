@@ -16,12 +16,12 @@ import type {
   DelegationNotEstablishedReason,
   DelegationUnavailableKey,
   IdentityConfigFault,
-  NonEmptyArray,
   RequirementRef,
   RunAuthorityRefusal,
   RunAuthorityRefusalHttpStatus,
   RunAuthorityRefusalStatus,
 } from "./run-authority-contract.js";
+import type { NonEmptyArray } from "./primitives.js";
 import { hasExactOwnStringKeys, isRecord, isString, memberOf, parseBranded, parseNonEmpty } from "./snapshot-parse.js";
 
 type Snapshot = Readonly<Record<string, unknown>>;

@@ -46,8 +46,8 @@ import type {
   EntraClientId,
   EntraPermissionId,
   EntraServicePrincipalId,
-  NonEmptyArray,
 } from "../run-authority-contract.js";
+import type { NonEmptyArray } from "../primitives.js";
 import { unwrap } from "./fixtures.js";
 
 // ── The configuration ────────────────────────────────────────────────────────

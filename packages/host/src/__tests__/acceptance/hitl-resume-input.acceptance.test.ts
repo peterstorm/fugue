@@ -25,19 +25,14 @@ import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { DAG_INPUT, createTransformNode, defineDag, ok, withHumanReview } from "@fuguejs/framework";
 import type { RegisteredDag } from "../../domain/registry.js";
-import { createCapturingAuditSink } from "./support/identity-fakes.js";
-import { identityDeploymentOf } from "./support/acceptance-world.js";
-import {
-  APPROVER,
-  GRAPH_CATALOG,
-  TEAM_A_GROUP,
-  buildHitlWorld,
-  eventually,
-  parseOrFail,
-  registeredDag,
-  startedRunId,
-  useWorldScope,
-} from "./support/hitl-world.js";
+import { createCapturingAuditSink } from "./support/capturing-sinks.js";
+import { identityDeploymentOf, GRAPH_CATALOG } from "./support/acceptance-world.js";
+import { APPROVER, startedRunId } from "./support/hitl-fixtures.js";
+import { TEAM_A_GROUP, buildHitlWorld } from "./support/hitl-world.js";
+import { eventually } from "./support/hitl-waits.js";
+import { parseOrFail } from "./support/parse.js";
+import { registeredDag } from "./support/hitl-dags.js";
+import { useWorldScope } from "./support/world-scope.js";
 import type { HitlWorld } from "./support/hitl-world.js";
 
 /** Closes every world after its testcase (the shared world scope). */

@@ -16,11 +16,10 @@ import { parseCustodySeconds } from "../../../domain/__tests__/fixtures/custody-
 import { durationOfMs, epochMsOf } from "../../../domain/duration.js";
 import { redactSecret } from "../../../domain/redacted-secret.js";
 import { boundAs } from "../../../domain/__tests__/fixtures/admitted-run.js";
-import { accessOf } from "../../../domain/run-authority.js";
+import { accessOf } from "../../../domain/run-access.js";
 import type {
   AdmittedCapability,
   BoundAuthority,
-  Brand,
   BrokeredRunAuthority,
   CapabilityCatalog,
   DelegatingAccess,
@@ -31,6 +30,7 @@ import type {
   RealmSubject,
   RunAccess,
 } from "../../../domain/run-authority-contract.js";
+import type { Brand } from "../../../domain/primitives.js";
 
 /** The adapter tests' one Ok-or-throw: `what` names the step in the failure, when a fixture builds through several. */
 export const unwrap = <T, E>(r: Result<T, E>, what = "expected Ok"): T => {

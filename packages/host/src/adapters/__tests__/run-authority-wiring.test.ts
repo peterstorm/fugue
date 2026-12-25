@@ -34,7 +34,8 @@ import { jwksUriFor } from "../../domain/entra-user-token.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
 import type { RegisteredDag } from "../../domain/registry.js";
 import { boundFromEstablishment } from "../../domain/bound-authority.js";
-import { bindAdmission, requirementsOf } from "../../domain/run-authority.js";
+import { bindAdmission } from "../../domain/run-authority.js";
+import { requirementsOf } from "../../domain/run-authority-views.js";
 import type {
   AdmittedRun,
   BoundAuthority,

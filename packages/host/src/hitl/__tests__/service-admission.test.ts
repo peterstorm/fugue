@@ -15,13 +15,13 @@ import { markTeam } from "../../domain/auth.js";
 import { retryAfterSeconds as parseRetryAfter, tenantOverQuota } from "../../domain/host-error.js";
 import type { RunExecutorPort, RunQueuePort, DecisionStorePort, HumanReviewNotifierPort } from "../ports.js";
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../adapters/run-store.js";
+import { createHitlRunService } from "../service.js";
 import {
-  createHitlRunService,
   decideQueuedRunAdmission,
   queuedRunAdmission,
   maxQueuedRuns as parseMaxQueuedRuns,
   DEFAULT_QUEUED_RUN_RETRY_AFTER_SECONDS,
-} from "../service.js";
+} from "../queued-run-admission.js";
 import { durationOfSeconds } from "../../domain/duration.js";
 import { admittedOf } from "../../domain/__tests__/fixtures/admitted-run.js";
 import { unwrap } from "./fixtures/identity-generators.js";

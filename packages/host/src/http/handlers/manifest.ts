@@ -26,7 +26,7 @@ import { dagNotFoundResponse, errorResponse, requireServingRegistry } from "../r
 import type { DagManifestResponse } from "../response.js";
 import { lookupDag } from "../../domain/registry.js";
 import type { RegisteredDag } from "../../domain/registry.js";
-import { requirementsOf } from "../../domain/run-authority.js";
+import { requirementsOf } from "../../domain/run-authority-views.js";
 import { manifestAuthorityOf, type ManifestAuthority, type ManifestPublication } from "../../domain/manifest-authority.js";
 
 export type DagManifest = DagManifestResponse & { readonly authority: ManifestAuthority };

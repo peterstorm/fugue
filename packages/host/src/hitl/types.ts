@@ -10,12 +10,12 @@ import type { AuthIdentity, Team, TeamsApprover } from "../domain/auth.js";
 import type {
   EntraObjectId,
   EntraPrincipal,
-  EpochMs,
   ExecutesAs,
   RealmSubject,
   RecordedRun,
   RecordedRunFields,
 } from "../domain/run-authority-contract.js";
+import type { EpochMs } from "../domain/primitives.js";
 import type { NoticedReauthorizationStatus, ReauthorizationView } from "../domain/delegated-custody-contract.js";
 import type { RunStatus } from "./run-status.js";
 

@@ -55,7 +55,8 @@ import type {
   TransientStatus,
   UnreachableCause,
 } from "../capability-authority-contract.js";
-import type { AdmittedCapability, DelegationNotEstablishedReason, NonEmptyArray } from "../run-authority-contract.js";
+import type { AdmittedCapability, DelegationNotEstablishedReason } from "../run-authority-contract.js";
+import type { NonEmptyArray } from "../primitives.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 

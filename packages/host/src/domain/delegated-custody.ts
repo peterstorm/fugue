@@ -52,14 +52,12 @@ import type {
 import { addDuration, durationOfSeconds, epochMsOf, MS_PER_SECOND } from "./duration.js";
 import type {
   BoundAuthority,
-  Brand,
   CustodySeconds,
   DelegationWindow,
-  DurationMs,
-  EpochMs,
   IdentityConfigFault,
   UserDelegatedAuthority,
 } from "./run-authority-contract.js";
+import type { Brand, DurationMs, EpochMs } from "./primitives.js";
 
 /** DELEGATED_CUSTODY_MAX_SEC when unset, before the HITL_RUN_TTL_SEC bound: seven days. */
 const DEFAULT_CUSTODY_MAX_SEC = 604_800;

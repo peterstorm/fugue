@@ -37,7 +37,6 @@ import type { DynamicsOrgHost } from "./dynamics-org-host.js";
 import type {
   AdmittedCapability,
   BoundAuthority,
-  Brand,
   BrokeredNamespaces,
   BrokeredRunAuthority,
   CapabilityResource,
@@ -47,17 +46,16 @@ import type {
   EntraClientId,
   EntraLegKey,
   EntraTenantId,
-  EpochMs,
   EstablishmentRefusal,
   GraphTransport,
   KeycloakLegKey,
-  NonEmptyArray,
   RedactedSecret,
   RequirementRoute,
   RunMintingAuthority,
   UserDelegatedAuthority,
   VerifiedDelegationGrant,
 } from "./run-authority-contract.js";
+import type { Brand, EpochMs, NonEmptyArray } from "./primitives.js";
 
 // ── Entra identities ─────────────────────────────────────────────────────────
 

@@ -9,33 +9,19 @@
  */
 
 import { err, ok } from "@fuguejs/framework";
-import type { DagId, NodeId, NonEmptyString, Result, RunId } from "@fuguejs/framework";
+import type { NodeId, NonEmptyString, Result, RunId } from "@fuguejs/framework";
 import type { AuthIdentity } from "../domain/auth.js";
 import { formatHostError, internalInvariantViolated } from "../domain/host-error.js";
 import type { HostError } from "../domain/host-error.js";
-import type { EpochMs } from "../domain/run-authority-contract.js";
+import type { EpochMs } from "../domain/primitives.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 import type { LogPort } from "../ports.js";
 import { authorizeApproval } from "./decision.js";
 import { httpApproverOf } from "./identity.js";
 import type { RunStorePort } from "./ports.js";
 import { parseStoredCheckpoint } from "./stored-checkpoint.js";
-import type { ActingPrincipal, HttpApproverRef, RunRecord, RunView } from "./types.js";
-
-/** Everything a reviewer decides on, the output whole. */
-export type GateReview = {
-  readonly runId: RunId;
-  readonly dagId: DagId;
-  readonly nodeId: NodeId;
-  readonly prompt: NonEmptyString;
-  readonly executesAs: ActingPrincipal;
-  readonly output: unknown;
-};
-
-export type ReviewAnswer =
-  | { readonly outcome: "shown"; readonly review: GateReview }
-  | { readonly outcome: "not-pending" | "unauthorized"; readonly view: RunView }
-  | { readonly outcome: "run-unknown" };
+import type { HttpApproverRef, RunRecord, RunView } from "./types.js";
+import type { ReviewAnswer } from "./run-service-contract.js";
 
 /** One `hitl-review-read` audit payload. It never carries the output. */
 export type ReviewReadAuditRecord = {

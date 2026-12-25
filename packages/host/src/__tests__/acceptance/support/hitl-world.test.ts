@@ -13,29 +13,21 @@ import type { RunNotification } from "../../../hitl/types.js";
 import { reviewNotificationOf } from "../../../hitl/adapters/__tests__/fixtures/run-notifications.js";
 import { parseHostConfig } from "../../../domain/config.js";
 import { durationOfMs } from "../../../domain/duration.js";
-import {
-  closeWorldsAndRestoreClock,
-  createNodeObservation,
-  deployedCustodyMaxSec,
-  fanOutNotifier,
-  runKeyOf,
-  surfacesOf,
-  useWorldScope,
-} from "./hitl-world.js";
-import type { ClockAt } from "./hitl-world.js";
+import { closeWorldsAndRestoreClock, useWorldScope } from "./world-scope.js";
+import { createNodeObservation } from "./hitl-dags.js";
+import { deployedCustodyMaxSec } from "./park-causes.js";
+import { fanOutNotifier } from "./hitl-edges.js";
+import { runKeyOf } from "./hitl-fixtures.js";
+import { surfacesOf } from "./hitl-records.js";
+import type { ClockAt } from "./world-scope.js";
 import { custodyKeyOf, identityDeploymentOf } from "./acceptance-world.js";
 import { SURFACE_NAMES, createCredentialLedger, findCredentialMaterial } from "./credential-sentinel.js";
 import type { CredentialLedger, SurfaceName } from "./credential-sentinel.js";
 import { unwrap } from "./parse.js";
-import {
-  createCapturingAuditSink,
-  createCapturingLogger,
-  createCapturingTracer,
-  createInMemoryRedis,
-  createRecordingBotConnector,
-  createRecordingWebhookHttp,
-  identityDeploymentEnv,
-} from "./identity-fakes.js";
+import { createCapturingAuditSink, createCapturingLogger, createCapturingTracer } from "./capturing-sinks.js";
+import { createInMemoryRedis } from "./in-memory-redis.js";
+import { createRecordingBotConnector, createRecordingWebhookHttp } from "./notifier-fakes.js";
+import { identityDeploymentEnv } from "./identity-deployment.js";
 
 type Teardown = {
   readonly events: readonly string[];

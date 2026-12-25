@@ -98,20 +98,18 @@ import { parseHostConfig } from "../../domain/config.js";
 import { markTenant } from "../../domain/tenant.js";
 import { epochMsOf } from "../../domain/duration.js";
 import type { AuthorityChange, CapabilityCatalog } from "../../domain/run-authority-contract.js";
-import { delegableOf, type CapabilityDefinitionInput } from "../../domain/capability-catalog.js";
+import { delegableOf } from "../../domain/capability-catalog.js";
+import type { CapabilityDefinitionInput } from "../../domain/capability-catalog.js";
 import { bootCapabilityCatalog, buildRouterDeps, createHostRuntime } from "../../host.js";
-import {
-  createCapturingAuditSink,
-  createCapturingLogger,
-  createCapturingTracer,
-  createIdentityTransports,
-  createInMemoryRedis,
-  createInProcessUdsTransport,
-  createRecordingWebhookHttp,
-  createSharedInfra,
-  identityDeploymentEnv,
-} from "./support/identity-fakes.js";
-import type { CapturedFormPost, InMemoryRedis, IssuedTokens } from "./support/identity-fakes.js";
+import { createCapturingAuditSink, createCapturingLogger, createCapturingTracer } from "./support/capturing-sinks.js";
+import { createIdentityTransports } from "./support/identity-transports.js";
+import { createInMemoryRedis } from "./support/in-memory-redis.js";
+import { createInProcessUdsTransport } from "./support/in-process-uds.js";
+import { createRecordingWebhookHttp } from "./support/notifier-fakes.js";
+import { createSharedInfra } from "./support/shared-infra.js";
+import { identityDeploymentEnv } from "./support/identity-deployment.js";
+import type { CapturedFormPost, IssuedTokens } from "./support/entra-token-endpoint.js";
+import type { InMemoryRedis } from "./support/in-memory-redis.js";
 import { createCredentialLedger } from "./support/credential-sentinel.js";
 import type { CredentialLedger } from "./support/credential-sentinel.js";
 import { custodyKindsOf } from "./support/custody-records.js";
@@ -125,31 +123,19 @@ import {
   TENANT_ID,
   identityDeploymentOf,
   tenantCheckedWorker,
-} from "./support/acceptance-world.js";
-import {
-  APPROVER,
   MAIL_SEND,
   SITES_READ,
-  TEAM_A_GROUP,
-  awaitReview,
-  awaitStatus,
-  buildHitlWorld,
-  capabilityNode,
-  createHeldQueue,
-  createNodeObservation,
-  custodyAtRest,
-  eventually,
-  hitlSigners,
-  mentionsRun,
-  parseOrFail,
-  registeredDag,
-  startedRunId,
-  statusOf,
-  storedRunRecord,
-  unwrap,
-  useWorldScope,
-} from "./support/hitl-world.js";
-import type { Exchange, NodeObservation } from "./support/hitl-world.js";
+} from "./support/acceptance-world.js";
+import { APPROVER, hitlSigners, startedRunId } from "./support/hitl-fixtures.js";
+import { TEAM_A_GROUP, buildHitlWorld } from "./support/hitl-world.js";
+import { eventually, awaitReview, awaitStatus, mentionsRun, statusOf } from "./support/hitl-waits.js";
+import { custodyAtRest, storedRunRecord } from "./support/hitl-records.js";
+import { capabilityNode, createNodeObservation, registeredDag } from "./support/hitl-dags.js";
+import { createHeldQueue } from "./support/hitl-edges.js";
+import { parseOrFail, unwrap } from "./support/parse.js";
+import { useWorldScope } from "./support/world-scope.js";
+import type { Exchange } from "./support/hitl-fixtures.js";
+import type { NodeObservation } from "./support/hitl-dags.js";
 
 // ── Deployment ───────────────────────────────────────────────────────────────
 

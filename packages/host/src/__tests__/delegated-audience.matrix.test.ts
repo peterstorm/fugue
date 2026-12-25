@@ -47,7 +47,8 @@ import { composeRunAuthorityWiring, type RunAuthorityWiring } from "../adapters/
 import { markTeam } from "../domain/auth.js";
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../hitl/adapters/run-store.js";
 import { manifestAuthorityOf } from "../domain/manifest-authority.js";
-import { createCapturingLogger, createInMemoryRedis } from "./acceptance/support/identity-fakes.js";
+import { createCapturingLogger } from "./acceptance/support/capturing-sinks.js";
+import { createInMemoryRedis } from "./acceptance/support/in-memory-redis.js";
 import {
   BASE_ENV,
   catalogOf,

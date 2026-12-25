@@ -19,7 +19,7 @@ import { createRunAuthorityLifecycle } from "../../adapters/run-authority-lifecy
 import type { CapabilityAuthority } from "../../domain/capability-authority-contract.js";
 import type { RunAuthorityLifecycleDeps } from "../../domain/delegated-custody-contract.js";
 import { epochMsOf } from "../../domain/duration.js";
-import { originOf } from "../../domain/run-authority.js";
+import { originOf } from "../../domain/run-authority-views.js";
 import type { LogPort } from "../../ports.js";
 
 /** The one test-side AdmittedRun producer and the unbrokered authority, defined beside the domain's own fixtures. */

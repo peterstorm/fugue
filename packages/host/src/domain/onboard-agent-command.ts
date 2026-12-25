@@ -25,7 +25,8 @@ import {
   type OnboardingTarget,
 } from "./agent-onboarding.js";
 import type { DirectoryFault } from "./port/entra-onboarding-directory.js";
-import type { Brand, EntraTenantId, NonEmptyArray } from "./run-authority-contract.js";
+import type { Brand, NonEmptyArray } from "./primitives.js";
+import type { EntraTenantId } from "./run-authority-contract.js";
 
 export type OnboardingMode = "check" | "apply";
 

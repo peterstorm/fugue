@@ -38,7 +38,9 @@ import {
   type CapabilityName,
 } from "../capability-catalog.js";
 import { durationOfSeconds, epochMsOf } from "../duration.js";
-import { accessOf, bindAdmission, delegatedBoundOf, parseRunAuthority, serializeRunAuthority } from "../run-authority.js";
+import { accessOf } from "../run-access.js";
+import { bindAdmission, delegatedBoundOf } from "../run-authority.js";
+import { parseRunAuthority, serializeRunAuthority } from "../run-authority-wire.js";
 import type {
   AdmittedCapability,
   AdmittedRun,

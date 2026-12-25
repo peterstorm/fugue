@@ -39,13 +39,12 @@ import type {
   CapabilityCatalog,
   CapabilityResource,
   DelegatingEntraLeg,
-  EpochMs,
-  NonEmptyArray,
   PendingPlan,
   RealmSubject,
   RunAuthorityPlan,
   VerifiedDelegationGrant,
 } from "../../../domain/run-authority-contract.js";
+import type { EpochMs, NonEmptyArray } from "../../../domain/primitives.js";
 import { admittedCapabilityIn, unwrap } from "./capability-authority-kit.js";
 import { freshCustodyKey } from "./custody-keyring.js";
 

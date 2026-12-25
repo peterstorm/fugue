@@ -31,7 +31,7 @@ against `main` at authoring time):
 | Proactive send | `packages/host/src/hitl/adapters/bot/connector.ts` | Mints an app-only connector token via `client_credentials` using `BOT_APP_ID` + `BOT_APP_PASSWORD`; default token endpoint `https://login.microsoftonline.com/botframework.com/oauth2/v2.0/token`, scope `https://api.botframework.com/.default`. Single-tenant bots override via `BOT_TOKEN_URL`. |
 | `serviceUrl` allowlist | `packages/host/src/hitl/adapters/bot/trusted-host.ts` | The connector only ever sends its bearer token to `*.botframework.com` / `*.skype.com` / `smba.trafficmanager.net` (SSRF / credential-leak defence). |
 | Suspend → 202 → poll | `packages/host/src/http/handlers/run-dag.ts` — `startHitlRun` calls `deps.hitl.startRun(admitted, input)`, returns `202 { runId, status: "queued" }` | A DAG with a `humanReview` gate runs on the durable HITL engine instead of inline. |
-| Approve (HTTP parity path) | `packages/host/src/http/handlers/runs.ts` — `POST /runs/:runId/approve`, `GET /runs/:runId` | The button path mirrors this; both end in `HitlRunService.recordApproval` (`packages/host/src/hitl/service.ts`). |
+| Approve (HTTP parity path) | `packages/host/src/http/handlers/runs.ts` — `POST /runs/:runId/approve`, `GET /runs/:runId` | The button path mirrors this; both end in `HitlRunService.recordApproval` (`packages/host/src/hitl/approve-run.ts`). |
 | Boot-time config pairing | `packages/host/src/domain/config.ts` (`superRefine`) | `BOT_APP_ID` set ⇒ `BOT_APP_PASSWORD` **required**; `BOT_TOKEN_URL` must be `https://`. The pair is enforced at startup, not on first review. |
 
 > **In-Teams approver authorization (now enforced — read before installing).**

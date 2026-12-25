@@ -21,9 +21,9 @@ import {
   admitRunStart,
   agentMappingOf,
   planReauthorization,
-  requirementsOf,
   type PresentationVerifier,
 } from "../domain/run-authority.js";
+import { requirementsOf } from "../domain/run-authority-views.js";
 import type {
   AdmitRunAuthorityFn,
   AdmittedRun,
@@ -31,8 +31,8 @@ import type {
   AuthorityLegs,
   BrokeringNow,
   EntraJwks,
-  EpochMs,
 } from "../domain/run-authority-contract.js";
+import type { EpochMs } from "../domain/primitives.js";
 import { verifyEntraUserToken } from "./entra-user-token-verifier.js";
 
 const SIGNING_KEYS_TIMEOUT_MS = 5_000;

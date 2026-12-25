@@ -108,7 +108,7 @@ export {
   FEDERATION_REJECTION_REASONS,
   federationRejectedCause,
   REAUTHORIZATION_REASONS,
-} from "./types/errors.js";
+} from "./types/authority-unavailable.js";
 export type {
   AuthorityChangedCapability,
   AuthorityUnavailableCause,
@@ -116,7 +116,7 @@ export type {
   CallerSafeAuthorityUnavailable,
   CallerSafeAuthorityUnavailableCause,
   FederationRejectedCause,
-} from "./types/errors.js";
+} from "./types/authority-unavailable.js";
 // The claims challenge a refused delegated grant may carry (ADR-0111).
 export { CLAIMS_CHALLENGE_MAX_LENGTH, claimsChallengeSchema, claimsField, parseClaimsChallenge } from "./types/claims-challenge.js";
 export type { ClaimsChallenge } from "./types/claims-challenge.js";

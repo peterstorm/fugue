@@ -3,7 +3,7 @@
  *
  * Every case takes its handles from a withEstablishedAuthority bracket of the
  * lifecycle composeRunAuthorityWiring builds, for each ENTRA_IDENTITY_MODEL,
- * over the identity fakes (identity-fakes.ts): realm, Entra and Graph
+ * over the identity fakes (identity-transports.ts): realm, Entra and Graph
  * transports, in-memory Redis and the clock. Nothing on the mint path is
  * stubbed: the realm mint, the Entra authority of the configured model, the
  * custody cell and cipher, and the capability authority (entry point
@@ -86,31 +86,23 @@ import type {
   RunStartWiring,
   TokenEndpointTransport,
 } from "../../domain/run-authority-contract.js";
+import { ENTRA_EXCHANGE_AUDIENCE, createIdentityTransports } from "./support/identity-transports.js";
 import {
-  ENTRA_EXCHANGE_AUDIENCE,
   ON_BEHALF_OF_GRANT,
-  createCapturingAuditSink,
-  createCapturingLogger,
-  createCapturingTracer,
-  createClockControl,
-  createIdentityTransports,
-  createInMemoryRedis,
   ENTRA_EXPIRES_IN_SEC,
   createIssuedTokens,
-  identityDeploymentEnv,
   issuedOfKind,
   stringClaim,
-} from "./support/identity-fakes.js";
-import type {
-  CapturedFormPost,
-  CapturingAuditSink,
-  CapturingLogger,
-  CapturingTracer,
-  IdentityDeployment,
-  IdentityTransportFakes,
-  InMemoryRedis,
-  IssuedTokens,
-} from "./support/identity-fakes.js";
+} from "./support/entra-token-endpoint.js";
+import { createCapturingAuditSink, createCapturingLogger, createCapturingTracer } from "./support/capturing-sinks.js";
+import { createClockControl } from "./support/clock-control.js";
+import { createInMemoryRedis } from "./support/in-memory-redis.js";
+import { identityDeploymentEnv } from "./support/identity-deployment.js";
+import type { CapturedFormPost, IssuedTokens } from "./support/entra-token-endpoint.js";
+import type { IdentityTransportFakes } from "./support/identity-transports.js";
+import type { CapturingAuditSink, CapturingLogger, CapturingTracer } from "./support/capturing-sinks.js";
+import type { IdentityDeployment } from "./support/identity-deployment.js";
+import type { InMemoryRedis } from "./support/in-memory-redis.js";
 import {
   assertCustodyCiphertextOnly,
   assertNoCredentialMaterial,

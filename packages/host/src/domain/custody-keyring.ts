@@ -19,7 +19,7 @@ import type { Result } from "@fuguejs/framework";
 import { copyingMapOf } from "./frozen-collections.js";
 import { copyKeyBytes, decodeCanonicalBase64Key } from "./base64-key.js";
 import type { CustodyKeyring, CustodyKid } from "./run-authority-contract.js";
-import type { Unbranded } from "./run-authority.js";
+import type { Unbranded } from "./primitives.js";
 
 /** An AES-256 key. */
 const CUSTODY_KEY_BYTES = 32;

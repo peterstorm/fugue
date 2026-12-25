@@ -24,14 +24,15 @@ import type {
   IdentityTransports,
   RealmSubject,
 } from "../../domain/run-authority-contract.js";
-import { accessOf, originOf } from "../../domain/run-authority.js";
+import { accessOf } from "../../domain/run-access.js";
+import { originOf } from "../../domain/run-authority-views.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { composeRunAuthorityWiring } from "../../adapters/run-authority-wiring.js";
 import { buildCacheKey, buildCheckpointMetaKey, buildCheckpointNodesKey, buildSpendKey } from "../../domain/cache-keys.js";
 import type { HostConfig } from "../../domain/config.js";
 import { freeze, type RegisteredDag } from "../../domain/registry.js";
 import { composeHitlRunService, createDagExecutor, syncRunOptions } from "../../adapters/run-composition.js";
-import { createInMemoryRedis } from "../acceptance/support/identity-fakes.js";
+import { createInMemoryRedis } from "../acceptance/support/in-memory-redis.js";
 import { fakeGit, fakeInfra, fakeLoader, fakeRedis, makeConfig, parseTestHostConfig, testLogger } from "../fixtures/host-boot-fakes.js";
 import { createHost, type HostDeps } from "../../host.js";
 import { CAPABILITY_CATALOG, loadCapabilityCatalog } from "../../domain/capability-catalog.js";

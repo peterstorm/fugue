@@ -28,7 +28,8 @@ import type { AppAcquisitionFault, FederationGrant, TokenEndpointFailure } from 
 import { inspectFederatedAssertion } from "../domain/federated-assertion.js";
 import { isOAuthErrorCode } from "../domain/oauth-error-code.js";
 import type { RealmAssertionMint } from "../domain/port/realm-assertion-mint.js";
-import type { AdmittedCapability, NonEmptyArray, TokenEndpointTransport } from "../domain/run-authority-contract.js";
+import type { AdmittedCapability, TokenEndpointTransport } from "../domain/run-authority-contract.js";
+import type { NonEmptyArray } from "../domain/primitives.js";
 import { classifyTokenEndpointError } from "../domain/token-endpoint-error.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 import type { LogPort } from "../ports.js";

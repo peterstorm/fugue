@@ -7,13 +7,12 @@ import type {
   BoundAuthority,
   CustodySeconds,
   DecidedPlan,
-  DurationMs,
-  EpochMs,
   PendingPlan,
   RecordedRun,
   RunAuthority,
   UserDelegatedAuthority,
 } from "./run-authority-contract.js";
+import type { DurationMs, EpochMs } from "./primitives.js";
 
 /** The module's one cast: every binder below pairs a run id with an authority only through it. */
 const bind = <A extends RunAuthority>(runId: RunId, authority: A): BoundAuthority<A> =>

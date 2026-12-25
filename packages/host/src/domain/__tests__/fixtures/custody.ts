@@ -29,7 +29,8 @@ import type {
 } from "../../delegated-custody-contract.js";
 import { epochMsOf } from "../../duration.js";
 import { readCustody } from "../../port/delegated-custody-store.js";
-import { accessOf, type Unbranded } from "../../run-authority.js";
+import { accessOf } from "../../run-access.js";
+import type { Unbranded } from "../../primitives.js";
 import type {
   BoundAuthority,
   DelegatingAccess,

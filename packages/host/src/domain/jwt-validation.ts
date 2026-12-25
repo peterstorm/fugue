@@ -22,7 +22,8 @@ import type {
 } from "./auth.js";
 import { markAuthenticatedUser, canonicalTeam } from "./auth.js";
 import { parseEntraPrincipal, type EntraPrincipalField } from "./entra-guid.js";
-import type { EntraPrincipal, NonEmptyArray, RealmSubject } from "./run-authority-contract.js";
+import type { EntraPrincipal, RealmSubject } from "./run-authority-contract.js";
+import type { NonEmptyArray } from "./primitives.js";
 
 // ── Realm subject ──────────────────────────────────────────────────────────
 

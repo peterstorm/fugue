@@ -66,11 +66,11 @@ export const BRAND_FAMILIES: readonly BrandFamily[] = [
   }),
   familyOf({
     key: "authority-cause",
-    owner: "packages/framework/src/types/errors.ts",
+    owner: "packages/framework/src/types/authority-unavailable.ts",
     brands: ["FederationRejectedCause", "CallerSafeAuthorityUnavailableCause", "CallerSafeAuthorityUnavailable"],
     labels: [],
     summary:
-      "the authority-unavailable cause's two brands are minted only in packages/framework/src/types/errors.ts. FederationRejectedCause is minted by federationRejectedCause, which writes an own aadsts key exactly when there is a code (never an own aadsts: undefined, which isFrameworkError's exact own-data comparison would refuse); CallerSafeAuthorityUnavailable and CallerSafeAuthorityUnavailableCause are minted by callerSafeAuthorityUnavailable, which omits Entra's AADSTS code, so a caller-safe value is a proof that the code was dropped. A cast elsewhere would forge either proof; this rule refuses a cast to any of the three outside the owner file and the tests. The brands are module-private unique symbols, not the host contract's Brand, so they have no Brand literal form.",
+      "the authority-unavailable cause's two brands are minted only in packages/framework/src/types/authority-unavailable.ts. FederationRejectedCause is minted by federationRejectedCause, which writes an own aadsts key exactly when there is a code (never an own aadsts: undefined, which isFrameworkError's exact own-data comparison would refuse); CallerSafeAuthorityUnavailable and CallerSafeAuthorityUnavailableCause are minted by callerSafeAuthorityUnavailable, which omits Entra's AADSTS code, so a caller-safe value is a proof that the code was dropped. A cast elsewhere would forge either proof; this rule refuses a cast to any of the three outside the owner file and the tests. The brands are module-private unique symbols, not the host contract's Brand, so they have no Brand literal form.",
     fixHint:
       "Build a federation rejection's cause with federationRejectedCause(reason, aadsts?), and a caller's view of an authority-unavailable failure with callerSafeAuthorityUnavailable(error), both from @fuguejs/framework.",
   }),
@@ -131,6 +131,16 @@ export const BRAND_FAMILIES: readonly BrandFamily[] = [
       "RecordedRun (CT-1) is minted only in packages/host/src/hitl/adapters/run-record-codec.ts, the pure run record codec both run stores import, by its module-private parseRecordedMeta, the run metadata schema's parse of the store's own encoding of a record. hitl's RunRecord and RunMetadata carry the brand, so a cast to any of the three would hand the record binder (boundFromRecord) and delegatedBoundOf a run id and authority no store read; this rule refuses a cast to RecordedRun, RunRecord or RunMetadata outside the owner file and the tests. A store is handed RunRecordFields (QueuedRunRecord at create) to write, never a branded record.",
     fixHint:
       "Read the record through the run store (RunStorePort.get / getMetadata) and bind it with boundFromRecord or delegatedBoundOf; build what a store writes as RunRecordFields or QueuedRunRecord. Tests: recordedAs in domain/__tests__/fixtures/admitted-run.ts.",
+  }),
+  familyOf({
+    key: "run-access",
+    owner: "packages/host/src/domain/run-access.ts",
+    brands: ["RunAccess", "AppAccess", "DelegatingAccess", "UnbrokeredAccess", "AdmittedAccess"],
+    labels: ["RunAccess", "UnbrokeredAccess"],
+    summary:
+      "a run's access (CT-1, AD-5) is minted only in packages/host/src/domain/run-access.ts, by appAccessOf, delegatingAccessOf and unbrokeredAccessWith, which prove that no name appears twice across its maps and its passed-through names (AD-12) and that every entry is keyed by its own capability's name (IN-4), and freeze a copy. A cast elsewhere would skip those proofs, and routeRequirement would resolve an inconsistent access by map precedence; this rule refuses a cast to RunAccess, AppAccess, DelegatingAccess, UnbrokeredAccess or AdmittedAccess outside the owner file and the tests.",
+    fixHint:
+      "Build the access through run-access.ts: resolveAccess(requirements, brokered) or accessOf(requirements) on a brokered host, unbrokeredAccessOf(requirements) on an unbrokered one, accessFromWire / parseRunAccess for a stored one. Narrow an access you hold by its kind.",
   }),
 ];
 

@@ -32,12 +32,8 @@ import { parseAgentClientId, type AgentClientId } from "./auth.js";
 import { parseDelegatedScope } from "./delegated-scope.js";
 import { parseDynamicsOrgHost, type DynamicsOrgHost } from "./dynamics-org-host.js";
 import { parsePostgresUrl, type PostgresUrl } from "./postgres-url.js";
-import type {
-  DelegatedScope,
-  EntraClientId,
-  EntraTenantId,
-  NonEmptyArray,
-} from "./run-authority-contract.js";
+import type { DelegatedScope, EntraClientId, EntraTenantId } from "./run-authority-contract.js";
+import type { NonEmptyArray } from "./primitives.js";
 
 // ---------------------------------------------------------------------------
 // Sensitive config sub-shapes

@@ -14,8 +14,9 @@ import type {
   ReauthorizationView,
 } from "../domain/delegated-custody-contract.js";
 import { reauthorizationOpen } from "../domain/delegated-custody.js";
-import type { DelegatedAuthorizationHeaderName, EpochMs, UserDelegatedAuthority } from "../domain/run-authority-contract.js";
-import { executesAsOf } from "../domain/run-authority.js";
+import type { DelegatedAuthorizationHeaderName, UserDelegatedAuthority } from "../domain/run-authority-contract.js";
+import type { EpochMs } from "../domain/primitives.js";
+import { executesAsOf } from "../domain/run-authority-views.js";
 import type { RunStatus } from "./run-status.js";
 import type { ActingPrincipal, RunMetadata } from "./types.js";
 

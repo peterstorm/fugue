@@ -21,10 +21,18 @@ import type {
   SendWithToolsRequest,
   NodeContext,
   FrameworkError,
+  Checkpointer,
+  TypedNodeContext,
 } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
-import type { RedisPort, RedisSpendAppend, LogPort, SharedInfra } from "../ports.js";
-import type { SpendLedgerPort } from "../ports.js";
+import type {
+  RedisPort,
+  RedisSpendAppend,
+  LogPort,
+  SharedInfra,
+  SpendLedgerPort,
+  RedisSpendRetention,
+} from "../ports.js";
 import type { RegisteredDag } from "../domain/registry.js";
 import { z } from "zod";
 import {
@@ -34,7 +42,7 @@ import {
   type CreateNodeContextOptions,
 } from "../adapters/node-context-factory.js";
 import { buildCacheKey } from "../domain/cache-keys.js";
-import { unbrokeredAccessOf } from "../domain/run-authority.js";
+import { unbrokeredAccessOf } from "../domain/run-access.js";
 import type { EntraObjectId, EntraPrincipal, EntraTenantId, RealmSubject, RunAuthority } from "../domain/run-authority-contract.js";
 // The wiring tests are authority-agnostic: the context hands whatever authority
 // it is given through untouched, so they run under the admin's run on an
@@ -45,8 +53,6 @@ import { applyRedisSpendAppend } from "./fixtures/redis-spend-fake.js";
 import { collectLogs } from "../adapters/__tests__/fixtures/log-capture.js";
 import { mkTenant } from "./fixtures/host-boot-fakes.js";
 import { markTeam } from "../domain/auth.js";
-import type { Checkpointer, TypedNodeContext } from "@fuguejs/framework";
-import type { RedisSpendRetention } from "../ports.js";
 
 /** The realm Entra principal a user's run names its initiator by (FR-020); attribution only. */
 const USER_ENTRA: EntraPrincipal = {

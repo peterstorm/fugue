@@ -88,18 +88,13 @@ import { DAG_INPUT, defineDag, REAUTHORIZATION_REASONS } from "@fuguejs/framewor
 import type { RegisteredDag } from "../../domain/registry.js";
 import type { ReauthorizeRunRefusal } from "../../domain/delegated-custody-contract.js";
 import { addDuration, durationOfMs, durationOfSeconds, epochMsOf } from "../../domain/duration.js";
-import {
-  auditPayloadTagged,
-  createCapturingAuditSink,
-  createCapturingLogger,
-  createInMemoryRedis,
-  ENTRA_EXPIRES_IN_SEC,
-  issuedOfKind,
-  observeRedis,
-  ON_BEHALF_OF_GRANT,
-  oneShotFault,
-} from "./support/identity-fakes.js";
-import type { CapturingAuditSink, IdentityDeployment, InMemoryRedis, JwtClaims, JwtSigner } from "./support/identity-fakes.js";
+import { auditPayloadTagged, createCapturingAuditSink, createCapturingLogger } from "./support/capturing-sinks.js";
+import { createInMemoryRedis, observeRedis, oneShotFault } from "./support/in-memory-redis.js";
+import { ENTRA_EXPIRES_IN_SEC, issuedOfKind, ON_BEHALF_OF_GRANT } from "./support/entra-token-endpoint.js";
+import type { CapturingAuditSink } from "./support/capturing-sinks.js";
+import type { IdentityDeployment } from "./support/identity-deployment.js";
+import type { InMemoryRedis } from "./support/in-memory-redis.js";
+import type { JwtClaims, JwtSigner } from "./support/jwt-signer.js";
 import { assertNoCredentialMaterial, capturedSurfaces } from "./support/credential-sentinel.js";
 import { custodyKindsOf, custodyRecordsIn } from "./support/custody-records.js";
 import { createRedisTokenStore, tokenStoreRedisOf } from "../../adapters/token-store.js";
@@ -131,31 +126,18 @@ import {
   refreshRequests,
 } from "./support/acceptance-world.js";
 import type { AcceptanceSigners } from "./support/acceptance-world.js";
-import {
-  APPROVER,
-  HITL_KEYSPACE,
-  INITIATOR,
-  TEAM_A_GROUP,
-  awaitStatus,
-  buildHitlWorld,
-  capabilityNode,
-  createNodeObservation,
-  custodyAtRest,
-  eventually,
-  gatedWaveDag,
-  hitlSigners,
-  induceParkCause,
-  reauthorizationEndpointOf as endpointOf,
-  registeredDag,
-  runKeyOf,
-  siteReads,
-  startedRunId,
-  statusOf,
-  storedRunRecord,
-  surfacesOf,
-  useWorldScope,
-} from "./support/hitl-world.js";
-import type { ClockAt, Exchange, HitlWorld, NodeObservation, ParkCause, ParkLever, Presentation } from "./support/hitl-world.js";
+import { APPROVER, HITL_KEYSPACE, INITIATOR, hitlSigners, runKeyOf, startedRunId } from "./support/hitl-fixtures.js";
+import { TEAM_A_GROUP, buildHitlWorld, reauthorizationEndpointOf as endpointOf } from "./support/hitl-world.js";
+import { eventually, awaitStatus, statusOf } from "./support/hitl-waits.js";
+import { custodyAtRest, siteReads, storedRunRecord, surfacesOf } from "./support/hitl-records.js";
+import { capabilityNode, createNodeObservation, gatedWaveDag, registeredDag } from "./support/hitl-dags.js";
+import { induceParkCause } from "./support/park-causes.js";
+import { useWorldScope } from "./support/world-scope.js";
+import type { ClockAt } from "./support/world-scope.js";
+import type { HitlWorld, Presentation } from "./support/hitl-world.js";
+import type { Exchange } from "./support/hitl-fixtures.js";
+import type { NodeObservation } from "./support/hitl-dags.js";
+import type { ParkCause, ParkLever } from "./support/park-causes.js";
 
 // ── Deployment ───────────────────────────────────────────────────────────────
 

@@ -23,7 +23,7 @@ import type {
   Reestablished,
 } from "../delegated-custody-contract.js";
 import { internalInvariantViolated, type HostError } from "../host-error.js";
-import type { Brand, EpochMs } from "../run-authority-contract.js";
+import type { Brand, EpochMs } from "../primitives.js";
 import type { TenantId } from "../tenant-id.js";
 import type { RedisGuardedWrite, RedisValueGuard } from "../../ports.js";
 

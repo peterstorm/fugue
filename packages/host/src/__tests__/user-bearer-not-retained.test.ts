@@ -35,7 +35,8 @@ import { agentClientIdForDag, canonicalTeam, markSignatureVerified } from "../do
 import type { AgentClientId, AuthIdentity, RealmJwtClaims } from "../domain/auth.js";
 import { parseCapabilityCatalog } from "../domain/capability-catalog.js";
 import { durationOfSeconds } from "../domain/duration.js";
-import { originOf, planRunAuthority, requirementsOf } from "../domain/run-authority.js";
+import { originOf, requirementsOf } from "../domain/run-authority-views.js";
+import { planRunAuthority } from "../domain/run-authority.js";
 import type { BrokeringNow, RunAuthority } from "../domain/run-authority-contract.js";
 import { authenticateIdentity } from "../http/authenticate-identity.js";
 import { fakeRedis, makeConfig } from "./fixtures/host-boot-fakes.js";

@@ -21,7 +21,8 @@ import { tenantId, type TenantId } from "../domain/tenant-id.js";
 import { digestKeySuffix, tokenDigestsOf, UNKEYED_POSTURE, type TokenDigestPosture } from "../domain/token-digest.js";
 import type { RedisPort } from "../ports.js";
 import { purgeTenantKeyspace } from "../supervisor/lifecycle/purge-keyspace.js";
-import { createCapturingLogger, createInMemoryRedis, type CapturingLogger } from "./acceptance/support/identity-fakes.js";
+import { createCapturingLogger, type CapturingLogger } from "./acceptance/support/capturing-sinks.js";
+import { createInMemoryRedis } from "./acceptance/support/in-memory-redis.js";
 import { teamToken, testKeyring } from "./fixtures/team-token.js";
 
 // ── Fixtures ────────────────────────────────────────────────────────────────

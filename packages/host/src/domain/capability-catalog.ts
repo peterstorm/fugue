@@ -27,11 +27,11 @@
 
 import type { Result } from "@fuguejs/framework";
 import { err, mapErr, ok } from "@fuguejs/framework";
+import { byCodeUnit } from "./code-unit-order.js";
 import type { AgentClientId } from "./auth.js";
 import type {
   AdmittedCapability,
   AuthorityMode,
-  Brand,
   BrokeredNamespaces,
   CapabilityCatalog,
   CapabilityDefinition,
@@ -40,10 +40,10 @@ import type {
   CapabilityScope,
   DelegatedPermission,
   DelegatedPermissions,
-  NonEmptyArray,
   RawCapabilityRequirement,
   RequirementRef,
 } from "./run-authority-contract.js";
+import type { Brand, NonEmptyArray } from "./primitives.js";
 
 // ── Definitions ──────────────────────────────────────────────────────────────
 
@@ -159,9 +159,13 @@ export const parseDelegatedPermissions = (raw: unknown): Result<DelegatedPermiss
   const elements: readonly unknown[] = raw;
   const permissions = elements.filter(isDelegatedPermission);
   if (permissions.length !== elements.length) return err("permissions-malformed");
-  const canonical = [...new Set(permissions)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const canonical = [...new Set(permissions)].sort(byCodeUnit);
   return ok(Object.freeze(canonical as DelegatedPermission[]) as unknown as DelegatedPermissions);
 };
+
+/** Canonical permission lists (sorted, no repeat) name the same permissions iff equal element by element. */
+export const samePermissions = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((permission, i) => permission === b[i]);
 
 // ── Delegable permissions (ADR-0109) ─────────────────────────────────────────
 

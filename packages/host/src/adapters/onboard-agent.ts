@@ -47,7 +47,8 @@ import {
   type OnboardingOutcome,
 } from "../domain/onboard-agent-command.js";
 import type { DirectoryFault, EntraOnboardingDirectory } from "../domain/port/entra-onboarding-directory.js";
-import type { EntraPermissionId, EntraTenantId, NonEmptyArray } from "../domain/run-authority-contract.js";
+import type { EntraPermissionId, EntraTenantId } from "../domain/run-authority-contract.js";
+import type { NonEmptyArray } from "../domain/primitives.js";
 
 export type OnboardingDeps = {
   readonly directory: EntraOnboardingDirectory;

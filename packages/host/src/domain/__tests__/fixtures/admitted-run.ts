@@ -18,7 +18,7 @@
 import type { RunId } from "@fuguejs/framework";
 import { isMatching } from "ts-pattern";
 import type { RegisteredDag } from "../../registry.js";
-import { unbrokeredAccessOf } from "../../run-authority.js";
+import { unbrokeredAccessOf } from "../../run-access.js";
 import type {
   AdmittedRun,
   AdmittedRunFields,

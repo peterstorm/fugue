@@ -62,12 +62,11 @@ import type {
   BrokeringNow,
   ComposeRunAuthorityWiringInput,
   EntraDirectory,
-  EpochMs,
   IdentityConfigFault,
   IdentityTransports,
   MintLegs,
-  NonEmptyArray,
 } from "../domain/run-authority-contract.js";
+import type { EpochMs, NonEmptyArray } from "../domain/primitives.js";
 import type { LogPort } from "../ports.js";
 import { createAgentClientCredentials } from "./agent-client-credentials.js";
 import { createCapabilityAuthority } from "./capability-authority.js";

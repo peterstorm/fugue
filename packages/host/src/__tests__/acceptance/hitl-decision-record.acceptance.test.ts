@@ -80,8 +80,11 @@ import {
 } from "@fuguejs/framework";
 import type { RegisteredDag } from "../../domain/registry.js";
 import type { HitlRedisPort, LogPort, RedisPort } from "../../ports.js";
-import { auditPayloadTagged, createCapturingAuditSink, createInMemoryRedis, observeRedis, oneShotFault } from "./support/identity-fakes.js";
-import type { AuditCall, IdentityDeployment, InMemoryRedis } from "./support/identity-fakes.js";
+import { auditPayloadTagged, createCapturingAuditSink } from "./support/capturing-sinks.js";
+import { createInMemoryRedis, observeRedis, oneShotFault } from "./support/in-memory-redis.js";
+import type { AuditCall } from "./support/capturing-sinks.js";
+import type { IdentityDeployment } from "./support/identity-deployment.js";
+import type { InMemoryRedis } from "./support/in-memory-redis.js";
 import { approvalChannelShapes, refusalSchema, storedDecisionSchema } from "./support/hitl-wire-schemas.js";
 import type { ApprovalRecord, HumanActionKind, StoredDecision } from "./support/hitl-wire-schemas.js";
 import {
@@ -92,35 +95,28 @@ import {
   USER_OID,
   USER_SUB,
   identityDeploymentOf,
+  GRAPH_CATALOG,
+  MAIL_SEND,
+  SITES_READ,
+  declaredCapabilities,
 } from "./support/acceptance-world.js";
 import {
   APPROVER,
-  GRAPH_CATALOG,
-  MAIL_SEND,
   OUTSIDER,
-  SITES_READ,
   TEAMS_APPROVER,
-  TEAM_A_GROUP,
-  actionOnCard,
-  approvalsOf,
-  awaitReview,
-  awaitStatus,
-  buildHitlWorld,
   checkpointKeyOf,
-  declaredCapabilities,
   decodeStored,
-  eventually,
-  initiatorEntraToken,
-  mentionsRun,
-  parseOrFail,
   realmUserRef,
   startedRunId,
-  statusOf,
-  storedApprovals,
   teamsUserRef,
-  useWorldScope,
-} from "./support/hitl-world.js";
-import type { Exchange, HitlWorld, RealmUser, TeamsUser } from "./support/hitl-world.js";
+} from "./support/hitl-fixtures.js";
+import { TEAM_A_GROUP, buildHitlWorld, initiatorEntraToken } from "./support/hitl-world.js";
+import { eventually, actionOnCard, awaitReview, awaitStatus, mentionsRun, statusOf } from "./support/hitl-waits.js";
+import { approvalsOf, storedApprovals } from "./support/hitl-records.js";
+import { parseOrFail } from "./support/parse.js";
+import { useWorldScope } from "./support/world-scope.js";
+import type { Exchange, RealmUser, TeamsUser } from "./support/hitl-fixtures.js";
+import type { HitlWorld } from "./support/hitl-world.js";
 
 /** Closes every world after its testcase (the shared world scope). */
 const scope = useWorldScope();

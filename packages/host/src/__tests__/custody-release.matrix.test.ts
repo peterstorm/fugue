@@ -64,7 +64,8 @@ import type { DelegatedAudienceAnswer, EstablishFn, HitlRunEnding, RunBracketEnd
 import { custodyBindingOf } from "../domain/delegated-custody.js";
 import { durationOfMs, epochMsOf } from "../domain/duration.js";
 import type { HostError } from "../domain/host-error.js";
-import { delegatedBoundOf, unbrokeredAccessOf } from "../domain/run-authority.js";
+import { delegatedBoundOf } from "../domain/run-authority.js";
+import { unbrokeredAccessOf } from "../domain/run-access.js";
 import type {
   BoundAuthority,
   RawCapabilityRequirement,

@@ -17,7 +17,18 @@
  */
 
 import { match } from "ts-pattern";
-import { asNonEmptyString, authorityChangedError, runResumableDagJob, ok, err, EXECUTOR_NODE_ID, asFrameworkError, safeErrorMessage, GENESIS_TRANSITIONS } from "@fuguejs/framework";
+import {
+  asNonEmptyString,
+  authorityChangedError,
+  runResumableDagJob,
+  ok,
+  err,
+  EXECUTOR_NODE_ID,
+  asFrameworkError,
+  safeErrorMessage,
+  GENESIS_TRANSITIONS,
+  toJson,
+} from "@fuguejs/framework";
 import type {
   Result,
   FrameworkError,
@@ -34,7 +45,6 @@ import type {
 } from "@fuguejs/framework";
 import { compileDagToMachine, persistDagContext } from "@fuguejs/framework/advanced";
 import type { WorkerJobOutcome } from "@fuguejs/framework/advanced";
-import { toJson } from "@fuguejs/framework";
 import type { HostError } from "../../domain/host-error.js";
 import { formatHostError } from "../../domain/host-error.js";
 import type { SharedInfra, LogPort } from "../../ports.js";
@@ -44,7 +54,7 @@ import type { AgentClientMap } from "../../domain/auth.js";
 import { agentClientIdForDag } from "../../domain/auth.js";
 import type { RunAuthorityLifecycle } from "../../domain/delegated-custody-contract.js";
 import { reauthorizationNeedOf } from "../../domain/acquisition-fault.js";
-import { requirementsOf } from "../../domain/run-authority.js";
+import { requirementsOf } from "../../domain/run-authority-views.js";
 import type { AuthorityChange, AuthorityChanged } from "../../domain/run-authority-contract.js";
 import { mintingAuthorityOf } from "../../adapters/run-authority-lifecycle.js";
 import type { TenantId } from "../../domain/tenant.js";

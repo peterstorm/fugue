@@ -19,7 +19,8 @@ import type { RedisPort } from "../../ports.js";
 import { runBootstrap } from "../../supervisor/bootstrap/run-bootstrap.js";
 import { createInMemoryRedisFake, createRedisTenantRegistry } from "../../supervisor/registry/redis-registry-adapter.js";
 import { openSupervisorTokenStores } from "../../supervisor/token-stores.js";
-import { createCapturingLogger, createInMemoryRedis } from "../acceptance/support/identity-fakes.js";
+import { createCapturingLogger } from "../acceptance/support/capturing-sinks.js";
+import { createInMemoryRedis } from "../acceptance/support/in-memory-redis.js";
 import { teamToken, testKeyring } from "../fixtures/team-token.js";
 import { tid as tenantOf } from "../fixtures/tenant-id.js";
 

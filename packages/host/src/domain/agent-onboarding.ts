@@ -47,8 +47,8 @@ import { parseAgentClientId, type AgentClientId } from "./auth.js";
 import { delegatedAudienceFor, planEntraDirectory } from "./authority-legs.js";
 import { delegableOf, grantOf, resourceOf, type CapabilityName } from "./capability-catalog.js";
 import type { OnboardingConfig } from "./config.js";
+import type { Brand, NonEmptyArray } from "./primitives.js";
 import type {
-  Brand,
   CapabilityCatalog,
   CapabilityResource,
   DelegatedPermissions,
@@ -60,7 +60,6 @@ import type {
   EntraServicePrincipalId,
   EntraTenantId,
   IdentityConfigFault,
-  NonEmptyArray,
 } from "./run-authority-contract.js";
 
 // ── The resources ────────────────────────────────────────────────────────────

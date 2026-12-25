@@ -8,7 +8,7 @@
 
 import type { NodeId } from "@fuguejs/framework";
 import { classifyCapabilities, delegableOf, parseCapabilityCatalog } from "../../../domain/capability-catalog.js";
-import { accessOf } from "../../../domain/run-authority.js";
+import { accessOf } from "../../../domain/run-access.js";
 import type { DelegatingAccess } from "../../../domain/run-authority-contract.js";
 import { unwrap } from "./identity-generators.js";
 

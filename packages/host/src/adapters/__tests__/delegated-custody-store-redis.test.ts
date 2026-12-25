@@ -50,7 +50,7 @@ import {
   type ReestablishedCustody,
 } from "../../domain/port/delegated-custody-store.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
-import type { EpochMs } from "../../domain/run-authority-contract.js";
+import type { EpochMs } from "../../domain/primitives.js";
 import type { TenantId } from "../../domain/tenant-id.js";
 import type { HitlRedisPort, RedisGuardedWrite, RedisPort, RedisValueGuard } from "../../ports.js";
 
