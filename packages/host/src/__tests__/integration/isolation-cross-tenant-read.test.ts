@@ -189,7 +189,7 @@ const parseAclRules = (rules: readonly AclRuleToken[]): ParsedAcl => {
     // Command grants / denials — applied IN ORDER (this is why a mis-ordered
     // `+@all` AFTER `-scan` would re-enable scan, and the test would catch it).
     if (token === "allcommands" || token === "+@all") {
-      for (const c of CATEGORY_COMMANDS["@all"]) commands.add(c);
+      for (const c of CATEGORY_COMMANDS["@all"]!) commands.add(c);
       continue;
     }
     if (token === "nocommands" || token === "-@all") { commands.clear(); continue; }
@@ -300,8 +300,7 @@ const createAclRedisServer = () => {
       randomkey: () => {
         const denied = requireEnum(acl, "randomkey");
         if (denied) return denied;
-        const all = [...store.keys()];
-        return dataOk(all.length > 0 ? all[0] : null);
+        return dataOk([...store.keys()][0] ?? null);
       },
       dbsize: () => requireEnum(acl, "dbsize") ?? dataOk(store.size),
       // SMEMBERS is a single-key read the key ACL DOES constrain (the legitimate

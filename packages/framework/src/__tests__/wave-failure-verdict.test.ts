@@ -69,13 +69,13 @@ describe("waveFailureVerdict — property over every mix of failures", () => {
           return;
         }
         expect(verdict.kind).toBe("fail");
-        expect(verdict.primary.nodeId).toBe(ids[firstHard]);
+        expect(verdict.primary.nodeId).toBe(ids[firstHard]!);
         const hardClass = wave[firstHard]?.failureClass;
         if (hardClass === "throws") {
           expect(verdict.primary.error).toMatchObject({ kind: "node-crash", nodeId: ids[firstHard] });
           expect(retriabilityOf(verdict.primary.error)).toBe("non-retriable");
         } else {
-          expect(verdict.primary.error).toBe(failures[firstHard]?.error);
+          expect(verdict.primary.error).toBe(failures[firstHard]!.error);
         }
         // The guard saw exactly the non-retriable failures up to the first hard one.
         const seen = wave.slice(0, firstHard + 1).filter(({ failureClass }) => failureClass !== "retriable");

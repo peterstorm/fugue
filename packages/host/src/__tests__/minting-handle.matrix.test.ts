@@ -479,7 +479,7 @@ describe("INV-6 sibling row: createDagExecutor mints only through the bracket's 
         for (const mint of mints) {
           expect(mint.handle).toBe(id);
           expect(mint.inv.runId).toBe(id);
-          expect(mint.inv.origin).toEqual(handles[0]?.minting.origin);
+          expect(mint.inv.origin).toEqual(handles[0]!.minting.origin);
           expect(mint.requires).toEqual([]);
         }
         expect(new Set(mints.map(({ inv }) => inv.nodeId)).size).toBe(mints.length);
@@ -534,12 +534,12 @@ describe("INV-6 sibling row: the sync route mints only through its one bracket's
         expect(answered.status).toBe(200);
         expect(answered.json.data).toBe(length);
         expect(handles.length).toBe(isBrokered(kind) ? 1 : 0);
-        expect(route.contexts).toEqual([handles[0]?.bound.authority ?? planOf(kind)]);
+        expect<unknown[]>(route.contexts).toEqual([handles[0]?.bound.authority ?? planOf(kind)]);
         expect(mints.length).toBe(isBrokered(kind) ? length : 0);
         for (const mint of mints) {
           expect(mint.handle).toBe(id);
           expect(mint.inv.runId).toBe(id);
-          expect(mint.inv.origin).toEqual(handles[0]?.minting.origin);
+          expect(mint.inv.origin).toEqual(handles[0]!.minting.origin);
         }
         expect(new Set(mints.map(({ inv }) => inv.nodeId)).size).toBe(mints.length);
       }),
@@ -644,7 +644,7 @@ describe("INV-6 sibling row: the HITL executor mints each slice only through tha
             for (const mint of sliceMints) {
               expect(mint.handleIndex).toBe(slice);
               expect(mint.inv.runId).toBe(id);
-              expect(mint.inv.origin).toEqual(handles[slice]?.minting.origin);
+              expect(mint.inv.origin).toEqual(handles[slice]!.minting.origin);
             }
             expect(new Set(sliceMints.map(({ inv }) => inv.nodeId)).size).toBe(sliceMints.length);
           }
@@ -698,7 +698,7 @@ describe("INV-6 sibling row: the HITL executor mints each slice only through tha
           expect(handles.length).toBe(1);
           // The refusal is non-retriable: the first node's one mint, through the one handle, ends the slice.
           expect(mints.map(({ handleIndex, inv }) => [handleIndex, inv.nodeId])).toEqual([[0, nodeId("step0")]]);
-          expect(mints[0]?.inv.origin).toEqual(handles[0]?.minting.origin);
+          expect(mints[0]?.inv.origin).toEqual(handles[0]!.minting.origin);
         },
       ),
       { numRuns: 10 },

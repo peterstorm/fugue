@@ -343,8 +343,8 @@ describe("error-handler middleware", () => {
 
       // Must be logged
       expect(logs.length).toBeGreaterThan(0);
-      expect(logs[0].msg).toBe("Framework error in request handler");
-      expect(logs[0].data?.kind).toBe("node-crash");
+      expect(logs[0]!.msg).toBe("Framework error in request handler");
+      expect(logs[0]!.data?.kind).toBe("node-crash");
     });
 
     it("does not reflect malformed, accessor-backed, or off-union markers", async () => {
@@ -399,10 +399,10 @@ describe("error-handler middleware", () => {
 
       // (4) logger.error WAS called with the full detail + context server-side
       expect(logs.length).toBe(1);
-      expect(logs[0].msg).toBe("Host error in request handler");
-      expect(logs[0].data?.kind).toBe("internal-invariant-violated");
-      expect(logs[0].data?.detail).toContain("secret internal detail");
-      expect(logs[0].data?.context).toEqual({ forged: "forged-tenant-id-xyz" });
+      expect(logs[0]!.msg).toBe("Host error in request handler");
+      expect(logs[0]!.data?.kind).toBe("internal-invariant-violated");
+      expect(logs[0]!.data?.detail).toContain("secret internal detail");
+      expect(logs[0]!.data?.context).toEqual({ forged: "forged-tenant-id-xyz" });
     });
 
     it("worker-unavailable → 503 with generic message, no details, Retry-After preserved; logs full detail", async () => {
@@ -434,9 +434,9 @@ describe("error-handler middleware", () => {
 
       // (4) full detail (incl. tenant) logged server-side only
       expect(logs.length).toBe(1);
-      expect(logs[0].msg).toBe("Host error in request handler");
-      expect(logs[0].data?.kind).toBe("worker-unavailable");
-      expect(logs[0].data?.detail).toContain("acme-secret-tenant");
+      expect(logs[0]!.msg).toBe("Host error in request handler");
+      expect(logs[0]!.data?.kind).toBe("worker-unavailable");
+      expect(logs[0]!.data?.detail).toContain("acme-secret-tenant");
     });
 
     it("auth-service-unavailable → 503 with the redacted generic body, no details, no Retry-After; logs the operation", async () => {
@@ -458,8 +458,8 @@ describe("error-handler middleware", () => {
 
       expect(formatHostError(hostErr)).toBe("authentication service unavailable during 'jwks-secret-operation'");
       expect(logs.length).toBe(1);
-      expect(logs[0].data?.kind).toBe("auth-service-unavailable");
-      expect(logs[0].data?.detail).toContain("jwks-secret-operation");
+      expect(logs[0]!.data?.kind).toBe("auth-service-unavailable");
+      expect(logs[0]!.data?.detail).toContain("jwks-secret-operation");
     });
 
     it("AS-009: capability-catalog-invalid → 500 with generic message, no details; logs every named capability", async () => {
@@ -483,9 +483,9 @@ describe("error-handler middleware", () => {
       expect(body.details).toBeUndefined();
       expect(raw).not.toContain("msgraph:files.read");
       expect(logs.length).toBe(1);
-      expect(logs[0].data?.kind).toBe("capability-catalog-invalid");
-      expect(logs[0].data?.detail).toContain("'msgraph:files.read'");
-      expect(logs[0].data?.detail).toContain("'crm:accounts.read'");
+      expect(logs[0]!.data?.kind).toBe("capability-catalog-invalid");
+      expect(logs[0]!.data?.detail).toContain("'msgraph:files.read'");
+      expect(logs[0]!.data?.detail).toContain("'crm:accounts.read'");
     });
 
     it("AS-013: identity-config-invalid → 500 with generic message, no details; logs every named agent client", async () => {
@@ -509,10 +509,10 @@ describe("error-handler middleware", () => {
       expect(body.details).toBeUndefined();
       expect(raw).not.toContain("fugue-agent-mail");
       expect(logs.length).toBe(1);
-      expect(logs[0].data?.kind).toBe("identity-config-invalid");
-      expect(logs[0].data?.detail).toContain("ENTRA_IDENTITY_MODEL");
-      expect(logs[0].data?.detail).toContain("'fugue-agent-mail'");
-      expect(logs[0].data?.detail).toContain("'fugue-agent-ops'");
+      expect(logs[0]!.data?.kind).toBe("identity-config-invalid");
+      expect(logs[0]!.data?.detail).toContain("ENTRA_IDENTITY_MODEL");
+      expect(logs[0]!.data?.detail).toContain("'fugue-agent-mail'");
+      expect(logs[0]!.data?.detail).toContain("'fugue-agent-ops'");
     });
   });
 
@@ -1049,9 +1049,9 @@ describe("error-handler middleware", () => {
       await app.request("/throw");
 
       expect(logs.length).toBe(1);
-      expect(logs[0].msg).toBe("Unhandled error in request handler");
-      expect(logs[0].data?.error).toBe("oops");
-      expect(logs[0].data?.stack).toBeDefined();
+      expect(logs[0]!.msg).toBe("Unhandled error in request handler");
+      expect(logs[0]!.data?.error).toBe("oops");
+      expect(logs[0]!.data?.stack).toBeDefined();
     });
 
     it("logs a wrapped non-Error cause through total diagnostics", async () => {
@@ -1074,8 +1074,8 @@ describe("error-handler middleware", () => {
 
       await app.request("/throw");
 
-      expect(logs[0].data?.causeMessage).toBe("root cause");
-      expect(logs[0].data?.causeStack).toBeDefined();
+      expect(logs[0]!.data?.causeMessage).toBe("root cause");
+      expect(logs[0]!.data?.causeStack).toBeDefined();
     });
   });
 });

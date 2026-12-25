@@ -122,18 +122,18 @@ describe("the report is what then happens", () => {
     const runs = tempDir();
     const job = await park(runs, "r1");
     const diff = await report({ before: dagFile(), after: dagFile(after), runs });
-    const [verdict] = diff.runs!.checked;
+    const verdict = diff.runs!.checked[0]!;
     expect(verdict).toMatchObject({ run: "r1", phase: "suspended", recognised: true, verdict: diff.parkedRun });
 
     const resumed = await run(letters(after), after, job, approve);
     if (resumed.ok) {
-      expect(verdict!.verdict).toBe("continues");
+      expect(verdict.verdict).toBe("continues");
       const recorded = (job.data.context as { __behaviourChanges?: unknown }).__behaviourChanges ?? [];
-      expect(verdict!.changes).toEqual(recorded as typeof verdict.changes);
+      expect(verdict.changes).toEqual(recorded as typeof verdict.changes);
     } else {
       expect(resumed.error.kind).toBe("checkpoint-version-mismatch");
-      expect(verdict!.verdict).toBe("refused");
-      expect(verdict!.changes).toEqual((resumed.error as { changes?: typeof verdict.changes }).changes ?? []);
+      expect(verdict.verdict).toBe("refused");
+      expect(verdict.changes).toEqual((resumed.error as { changes?: typeof verdict.changes }).changes ?? []);
     }
     expect(diff.safe).toBe(resumed.ok);
   });

@@ -63,8 +63,10 @@ const harness = (files: Record<string, string> = {}): Harness => {
     if (s === undefined) { s = createInMemoryTokenStore(); tenantStores.set(tenant, s); }
     return s;
   };
-  const readFile = (p: string): Result<string, HostError> =>
-    p in files ? ok(files[p]) : err({ kind: "config-invalid", message: `bootstrap file '${p}' unreadable (ENOENT)` });
+  const readFile = (p: string): Result<string, HostError> => {
+    const text = files[p];
+    return text !== undefined ? ok(text) : err({ kind: "config-invalid", message: `bootstrap file '${p}' unreadable (ENOENT)` });
+  };
   const deps: BootstrapDeps = { registry, platformTokenStore, tenantTokenStore, now: () => 1_000, readFile, logger: silentLog };
   return { deps, platformTokenStore, tenantTokenStore, registry };
 };

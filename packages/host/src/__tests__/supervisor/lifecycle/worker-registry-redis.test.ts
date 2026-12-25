@@ -461,7 +461,7 @@ describe("buildWorkerSpawn: argv + env + heap cap (AD-9)", () => {
     expect(plan.env.WORKER_UDS_DIR).toBe("/custom/uds");
     // The worker reconstructs its socket from WORKER_UDS_DIR + tenant — it MUST
     // equal exactly the supervisor-chosen spec.udsPath (structural FR-004 match).
-    expect(workerSocketPath(plan.env.WORKER_UDS_DIR, tid("acme"))).toBe("/custom/uds/acme.sock");
+    expect(workerSocketPath(plan.env.WORKER_UDS_DIR!, tid("acme"))).toBe("/custom/uds/acme.sock");
   });
 
   test("WORKER_UDS_DIR override wins over a stale inherited value", () => {

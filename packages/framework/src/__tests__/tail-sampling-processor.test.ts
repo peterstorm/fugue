@@ -72,7 +72,7 @@ describe("TailSamplingProcessor", () => {
 
     proc.onEnd(root);
     expect(exported.length).toBe(1);
-    expect(exported[0].length).toBe(2);
+    expect(exported[0]!.length).toBe(2);
     expect(proc.exported).toBe(1);
     expect(proc.dropped).toBe(0);
   });
@@ -134,7 +134,7 @@ describe("TailSamplingProcessor", () => {
     }));
 
     expect(seen).toHaveLength(1);
-    expect(seen[0].runId).toBe("run-abc-42");
+    expect(seen[0]!.runId).toBe("run-abc-42");
   });
 
   it("RunSummary.runId falls back to tr-<traceId> when attribute absent", () => {
@@ -148,7 +148,7 @@ describe("TailSamplingProcessor", () => {
     proc.onEnd(fakeSpan({ traceId: "t-runid-2", spanId: "r1" }));
 
     expect(seen).toHaveLength(1);
-    expect(seen[0].runId).toBe("tr-t-runid-2");
+    expect(seen[0]!.runId).toBe("tr-t-runid-2");
   });
 
   // W5.7 — forceFlush must wait for in-flight exports to settle.
@@ -234,7 +234,7 @@ describe("TailSamplingProcessor", () => {
     proc.onEnd(fakeSpan({ traceId: "t6", spanId: "r1" }));
 
     expect(exported.length).toBe(1);
-    expect(exported[0].length).toBe(2);
+    expect(exported[0]!.length).toBe(2);
 
     proc.onEnd(fakeSpan({ traceId: "t7", spanId: "r2" }));
     expect(exported.length).toBe(2);

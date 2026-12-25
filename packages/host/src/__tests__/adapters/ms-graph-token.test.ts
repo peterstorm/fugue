@@ -66,10 +66,10 @@ describe("createMsGraphTokenProvider — request shape", () => {
     const get = createMsGraphTokenProvider({ ...baseConfig, fetchImpl: ep.fetchImpl });
     await expect(get()).resolves.toBe("tok-1");
     expect(ep.calls).toHaveLength(1);
-    expect(ep.calls[0].url).toBe("https://login.microsoftonline.com/tenant-1/oauth2/v2.0/token");
-    expect(ep.calls[0].init.method).toBe("POST");
-    expect(ep.calls[0].init.headers["content-type"]).toBe("application/x-www-form-urlencoded");
-    const body = new URLSearchParams(ep.calls[0].init.body);
+    expect(ep.calls[0]!.url).toBe("https://login.microsoftonline.com/tenant-1/oauth2/v2.0/token");
+    expect(ep.calls[0]!.init.method).toBe("POST");
+    expect(ep.calls[0]!.init.headers["content-type"]).toBe("application/x-www-form-urlencoded");
+    const body = new URLSearchParams(ep.calls[0]!.init.body);
     expect(body.get("grant_type")).toBe("client_credentials");
     expect(body.get("client_id")).toBe("client-1");
     expect(body.get("client_secret")).toBe(SECRET);
@@ -85,8 +85,8 @@ describe("createMsGraphTokenProvider — request shape", () => {
       fetchImpl: ep.fetchImpl,
     });
     await get();
-    expect(ep.calls[0].url).toBe("https://login.microsoftonline.us/tenant-1/oauth2/v2.0/token");
-    expect(new URLSearchParams(ep.calls[0].init.body).get("scope")).toBe("https://graph.microsoft.us/.default");
+    expect(ep.calls[0]!.url).toBe("https://login.microsoftonline.us/tenant-1/oauth2/v2.0/token");
+    expect(new URLSearchParams(ep.calls[0]!.init.body).get("scope")).toBe("https://graph.microsoft.us/.default");
   });
 });
 

@@ -342,11 +342,11 @@ const proveReplayedState = <S, E, C>(
     state: genesis.state,
     context: genesis.context,
   };
-  for (let i = 0; i < events.length - 1; i++) {
+  for (const [i, event] of events.slice(0, -1).entries()) {
     const stepped = guardCheckpointCorrupt(
       runId,
       `${join(directory, EVENTS_DIR)}: machine.transition/fold threw at prefix-scan step ${i} (event index ${i}) of run ${runId} while comparing checkpoint ${renderStateKey(checkpointKey)} against the replay`,
-      () => foldStep(current, events[i], machine),
+      () => foldStep(current, event, machine),
     );
     if (!stepped.ok) return stepped;
     current = stepped.value;

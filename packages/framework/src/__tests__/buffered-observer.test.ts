@@ -76,8 +76,8 @@ describe("BufferedObserver", () => {
 
     // 3 buffered + 1 run-end = 4
     expect(inner.events).toHaveLength(4);
-    expect(inner.events[0].type).toBe("run-start");
-    expect(inner.events[3].type).toBe("run-end");
+    expect(inner.events[0]!.type).toBe("run-start");
+    expect(inner.events[3]!.type).toBe("run-end");
   });
 
   it("shouldFlush=false drops events but updates aggregates", () => {

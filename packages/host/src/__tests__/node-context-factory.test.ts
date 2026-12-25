@@ -466,7 +466,7 @@ describe("createNamespacedCache", () => {
 
     const errorLogs = logs.filter(l => l.level === "error");
     expect(errorLogs.length).toBeGreaterThan(0);
-    expect(errorLogs[0].msg).toContain("exceeded threshold");
+    expect(errorLogs[0]!.msg).toContain("exceeded threshold");
   });
 
   it.each([

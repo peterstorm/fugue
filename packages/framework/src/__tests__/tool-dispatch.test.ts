@@ -83,8 +83,8 @@ describe("dispatchToolCallsWithSpans", () => {
     ];
     const results = await dispatchToolCallsWithSpans(calls, [echoTool], makeCtx());
     expect(results).toHaveLength(2);
-    expect(results[0].content).toEqual({ echo: "a" });
-    expect(results[1].content).toEqual({ echo: "b" });
+    expect(results[0]!.content).toEqual({ echo: "a" });
+    expect(results[1]!.content).toEqual({ echo: "b" });
   });
 
   test("tracer.withSpan throwing propagates as rejection", async () => {
@@ -104,7 +104,7 @@ describe("dispatchToolCallsWithSpans", () => {
       [echoTool],
       makeCtx({ tracer: undefined as unknown as Tracer }),
     );
-    expect(results[0].content).toEqual({ echo: "x" });
+    expect(results[0]!.content).toEqual({ echo: "x" });
   });
 });
 

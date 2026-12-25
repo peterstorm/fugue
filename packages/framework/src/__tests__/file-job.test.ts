@@ -149,7 +149,7 @@ describe("createFileJob — kernel-driven crash-window dedup via runStateMachine
     expect(afterCrash.ok).toBe(true);
     if (!afterCrash.ok) return;
     expect(afterCrash.value).toHaveLength(1);
-    expect((afterCrash.value[0].event as E).type).toBe("STEP");
+    expect((afterCrash.value[0]!.event as E).type).toBe("STEP");
     expect(createFileJournal(dir).readCheckpoint()).toBeNull();
 
     // Worker attempt 2: a FRESH job instance over the same directory (new
@@ -245,7 +245,7 @@ describe("createFileJob — durability across fresh instances", () => {
     expect(after.ok).toBe(true);
     if (!after.ok) return;
     expect(after.value.map((r) => Number(r.sequence))).toEqual([0, 1, 2]);
-    expect(String(after.value[2].dedupKey)).toBe("post:1");
+    expect(String(after.value[2]!.dedupKey)).toBe("post:1");
     expect(createFileJournal(dir).readCheckpoint()).toContain('"succeeded"');
   });
 });

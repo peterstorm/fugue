@@ -77,11 +77,12 @@ function parseEnvelope(
   const payloadIndex = fields.indexOf("payload");
   if (payloadIndex === -1) {
     // The legacy encoding (no payload field), not corruption: rebuild from the field pairs.
-    const obj: Record<string, string> = {};
-    for (let i = 0; i < fields.length; i += 2) obj[fields[i]] = fields[i + 1];
+    const obj: Record<string, string | undefined> = {};
+    for (const [i, field] of fields.entries()) if (i % 2 === 0) obj[field] = fields[i + 1];
     return envelopeFromEntryId(entryId, obj);
   }
-  if (payloadIndex + 1 >= fields.length) {
+  const raw = fields[payloadIndex + 1];
+  if (raw === undefined) {
     // A truncated entry: fail closed rather than fabricate history.
     fwLogger().warn(
       `[readEvents] stream "${streamKey}" entry "${entryId}" has a payload key with no value — refusing to fabricate an event`,
@@ -91,7 +92,6 @@ function parseEnvelope(
     );
   }
 
-  const raw = fields[payloadIndex + 1];
   let parsed: unknown;
   try {
     parsed = deserializeValue(JSON.parse(raw));

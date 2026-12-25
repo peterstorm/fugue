@@ -843,8 +843,7 @@ const childrenOf = (frames: readonly ScanFrame[]): ScanExpansion => ({ kind: "ch
 const mapFrames = (value: ReadonlyMap<unknown, unknown>, frame: ScanFrame): ScanFrame[] => {
   const entries = [...value.entries()];
   const frames: ScanFrame[] = [];
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const [k, v] = entries[i];
+  for (const [i, [k, v]] of [...entries.entries()].toReversed()) {
     frames.push(childFrame(frame, v, `[map entry #${i} value]`));
     frames.push(childFrame(frame, k, `[map entry #${i} key]`));
   }
@@ -884,8 +883,7 @@ const plainObjectExpansion = (value: object, frame: ScanFrame): ScanExpansion =>
     }
   }
   const frames: ScanFrame[] = [];
-  for (let i = keys.length - 1; i >= 0; i--) {
-    const key = keys[i];
+  for (const key of keys.toReversed()) {
     frames.push(childFrame(frame, ownValue(value, key), renderPathSegment(key)));
   }
   return childrenOf(frames);

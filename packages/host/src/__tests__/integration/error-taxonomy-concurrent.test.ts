@@ -171,7 +171,7 @@ describe("Integration — per-tenant error taxonomy under concurrency (SC-012)",
 
       // Every response carries the EXACT status for its OWN tenant — ZERO bleed.
       for (const r of results) {
-        expect(r.status).toBe(expected[r.id]);
+        expect(r.status).toBe(expected[r.id]!);
       }
 
       // Taxonomy detail assertions.

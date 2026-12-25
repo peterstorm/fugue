@@ -59,8 +59,8 @@ describe("SC-006 gate integrity pins", () => {
       "file/event-log.ts",
     );
     expect(positives).toHaveLength(1);
-    expect(positives[0].importSpecifier).toContain("__brandRunIdUnchecked");
-    expect(positives[0].importSpecifier).toContain("__brandDagIdUnchecked");
+    expect(positives[0]!.importSpecifier).toContain("__brandRunIdUnchecked");
+    expect(positives[0]!.importSpecifier).toContain("__brandDagIdUnchecked");
 
     const deepSpelling = findUncheckedBrandImports(
       `import { __brandNodeIdUnchecked } from "../../types/ids.js";\n`,
@@ -69,7 +69,7 @@ describe("SC-006 gate integrity pins", () => {
     expect(deepSpelling).toHaveLength(1);
     // The refusal names every sanctioned production importer, so it cannot drift from the gate.
     for (const sanctioned of ["checkpoint/checkpointer.ts", "checkpoint/redis-checkpointer.ts", "file/checkpointer-codec.ts"]) {
-      expect(positives[0].reason).toContain(sanctioned);
+      expect(positives[0]!.reason).toContain(sanctioned);
     }
 
     // Negative: whitelisted profiled deserialization / pinning test modules
@@ -134,8 +134,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     const dir = setup({ "state-machine/bad.ts": `import x from "ioredis";\n` });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("ioredis");
-    expect(violations[0].file).toContain("state-machine/bad.ts");
+    expect(violations[0]!.importSpecifier).toBe("ioredis");
+    expect(violations[0]!.file).toContain("state-machine/bad.ts");
   });
 
   it("detects import type in state-machine/", () => {
@@ -144,8 +144,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("ioredis");
-    expect(violations[0].file).toContain("state-machine/bad2.ts");
+    expect(violations[0]!.importSpecifier).toBe("ioredis");
+    expect(violations[0]!.file).toContain("state-machine/bad2.ts");
   });
 
   it("detects dynamic import() in state-machine/", () => {
@@ -154,8 +154,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("ioredis");
-    expect(violations[0].file).toContain("state-machine/bad3.ts");
+    expect(violations[0]!.importSpecifier).toBe("ioredis");
+    expect(violations[0]!.file).toContain("state-machine/bad3.ts");
   });
 
   it("detects export { ... } from in state-machine/", () => {
@@ -164,8 +164,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("bullmq");
-    expect(violations[0].file).toContain("state-machine/bad4.ts");
+    expect(violations[0]!.importSpecifier).toBe("bullmq");
+    expect(violations[0]!.file).toContain("state-machine/bad4.ts");
   });
 
   it("detects export type { ... } from in state-machine/", () => {
@@ -174,7 +174,7 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("bullmq");
+    expect(violations[0]!.importSpecifier).toBe("bullmq");
   });
 
   it("detects export * from in state-machine/", () => {
@@ -183,7 +183,7 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("bullmq");
+    expect(violations[0]!.importSpecifier).toBe("bullmq");
   });
 
   it("detects require() call in state-machine/", () => {
@@ -192,8 +192,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("ioredis");
-    expect(violations[0].file).toContain("state-machine/bad5.ts");
+    expect(violations[0]!.importSpecifier).toBe("ioredis");
+    expect(violations[0]!.file).toContain("state-machine/bad5.ts");
   });
 
   it("detects queue-bullmq sub-path import in dag-runtime/", () => {
@@ -202,8 +202,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("queue-bullmq/whatever");
-    expect(violations[0].file).toContain("dag-runtime/bad6.ts");
+    expect(violations[0]!.importSpecifier).toBe("queue-bullmq/whatever");
+    expect(violations[0]!.file).toContain("dag-runtime/bad6.ts");
   });
 
   it("allows bullmq and ioredis inside queue-bullmq/", () => {
@@ -234,8 +234,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("bullmq");
-    expect(violations[0].file).toContain("dag-runtime/bad-bullmq.ts");
+    expect(violations[0]!.importSpecifier).toBe("bullmq");
+    expect(violations[0]!.file).toContain("dag-runtime/bad-bullmq.ts");
   });
 
   it("detects ioredis direct import in dag-runtime/", () => {
@@ -244,8 +244,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("ioredis");
-    expect(violations[0].file).toContain("dag-runtime/bad-ioredis.ts");
+    expect(violations[0]!.importSpecifier).toBe("ioredis");
+    expect(violations[0]!.file).toContain("dag-runtime/bad-ioredis.ts");
   });
 
   // ---- scheduler symmetric coverage ----
@@ -256,8 +256,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("bullmq");
-    expect(violations[0].file).toContain("scheduler/bad-bullmq.ts");
+    expect(violations[0]!.importSpecifier).toBe("bullmq");
+    expect(violations[0]!.file).toContain("scheduler/bad-bullmq.ts");
   });
 
   it("detects ioredis import in scheduler/", () => {
@@ -266,8 +266,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("ioredis");
-    expect(violations[0].file).toContain("scheduler/bad-ioredis.ts");
+    expect(violations[0]!.importSpecifier).toBe("ioredis");
+    expect(violations[0]!.file).toContain("scheduler/bad-ioredis.ts");
   });
 
   it("detects queue-bullmq sub-path import in scheduler/", () => {
@@ -276,8 +276,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("queue-bullmq/adapter");
-    expect(violations[0].file).toContain("scheduler/bad-qb.ts");
+    expect(violations[0]!.importSpecifier).toBe("queue-bullmq/adapter");
+    expect(violations[0]!.file).toContain("scheduler/bad-qb.ts");
   });
 
   it("allows cron-parser import in scheduler/", () => {
@@ -296,8 +296,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("bullmq");
-    expect(violations[0].file).toContain("file/bad-bullmq.ts");
+    expect(violations[0]!.importSpecifier).toBe("bullmq");
+    expect(violations[0]!.file).toContain("file/bad-bullmq.ts");
   });
 
   it("detects ioredis import in file/", () => {
@@ -306,8 +306,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("ioredis");
-    expect(violations[0].file).toContain("file/bad-ioredis.ts");
+    expect(violations[0]!.importSpecifier).toBe("ioredis");
+    expect(violations[0]!.file).toContain("file/bad-ioredis.ts");
   });
 
   it("detects queue-bullmq sub-path import in file/", () => {
@@ -316,8 +316,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("queue-bullmq/adapter");
-    expect(violations[0].file).toContain("file/bad-qb.ts");
+    expect(violations[0]!.importSpecifier).toBe("queue-bullmq/adapter");
+    expect(violations[0]!.file).toContain("file/bad-qb.ts");
   });
 
   it("detects broker import in the src/file.ts barrel itself (exact-file scope)", () => {
@@ -326,8 +326,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("bullmq");
-    expect(violations[0].file).toBe("file.ts");
+    expect(violations[0]!.importSpecifier).toBe("bullmq");
+    expect(violations[0]!.file).toBe("file.ts");
   });
 
   // ---- file cache-error vocabulary boundary ----
@@ -348,9 +348,9 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
       line: 3,
       importSpecifier: "frameworkError.cacheError",
     });
-    expect(violations[0].reason).toContain("fileCacheError/fileOperationError");
-    expect(violations[0].reason).toContain("FileOperation");
-    expect(violations[0].reason).toContain("file/boundary-error.ts");
+    expect(violations[0]!.reason).toContain("fileCacheError/fileOperationError");
+    expect(violations[0]!.reason).toContain("FileOperation");
+    expect(violations[0]!.reason).toContain("file/boundary-error.ts");
   });
 
   it("follows renamed and namespace imports instead of relying on a brittle source substring", () => {
@@ -495,11 +495,11 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
       });
       const { violations } = checkImports(dir);
       expect(violations).toHaveLength(1);
-      expect(violations[0].importSpecifier).toBe(disallowedBuiltin);
-      expect(violations[0].file).toBe(file);
-      expect(violations[0].reason).toContain("FR-041 forbids Node built-in");
-      expect(violations[0].reason).toContain("only the exact canonical specifiers node:fs, node:crypto, node:path are allowed");
-      expect(violations[0].reason).toContain("Move that capability outside");
+      expect(violations[0]!.importSpecifier).toBe(disallowedBuiltin);
+      expect(violations[0]!.file).toBe(file);
+      expect(violations[0]!.reason).toContain("FR-041 forbids Node built-in");
+      expect(violations[0]!.reason).toContain("only the exact canonical specifiers node:fs, node:crypto, node:path are allowed");
+      expect(violations[0]!.reason).toContain("Move that capability outside");
     });
   }
 
@@ -514,10 +514,10 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
       const dir = setup({ [file]: `import "${bareBuiltin}";\n` });
       const { violations } = checkImports(dir);
       expect(violations).toHaveLength(1);
-      expect(violations[0].importSpecifier).toBe(bareBuiltin);
-      expect(violations[0].file).toBe(file);
-      expect(violations[0].reason).toContain(`normalized as "${canonicalBuiltin}"`);
-      expect(violations[0].reason).toContain("FR-041 forbids Node built-in");
+      expect(violations[0]!.importSpecifier).toBe(bareBuiltin);
+      expect(violations[0]!.file).toBe(file);
+      expect(violations[0]!.reason).toContain(`normalized as "${canonicalBuiltin}"`);
+      expect(violations[0]!.reason).toContain("FR-041 forbids Node built-in");
     });
   }
 
@@ -533,10 +533,10 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
       const dir = setup({ [file]: `import "${builtinSubpath}";\n` });
       const { violations } = checkImports(dir);
       expect(violations).toHaveLength(1);
-      expect(violations[0].importSpecifier).toBe(builtinSubpath);
-      expect(violations[0].file).toBe(file);
-      expect(violations[0].reason).toContain(canonicalBuiltin);
-      expect(violations[0].reason).toContain("built-in subpaths are not approved");
+      expect(violations[0]!.importSpecifier).toBe(builtinSubpath);
+      expect(violations[0]!.file).toBe(file);
+      expect(violations[0]!.reason).toContain(canonicalBuiltin);
+      expect(violations[0]!.reason).toContain("built-in subpaths are not approved");
     });
   }
 
@@ -556,8 +556,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("../queue-bullmq/adapter.js");
-    expect(violations[0].file).toBe("file/x.ts");
+    expect(violations[0]!.importSpecifier).toBe("../queue-bullmq/adapter.js");
+    expect(violations[0]!.file).toBe("file/x.ts");
   });
 
   it("detects the src/file.ts barrel importing broker via ./queue-bullmq/ relative specifier", () => {
@@ -566,8 +566,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("./queue-bullmq/adapter.js");
-    expect(violations[0].file).toBe("file.ts");
+    expect(violations[0]!.importSpecifier).toBe("./queue-bullmq/adapter.js");
+    expect(violations[0]!.file).toBe("file.ts");
   });
 
   it("detects file/ importing the bullmq barrel via ../bullmq relative specifier", () => {
@@ -576,8 +576,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("../bullmq");
-    expect(violations[0].file).toBe("file/y.ts");
+    expect(violations[0]!.importSpecifier).toBe("../bullmq");
+    expect(violations[0]!.file).toBe("file/y.ts");
   });
 
   it("detects broker import in a file-backend test file under __tests__/", () => {
@@ -586,8 +586,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("bullmq");
-    expect(violations[0].file).toBe("__tests__/file-atomic.test.ts");
+    expect(violations[0]!.importSpecifier).toBe("bullmq");
+    expect(violations[0]!.file).toBe("__tests__/file-atomic.test.ts");
   });
 
   it("gates every current file-backend test through the file-*.test.ts pattern", () => {
@@ -628,8 +628,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("../../queue-bullmq/adapter.js");
-    expect(violations[0].file).toBe("file/sub/x.ts");
+    expect(violations[0]!.importSpecifier).toBe("../../queue-bullmq/adapter.js");
+    expect(violations[0]!.file).toBe("file/sub/x.ts");
   });
 
   it("detects a depth-N relative broker import that resolves ABOVE srcDir (escape hop)", () => {
@@ -642,8 +642,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("../../../../queue-bullmq/adapter.js");
-    expect(violations[0].file).toBe("file/sub/x2.ts");
+    expect(violations[0]!.importSpecifier).toBe("../../../../queue-bullmq/adapter.js");
+    expect(violations[0]!.file).toBe("file/sub/x2.ts");
   });
 
   it("allows a depth-N relative import into framework core from a nested file/ module", () => {
@@ -667,8 +667,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("bullmq");
-    expect(violations[0].file).toBe("file/side-effect-bullmq.ts");
+    expect(violations[0]!.importSpecifier).toBe("bullmq");
+    expect(violations[0]!.file).toBe("file/side-effect-bullmq.ts");
   });
 
   it("detects single-quoted side-effect imports too, in the src/file.ts barrel", () => {
@@ -677,8 +677,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("queue-bullmq");
-    expect(violations[0].file).toBe("file.ts");
+    expect(violations[0]!.importSpecifier).toBe("queue-bullmq");
+    expect(violations[0]!.file).toBe("file.ts");
   });
 
   it("allows a side-effect import of an approved canonical Node built-in in file/", () => {
@@ -697,8 +697,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("queue-bullmq");
-    expect(violations[0].file).toContain("state-machine/bad-exact.ts");
+    expect(violations[0]!.importSpecifier).toBe("queue-bullmq");
+    expect(violations[0]!.file).toContain("state-machine/bad-exact.ts");
   });
 
   // ---- Wave 7 §7.2 / §7.3: dag-runtime/ must not import from executor/ ----
@@ -710,8 +710,8 @@ describe("SC-006 extractImports — synthetic fixtures (FR-043)", () => {
     });
     const { violations } = checkImports(dir);
     expect(violations).toHaveLength(1);
-    expect(violations[0].importSpecifier).toBe("../executor/run-dag.js");
-    expect(violations[0].file).toContain("dag-runtime/bad-executor-import.ts");
+    expect(violations[0]!.importSpecifier).toBe("../executor/run-dag.js");
+    expect(violations[0]!.file).toContain("dag-runtime/bad-executor-import.ts");
   });
 
   it("allows dag-runtime/ importing from ../shared/", () => {

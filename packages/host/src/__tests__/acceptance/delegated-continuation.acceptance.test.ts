@@ -920,7 +920,7 @@ describe("CT-3 laws", () => {
       await awaitReview(world, runId);
       const before = custodyAtRest(world, runId);
       expect(before).toHaveLength(1);
-      const established = before[0]?.value;
+      const established = before[0]!.value;
       // The gated node's own delegated acquisition redeemed before the gate.
       const redeemsAtGate = refreshRequests(world).length;
       expect(redeemsAtGate).toBeGreaterThan(0);

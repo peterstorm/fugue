@@ -125,7 +125,7 @@ describe("Concurrency Limiter", () => {
       const { state: afterAcquire, tokens } = acquireN(state, DAG_A, 1);
       expect(afterAcquire.global.current).toBe(1);
 
-      const released = release(afterAcquire, tokens[0]);
+      const released = release(afterAcquire, tokens[0]!);
       expect(released.global.current).toBe(0);
       expect(released.perDag.get(DAG_A)!.current).toBe(0);
     });
@@ -142,7 +142,7 @@ describe("Concurrency Limiter", () => {
       const { state: afterA, tokens: tokensA } = acquireN(state, DAG_A, 2);
       const { state: afterB } = acquireN(afterA, DAG_B, 3);
 
-      const released = release(afterB, tokensA[0]);
+      const released = release(afterB, tokensA[0]!);
       expect(released.perDag.get(DAG_A)!.current).toBe(1);
       expect(released.perDag.get(DAG_B)!.current).toBe(3);
       expect(released.global.current).toBe(4); // was 5, now 4
@@ -152,7 +152,7 @@ describe("Concurrency Limiter", () => {
       const state = initConcurrency();
       const { state: afterAcquire, tokens } = acquireN(state, DAG_A, 1);
       const originalCurrent = afterAcquire.global.current;
-      release(afterAcquire, tokens[0]);
+      release(afterAcquire, tokens[0]!);
       expect(afterAcquire.global.current).toBe(originalCurrent);
     });
   });
@@ -359,7 +359,7 @@ describe("Concurrency Limiter", () => {
             const tokensByDag: Map<DagId, AcquireToken[]> = new Map();
 
             for (const { action, dagIdx } of actions) {
-              const id = dags[dagIdx];
+              const id = dags[dagIdx]!;
               if (action === "acquire") {
                 const result = acquire(state, id, NOW);
                 if (result.ok) {
@@ -368,9 +368,8 @@ describe("Concurrency Limiter", () => {
                   tokensByDag.set(id, [...existing, result.value.token]);
                 }
               } else {
-                const tokens = tokensByDag.get(id) ?? [];
-                if (tokens.length > 0) {
-                  const [token, ...rest] = tokens;
+                const [token, ...rest] = tokensByDag.get(id) ?? [];
+                if (token !== undefined) {
                   tokensByDag.set(id, rest);
                   state = release(state, token);
                 }

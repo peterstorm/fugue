@@ -168,13 +168,12 @@ const parseDecimalComponent = (raw: string): number | null => {
 export const parseCompositeNodeKey = (key: string): ParsedCompositeNodeKey | null => {
   if (typeof key !== "string") return null;
 
-  const parts = key.split("@");
-  if (parts.length === 1) {
+  if (!key.includes("@")) {
     return isIdComponent(key) ? { form: "canonical", nodeId: key } : null;
   }
-  if (parts.length !== 4) return null;
 
-  const [namespace, nodeId, indexRaw, attemptRaw] = parts;
+  const [namespace, nodeId, indexRaw, attemptRaw, ...extra] = key.split("@");
+  if (indexRaw === undefined || attemptRaw === undefined || extra.length > 0) return null;
   if (!isIdComponent(namespace) || !isIdComponent(nodeId)) return null;
   const index = parseDecimalComponent(indexRaw);
   if (index === null) return null;

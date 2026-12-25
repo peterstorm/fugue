@@ -52,7 +52,7 @@ const makeFakeGraph = (state: FakeGraphState): FetchLike =>
     }
     const childrenMatch = path.match(/^\/drives\/drv-1\/items\/([^/?]+)\/children\?/);
     if (childrenMatch) {
-      const folder = decodeURIComponent(childrenMatch[1]);
+      const folder = decodeURIComponent(childrenMatch[1]!);
       // Real Graph 404s a children listing on a deleted item — the fake must
       // too (the folder self-heal test depends on it).
       if (!state.children.has(folder)) {
@@ -67,7 +67,7 @@ const makeFakeGraph = (state: FakeGraphState): FetchLike =>
     // ── inner adapter calls (driveItem addressing) ────────────────────────
     const itemMatch = path.match(/^\/drives\/drv-1\/items\/([^/?]+)(\/content)?$/);
     if (itemMatch) {
-      const id = decodeURIComponent(itemMatch[1]);
+      const id = decodeURIComponent(itemMatch[1]!);
       const isContent = itemMatch[2] !== undefined;
       if (state.missing.has(id)) {
         return new Response(JSON.stringify({ error: { code: "itemNotFound", message: "item not found" } }), {

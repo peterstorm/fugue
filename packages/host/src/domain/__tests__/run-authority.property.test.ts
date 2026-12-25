@@ -1013,8 +1013,8 @@ describe("parseRunAccess", () => {
         const wire = wireOf(authority.access);
         const list = (["app", "delegated"] as const).find((key) => Array.isArray(wire[key]) && (wire[key] as unknown[]).length > 0);
         if (list === undefined) return;
-        const [[, entry], ...rest] = wire[list] as [string, WireRecord][];
-        const capability = entry!["capability"] as WireRecord;
+        const [[, entry], ...rest] = wire[list] as [[string, WireRecord], ...[string, WireRecord][]];
+        const capability = entry["capability"] as WireRecord;
         const renamed = [bad, { ...entry, capability: { ...capability, name: bad } }];
         expect(parseRunAccess({ ...wire, [list]: [renamed, ...rest] })).toEqual({ ok: false, error: "access-corrupt" });
       }),

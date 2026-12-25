@@ -61,7 +61,7 @@ describe("createInMemoryEventLogReader", () => {
     const all = await reader.readEvents("range-queue", "range-job");
     expect(all).toHaveLength(3);
 
-    const midTs = all[1].recordedAtMs;
+    const midTs = all[1]!.recordedAtMs;
     const sliced = await reader.readEventsBetween(
       "range-queue",
       "range-job",

@@ -73,7 +73,7 @@ describe("concurrency properties", () => {
 
           // Release in reverse order
           for (let i = tokens.length - 1; i >= 0; i--) {
-            state = release(state, tokens[i]);
+            state = release(state, tokens[i]!);
           }
 
           expect(state.global.current).toBe(0);

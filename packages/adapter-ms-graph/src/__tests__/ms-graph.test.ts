@@ -193,11 +193,11 @@ describe("createMsGraphAdapter — getContent", () => {
 
     expect(seen).toHaveLength(2);
     // Graph hop carries the token…
-    expect(seen[0].url).toBe("https://graph.microsoft.com/v1.0/drives/d/items/i/content");
-    expect(seen[0].auth).toBe(`Bearer ${TOKEN}`);
+    expect(seen[0]!.url).toBe("https://graph.microsoft.com/v1.0/drives/d/items/i/content");
+    expect(seen[0]!.auth).toBe(`Bearer ${TOKEN}`);
     // …the off-origin redirect target must NOT.
-    expect(seen[1].url).toBe(cdnUrl);
-    expect(seen[1].auth).toBeUndefined();
+    expect(seen[1]!.url).toBe(cdnUrl);
+    expect(seen[1]!.auth).toBeUndefined();
   });
 
   it("maps an error status from the off-origin redirect target to a node-crash (an expired presigned download URL → 403)", async () => {

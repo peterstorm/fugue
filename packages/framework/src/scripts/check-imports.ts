@@ -253,6 +253,7 @@ function extractImports(source: string): Array<{ specifier: string; line: number
     let match: RegExpExecArray | null;
     while ((match = re.exec(source)) !== null) {
       const specifier = match[1];
+      if (specifier === undefined) throw new Error(`${re} matched an import without its specifier`);
       const before = source.slice(0, match.index);
       const line = before.split("\n").length;
       results.push({ specifier, line });

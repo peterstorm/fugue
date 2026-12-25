@@ -176,9 +176,9 @@ const EVENT_FILE_NAME_PATTERN = /^(\d{6})-([0-9a-f]{64})\.json$/;
 export const parseEventFileName = (
   name: string,
 ): Readonly<{ readonly sequence: number; readonly digest: string }> | null => {
-  const match = EVENT_FILE_NAME_PATTERN.exec(name);
-  if (match === null) return null;
-  return { sequence: Number(match[1]), digest: match[2] };
+  const [, sequence, digest] = EVENT_FILE_NAME_PATTERN.exec(name) ?? [];
+  if (sequence === undefined || digest === undefined) return null;
+  return { sequence: Number(sequence), digest };
 };
 
 /**

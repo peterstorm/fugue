@@ -503,7 +503,7 @@ describe("FileCheckpointer — metadata", () => {
     const result = await cp.load(R("run-o"));
     if (!result.ok || result.value === null) throw new Error("expected a loaded run state");
     expect(result.value.meta.nodeCount).toBe(9);
-    expect(readdirSync(join(created[created.length - 1], "run-o"))).toEqual([META_FILE]);
+    expect(readdirSync(join(created[created.length - 1]!, "run-o"))).toEqual([META_FILE]);
   });
 
   it("snapshots every required and optional metadata accessor exactly once before validation", async () => {
@@ -518,7 +518,7 @@ describe("FileCheckpointer — metadata", () => {
       frameworkVersion: 0,
     };
     const firstThen = <T>(field: string, first: T, later: unknown) => () => {
-      reads[field] += 1;
+      reads[field]! += 1;
       return reads[field] === 1 ? first : later;
     };
     const meta = Object.defineProperties({}, {
@@ -959,8 +959,8 @@ describe("FileCheckpointer — composite addressing (FR-022, ADR-0075)", () => {
     for (const [nodeId, , expectedKey] of addresses) {
       // The entry is keyed by the stored nodeKey; `nodeId` inside it still
       // names the real node (ADR-0075).
-      expect(result.value.nodes[expectedKey].output).toBe(expectedKey);
-      expect(result.value.nodes[expectedKey].nodeId).toBe(N(nodeId));
+      expect(result.value.nodes[expectedKey]!.output).toBe(expectedKey);
+      expect(result.value.nodes[expectedKey]!.nodeId).toBe(N(nodeId));
     }
     // Always present, empty when nothing was dropped (round-23 tda-3).
     expect(corruptAddressValues(result.value.corruptNodeAddresses)).toEqual([]);
@@ -995,7 +995,7 @@ describe("FileCheckpointer — composite addressing (FR-022, ADR-0075)", () => {
     const loaded = await cp.load(R("run-fold"));
     if (!loaded.ok || loaded.value === null) throw new Error("expected a loaded run state");
     expect(Object.keys(loaded.value.nodes)).toEqual(["n1"]);
-    expect(loaded.value.nodes["n1"].output).toBe("canonical");
+    expect(loaded.value.nodes["n1"]!.output).toBe("canonical");
   });
 
   it("never collides a composite key with a canonical nodeId of the same spelling", async () => {
@@ -1010,8 +1010,8 @@ describe("FileCheckpointer — composite addressing (FR-022, ADR-0075)", () => {
 
     const result = await cp.load(R("run-collide"));
     if (!result.ok || result.value === null) throw new Error("expected a loaded run state");
-    expect(result.value.nodes["dag"].output).toBe("canonical");
-    expect(result.value.nodes["dag@dag@0@0"].output).toBe("composite");
+    expect(result.value.nodes["dag"]!.output).toBe("canonical");
+    expect(result.value.nodes["dag@dag@0@0"]!.output).toBe("composite");
   });
 
   // `__proto__` matches ID_PATTERN (`_` is in the charset), so it is a
@@ -1032,8 +1032,8 @@ describe("FileCheckpointer — composite addressing (FR-022, ADR-0075)", () => {
     expect(Object.keys(result.value.nodes).sort()).toEqual([...hostileIds].sort());
     for (const id of hostileIds) {
       expect(Object.hasOwn(result.value.nodes, id)).toBe(true);
-      expect(result.value.nodes[id].output).toBe(`out-${id}`);
-      expect(result.value.nodes[id].nodeId).toBe(N(id));
+      expect(result.value.nodes[id]!.output).toBe(`out-${id}`);
+      expect(result.value.nodes[id]!.nodeId).toBe(N(id));
     }
     // Always present, empty when nothing was dropped (round-23 tda-3).
     expect(corruptAddressValues(result.value.corruptNodeAddresses)).toEqual([]);
@@ -1053,7 +1053,7 @@ describe("FileCheckpointer — composite addressing (FR-022, ADR-0075)", () => {
     const result = await cp.load(R("run-proto2"));
     if (!result.ok || result.value === null) throw new Error("expected a loaded run state");
     expect(Object.keys(result.value.nodes)).toEqual(["__proto__@__proto__@1@0"]);
-    expect(result.value.nodes["__proto__@__proto__@1@0"].output).toBe("composite");
+    expect(result.value.nodes["__proto__@__proto__@1@0"]!.output).toBe("composite");
   });
 
   it("addresses node files by the sha256 digest of the stored nodeKey (ADR-0076)", async () => {
@@ -1085,8 +1085,8 @@ describe("FileCheckpointer — output fidelity", () => {
 
     const result = await cp.load(R("run-fid"));
     if (!result.ok || result.value === null) throw new Error("expected a loaded run state");
-    expect(result.value.nodes["n1"].output).toEqual(output);
-    expect(result.value.nodes["n1"].completedAt.toISOString()).toBe("2025-06-01T12:00:00.000Z");
+    expect(result.value.nodes["n1"]!.output).toEqual(output);
+    expect(result.value.nodes["n1"]!.completedAt.toISOString()).toBe("2025-06-01T12:00:00.000Z");
   });
 
   it("round-trips an undefined output without treating the entry as corrupt", async () => {
@@ -1097,7 +1097,7 @@ describe("FileCheckpointer — output fidelity", () => {
     const result = await cp.load(R("run-undef"));
     if (!result.ok || result.value === null) throw new Error("expected a loaded run state");
     expect(Object.keys(result.value.nodes)).toEqual(["n1"]);
-    expect(result.value.nodes["n1"].output).toBeUndefined();
+    expect(result.value.nodes["n1"]!.output).toBeUndefined();
     // Always present, empty when nothing was dropped (round-23 tda-3).
     expect(corruptAddressValues(result.value.corruptNodeAddresses)).toEqual([]);
   });
@@ -1114,7 +1114,7 @@ describe("FileCheckpointer — output fidelity", () => {
 
     const result = await cp.load(R("run-object-keys"));
     if (!result.ok || result.value === null) throw new Error("expected a loaded run state");
-    const output = result.value.nodes["n1"].output;
+    const output = result.value.nodes["n1"]!.output;
     expect(output).toBeInstanceOf(Map);
     expect([...(output as Map<unknown, unknown>).entries()]).toEqual([
       [{ id: 1 }, "first"],
@@ -1134,7 +1134,7 @@ describe("FileCheckpointer — output fidelity", () => {
 
     const result = await cp.load(R("run-object-set"));
     if (!result.ok || result.value === null) throw new Error("expected a loaded run state");
-    const output = result.value.nodes["n1"].output;
+    const output = result.value.nodes["n1"]!.output;
     expect(output).toBeInstanceOf(Set);
     expect([...(output as Set<unknown>).values()]).toEqual([
       { id: 1 },
@@ -1190,7 +1190,7 @@ describe("FileCheckpointer — corrupt node entries (FR-028)", () => {
     const result = await cp.load(R("run-c"));
     if (!result.ok || result.value === null) throw new Error("expected a loaded run state");
     expect(Object.keys(result.value.nodes)).toEqual(["good"]);
-    expect(result.value.nodes["good"].output).toBe("kept");
+    expect(result.value.nodes["good"]!.output).toBe("kept");
     expect(corruptAddressValues(result.value.corruptNodeAddresses)).toEqual([fileName]);
     expectWarningsFor([fileName]);
   });
@@ -1536,7 +1536,7 @@ describe("FileCheckpointer — atomic writes (FR-029)", () => {
     expect(readdirSync(nodesDirOf(directory, "run-at"))).toEqual([`${keyDigest("n1")}.json`]);
     const result = await cp.load(R("run-at"));
     if (!result.ok || result.value === null) throw new Error("expected a loaded run state");
-    expect(result.value.nodes["n1"].output).toBe(3);
+    expect(result.value.nodes["n1"]!.output).toBe(3);
   });
 
   it("a reader never observes .tmp.<token> crash litter — only the committed entry", async () => {
@@ -1549,7 +1549,7 @@ describe("FileCheckpointer — atomic writes (FR-029)", () => {
 
     const result = await cp.load(R("run-crash"));
     if (!result.ok || result.value === null) throw new Error("expected a loaded run state");
-    expect(result.value.nodes["n1"].output).toBe("committed");
+    expect(result.value.nodes["n1"]!.output).toBe("committed");
     // Always present, empty when nothing was dropped (round-23 tda-3).
     expect(corruptAddressValues(result.value.corruptNodeAddresses)).toEqual([]);
   });
@@ -1887,7 +1887,7 @@ describe("FileCheckpointer — boundary validation (FR-016)", () => {
     expect(readdirSync(nodesDirOf(directory, "run-hostile-opts"))).toEqual([canonicalFile]);
     const loaded = await cp.load(R("run-hostile-opts"));
     if (!loaded.ok || loaded.value === null) throw new Error("expected loaded canonical node");
-    expect(loaded.value.nodes.n1.output).toBe("canonical");
+    expect(loaded.value.nodes.n1!.output).toBe("canonical");
   });
 
   it("accepts plain null-prototype SaveNodeOpts and copies their supported shape", async () => {
@@ -1901,7 +1901,7 @@ describe("FileCheckpointer — boundary validation (FR-016)", () => {
     expect(saved.ok).toBe(true);
     const loaded = await cp.load(R("run-null-proto"));
     if (!loaded.ok || loaded.value === null) throw new Error("expected loaded node");
-    expect(loaded.value.nodes["nested@n1@2@0"].output).toBe(1);
+    expect(loaded.value.nodes["nested@n1@2@0"]!.output).toBe(1);
   });
 
   it("snapshots NodeState and SaveNodeOpts accessors once before validation and serialization", async () => {
@@ -1943,7 +1943,7 @@ describe("FileCheckpointer — boundary validation (FR-016)", () => {
     expect(reads).toEqual({ nodeId: 1, output: 1, completedAt: 1, namespace: 1, index: 1, attempt: 1 });
     const loaded = await cp.load(R("run-state-snapshot"));
     if (!loaded.ok || loaded.value === null) throw new Error("expected snapshotted node");
-    const stored = loaded.value.nodes["nested@n1@2@3"];
+    const stored = loaded.value.nodes["nested@n1@2@3"]!;
     expect(stored.nodeId).toBe(N("n1"));
     expect(stored.output).toEqual({ persisted: "first" });
     expect(stored.completedAt.toISOString()).toBe("2025-04-05T06:07:08.009Z");
@@ -2042,7 +2042,7 @@ describe("FileCheckpointer — boundary validation (FR-016)", () => {
 
         const loaded = await createFileCheckpointer(directory).load(R(runId));
         if (!loaded.ok || loaded.value === null) throw new Error("expected fresh load");
-        expect(loaded.value.nodes[nodeId].output).toEqual(expectedOutput);
+        expect(loaded.value.nodes[nodeId]!.output).toEqual(expectedOutput);
       }
     }
   });

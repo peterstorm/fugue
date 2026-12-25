@@ -749,7 +749,7 @@ describe("OpenAILlmClient.sendStructured", () => {
       schema: Schema,
       nodeId: "test-node" as NodeId,
     });
-    const body = JSON.parse(fetchCalls[0].init.body as string);
+    const body = JSON.parse(fetchCalls[0]!.init.body as string);
     expect(body.text.format.type).toBe("json_schema");
     expect(body.text.format.strict).toBe(true);
     expect(body.text.format.name).toBe("structured_output");

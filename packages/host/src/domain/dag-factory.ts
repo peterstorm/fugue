@@ -41,11 +41,8 @@ export const DEFAULT_HOST_TIMEOUT_DEFAULTS: HostTimeoutDefaults = {
 export const extractTeam = (modulePath: string): string => {
   const parts = modulePath.split("/");
   const dagsIdx = parts.indexOf("dags");
-  if (dagsIdx >= 0 && dagsIdx + 3 < parts.length) {
-    const team = parts[dagsIdx + 1];
-    if (team.length > 0) return team;
-  }
-  return "unknown";
+  const team = dagsIdx >= 0 && dagsIdx + 3 < parts.length ? parts[dagsIdx + 1] : undefined;
+  return team || "unknown";
 };
 
 /** A healthy RegisteredDag from a LoadResult, with host defaults applied and the timeout clamped to the host maximum. */

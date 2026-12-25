@@ -154,10 +154,9 @@ export const validateSerializedValueGrammar = (
       );
     }
 
-    const tags = keys.filter(isReservedTag);
-    if (tags.length === 0) {
-      for (let index = keys.length - 1; index >= 0; index--) {
-        const key = keys[index];
+    const tag = keys.find(isReservedTag);
+    if (tag === undefined) {
+      for (const key of keys.toReversed()) {
         stack.push({
           value: record[key],
           path: serializedPath(frame.path, key),
@@ -166,13 +165,12 @@ export const validateSerializedValueGrammar = (
       }
       continue;
     }
-    if (tags.length !== 1 || keys.length !== 1) {
+    if (keys.length !== 1) {
       return err(
         `${frame.path} is an ambiguous serializer-tag object: reserved tag objects must contain exactly one canonical tag field, got ${keys.map((key) => JSON.stringify(key)).join(", ")}`,
       );
     }
 
-    const tag = tags[0];
     const payload = record[tag];
     if (tag === UNDEFINED_TAG) {
       if (payload !== true) {

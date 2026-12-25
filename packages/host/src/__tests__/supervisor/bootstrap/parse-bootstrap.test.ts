@@ -40,7 +40,7 @@ describe("parseTenantsBootstrap", () => {
     if (!r.ok) return;
     expect<unknown>(r.value.map((c) => c.id)).toEqual(["alpha", "beta"]);
     expect(r.value.every((c) => c.status === "active")).toBe(true);
-    expect(r.value[0].dagsRoot).toBe("/dags/alpha");
+    expect(r.value[0]!.dagsRoot).toBe("/dags/alpha");
   });
 
   it("canonicalizes the team to lowercase (parity with the admin/token paths)", () => {
@@ -48,7 +48,7 @@ describe("parseTenantsBootstrap", () => {
     const r = parseTenantsBootstrap("tenants.json", raw);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect<string>(r.value[0].team).toBe("alpha");
+    expect<string>(r.value[0]!.team).toBe("alpha");
   });
 
   it("fails closed on malformed JSON", () => {

@@ -53,8 +53,7 @@ describe("tenant-header — contract shape", () => {
     const b = signTenantHeader(KEY, tid("acme-corp"));
     expect(a).toBe(b);
     expect(a.startsWith("acme-corp.")).toBe(true);
-    const [, hmac] = a.split(".");
-    expect(/^[0-9a-f]{64}$/.test(hmac)).toBe(true); // hex SHA-256
+    expect(a.split(".")[1]).toMatch(/^[0-9a-f]{64}$/); // hex SHA-256
   });
 
   it("a different key produces a different signature", () => {

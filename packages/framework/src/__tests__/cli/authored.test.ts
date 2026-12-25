@@ -1090,7 +1090,7 @@ describe("authored codegen survives the gauntlet", () => {
     // Recompute exactly as loom's fugue-generated-integrity rule does: the hash
     // covers the STRUCTURAL PROJECTION (each @fugue-body region collapsed). A
     // byte drift here would silently break the cross-repo contract.
-    expect(createHash("sha256").update(structuralProjection(bodyOf(content)), "utf-8").digest("hex")).toBe(m![1]);
+    expect(createHash("sha256").update(structuralProjection(bodyOf(content)), "utf-8").digest("hex")).toBe(m![1]!);
 
     // The contradiction this design resolves: implementing a placeholder body
     // (what nextSteps + the README instruct) must NOT change the hash.
@@ -1098,7 +1098,7 @@ describe("authored codegen survives the gauntlet", () => {
       /\/\/ @fugue-body-start[\s\S]*?\/\/ @fugue-body-end/,
       "// @fugue-body-start\n  fetch: async (i) => ok({ real: await work(i) }),\n  // @fugue-body-end",
     );
-    expect(createHash("sha256").update(structuralProjection(bodyOf(implemented)), "utf-8").digest("hex")).toBe(m![1]);
+    expect(createHash("sha256").update(structuralProjection(bodyOf(implemented)), "utf-8").digest("hex")).toBe(m![1]!);
 
     // …but rewiring STRUCTURE (a schema field, outside the markers) DOES break it.
     const rewired = content.replace("z.object({", "z.object({ injected: z.string(),");
@@ -1116,7 +1116,7 @@ describe("authored codegen survives the gauntlet", () => {
       content.slice(0, second.index) +
       "// @fugue-body-start\n  transform: (i) => ok({ summary: summarize(i) }),\n  // @fugue-body-end" +
       content.slice(second.index + second[0].length);
-    expect(createHash("sha256").update(structuralProjection(bodyOf(secondImplemented)), "utf-8").digest("hex")).toBe(m![1]);
+    expect(createHash("sha256").update(structuralProjection(bodyOf(secondImplemented)), "utf-8").digest("hex")).toBe(m![1]!);
 
     // …and editing structure BETWEEN the two regions must break it. A
     // lazy→greedy mutant collapses from the first start marker to the LAST

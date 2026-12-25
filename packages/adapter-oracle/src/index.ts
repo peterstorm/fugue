@@ -557,8 +557,8 @@ export const createFakeOracleCapability = (
   const matchRoute = (sql: string): FakeOracleRoute | null => {
     // Own-property guard: SQL equal to "constructor"/"toString" must not
     // resolve an inherited function as a phantom route.
-    if (Object.prototype.hasOwnProperty.call(routes, sql)) {
-      const direct = routes[sql];
+    const direct = Object.prototype.hasOwnProperty.call(routes, sql) ? routes[sql] : undefined;
+    if (direct !== undefined) {
       return Array.isArray(direct) ? { rows: direct } : direct;
     }
     let bestMatch: FakeOracleRoute | null = null;

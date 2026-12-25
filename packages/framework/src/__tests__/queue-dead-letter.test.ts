@@ -184,7 +184,7 @@ describe("attachDeadLetterHandler", () => {
 
     await worker.simulateFailed("job-42", new Error("disk full"), 3, 3);
 
-    expect(notifier.calls[0].recipients).toEqual(TEST_RECIPIENTS);
+    expect(notifier.calls[0]!.recipients).toEqual(TEST_RECIPIENTS);
   });
 
   it("forwards correctly formatted message to notifier", async () => {
@@ -195,7 +195,7 @@ describe("attachDeadLetterHandler", () => {
 
     await worker.simulateFailed("job-99", new Error("OOM"), 2, 2);
 
-    expect(notifier.calls[0].message).toBe(
+    expect(notifier.calls[0]!.message).toBe(
       "Job job-99 failed permanently: OOM",
     );
   });
@@ -213,8 +213,8 @@ describe("attachDeadLetterHandler", () => {
 
     await worker.simulateFailed("wf-001", new Error("segfault"), 1, 1);
 
-    expect(notifier.calls[0].recipients).toEqual(["admin@corp.com"]);
-    expect(notifier.calls[0].message).toBe(
+    expect(notifier.calls[0]!.recipients).toEqual(["admin@corp.com"]);
+    expect(notifier.calls[0]!.message).toBe(
       "ALERT: wf-001 crashed with: segfault",
     );
   });
@@ -265,8 +265,7 @@ describe("attachDeadLetterHandler", () => {
 
       let expectedExhaustedCount = 0;
 
-      for (let i = 0; i < lifecycles.length; i++) {
-        const lifecycle = lifecycles[i];
+      for (const [i, lifecycle] of lifecycles.entries()) {
         const jobId = `job-${i}`;
 
         if (lifecycle.kind === "success") {
@@ -357,7 +356,7 @@ describe("attachDeadLetterHandler — F7: non-Error rejection coercion", () => {
     await worker.simulateFailed("job-null", null, 1, 1);
 
     expect(notifier.calls).toHaveLength(1);
-    expect(notifier.calls[0].message).toContain("unknown error");
+    expect(notifier.calls[0]!.message).toContain("unknown error");
   });
 
   it("handles string rejection", async () => {
@@ -368,7 +367,7 @@ describe("attachDeadLetterHandler — F7: non-Error rejection coercion", () => {
     await worker.simulateFailed("job-str", "disk full", 1, 1);
 
     expect(notifier.calls).toHaveLength(1);
-    expect(notifier.calls[0].message).toContain("disk full");
+    expect(notifier.calls[0]!.message).toContain("disk full");
   });
 
   it("handles plain object rejection (coerces via String())", async () => {
@@ -380,7 +379,7 @@ describe("attachDeadLetterHandler — F7: non-Error rejection coercion", () => {
 
     expect(notifier.calls).toHaveLength(1);
     // String({code:500}) = "[object Object]"
-    expect(notifier.calls[0].message).toContain("[object Object]");
+    expect(notifier.calls[0]!.message).toContain("[object Object]");
   });
 });
 

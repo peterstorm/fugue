@@ -230,11 +230,11 @@ describe("Redis Streams event log (XADD/XRANGE)", () => {
 
     const read = await reader.readEvents(queueName, jobId);
     expect(read).toHaveLength(2);
-    expect(read[0].event).toEqual({ type: "START" });
-    expect(read[1].event).toEqual({ type: "DONE" });
+    expect(read[0]!.event).toEqual({ type: "START" });
+    expect(read[1]!.event).toEqual({ type: "DONE" });
     // Synthesized timestamps from entry IDs fall within the test window.
-    expect(read[0].recordedAtMs).toBeGreaterThanOrEqual(beforeMs);
-    expect(read[1].recordedAtMs).toBeLessThanOrEqual(afterMs);
+    expect(read[0]!.recordedAtMs).toBeGreaterThanOrEqual(beforeMs);
+    expect(read[1]!.recordedAtMs).toBeLessThanOrEqual(afterMs);
 
     await r.del(streamKey);
   });
@@ -309,8 +309,8 @@ describe("Redis Streams event log (XADD/XRANGE)", () => {
     // Half-open [2000, 4000) should match B and C but not A or D.
     const window = await reader.readEventsBetween(queueName, jobId, 2000, 4000);
     expect(window.map((e) => (e.event as { type: string }).type)).toEqual(["B", "C"]);
-    expect(window[0].recordedAtMs).toBe(2000);
-    expect(window[1].recordedAtMs).toBe(3000);
+    expect(window[0]!.recordedAtMs).toBe(2000);
+    expect(window[1]!.recordedAtMs).toBe(3000);
 
     // Empty window returns []
     const empty = await reader.readEventsBetween(queueName, jobId, 5000, 6000);
@@ -394,7 +394,7 @@ describe("createBullMQBackend enqueue + process", () => {
     await waitFor(() => received.length > 0);
 
     expect(received).toHaveLength(1);
-    expect(received[0].state).toEqual({ kind: "pending" });
+    expect(received[0]!.state).toEqual({ kind: "pending" });
 
     await worker.close();
     await queue.close();
@@ -464,13 +464,13 @@ describe("createBullMQBackend enqueue + process", () => {
 
     await waitFor(() => snapshots.length >= 2);
 
-    expect(snapshots[0].state).toEqual({ kind: "pending" });
-    expect(snapshots[1].state).toEqual({ kind: "running" });
-    expect(snapshots[1].context).toEqual({ value: 99 });
+    expect(snapshots[0]!.state).toEqual({ kind: "pending" });
+    expect(snapshots[1]!.state).toEqual({ kind: "running" });
+    expect(snapshots[1]!.context).toEqual({ value: 99 });
     // An enqueue is a fresh run at the genesis ordinal; the checkpoint's
     // transition ordinal round-trips through Redis.
-    expect<number>(snapshots[0].transitions).toBe(0);
-    expect<number>(snapshots[1].transitions).toBe(3);
+    expect<number>(snapshots[0]!.transitions).toBe(0);
+    expect<number>(snapshots[1]!.transitions).toBe(3);
 
     await worker.close();
     await queue.close();
@@ -502,11 +502,11 @@ describe("adaptBullMQJob appendEvent (XADD)", () => {
         const keys2 = await r.keys(`events:${queueName}:*`);
         if (keys2.length > 0) {
           clearInterval(check);
-          const streamKey = keys2[0];
+          const streamKey = keys2[0]!;
           const entries = await r.xrange(streamKey, "-", "+");
           capturedEventsCopy = entries.map(([_id, fields]) => {
             const pi = fields.indexOf("payload");
-            if (pi !== -1) return JSON.parse(fields[pi + 1]);
+            if (pi !== -1) return JSON.parse(fields[pi + 1]!);
             return {};
           });
           resolve();
@@ -563,7 +563,7 @@ describe("adaptBullMQJob appendEvent (XADD)", () => {
       const check = setInterval(async () => {
         const keys2 = await r.keys(`events:${queueName}:*`);
         if (keys2.length === 0) return;
-        const streamKey = keys2[0];
+        const streamKey = keys2[0]!;
         const entries = await r.xrange(streamKey, "-", "+");
         if (entries.length >= 3) {
           clearInterval(check);
@@ -646,8 +646,8 @@ describe("createBullMQBackend — onFailed + onError handlers", () => {
     await waitFor(() => failedEvents.length > 0);
 
     expect(failedEvents.length).toBeGreaterThan(0);
-    expect(failedEvents[0].err).toBeInstanceOf(Error);
-    expect((failedEvents[0].err as Error).message).toContain("deliberate test failure");
+    expect(failedEvents[0]!.err).toBeInstanceOf(Error);
+    expect((failedEvents[0]!.err as Error).message).toContain("deliberate test failure");
 
     await worker.close();
     await queue.close();
@@ -691,7 +691,7 @@ describe("createBullMQBackend — onFailed + onError handlers", () => {
 
     expect(errorEvents.length).toBeGreaterThan(0);
     expect(errorEvents[0]).toBeInstanceOf(Error);
-    expect(errorEvents[0].message).toContain("onFailed handler async rejection");
+    expect(errorEvents[0]!.message).toContain("onFailed handler async rejection");
   });
 });
 
@@ -843,9 +843,9 @@ describe("adaptBullMQJob — pure unit tests", () => {
     await jobLike.appendEvent({ type: "X", v: 42 });
 
     expect(captured).toHaveLength(1);
-    expect(captured[0].keys).toEqual(["events:q-now:j-now"]);
+    expect(captured[0]!.keys).toEqual(["events:q-now:j-now"]);
     // ARGV: [maxLen, approximate, entryId, dedupKey, type, payload]
-    const argv = captured[0].argv;
+    const argv = captured[0]!.argv;
     expect(argv[0]).toBe("100");
     expect(argv[1]).toBe("1"); // approximate
     expect(argv[2]).toBe("1715200000123-*");
@@ -878,7 +878,7 @@ describe("adaptBullMQJob — pure unit tests", () => {
     await jobLike.appendEvent({ type: "X" }, "key-abc");
 
     expect(captured).toHaveLength(1);
-    expect(captured[0].argv[3]).toBe("key-abc");
+    expect(captured[0]!.argv[3]).toBe("key-abc");
   });
 
   it("appendEvent falls back to inline EVAL on NOSCRIPT error", async () => {
