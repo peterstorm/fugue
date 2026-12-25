@@ -24,7 +24,7 @@
  */
 
 import { afterEach, describe, expect, it } from "bun:test";
-import { err, nodeId } from "@fuguejs/framework";
+import { err, nodeId, federationRejectedCause } from "@fuguejs/framework";
 import type { AuthorityUnavailableCause, CapabilityHandle } from "@fuguejs/framework";
 import type { MailSendHandle } from "../domain/capability-scope.js";
 import type { IdentityTransports, TokenEndpointTransport } from "../domain/run-authority-contract.js";
@@ -42,7 +42,6 @@ import {
   REALM_ISSUER as ISSUER,
   warningsOf,
 } from "./fixtures/boot-harness.js";
-import { federationRejectedCause } from "@fuguejs/framework";
 
 const harness = bootHarness("fugue-run-authority");
 afterEach(harness.teardown);

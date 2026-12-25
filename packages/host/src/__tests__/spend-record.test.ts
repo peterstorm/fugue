@@ -8,6 +8,7 @@ import {
   pricedCall,
   unknownUsageCall,
   unpricedCall,
+  makeSpend,
 } from "@fuguejs/framework";
 import {
   recordOf,
@@ -17,7 +18,7 @@ import {
   SPEND_USAGE_UNKNOWN_FIELD,
   unpricedModelHashField,
 } from "../domain/spend-record.js";
-import { makeSpend, unpricedModel, unpricedModels } from "@fuguejs/framework";
+import { modelsOf } from "./fixtures/unpriced-models.js";
 
 const micros = (n: number): MicroUsd => n as MicroUsd;
 const modelName = fc
@@ -35,10 +36,10 @@ const arbSpend: fc.Arbitrary<Spend> = fc.oneof(
     tokens: fc.nat({ max: 1_000_000 }),
     calls: fc.nat({ max: 100 }),
     usd: fc
-      .tuple(fc.uniqueArray(modelName, { minLength: 1, maxLength: 3 }), fc.nat({ max: 10_000_000 }))
-      .map(([models, m]): PricedSpend => ({
+      .tuple(modelName, fc.array(modelName, { maxLength: 2 }), fc.nat({ max: 10_000_000 }))
+      .map(([first, rest, m]): PricedSpend => ({
         kind: "unpriced",
-        models: unpricedModels(models) ?? unpricedModel("never: at least one name"),
+        models: modelsOf(first, ...rest),
         knownMicros: micros(m),
       })),
   }),

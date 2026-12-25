@@ -17,7 +17,6 @@ import type { GitPort, ModuleLoaderPort, BulkLoadResult, SharedInfra, RedisConne
 import type { SyncLogger } from "../../sync/sync-loop.js";
 import type { HostConfig } from "../../domain/config.js";
 import { parseHostConfig } from "../../domain/config.js";
-import { tenantId } from "../../domain/tenant.js";
 import { createInMemorySpendLedger } from "../../adapters/spend-ledger-memory.js";
 
 /**
@@ -146,11 +145,7 @@ export const testLogger = (): SyncLogger & {
   };
 };
 
-export const mkTenant = (id: string) => {
-  const r = tenantId(id);
-  if (!r.ok) throw new Error(`bad tenant ${id}`);
-  return r.value;
-};
+export { tid as mkTenant } from "./tenant-id.js";
 
 /** fetch over a Unix-domain socket (Bun) at an absolute path. */
 export const fetchOverUds = (sock: string, path: string, headers?: Record<string, string>): Promise<Response> =>

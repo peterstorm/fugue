@@ -139,7 +139,7 @@ const nodeState = (over: Partial<NodeState> = {}): NodeState => ({
 
 const subject = (
   redis: RedisPort,
-  over: { readonly ttl?: number | undefined; readonly now?: () => number } = {},
+  over: { readonly ttl?: number; readonly now?: () => number } = {},
 ) => {
   const { logger, logs } = collectLogs();
   const proven = asCheckpointerRedisPort(redis);
@@ -149,7 +149,7 @@ const subject = (
     TENANT,
     DAG,
     RUN,
-    "ttl" in over ? over.ttl : 900,
+    over.ttl ?? 900,
     logger,
     over.now !== undefined ? { now: over.now } : {},
   );
@@ -282,15 +282,10 @@ describe("createNamespacedCheckpointer — save and load", () => {
     expect(Object.keys(loaded.value.nodes)).toEqual([NODE as string]);
   });
 
-  it("applies the per-DAG checkpoint TTL to the nodes hash, and the port contract when absent", async () => {
-    const withOverride = makeRedis();
-    await subject(withOverride.port, { ttl: 900 }).checkpointer.saveNode(RUN, nodeState());
-    expect(withOverride.hashCalls[0]?.expiresInSec).toBe(900);
-
-    const withoutOverride = makeRedis();
-    await subject(withoutOverride.port, { ttl: undefined }).checkpointer.saveNode(RUN, nodeState());
-    // Not "no expiry": an immortal checkpoint key is a retention defect.
-    expect(withoutOverride.hashCalls[0]?.expiresInSec).toBe(TTL_SECONDS);
+  it("applies the DAG's checkpoint TTL to the nodes hash", async () => {
+    const redis = makeRedis();
+    await subject(redis.port, { ttl: 900 }).checkpointer.saveNode(RUN, nodeState());
+    expect(redis.hashCalls[0]?.expiresInSec).toBe(900);
   });
 });
 
@@ -315,6 +310,30 @@ describe("createNamespacedCheckpointer — load gates", () => {
     const loaded = await checkpointer.load(RUN, { expectedDagFingerprint: "shape-b" });
     expect(loaded.ok).toBe(false);
     if (!loaded.ok) expect(loaded.error.kind).toBe("checkpoint-version-mismatch");
+  });
+
+  it("loads a DAG of the expected shape, whose fingerprint was stored with the run (FR-026)", async () => {
+    const { port } = makeRedis();
+    const { checkpointer } = subject(port);
+    await checkpointer.setMeta(RUN, meta({ dagFingerprint: "shape-a" }));
+
+    const loaded = await checkpointer.load(RUN, { expectedDagFingerprint: "shape-a" });
+    if (!loaded.ok || loaded.value === null) throw new Error("expected a loaded run state");
+    expect(loaded.value.meta.dagFingerprint).toBe("shape-a");
+  });
+
+  it("settles load options that cannot be read as a typed cache-error", async () => {
+    const { port } = makeRedis();
+    const { checkpointer } = subject(port);
+    await checkpointer.setMeta(RUN, meta());
+
+    const loaded = await checkpointer.load(RUN, {
+      get expectedDagFingerprint(): string { throw new Error("options exploded"); },
+    });
+    expect(loaded).toMatchObject({
+      ok: false,
+      error: { kind: "cache-error", message: expect.stringContaining("options exploded") },
+    });
   });
 
   it("expires a checkpoint older than the port's TTL contract (FR-027)", async () => {
@@ -509,6 +528,16 @@ describe("createNamespacedCheckpointer — totality", () => {
     expect(saved.ok).toBe(false);
     if (!saved.ok) expect(saved.error.kind).toBe("cache-error");
     expect(hashCalls).toEqual([]);
+  });
+
+  it("refuses metadata with an invalid start time WITHOUT issuing a write", async () => {
+    const { port, touched } = makeRedis();
+    const { checkpointer } = subject(port);
+
+    const saved = await checkpointer.setMeta(RUN, meta({ startedAt: new Date(Number.NaN) }));
+
+    expect(saved).toMatchObject({ ok: false, error: { kind: "cache-error" } });
+    expect(touched).toEqual([]);
   });
 
   // Both failure SHAPES a driver can present, because the adapter must convert

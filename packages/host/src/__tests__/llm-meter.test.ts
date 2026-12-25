@@ -15,9 +15,8 @@
 
 import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
-import { runId as makeRunId } from "@fuguejs/framework";
-import type { Ceiling, MicroUsd, Spend } from "@fuguejs/framework";
 import {
+  runId as makeRunId,
   NO_SPEND,
   addSpend,
   ceilings,
@@ -26,7 +25,9 @@ import {
   usdToMicros,
   firstBreach,
   remainingFor,
+  makeSpend,
 } from "@fuguejs/framework";
+import type { Ceiling, MicroUsd, Spend } from "@fuguejs/framework";
 import {
   emptyMeter,
   accumulate,
@@ -41,7 +42,6 @@ import {
   type LlmMeter,
   type ReservationState,
 } from "../domain/llm-meter.js";
-import { makeSpend } from "@fuguejs/framework";
 
 const micros = (n: number): MicroUsd => n as MicroUsd;
 const tokens = (limit: number): Ceiling => ({ kind: "tokens", limit });

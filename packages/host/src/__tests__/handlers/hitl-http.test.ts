@@ -40,6 +40,8 @@ import { agentOf, delegatingAccessFor, entraClientOf, entraTenantOf, initiatorOf
 import { admittedOf, lifecycleFake, UNBROKERED_AUTHORITY, UNMETERED } from "../fixtures/run-authority-fakes.js";
 import { runRouteApp } from "../fixtures/run-route.js";
 import { CA_CLAIMS } from "../../domain/__tests__/fixtures/claims-challenge.js";
+import { recordedAs } from "../../domain/__tests__/fixtures/admitted-run.js";
+import type { RunMetadataFields } from "../../hitl/types.js";
 
 const sha = gitSha("a".repeat(40));
 
@@ -98,7 +100,7 @@ const AGENT = agentOf("agent-hitl");
 /** An agent's own run on a brokering host: what the runs' records here carry, so their gated steps act as the agent. */
 const AGENT_RUN: RunAuthority = { kind: "agent", agentClientId: AGENT, access: NO_APP_ACCESS };
 
-const record = (overrides: Partial<RunMetadata> = {}): RunMetadata => ({
+const record = (overrides: Partial<Pick<RunMetadata, "authority" | "status">> = {}): RunMetadata => recordedAs<RunMetadataFields>({
   runId: mkRunId("run-1"),
   dagId: dagId("hitl-dag"),
   ownerTeam: markTeam("test-team"),
@@ -108,7 +110,7 @@ const record = (overrides: Partial<RunMetadata> = {}): RunMetadata => ({
   createdAtMs: AT,
   updatedAtMs: AT,
   ...overrides,
-}) as RunMetadata;
+});
 
 /** The audience the owner names for every agent here: what an open re-authorization window tells its initiator to request. */
 const AUDIENCE = entraClientOf("7a7a7a7a-0000-4000-8000-00000000007a");

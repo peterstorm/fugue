@@ -3,7 +3,7 @@ import { existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { err } from "@fuguejs/framework";
-import type { Capability, CapabilityHandle, QueueBackend, WorkerHandle } from "@fuguejs/framework";
+import type { QueueBackend, WorkerHandle } from "@fuguejs/framework";
 import { createHost, type HostInstance } from "../host.js";
 import {
   fakeGit,
@@ -15,6 +15,7 @@ import {
   testLogger,
 } from "./fixtures/host-boot-fakes.js";
 import { hostErrorMessage } from "./fixtures/host-error-message.js";
+import { fakeCapabilityHandle } from "./fixtures/capability-handle-fake.js";
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -321,12 +322,10 @@ describe("createHost — HITL reconciliation lifecycle", () => {
     const events: string[] = [];
     let capabilityCloses = 0;
     let infrastructureClosed = 0;
-    const capability = {
-      name: "abort-probe" as Capability,
-      client: {},
+    const capability = fakeCapabilityHandle("abort-probe", {
       connect: async () => {},
       close: async () => { capabilityCloses += 1; },
-    } as unknown as CapabilityHandle;
+    });
 
     try {
       const booted = await createHost({

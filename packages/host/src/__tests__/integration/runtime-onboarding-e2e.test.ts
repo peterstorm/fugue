@@ -45,9 +45,7 @@ import type { EnsuredWorker } from "../../supervisor/lifecycle/spawn-port.js";
 import { fakeWorkerLifecycle } from "../fixtures/worker-lifecycle-fake.js";
 import type { HostError } from "../../domain/host-error.js";
 import { workerUnavailable } from "../../domain/host-error.js";
-import type { HostConfig } from "../../domain/config.js";
 import { workerSocketPath } from "../../domain/config.js";
-import type { LogPort, RedisConnectivityPort } from "../../ports.js";
 import { createInMemoryTokenStore } from "../../adapters/token-store.js";
 import type { TokenGrant } from "../../domain/auth.js";
 import {
@@ -59,20 +57,9 @@ import type { AuditPort, AuditRecord } from "../../supervisor/audit/audit-port.j
 import { teamToken } from "../fixtures/team-token.js";
 import { markTeam } from "../../domain/auth.js";
 import { tid } from "../fixtures/tenant-id.js";
+import { KEY, UDS_DIR, aliveRedis, baseConfig, silentLog } from "../fixtures/supervisor-world.js";
 
-const KEY = "internal-hmac-not-a-secret";
 const ADMIN = "admin-token-long-enough-for-test";
-const UDS_DIR = "/run/fugue";
-const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
-
-const aliveRedis: RedisConnectivityPort = { ping: async () => ok(undefined) };
-
-const baseConfig = {
-  PORT: 0,
-  WORKER_UDS_DIR: UDS_DIR,
-  FUGUE_SUPERVISOR_HMAC_KEY: KEY,
-  REDIS_PROBE_INTERVAL_MS: 1_000_000,
-} as unknown as HostConfig;
 
 // A registry VIEW backed by the live Redis registry's snapshot — it resolves a
 // team to a branded Tenant ONLY for tenants the registry currently holds active.

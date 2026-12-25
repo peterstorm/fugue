@@ -9,8 +9,7 @@
 
 import { describe, test, expect } from "bun:test";
 import * as fc from "fast-check";
-import { tenantId } from "../../../domain/tenant.js";
-import type { TenantId } from "../../../domain/tenant.js";
+import { tid } from "../../fixtures/tenant-id.js";
 import {
   requestWorker,
   workerLive,
@@ -27,11 +26,7 @@ import {
   type WorkerState,
 } from "../../../supervisor/lifecycle/worker-lifecycle.js";
 
-const T = ((): TenantId => {
-  const r = tenantId("acme");
-  if (!r.ok) throw new Error("bad fixture tenant");
-  return r.value;
-})();
+const T = tid("acme");
 
 const unwrap = (r: ReturnType<typeof workerLive>): WorkerState => {
   if (!r.ok) throw new Error(`expected ok, got ${r.error.message}`);

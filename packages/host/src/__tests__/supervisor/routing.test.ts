@@ -9,14 +9,13 @@ import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
 import { routeRequest, workerSocketForTenant } from "../../supervisor/routing.js";
 import type { AdmissionDecision, WorkerPresence } from "../../supervisor/routing.js";
-import { markTenant, tenantId } from "../../domain/tenant.js";
+import { markTenant } from "../../domain/tenant.js";
 import type { Tenant } from "../../domain/tenant.js";
 import { markTeam } from "../../domain/auth.js";
+import { tid } from "../fixtures/tenant-id.js";
 
 const makeTenant = (id: string, team = `${id}-team`): Tenant => {
-  const r = tenantId(id);
-  if (!r.ok) throw new Error(`bad test tenant id ${id}`);
-  return markTenant(r.value, markTeam(team));
+  return markTenant(tid(id), markTeam(team));
 };
 
 const live = (socketPath: string): WorkerPresence => ({ kind: "live", socketPath });

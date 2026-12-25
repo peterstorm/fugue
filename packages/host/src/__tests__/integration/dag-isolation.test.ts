@@ -160,8 +160,8 @@ describe("DAG cache adapter isolation (integration)", () => {
   test("two namespaced caches for different DAGs writing same key are isolated", async () => {
     const { port: redis, store } = createMockRedis();
 
-    const cacheA = createNamespacedCache(redis, TENANT, dagId("dag-alpha"), undefined, noopLogger);
-    const cacheB = createNamespacedCache(redis, TENANT, dagId("dag-beta"), undefined, noopLogger);
+    const cacheA = createNamespacedCache(redis, TENANT, dagId("dag-alpha"), 60, noopLogger);
+    const cacheB = createNamespacedCache(redis, TENANT, dagId("dag-beta"), 60, noopLogger);
 
     // Both write to the same logical key
     await cacheA.set("shared-key", { source: "alpha" });
@@ -185,8 +185,8 @@ describe("DAG cache adapter isolation (integration)", () => {
   test("cache miss in one DAG does not affect another DAG's cache", async () => {
     const { port: redis } = createMockRedis();
 
-    const cacheA = createNamespacedCache(redis, TENANT, dagId("dag-alpha"), undefined, noopLogger);
-    const cacheB = createNamespacedCache(redis, TENANT, dagId("dag-beta"), undefined, noopLogger);
+    const cacheA = createNamespacedCache(redis, TENANT, dagId("dag-alpha"), 60, noopLogger);
+    const cacheB = createNamespacedCache(redis, TENANT, dagId("dag-beta"), 60, noopLogger);
 
     await cacheA.set("only-in-alpha", { data: 42 });
 
@@ -207,8 +207,8 @@ describe("DAG checkpoint writer isolation (integration)", () => {
     const { port: redis, store } = createMockRedis();
     const runIdVal = makeRunId("run-shared");
 
-    const writerA = createNamespacedCheckpointWriter(redis, TENANT, dagId("dag-alpha"), runIdVal, undefined, noopLogger);
-    const writerB = createNamespacedCheckpointWriter(redis, TENANT, dagId("dag-beta"), runIdVal, undefined, noopLogger);
+    const writerA = createNamespacedCheckpointWriter(redis, TENANT, dagId("dag-alpha"), runIdVal, 60, noopLogger);
+    const writerB = createNamespacedCheckpointWriter(redis, TENANT, dagId("dag-beta"), runIdVal, 60, noopLogger);
 
     await writerA.write(runIdVal, makeNodeId("node-1"), { output: "from-alpha" });
     await writerB.write(runIdVal, makeNodeId("node-1"), { output: "from-beta" });

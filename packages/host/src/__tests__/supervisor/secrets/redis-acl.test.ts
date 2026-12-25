@@ -23,7 +23,7 @@
 
 import { describe, it, expect } from "bun:test";
 import fc from "fast-check";
-import { TENANT_ID_REGEX, tenantId, type TenantId } from "../../../domain/tenant.js";
+import { TENANT_ID_REGEX, type TenantId } from "../../../domain/tenant.js";
 import { buildAclSpec, aclUsername } from "../../../supervisor/secrets/redis-acl.js";
 import {
   apply,
@@ -35,15 +35,9 @@ import {
 } from "../../../supervisor/secrets/redis-acl-provisioner.js";
 import { redisUnavailable } from "../../../domain/host-error.js";
 import { err as errResult } from "@fuguejs/framework";
+import { tid as mkTenant } from "../../fixtures/tenant-id.js";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-
-/** Unwrap a known-good tenantId for tests (the input always matches the regex). */
-const mkTenant = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`test setup: invalid tenant id "${s}"`);
-  return r.value;
-};
 
 /** Deterministic 32-byte randomness source for credential-minting tests. */
 const fixedRandomBytes = (fill = 7): AclProvisionerDeps => ({

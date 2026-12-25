@@ -27,9 +27,8 @@ import {
   type TenantId,
   type TenantRegistryView,
 } from "../../domain/tenant.js";
-import { type AuthIdentity } from "../../domain/auth.js";
+import { markTeam, type AuthIdentity } from "../../domain/auth.js";
 import { initiatorOf } from "../fixtures/delegation-fixtures.js";
-import { markTeam } from "../../domain/auth.js";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 

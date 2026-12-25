@@ -24,7 +24,17 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { z } from "zod";
-import { dagId, err, frameworkError, gitSha, mapIndex, nodeId, ok, REAUTHORIZATION_REASONS } from "@fuguejs/framework";
+import {
+  dagId,
+  err,
+  frameworkError,
+  gitSha,
+  mapIndex,
+  nodeId,
+  ok,
+  REAUTHORIZATION_REASONS,
+  federationRejectedCause,
+} from "@fuguejs/framework";
 import type { AuthorityUnavailableCause, FrameworkError, RunId } from "@fuguejs/framework";
 import { CA_CLAIMS } from "../../domain/__tests__/fixtures/claims-challenge.js";
 import { markTeam, type AuthIdentity } from "../../domain/auth.js";
@@ -54,7 +64,6 @@ import { userIdentityOf } from "../../domain/__tests__/fixtures/user-identity.js
 import { admittedOf, lifecycleFake, UNBROKERED_AUTHORITY } from "../fixtures/run-authority-fakes.js";
 import { readyHostState, requestRun, runRouteApp } from "../fixtures/run-route.js";
 import { routeOf } from "../fixtures/run-route-seams.js";
-import { federationRejectedCause } from "@fuguejs/framework";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 

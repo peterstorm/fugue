@@ -13,7 +13,7 @@ import type { Result } from "@fuguejs/framework";
 import { createRedisTokenStore, tokenStoreRedisOf } from "../../adapters/token-store.js";
 import { markTeam, type TokenGrant } from "../../domain/auth.js";
 import type { HostError } from "../../domain/host-error.js";
-import { tenantId, type TenantId } from "../../domain/tenant-id.js";
+import { type TenantId } from "../../domain/tenant-id.js";
 import { UNKEYED_POSTURE, type TokenDigestPosture } from "../../domain/token-digest.js";
 import type { RedisPort } from "../../ports.js";
 import { runBootstrap } from "../../supervisor/bootstrap/run-bootstrap.js";
@@ -21,12 +21,7 @@ import { createInMemoryRedisFake, createRedisTenantRegistry } from "../../superv
 import { openSupervisorTokenStores } from "../../supervisor/token-stores.js";
 import { createCapturingLogger, createInMemoryRedis } from "../acceptance/support/identity-fakes.js";
 import { teamToken, testKeyring } from "../fixtures/team-token.js";
-
-const tenantOf = (raw: string): TenantId => {
-  const parsed = tenantId(raw);
-  if (!parsed.ok) throw new Error(`tenant id '${raw}'`);
-  return parsed.value;
-};
+import { tid as tenantOf } from "../fixtures/tenant-id.js";
 
 const PLATFORM = tenantOf("platform");
 const ALPHA = tenantOf("alpha");

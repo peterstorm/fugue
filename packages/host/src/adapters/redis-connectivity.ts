@@ -386,10 +386,8 @@ const stageSpendAppend = (
     transaction.hset(append.key, field, total);
     queuedCommands += 1;
   }
-  if (append.ttlSec !== undefined) {
-    transaction.expire(append.key, append.ttlSec);
-    queuedCommands += 1;
-  }
+  transaction.expire(append.key, append.ttlSec);
+  queuedCommands += 1;
   return { transaction, queuedCommands };
 };
 

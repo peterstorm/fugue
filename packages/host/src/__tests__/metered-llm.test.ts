@@ -23,6 +23,7 @@ import {
   pricedCall,
   tool,
   usdToMicros,
+  llmModelId,
 } from "@fuguejs/framework";
 import type {
   LlmClient,
@@ -45,7 +46,6 @@ import {
 } from "../adapters/run-spend-authority.js";
 import { createInMemorySpendLedger } from "../adapters/spend-ledger-memory.js";
 import { collectLogs } from "../adapters/__tests__/fixtures/log-capture.js";
-import { llmModelId } from "@fuguejs/framework";
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 

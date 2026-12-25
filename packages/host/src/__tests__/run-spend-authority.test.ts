@@ -10,6 +10,9 @@ import {
   runId,
   spendOfUnknownCall,
   tokensOnly,
+  llmModelId,
+  makeSpend,
+  microUsd,
   type Ceilings,
   type LlmResponse,
   type Result,
@@ -23,8 +26,6 @@ import type { LogPort, SpendLedgerPort } from "../ports.js";
 import { createInMemorySpendLedger } from "../adapters/spend-ledger-memory.js";
 import { emptyReservation, learnObservedCall } from "../domain/llm-meter.js";
 import { collectLogs } from "../adapters/__tests__/fixtures/log-capture.js";
-import { llmModelId } from "@fuguejs/framework";
-import { makeSpend, microUsd } from "@fuguejs/framework";
 
 const limits = ceilings([{ kind: "tokens", limit: 30 }])!;
 const oneCallLimit = ceilings([{ kind: "calls", limit: 1 }])!;

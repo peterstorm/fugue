@@ -75,7 +75,15 @@ export type { AuthDeps };
 
 /** There is deliberately no tenant-secret channel (multi-tenant spec FR-005). */
 export interface SupervisorDeps {
-  readonly config: HostConfig;
+  readonly config: Pick<
+    HostConfig,
+    | "PORT"
+    | "WORKER_UDS_DIR"
+    | "FUGUE_SUPERVISOR_HMAC_KEY"
+    | "REDIS_PROBE_INTERVAL_MS"
+    | "DRAIN_TIMEOUT_MS"
+    | "MAX_DAG_TIMEOUT_MS"
+  >;
   readonly redis: RedisConnectivityPort;
   readonly auth: AuthDeps;
   readonly registryView: TenantRegistryView;

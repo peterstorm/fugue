@@ -16,9 +16,11 @@ import * as fc from "fast-check";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runId as makeRunId, dagId as makeDagId, ok, err } from "@fuguejs/framework";
-import type { MicroUsd, RunId, Spend } from "@fuguejs/framework";
 import {
+  runId as makeRunId,
+  dagId as makeDagId,
+  ok,
+  err,
   NO_MICROS,
   NO_SPEND,
   addSpend,
@@ -27,6 +29,7 @@ import {
   unknownUsageCall,
   unpricedCall,
 } from "@fuguejs/framework";
+import type { MicroUsd, RunId, Spend } from "@fuguejs/framework";
 import type { RedisPort, RedisSpendAppend, SpendLedgerPort } from "../ports.js";
 import { createInMemorySpendLedger } from "../adapters/spend-ledger-memory.js";
 import { createRedisSpendLedger, spendLedgerRedis } from "../adapters/spend-ledger-redis.js";
@@ -36,15 +39,10 @@ import {
   applyRedisSpendAppendInterleaved,
 } from "./fixtures/redis-spend-fake.js";
 import { mkTenant } from "./fixtures/host-boot-fakes.js";
-import { unpricedModels } from "@fuguejs/framework";
 import type { UnpricedModels } from "@fuguejs/framework";
+import { modelsOf } from "./fixtures/unpriced-models.js";
 
 const micros = (n: number): MicroUsd => n as MicroUsd;
-const modelsOf = (...names: readonly string[]): UnpricedModels => {
-  const models = unpricedModels(names);
-  if (models === undefined) throw new Error("expected at least one model name");
-  return models;
-};
 const runA = makeRunId("run-a");
 const runB = makeRunId("run-b");
 
@@ -68,9 +66,7 @@ const fakeRedis = (): {
     appendSpend: async (append: RedisSpendAppend) => {
       appends.push(append);
       applyRedisSpendAppend(hashes, append);
-      if (append.ttlSec !== undefined && hashes.has(append.key)) {
-        expiries.set(append.key, append.ttlSec);
-      }
+      if (hashes.has(append.key)) expiries.set(append.key, append.ttlSec);
       return ok(undefined);
     },
   } as unknown as RedisPort;
@@ -339,14 +335,14 @@ describe("spendLedgerRedis: the construction-time surface check", () => {
 });
 
 describe("Redis ledger: complete transactional append", () => {
-  const ledgerOver = (redis: RedisPort, ttlSec?: number) => {
+  const ledgerOver = (redis: RedisPort, ttlSec = 900) => {
     const parsed = spendLedgerRedis(redis);
     if (!parsed.ok) throw new Error("fake redis should satisfy the ledger surface");
     return createRedisSpendLedger({
       redis: parsed.value,
       tenant: mkTenant("acme"),
       dagId: makeDagId("test-dag"),
-      ...(ttlSec !== undefined ? { ttlSec } : {}),
+      ttlSec,
     });
   };
 
@@ -420,7 +416,8 @@ describe("Redis ledger: complete transactional append", () => {
     expect([...fake.expiries.entries()]).toEqual([
       ["fugue:acme:test-dag:run-a:$spend", 900],
     ]);
-    expect((await readOrThrow(ledger, runA)).usd.kind).toBe("unpriced");
+    expect<unknown>((await readOrThrow(ledger, runA)).usd)
+      .toEqual({ kind: "unpriced", models: ["model-a", "model-z"], knownMicros: 7 });
   });
 
   it("uses no standalone marker, value, or expiry command path", async () => {
@@ -437,15 +434,6 @@ describe("Redis ledger: complete transactional append", () => {
     expect((await ledger.add(runA, orderedDelta)).ok).toBe(true);
     expect(standaloneCalls).toBe(0);
     expect(fake.appends).toHaveLength(1);
-  });
-
-  it("omits retention from the atomic append when no TTL is configured", async () => {
-    const fake = fakeRedis();
-    const ledger = ledgerOver(fake.redis);
-
-    expect((await ledger.add(runA, pricedCall(10, micros(1)))).ok).toBe(true);
-    expect(fake.appends[0]).not.toHaveProperty("ttlSec");
-    expect(fake.expiries.size).toBe(0);
   });
 
   it("hydrates with exactly one HGETALL, so expiry cannot split marker and figures", async () => {

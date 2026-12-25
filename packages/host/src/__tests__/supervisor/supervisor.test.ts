@@ -40,7 +40,6 @@ import { ok, err } from "@fuguejs/framework";
 import { markTenant, tenantId } from "../../domain/tenant.js";
 import type { Tenant, TenantId, TenantRegistryView } from "../../domain/tenant.js";
 import type { AdmissionDecision } from "../../supervisor/routing.js";
-import type { HostConfig } from "../../domain/config.js";
 import type { TokenStorePort, LogPort, RedisConnectivityPort } from "../../ports.js";
 import { formatHostError, httpStatusFor, retryAfterSeconds, tenantOverQuota, workerUnavailable } from "../../domain/host-error.js";
 import { markSignatureVerified, markTeam } from "../../domain/auth.js";
@@ -51,19 +50,13 @@ import { tenantConfig } from "../../supervisor/registry/tenant-registry.js";
 import { markSecretsRef } from "../../domain/tenant.js";
 import { resolvingTokenStore, teamToken } from "../fixtures/team-token.js";
 import { tid } from "../fixtures/tenant-id.js";
-
-const KEY = "internal-hmac-not-a-secret";
-
-const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
+import { KEY, aliveRedis, baseConfig, silentLog } from "../fixtures/supervisor-world.js";
 
 const makeTenant = (id: string, team = `${id}-team`): Tenant => {
-  const r = tenantId(id);
-  if (!r.ok) throw new Error(`bad id ${id}`);
-  return markTenant(r.value, markTeam(team));
+  return markTenant(tid(id), markTeam(team));
 };
 
 // ── Fakes ─────────────────────────────────────────────────────────────────────
-
 
 const registryViewOf = (tenants: readonly Tenant[]): TenantRegistryView => ({
   tenantForTeam: (team) => tenants.find((t) => t.team === team),
@@ -121,16 +114,6 @@ const lifecycleRecording = (
 const lifecycleDown = fakeWorkerLifecycle({
   ensureWorker: async (t) => err(workerUnavailable(t)),
 });
-
-const aliveRedis: RedisConnectivityPort = { ping: async () => ok(undefined) };
-
-const baseConfig = {
-  PORT: 0,
-  WORKER_UDS_DIR: "/run/fugue",
-  FUGUE_SUPERVISOR_HMAC_KEY: KEY,
-  REDIS_PROBE_INTERVAL_MS: 1_000_000, // effectively never fires during the test
-  DRAIN_TIMEOUT_MS: 5_000,
-} as unknown as HostConfig;
 
 /** Auth whose store resolves `token` to acme's team, as every acme request below presents it. */
 const acmeAuth = (token: string): AuthDeps => ({
@@ -419,7 +402,7 @@ describe("createSupervisor — injected clock stamps lifecycle transitions", () 
     const deadRedis: RedisConnectivityPort = {
       ping: async () => err({ kind: "redis-unavailable" as const, operation: "probe (test): forced dead" }),
     };
-    const fastProbeConfig = { ...baseConfig, REDIS_PROBE_INTERVAL_MS: 5 } as unknown as HostConfig;
+    const fastProbeConfig = { ...baseConfig, REDIS_PROBE_INTERVAL_MS: 5 };
     const sup = await createSupervisor(buildDeps({ clock: () => FIXED, redis: deadRedis, config: fastProbeConfig }));
     expect(sup.ok).toBe(true);
     if (!sup.ok) return;

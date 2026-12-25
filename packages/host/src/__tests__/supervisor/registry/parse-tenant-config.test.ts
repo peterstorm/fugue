@@ -26,18 +26,9 @@
 import { describe, it, expect } from "bun:test";
 import fc from "fast-check";
 import { parseTenantConfigBody } from "../../../supervisor/registry/parse-tenant-config.js";
-import { tenantId } from "../../../domain/tenant.js";
-import type { TenantId } from "../../../domain/tenant.js";
 import { canonicalizeTeamName } from "../../../domain/auth.js";
 import { hostErrorMessage } from "../../fixtures/host-error-message.js";
-
-// Brand a tenant id through its real smart constructor (the seam that validates
-// the shape). Throws if a test ever passes a malformed id — a test-author error.
-const id = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`test fixture used an invalid tenant id "${s}"`);
-  return r.value;
-};
+import { tid as id } from "../../fixtures/tenant-id.js";
 
 const ALPHA = id("alpha");
 

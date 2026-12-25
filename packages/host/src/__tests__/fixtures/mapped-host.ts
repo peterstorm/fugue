@@ -5,13 +5,8 @@ import type { RegisteredDag } from "../../domain/registry.js";
 import type { RedisPort, SharedInfra } from "../../ports.js";
 import { markTeam } from "../../domain/auth.js";
 import { createInMemorySpendLedger } from "../../adapters/spend-ledger-memory.js";
-import { tenantId } from "../../domain/tenant.js";
 
-export const mappedTestTenant = (name: string) => {
-  const parsed = tenantId(name);
-  if (!parsed.ok) throw new Error("Invalid acceptance tenant");
-  return parsed.value;
-};
+export { tid as mappedTestTenant } from "./tenant-id.js";
 
 export const CHECKPOINT_TTL_SEC = 120;
 export const RUN_RETENTION_SEC = 240;

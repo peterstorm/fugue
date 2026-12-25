@@ -29,6 +29,7 @@ import { fakeWorkerLifecycle } from "../../../fixtures/worker-lifecycle-fake.js"
 import type { TokenStorePort, LogPort } from "../../../../ports.js";
 import { resolvingTokenStore, teamToken } from "../../../fixtures/team-token.js";
 import { tid } from "../../../fixtures/tenant-id.js";
+import { validTenantBody } from "../../../fixtures/tenant-body.js";
 
 const ADMIN_TOKEN = "admin-secret-token";
 const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
@@ -111,16 +112,6 @@ const harness = async (
   };
 };
 
-const validBody = (id: string) => ({
-  team: `${id}-team`,
-  keycloakClientMapping: { realm: "fugue", clientId: `${id}-c`, agentClientIdsByDag: {} },
-  fsRoot: `/srv/${id}`,
-  dagsRoot: `/dags/${id}`,
-  secretsRef: `vault://${id}`,
-  admission: { maxConcurrentRuns: 2, maxQueuedRuns: 4 },
-  eagerPin: false,
-});
-
 const req = (
   method: string,
   path: string,
@@ -140,21 +131,21 @@ const req = (
 describe("admin-only authz (FR-026, SC-008)", () => {
   it("rejects an UNAUTHENTICATED register (401) and does not mutate", async () => {
     const h = await harness();
-    const res = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { body: validBody("acme") }));
+    const res = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { body: validTenantBody("acme") }));
     expect(res!.status).toBe(401);
     expect(h.registry.snapshot().entries.size).toBe(0);
   });
 
   it("rejects a NON-ADMIN (team-shaped) token register (403) and does not mutate", async () => {
     const h = await harness();
-    const res = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: TEAM_TOKEN, body: validBody("acme") }));
+    const res = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: TEAM_TOKEN, body: validTenantBody("acme") }));
     expect(res!.status).toBe(403);
     expect(h.registry.snapshot().entries.size).toBe(0);
   });
 
   it("audits the non-admin refusal (SC-008: refusals are observable)", async () => {
     const h = await harness();
-    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: "wrong", body: validBody("acme") }));
+    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: "wrong", body: validTenantBody("acme") }));
     const refusals = h.audit.records.filter((r) => r.outcome === "refused");
     expect(refusals.length).toBeGreaterThanOrEqual(1);
     expect(refusals[0]!.action).toBe("register");
@@ -162,9 +153,10 @@ describe("admin-only authz (FR-026, SC-008)", () => {
 
   it("admits the correct admin token", async () => {
     const h = await harness();
-    const res = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validBody("acme") }));
+    const res = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validTenantBody("acme") }));
     expect(res!.status).toBe(200);
-    expect(h.registry.snapshot().entries.size).toBe(1);
+    expect([...h.registry.snapshot().entries.values()])
+      .toMatchObject([{ id: "acme", team: "acme-team", status: "active", eagerPin: false }]);
   });
 });
 
@@ -174,7 +166,7 @@ describe("audit emission (FR-028)", () => {
   it("emits a record with actor/timestamp/tenant/action on register success", async () => {
     const h = await harness();
     h.now = 4242;
-    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validBody("acme") }));
+    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validTenantBody("acme") }));
     const success = h.audit.records.filter((r) => r.outcome === "succeeded");
     expect(success).toHaveLength(1);
     expect(success[0]).toMatchObject({ action: "register", tenant: "acme", timestamp: 4242 });
@@ -186,7 +178,7 @@ describe("audit emission (FR-028)", () => {
     const r = new Request("http://supervisor/admin/tenants/acme", {
       method: "POST",
       headers: { Authorization: `Bearer ${ADMIN_TOKEN}`, "X-Fugue-Actor": "alice@ops" },
-      body: JSON.stringify(validBody("acme")),
+      body: JSON.stringify(validTenantBody("acme")),
     });
     await handleAdminTenants(h.deps, r);
     expect(h.audit.records[0]!.actor.label).toBe("alice@ops");
@@ -198,9 +190,9 @@ describe("audit emission (FR-028)", () => {
 describe("idempotency (SC-009)", () => {
   it("re-registering an identical config yields an identical end state", async () => {
     const h = await harness();
-    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validBody("acme") }));
+    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validTenantBody("acme") }));
     const first = h.registry.snapshot();
-    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validBody("acme") }));
+    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validTenantBody("acme") }));
     const second = h.registry.snapshot();
     expect(second.entries.size).toBe(1);
     // Same committed config (structurally) — register is a no-op the second time.
@@ -209,7 +201,7 @@ describe("idempotency (SC-009)", () => {
 
   it("re-deregistering preserves the original deregisteredAt (no grace-clock bump)", async () => {
     const h = await harness();
-    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validBody("acme") }));
+    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validTenantBody("acme") }));
     h.now = 5_000;
     await handleAdminTenants(h.deps, req("DELETE", "/admin/tenants/acme", { token: ADMIN_TOKEN }));
     const firstEntry = h.registry.snapshot().entries.get(tid("acme"));
@@ -230,7 +222,7 @@ describe("idempotency (SC-009)", () => {
 describe("deregister immediate revoke + grace-window retain (FR-029, SC-010)", () => {
   it("kills the worker AND invalidates the token AND tombstones the tenant", async () => {
     const h = await harness();
-    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validBody("acme") }));
+    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validTenantBody("acme") }));
 
     const res = await handleAdminTenants(h.deps, req("DELETE", "/admin/tenants/acme", { token: ADMIN_TOKEN }));
     expect(res!.status).toBe(200);
@@ -277,7 +269,7 @@ describe("routing", () => {
 describe("deregister revoke-failure is TRUTHFULLY audited (C3, FR-029, SC-008)", () => {
   it("with failing evict AND failing revoke: tombstone lands, 200 + revokeComplete:false, audit outcome=partial naming both halves", async () => {
     const h = await harness({ failEvict: true, failRevoke: true });
-    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validBody("acme") }));
+    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validTenantBody("acme") }));
 
     const res = await handleAdminTenants(h.deps, req("DELETE", "/admin/tenants/acme", { token: ADMIN_TOKEN }));
     // The HTTP op stays 200 — the tombstone already cut new-run resolution.
@@ -302,7 +294,7 @@ describe("deregister revoke-failure is TRUTHFULLY audited (C3, FR-029, SC-008)",
 
   it("with only token-revoke failing: audit is partial naming token (evict=true token=false)", async () => {
     const h = await harness({ failRevoke: true });
-    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validBody("acme") }));
+    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validTenantBody("acme") }));
     const res = await handleAdminTenants(h.deps, req("DELETE", "/admin/tenants/acme", { token: ADMIN_TOKEN }));
     expect(res!.status).toBe(200);
     expect((await res!.json()).revokeComplete).toBe(false);
@@ -313,7 +305,7 @@ describe("deregister revoke-failure is TRUTHFULLY audited (C3, FR-029, SC-008)",
 
   it("a clean deregister reports revokeComplete:true and outcome=succeeded", async () => {
     const h = await harness();
-    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validBody("acme") }));
+    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validTenantBody("acme") }));
     const res = await handleAdminTenants(h.deps, req("DELETE", "/admin/tenants/acme", { token: ADMIN_TOKEN }));
     expect((await res!.json()).revokeComplete).toBe(true);
     const dereg = h.audit.records.filter((r) => r.action === "deregister");
@@ -322,13 +314,13 @@ describe("deregister revoke-failure is TRUTHFULLY audited (C3, FR-029, SC-008)",
 
   it("revokes the team token read from the TOMBSTONE (the team survives the active→deregistered transition)", async () => {
     const h = await harness();
-    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validBody("acme") }));
+    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validTenantBody("acme") }));
     // The tenant is active; the team lives on the tombstone after deregister, and
     // the handler reads it from the POST-deregister snapshot (race-free), not a
     // pre-tombstone read.
     const res = await handleAdminTenants(h.deps, req("DELETE", "/admin/tenants/acme", { token: ADMIN_TOKEN }));
     expect((await res!.json()).revokeComplete).toBe(true);
-    // acme-team is exactly the team carried on the tombstone (validBody).
+    // acme-team is exactly the team carried on the tombstone (validTenantBody).
     expect(h.tokenStore.revoked).toEqual(["acme-team"]);
   });
 });
@@ -338,7 +330,7 @@ describe("deregister revoke-failure is TRUTHFULLY audited (C3, FR-029, SC-008)",
 describe("deregister audit-record fields (FR-028)", () => {
   it("carries action/timestamp/tenant/actor on the success path", async () => {
     const h = await harness();
-    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validBody("acme") }));
+    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validTenantBody("acme") }));
     h.now = 777_777;
     const r = new Request("http://supervisor/admin/tenants/acme", {
       method: "DELETE",
@@ -358,8 +350,8 @@ describe("deregister audit-record fields (FR-028)", () => {
 describe("reconfigure PATCH boundary (SC-009, US5)", () => {
   it("PATCH success on an active tenant: 200 + reconfigure/succeeded audit", async () => {
     const h = await harness();
-    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validBody("acme") }));
-    const next = { ...validBody("acme"), admission: { maxConcurrentRuns: 9, maxQueuedRuns: 9 } };
+    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validTenantBody("acme") }));
+    const next = { ...validTenantBody("acme"), admission: { maxConcurrentRuns: 9, maxQueuedRuns: 9 } };
     const res = await handleAdminTenants(h.deps, req("PATCH", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: next }));
     expect(res!.status).toBe(200);
     const recon = h.audit.records.filter((r) => r.action === "reconfigure");
@@ -373,7 +365,7 @@ describe("reconfigure PATCH boundary (SC-009, US5)", () => {
 
   it("PATCH of an unknown tenant fails closed + audits a refusal", async () => {
     const h = await harness();
-    const res = await handleAdminTenants(h.deps, req("PATCH", "/admin/tenants/ghost", { token: ADMIN_TOKEN, body: validBody("ghost") }));
+    const res = await handleAdminTenants(h.deps, req("PATCH", "/admin/tenants/ghost", { token: ADMIN_TOKEN, body: validTenantBody("ghost") }));
     expect(res!.status).toBeGreaterThanOrEqual(400);
     const recon = h.audit.records.filter((r) => r.action === "reconfigure");
     expect(recon).toHaveLength(1);
@@ -382,9 +374,9 @@ describe("reconfigure PATCH boundary (SC-009, US5)", () => {
 
   it("PATCH of a DEREGISTERED tenant fails closed (never resurrects via reconfigure)", async () => {
     const h = await harness();
-    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validBody("acme") }));
+    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validTenantBody("acme") }));
     await handleAdminTenants(h.deps, req("DELETE", "/admin/tenants/acme", { token: ADMIN_TOKEN }));
-    const res = await handleAdminTenants(h.deps, req("PATCH", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validBody("acme") }));
+    const res = await handleAdminTenants(h.deps, req("PATCH", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validTenantBody("acme") }));
     expect(res!.status).toBeGreaterThanOrEqual(400);
     const recon = h.audit.records.filter((r) => r.action === "reconfigure");
     expect(recon[0]!.outcome).toBe("refused");
@@ -396,8 +388,8 @@ describe("reconfigure PATCH boundary (SC-009, US5)", () => {
 describe("team conflict is a CALLER error → 400 (not a 500 config-LOAD fault)", () => {
   it("a second tenant claiming an owned team yields 400 (tenant-config-invalid), not 500", async () => {
     const h = await harness();
-    const first = { ...validBody("a"), team: "shared" };
-    const second = { ...validBody("b"), team: "shared" };
+    const first = { ...validTenantBody("a"), team: "shared" };
+    const second = { ...validTenantBody("b"), team: "shared" };
     const r1 = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/a", { token: ADMIN_TOKEN, body: first }));
     expect(r1!.status).toBe(200);
     const r2 = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/b", { token: ADMIN_TOKEN, body: second }));
@@ -408,9 +400,9 @@ describe("team conflict is a CALLER error → 400 (not a 500 config-LOAD fault)"
 
   it("a reconfigure MOVING a tenant onto an owned team yields 400, not 500", async () => {
     const h = await harness();
-    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/a", { token: ADMIN_TOKEN, body: { ...validBody("a"), team: "team-a" } }));
-    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/b", { token: ADMIN_TOKEN, body: { ...validBody("b"), team: "team-b" } }));
-    const moved = { ...validBody("b"), team: "team-a" };
+    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/a", { token: ADMIN_TOKEN, body: { ...validTenantBody("a"), team: "team-a" } }));
+    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/b", { token: ADMIN_TOKEN, body: { ...validTenantBody("b"), team: "team-b" } }));
+    const moved = { ...validTenantBody("b"), team: "team-a" };
     const res = await handleAdminTenants(h.deps, req("PATCH", "/admin/tenants/b", { token: ADMIN_TOKEN, body: moved }));
     expect(res!.status).toBe(400);
   });
@@ -423,7 +415,7 @@ describe("team is canonicalized to lowercase so deregister revoke can't silently
     const h = await harness();
     // Register with a mixed-case team — the canonical form is `.trim().toLowerCase()`,
     // exactly as team-token provisioning stores it.
-    const body = { ...validBody("acme"), team: "  Foo-Bar  " };
+    const body = { ...validTenantBody("acme"), team: "  Foo-Bar  " };
     const reg = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body }));
     expect(reg!.status).toBe(200);
     // The registry holds the CANONICAL team, not the verbatim mixed-case input.
@@ -444,7 +436,7 @@ describe("team is canonicalized to lowercase so deregister revoke can't silently
 describe("malformed register/reconfigure body → 400 (not 500)", () => {
   it("register with a negative maxConcurrentRuns yields 400", async () => {
     const h = await harness();
-    const bad = { ...validBody("acme"), admission: { maxConcurrentRuns: -1, maxQueuedRuns: 4 } };
+    const bad = { ...validTenantBody("acme"), admission: { maxConcurrentRuns: -1, maxQueuedRuns: 4 } };
     const res = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: bad }));
     expect(res!.status).toBe(400);
     expect(h.registry.snapshot().entries.size).toBe(0);
@@ -452,7 +444,7 @@ describe("malformed register/reconfigure body → 400 (not 500)", () => {
 
   it("register with a missing team yields 400", async () => {
     const h = await harness();
-    const { team: _team, ...noTeam } = validBody("acme");
+    const { team: _team, ...noTeam } = validTenantBody("acme");
     void _team;
     const res = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: noTeam }));
     expect(res!.status).toBe(400);
@@ -460,7 +452,7 @@ describe("malformed register/reconfigure body → 400 (not 500)", () => {
 
   it("register with a missing secretsRef yields 400 (not a later worker-spawn 500) and does not mutate", async () => {
     const h = await harness();
-    const { secretsRef: _ref, ...noRef } = validBody("acme");
+    const { secretsRef: _ref, ...noRef } = validTenantBody("acme");
     void _ref;
     const res = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: noRef }));
     expect(res!.status).toBe(400);
@@ -469,7 +461,7 @@ describe("malformed register/reconfigure body → 400 (not 500)", () => {
 
   it("register with a blank secretsRef yields 400 and does not mutate", async () => {
     const h = await harness();
-    const bad = { ...validBody("acme"), secretsRef: "   " };
+    const bad = { ...validTenantBody("acme"), secretsRef: "   " };
     const res = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: bad }));
     expect(res!.status).toBe(400);
     expect(h.registry.snapshot().entries.size).toBe(0);
@@ -477,7 +469,7 @@ describe("malformed register/reconfigure body → 400 (not 500)", () => {
 
   it("register with a missing dagsRoot yields 400 (not a later worker-spawn fallback) and does not mutate", async () => {
     const h = await harness();
-    const { dagsRoot: _root, ...noRoot } = validBody("acme");
+    const { dagsRoot: _root, ...noRoot } = validTenantBody("acme");
     void _root;
     const res = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: noRoot }));
     expect(res!.status).toBe(400);
@@ -486,7 +478,7 @@ describe("malformed register/reconfigure body → 400 (not 500)", () => {
 
   it("register with a blank dagsRoot yields 400 and does not mutate", async () => {
     const h = await harness();
-    const bad = { ...validBody("acme"), dagsRoot: "   " };
+    const bad = { ...validTenantBody("acme"), dagsRoot: "   " };
     const res = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: bad }));
     expect(res!.status).toBe(400);
     expect(h.registry.snapshot().entries.size).toBe(0);
@@ -494,7 +486,7 @@ describe("malformed register/reconfigure body → 400 (not 500)", () => {
 
   it("register with a traversing dagsRoot yields 400 (confinement) and does not mutate", async () => {
     const h = await harness();
-    const bad = { ...validBody("acme"), dagsRoot: "/dags/../etc" };
+    const bad = { ...validTenantBody("acme"), dagsRoot: "/dags/../etc" };
     const res = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: bad }));
     expect(res!.status).toBe(400);
     expect(h.registry.snapshot().entries.size).toBe(0);
@@ -505,10 +497,10 @@ describe("malformed register/reconfigure body → 400 (not 500)", () => {
     // as a valid-looking ceiling. The boundary rejects a non-number with 400 rather
     // than coercing it (parse-don't-validate parity with the registry deserialize).
     for (const bad of [
-      { ...validBody("acme"), admission: { maxConcurrentRuns: "5", maxQueuedRuns: 4 } },
-      { ...validBody("acme"), admission: { maxConcurrentRuns: true, maxQueuedRuns: 4 } },
-      { ...validBody("acme"), admission: { maxConcurrentRuns: 2, maxQueuedRuns: null } },
-      { ...validBody("acme"), admission: { maxConcurrentRuns: 2 } }, // missing → not a number
+      { ...validTenantBody("acme"), admission: { maxConcurrentRuns: "5", maxQueuedRuns: 4 } },
+      { ...validTenantBody("acme"), admission: { maxConcurrentRuns: true, maxQueuedRuns: 4 } },
+      { ...validTenantBody("acme"), admission: { maxConcurrentRuns: 2, maxQueuedRuns: null } },
+      { ...validTenantBody("acme"), admission: { maxConcurrentRuns: 2 } }, // missing → not a number
     ]) {
       const h = await harness();
       const res = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: bad }));
@@ -529,7 +521,7 @@ describe("emitAudit owns the never-throw boundary (C4, SC-008)", () => {
     const errors: string[] = [];
     const capturingLog: LogPort = { info: () => {}, warn: () => {}, error: (m) => { errors.push(m); } };
     const h = await harness({ auditOverride: throwingSink(), logger: capturingLog });
-    const res = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: TEAM_TOKEN, body: validBody("acme") }));
+    const res = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: TEAM_TOKEN, body: validTenantBody("acme") }));
     expect(res!.status).toBe(403);
     // The audit failure was logged, not propagated.
     expect(errors.some((m) => m.includes("audit sink threw"))).toBe(true);
@@ -537,7 +529,7 @@ describe("emitAudit owns the never-throw boundary (C4, SC-008)", () => {
 
   it("a throwing sink does not turn a 200 success into a 500", async () => {
     const h = await harness({ auditOverride: throwingSink() });
-    const res = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validBody("acme") }));
+    const res = await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validTenantBody("acme") }));
     expect(res!.status).toBe(200);
     // Despite the sink throwing, the mutation still landed.
     expect(h.registry.snapshot().entries.size).toBe(1);

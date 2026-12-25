@@ -17,13 +17,17 @@ import { createAuthMiddleware } from "../../http/middleware/auth.js";
 import { isJwtShape } from "../../http/auth-resolution.js";
 import type { AuthMiddlewareDeps, VerifyRealmJwt } from "../../http/middleware/auth.js";
 import { createInMemoryTokenStore } from "../../adapters/token-store.js";
-import { formatToken, isTeamTokenShape, type TeamTokenShaped } from "../../domain/auth.js";
-import type { RealmJwtClaims } from "../../domain/auth.js";
-import { markSignatureVerified } from "../../domain/auth.js";
+import {
+  formatToken,
+  isTeamTokenShape,
+  markSignatureVerified,
+  markTeam,
+  type TeamTokenShaped,
+  type RealmJwtClaims,
+  type TokenGrant,
+} from "../../domain/auth.js";
 import type { AuthEnv } from "../../http/middleware/auth.js";
 import type { TokenStorePort } from "../../ports.js";
-import { markTeam } from "../../domain/auth.js";
-import type { TokenGrant } from "../../domain/auth.js";
 
 // ── Test Fixtures ──────────────────────────────────────────────────────────
 

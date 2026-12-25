@@ -12,23 +12,10 @@ import {
   signTenantHeader,
   verifyTenantHeader,
 } from "../../domain/tenant-header.js";
-import { tenantId, type TenantId } from "../../domain/tenant.js";
+import type { TenantId } from "../../domain/tenant.js";
 import { tid } from "../fixtures/tenant-id.js";
 
 const KEY = "internal-supervisor-hmac-key";
-
-/**
- * Unwrap a `tenantId(...)` parse result for tests. The framework's `unwrap`
- * helper is intentionally NOT in the public barrel, and `Result` is a plain
- * `{ ok, value | error }` union, so we narrow on `ok` directly here. Throws if
- * the generator ever produces a value the real parser rejects — turning any
- * drift between the generator and `TENANT_ID_REGEX` into a loud failure.
- */
-const unwrapTenantId = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`generator produced an invalid TenantId: "${s}"`);
-  return r.value;
-};
 
 // ── fast-check arbitraries ────────────────────────────────────────────────────
 
@@ -37,12 +24,12 @@ const unwrapTenantId = (s: string): TenantId => {
  * `TENANT_ID_REGEX` shape (`[A-Za-z0-9_-]{1,64}`) and then run through the REAL
  * `tenantId` smart constructor, so the brand is genuine and the generator can
  * never drift from the production parser — if `TENANT_ID_REGEX` changes and a
- * generated value stops matching, `unwrap` throws and the property fails loudly
+ * generated value stops matching, `tid` throws and the property fails loudly
  * rather than silently testing an invalid id.
  */
 const tenantIdArb: fc.Arbitrary<TenantId> = fc
   .stringMatching(/^[A-Za-z0-9_-]{1,64}$/)
-  .map(unwrapTenantId);
+  .map(tid);
 
 /** An arbitrary HMAC key. The signer accepts any non-empty key material. */
 const keyArb: fc.Arbitrary<string> = fc.string({ minLength: 1, maxLength: 128 });

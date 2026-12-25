@@ -22,8 +22,7 @@ import { fakeWorkerLifecycle } from "../fixtures/worker-lifecycle-fake.js";
 import { markTenant } from "../../domain/tenant.js";
 import type { Tenant, TenantId, TenantRegistryView } from "../../domain/tenant.js";
 import type { AdmissionDecision } from "../../supervisor/routing.js";
-import type { HostConfig } from "../../domain/config.js";
-import type { TokenStorePort, LogPort, RedisConnectivityPort } from "../../ports.js";
+import type { TokenStorePort } from "../../ports.js";
 import { workerUnavailable } from "../../domain/host-error.js";
 import { createRedisTenantRegistry, createInMemoryRedisFake } from "../../supervisor/registry/redis-registry-adapter.js";
 import { createFakeAuditSink } from "../../supervisor/audit/audit-sink-log-redis.js";
@@ -31,10 +30,10 @@ import type { FakeAuditSink } from "../../supervisor/audit/audit-sink-log-redis.
 import type { RedisTenantRegistry } from "../../supervisor/registry/redis-registry-adapter.js";
 import { markTeam } from "../../domain/auth.js";
 import { tid } from "../fixtures/tenant-id.js";
+import { aliveRedis, baseConfig, silentLog } from "../fixtures/supervisor-world.js";
+import { validTenantBody } from "../fixtures/tenant-body.js";
 
 const ADMIN_TOKEN = "admin-secret";
-const KEY = "internal-hmac-not-a-secret";
-const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
 
 const fakeTokenStore: TokenStorePort = {
   resolve: async () => ok(null),
@@ -63,25 +62,6 @@ const recordingLifecycle = (): RecordingLifecycle => {
     }),
   };
 };
-
-const aliveRedis: RedisConnectivityPort = { ping: async () => ok(undefined) };
-
-const baseConfig = {
-  PORT: 0,
-  WORKER_UDS_DIR: "/run/fugue",
-  FUGUE_SUPERVISOR_HMAC_KEY: KEY,
-  REDIS_PROBE_INTERVAL_MS: 1_000_000,
-} as unknown as HostConfig;
-
-const validBody = (id: string) => ({
-  team: `${id}-team`,
-  keycloakClientMapping: { realm: "fugue", clientId: `${id}-c`, agentClientIdsByDag: {} },
-  fsRoot: `/srv/${id}`,
-  dagsRoot: `/dags/${id}`,
-  secretsRef: `vault://${id}`,
-  admission: { maxConcurrentRuns: 2, maxQueuedRuns: 4 },
-  eagerPin: false,
-});
 
 interface Built {
   readonly supervisor: Extract<Awaited<ReturnType<typeof createSupervisor>>, { readonly ok: true }>["value"];
@@ -134,7 +114,7 @@ const adminReq = (method: string, path: string, opts: { token?: string; body?: u
 describe("supervisor dispatch → admin-tenants (C1, FR-025)", () => {
   it("routes an admin-token POST /admin/tenants/:id to the admin handler — the mutation lands", async () => {
     const b = await build();
-    const res = await b.supervisor.handle(adminReq("POST", "/admin/tenants/zeta", { token: ADMIN_TOKEN, body: validBody("zeta") }));
+    const res = await b.supervisor.handle(adminReq("POST", "/admin/tenants/zeta", { token: ADMIN_TOKEN, body: validTenantBody("zeta") }));
     expect(res.status).toBe(200);
     expect(b.registry.snapshot().entries.size).toBe(1);
     expect(b.registry.snapshot().entries.has(tid("zeta"))).toBe(true);
@@ -145,7 +125,7 @@ describe("supervisor dispatch → admin-tenants (C1, FR-025)", () => {
 
   it("refuses a NON-admin (unknown) token at /admin/tenants — 401, never proxied", async () => {
     const b = await build();
-    const res = await b.supervisor.handle(adminReq("POST", "/admin/tenants/zeta", { token: "not-admin", body: validBody("zeta") }));
+    const res = await b.supervisor.handle(adminReq("POST", "/admin/tenants/zeta", { token: "not-admin", body: validTenantBody("zeta") }));
     expect(res.status).toBe(401);
     expect(b.registry.snapshot().entries.size).toBe(0);
     expect(b.lifecycle.ensured).toHaveLength(0);
@@ -166,7 +146,7 @@ describe("supervisor dispatch → admin-tenants (C1, FR-025)", () => {
     // TENANT_ID_REGEX) — the id never parses to a TenantId, yet the refusal must
     // still be recorded verbatim in the trail via RawAttemptedTenantId.
     const res = await b.supervisor.handle(
-      adminReq("POST", "/admin/tenants/bad:tenant", { token: ADMIN_TOKEN, body: validBody("bad:tenant") }),
+      adminReq("POST", "/admin/tenants/bad:tenant", { token: ADMIN_TOKEN, body: validTenantBody("bad:tenant") }),
     );
     expect(res.status).not.toBe(200);
     const refusal = b.audit.records.find((r) => r.outcome === "refused" && r.tenant === "bad:tenant");

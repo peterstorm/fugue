@@ -1,9 +1,8 @@
 import { describe, it, expect } from "bun:test";
-import { formatHostError, httpStatusFor } from "../domain/host-error.js";
+import { formatHostError, httpStatusFor, retryAfterSeconds } from "../domain/host-error.js";
 import type { HostError } from "../domain/host-error.js";
 import type { DagId, RunId } from "@fuguejs/framework";
 import type { TenantId } from "../domain/tenant.js";
-import { retryAfterSeconds } from "../domain/host-error.js";
 
 // Test helpers for branded types
 const did = (s: string) => s as unknown as DagId;

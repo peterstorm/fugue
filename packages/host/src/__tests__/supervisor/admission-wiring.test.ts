@@ -25,10 +25,8 @@ import type { WorkerLifecyclePort } from "../../supervisor/lifecycle/spawn-port.
 import { fakeWorkerLifecycle } from "../fixtures/worker-lifecycle-fake.js";
 import type { UdsTransport } from "../../supervisor/uds-proxy.js";
 import { ok } from "@fuguejs/framework";
-import { markTenant, tenantId } from "../../domain/tenant.js";
+import { markTenant, markSecretsRef } from "../../domain/tenant.js";
 import type { Tenant, TenantId, TenantRegistryView } from "../../domain/tenant.js";
-import type { HostConfig } from "../../domain/config.js";
-import type { LogPort, RedisConnectivityPort } from "../../ports.js";
 import {
   initTenantConcurrency,
   withTenantLimit,
@@ -38,21 +36,10 @@ import {
 import type { TenantConcurrencyState } from "../../supervisor/admission.js";
 import { createRedisTenantRegistry, createInMemoryRedisFake } from "../../supervisor/registry/redis-registry-adapter.js";
 import { tenantConfig } from "../../supervisor/registry/tenant-registry.js";
-import { markSecretsRef } from "../../domain/tenant.js";
 import { teamToken, tenantTokenStore } from "../fixtures/team-token.js";
 import { markTeam } from "../../domain/auth.js";
-
-const KEY = "internal-hmac-not-a-secret";
-const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
-const aliveRedis: RedisConnectivityPort = { ping: async () => ok(undefined) };
-
-const baseConfig = {
-  PORT: 0,
-  WORKER_UDS_DIR: "/run/fugue",
-  FUGUE_SUPERVISOR_HMAC_KEY: KEY,
-  REDIS_PROBE_INTERVAL_MS: 1_000_000,
-} as unknown as HostConfig;
-
+import { tid } from "../fixtures/tenant-id.js";
+import { aliveRedis, baseConfig, silentLog } from "../fixtures/supervisor-world.js";
 
 const lifecycleLiveByTenant = (sockOf: (t: TenantId) => string): WorkerLifecyclePort => fakeWorkerLifecycle({
   ensureWorker: async (t) => ok({ udsPath: sockOf(t) }),
@@ -110,13 +97,8 @@ describe("admission wiring — REAL admitTenant enforces per-tenant ceiling (T9)
   const setup = async () => {
     const fake = createInMemoryRedisFake();
     const registry = createRedisTenantRegistry(fake.redis, fake.pubsub, {}, silentLog);
-    const mkId = (s: string): TenantId => {
-      const r = tenantId(s);
-      if (!r.ok) throw new Error(`bad id ${s}`);
-      return r.value;
-    };
-    const acmeId = mkId("acme");
-    const betaId = mkId("beta");
+    const acmeId = tid("acme");
+    const betaId = tid("beta");
     const register = async (id: TenantId, team: string, maxRuns: number) => {
       const cfg = tenantConfig({
         id,

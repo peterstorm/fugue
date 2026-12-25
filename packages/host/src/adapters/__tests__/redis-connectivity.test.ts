@@ -936,12 +936,13 @@ describe("createRedisConnectivity — spend-ledger capability", () => {
     expect(fake.calls.some((call) => call.m.toLowerCase().includes("eval"))).toBe(false);
   });
 
-  it("omits zero numeric writes and expiry while retaining one optimistic transaction", async () => {
+  it("omits zero numeric writes while retaining one optimistic transaction", async () => {
     const fake = new FakeRedis();
     const { bundle } = await wire(fake);
 
     const result = await bundle.redis.appendSpend?.({
       key: "run:spend",
+      ttlSec: 900,
       delta: makeSpend({
         usage: "known",
         tokens: 0,
@@ -958,6 +959,7 @@ describe("createRedisConnectivity — spend-ledger capability", () => {
       { m: "hget", args: ["run:spend", "calls"] },
       { m: "multi", args: [] },
       { m: "multi.hset", args: ["run:spend", "calls", 1] },
+      { m: "multi.expire", args: ["run:spend", 900] },
       { m: "multi.exec", args: [] },
     ]);
   });
@@ -978,6 +980,7 @@ describe("createRedisConnectivity — spend-ledger capability", () => {
 
       const result = await bundle.redis.appendSpend?.({
         key: "run:spend",
+        ttlSec: 900,
         delta: makeSpend({
           usage: "known",
           tokens: 1,
@@ -1002,6 +1005,7 @@ describe("createRedisConnectivity — spend-ledger capability", () => {
 
     await bundle.redis.appendSpend?.({
       key: "run:spend",
+      ttlSec: 900,
       delta: makeSpend({
         usage: "known",
         tokens: 1,
@@ -1030,6 +1034,7 @@ describe("createRedisConnectivity — spend-ledger capability", () => {
 
     const result = await bundle.redis.appendSpend?.({
       key: "run:spend",
+      ttlSec: 900,
       delta: makeSpend({
         usage: "known",
         tokens: 10,
@@ -1251,13 +1256,14 @@ describe("createIoredisRedisPort — transaction serialization (fake client)", (
 
     const append = port.appendSpend!({
       key: "spend",
+      ttlSec: 10,
       delta: makeSpend({
         usage: "known",
         tokens: 1,
         calls: 1,
         usd: { kind: "priced", micros: microUsd(1) },
       }),
-    } as RedisSpendAppend);
+    });
 
     await appendReachedRead.promise;
 
@@ -1351,8 +1357,8 @@ describe.skipIf(liveRedisUrl === undefined)(
         usd: { kind: "priced", micros: value as never },
       });
 
-      expect((await append({ key, delta: amount(Number.MAX_SAFE_INTEGER - 5) })).ok).toBe(true);
-      expect((await append({ key, delta: amount(10) })).ok).toBe(true);
+      expect((await append({ key, delta: amount(Number.MAX_SAFE_INTEGER - 5), ttlSec: 30 })).ok).toBe(true);
+      expect((await append({ key, delta: amount(10), ttlSec: 30 })).ok).toBe(true);
       expect(await observer.hgetall(key)).toEqual({
         calls: String(Number.MAX_SAFE_INTEGER),
         micros: String(Number.MAX_SAFE_INTEGER),
@@ -1408,6 +1414,7 @@ describe.skipIf(liveRedisUrl === undefined)(
         await competitor.hset(spendKey, "micros", "10", "tokens", "10", "calls", "10");
         const appended = append({
           key: spendKey,
+          ttlSec: 60,
           delta: makeSpend({
             usage: "known",
             tokens: 2,

@@ -53,6 +53,7 @@ import {
   ok,
   runId,
   toJson,
+  federationRejectedCause,
   type Capability,
   type CapabilityBroker,
   type FrameworkError,
@@ -96,7 +97,6 @@ import { delegatedPlanOf, delegationExchangeOf, partyLegOf, type DelegationParty
 import { accessFor, agentOf, entraClientOf, entraTenantOf, initiatorOf, required, userDelegatedBound } from "./fixtures/delegation-fixtures.js";
 import { admittedOf, lifecycleFake, SILENT_LOGGER, UNMETERED } from "./fixtures/run-authority-fakes.js";
 import { readyHostState, requestRun, runRouteApp } from "./fixtures/run-route.js";
-import { federationRejectedCause } from "@fuguejs/framework";
 
 // ── Generated runs ───────────────────────────────────────────────────────────
 

@@ -11,8 +11,7 @@ import { listDagsHandler } from "../../http/handlers/list-dags.js";
 import type { HostState } from "../../domain/host-state.js";
 import { freeze } from "../../domain/registry.js";
 import type { RegisteredDag } from "../../domain/registry.js";
-import type { AuthIdentity } from "../../domain/auth.js";
-import { markTeam } from "../../domain/auth.js";
+import { markTeam, type AuthIdentity } from "../../domain/auth.js";
 
 type HostEnv = {
   Variables: {

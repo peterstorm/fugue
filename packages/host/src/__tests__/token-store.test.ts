@@ -10,7 +10,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import { ok, err, isOk } from "@fuguejs/framework";
+import { ok, err } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
 import { createHash } from "node:crypto";
 import type { TokenGrant } from "../domain/auth.js";
@@ -18,16 +18,9 @@ import { UNKEYED_POSTURE } from "../domain/token-digest.js";
 import { teamToken } from "./fixtures/team-token.js";
 import type { RedisPort, LogPort } from "../ports.js";
 import { createRedisTokenStore, tokenStoreRedisOf } from "../adapters/token-store.js";
-import { tenantId } from "../domain/tenant.js";
 import type { TenantId } from "../domain/tenant.js";
 import { markTeam } from "../domain/auth.js";
-
-/** Build a `TenantId` for a test from a known-good literal via the canonical constructor. */
-const mkTenant = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!isOk(r)) throw new Error(`test tenant id "${s}" is invalid (kind: ${r.error.kind})`);
-  return r.value;
-};
+import { tid as mkTenant } from "./fixtures/tenant-id.js";
 
 // ── Test Helpers ───────────────────────────────────────────────────────────
 

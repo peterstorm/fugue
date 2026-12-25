@@ -33,19 +33,11 @@ import {
 } from "../domain/capability-manager.js";
 import { hostErrorMessage } from "./fixtures/host-error-message.js";
 import type { HostError } from "../domain/host-error.js";
+import { fakeCapabilityHandle } from "./fixtures/capability-handle-fake.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-const makeHandle = (
-  name: string,
-  overrides: Partial<CapabilityHandle> = {},
-): CapabilityHandle => ({
-  name: name as Capability,
-  client: { __name: name },
-  ...overrides,
-}) as unknown as CapabilityHandle;
 
 /** The context of an invariant violation. Fails the test on any other error. */
 const invariantContext = (error: HostError): Record<string, unknown> => {
@@ -60,7 +52,7 @@ const invariantContext = (error: HostError): Record<string, unknown> => {
 describe("capability-manager", () => {
   describe("topoSortHandles", () => {
     it("handles with no dependencies preserve insertion order", () => {
-      const handles = [makeHandle("a"), makeHandle("b"), makeHandle("c")];
+      const handles = [fakeCapabilityHandle("a"), fakeCapabilityHandle("b"), fakeCapabilityHandle("c")];
       const result = topoSortHandles(handles);
       expect(isOk(result)).toBe(true);
       if (result.ok) {
@@ -70,9 +62,9 @@ describe("capability-manager", () => {
 
     it("respects dependsOn ordering", () => {
       const handles = [
-        makeHandle("cache", { dependsOn: ["db" as Capability] }),
-        makeHandle("db"),
-        makeHandle("http"),
+        fakeCapabilityHandle("cache", { dependsOn: ["db" as Capability] }),
+        fakeCapabilityHandle("db"),
+        fakeCapabilityHandle("http"),
       ];
       const result = topoSortHandles(handles);
       expect(isOk(result)).toBe(true);
@@ -86,9 +78,9 @@ describe("capability-manager", () => {
 
     it("handles chain dependencies (a → b → c)", () => {
       const handles = [
-        makeHandle("a", { dependsOn: ["b" as Capability] }),
-        makeHandle("b", { dependsOn: ["c" as Capability] }),
-        makeHandle("c"),
+        fakeCapabilityHandle("a", { dependsOn: ["b" as Capability] }),
+        fakeCapabilityHandle("b", { dependsOn: ["c" as Capability] }),
+        fakeCapabilityHandle("c"),
       ];
       const result = topoSortHandles(handles);
       expect(isOk(result)).toBe(true);
@@ -101,8 +93,8 @@ describe("capability-manager", () => {
 
     it("detects cycles", () => {
       const handles = [
-        makeHandle("a", { dependsOn: ["b" as Capability] }),
-        makeHandle("b", { dependsOn: ["a" as Capability] }),
+        fakeCapabilityHandle("a", { dependsOn: ["b" as Capability] }),
+        fakeCapabilityHandle("b", { dependsOn: ["a" as Capability] }),
       ];
       const result = topoSortHandles(handles);
       expect(isErr(result)).toBe(true);
@@ -113,7 +105,7 @@ describe("capability-manager", () => {
     });
 
     it("rejects a dependsOn entry with no registered handle", () => {
-      const handles = [makeHandle("cache", { dependsOn: ["db" as Capability] })];
+      const handles = [fakeCapabilityHandle("cache", { dependsOn: ["db" as Capability] })];
       const result = topoSortHandles(handles);
       expect(isErr(result)).toBe(true);
       if (!result.ok) {
@@ -124,7 +116,7 @@ describe("capability-manager", () => {
     });
 
     it("rejects duplicate capability names", () => {
-      const handles = [makeHandle("db"), makeHandle("db")];
+      const handles = [fakeCapabilityHandle("db"), fakeCapabilityHandle("db")];
       const result = topoSortHandles(handles);
       expect(isErr(result)).toBe(true);
       if (!result.ok) {
@@ -134,7 +126,7 @@ describe("capability-manager", () => {
     });
 
     it("rejects a handle with a null client — loud at boot, not a phantom missing-capability at run time", () => {
-      const handles = [makeHandle("db", { client: null as never })];
+      const handles = [fakeCapabilityHandle("db", { client: null as never })];
       const result = topoSortHandles(handles);
       expect(isErr(result)).toBe(true);
       if (!result.ok) {
@@ -145,7 +137,7 @@ describe("capability-manager", () => {
     });
 
     it("rejects a handle with an undefined client", () => {
-      const handles = [makeHandle("db", { client: undefined as never })];
+      const handles = [fakeCapabilityHandle("db", { client: undefined as never })];
       const result = topoSortHandles(handles);
       expect(isErr(result)).toBe(true);
       if (!result.ok) {
@@ -165,7 +157,7 @@ describe("capability-manager", () => {
     // The connect order exactly: every dependency before its dependents, and
     // otherwise the order the handles were given in.
     const dependent = (name: string, ...dependsOn: readonly string[]): CapabilityHandle =>
-      makeHandle(name, dependsOn.length === 0 ? {} : { dependsOn: dependsOn.map((dep) => dep as Capability) });
+      fakeCapabilityHandle(name, dependsOn.length === 0 ? {} : { dependsOn: dependsOn.map((dep) => dep as Capability) });
 
     it("orders every dependency before its dependents, keeping the given order otherwise", () => {
       const result = topoSortHandles([dependent("cache", "http", "clock"), dependent("budget"), dependent("clock", "http"), dependent("http")]);
@@ -197,8 +189,8 @@ describe("capability-manager", () => {
     it("calls connect() in order", async () => {
       const order: string[] = [];
       const handles = [
-        makeHandle("a", { connect: async () => { order.push("a"); } }),
-        makeHandle("b", { connect: async () => { order.push("b"); } }),
+        fakeCapabilityHandle("a", { connect: async () => { order.push("a"); } }),
+        fakeCapabilityHandle("b", { connect: async () => { order.push("b"); } }),
       ];
       const logger = { info: () => {}, error: () => {} };
       const result = await connectAll(handles, logger);
@@ -209,9 +201,9 @@ describe("capability-manager", () => {
     it("stops on first failure and reports the connected prefix", async () => {
       const order: string[] = [];
       const handles = [
-        makeHandle("a", { connect: async () => { order.push("a"); } }),
-        makeHandle("b", { connect: async () => { throw new Error("boom"); } }),
-        makeHandle("c", { connect: async () => { order.push("c"); } }),
+        fakeCapabilityHandle("a", { connect: async () => { order.push("a"); } }),
+        fakeCapabilityHandle("b", { connect: async () => { throw new Error("boom"); } }),
+        fakeCapabilityHandle("c", { connect: async () => { order.push("c"); } }),
       ];
       const logger = { info: () => {}, error: () => {} };
       const result = await connectAll(handles, logger);
@@ -226,7 +218,7 @@ describe("capability-manager", () => {
     });
 
     it("skips handles without connect()", async () => {
-      const handles = [makeHandle("a"), makeHandle("b")];
+      const handles = [fakeCapabilityHandle("a"), fakeCapabilityHandle("b")];
       const logger = { info: () => {}, error: () => {} };
       const result = await connectAll(handles, logger);
       expect(isOk(result)).toBe(true);
@@ -235,8 +227,8 @@ describe("capability-manager", () => {
     it("closes the failing handle itself — adapters construct pools at factory time", async () => {
       let failingClosed = false;
       const handles = [
-        makeHandle("a", { connect: async () => {} }),
-        makeHandle("b", {
+        fakeCapabilityHandle("a", { connect: async () => {} }),
+        fakeCapabilityHandle("b", {
           connect: async () => { throw new Error("boom"); },
           close: async () => { failingClosed = true; },
         }),
@@ -256,7 +248,7 @@ describe("capability-manager", () => {
       let failingClosed = false;
       const fallback: string[] = [];
       const handles = [
-        makeHandle("b", {
+        fakeCapabilityHandle("b", {
           connect: async () => { throw new Error("connect-boom"); },
           close: async () => { failingClosed = true; },
         }),
@@ -283,7 +275,7 @@ describe("capability-manager", () => {
     it("keeps the connect Result authoritative when logger and stderr fallback both throw", async () => {
       let closed = false;
       const result = await connectAll([
-        makeHandle("broken", {
+        fakeCapabilityHandle("broken", {
           connect: async () => { throw new Error("connect-boom"); },
           close: async () => { closed = true; },
         }),
@@ -304,7 +296,7 @@ describe("capability-manager", () => {
       closeFailure.revoke();
       let closeCalls = 0;
       const handles = [
-        makeHandle("hostile", {
+        fakeCapabilityHandle("hostile", {
           connect: async () => { throw connectFailure.proxy; },
           close: async () => {
             closeCalls++;
@@ -323,7 +315,7 @@ describe("capability-manager", () => {
     it("a close failure on the failing handle never masks the connect error", async () => {
       const errorLogs: string[] = [];
       const handles = [
-        makeHandle("b", {
+        fakeCapabilityHandle("b", {
           connect: async () => { throw new Error("connect-boom"); },
           close: async () => { throw new Error("close-boom"); },
         }),
@@ -348,9 +340,9 @@ describe("capability-manager", () => {
     it("calls close() in reverse order", async () => {
       const order: string[] = [];
       const handles = [
-        makeHandle("a", { close: async () => { order.push("a"); } }),
-        makeHandle("b", { close: async () => { order.push("b"); } }),
-        makeHandle("c", { close: async () => { order.push("c"); } }),
+        fakeCapabilityHandle("a", { close: async () => { order.push("a"); } }),
+        fakeCapabilityHandle("b", { close: async () => { order.push("b"); } }),
+        fakeCapabilityHandle("c", { close: async () => { order.push("c"); } }),
       ];
       const logger = { info: () => {}, warn: () => {} };
       await closeAll(handles, logger);
@@ -360,9 +352,9 @@ describe("capability-manager", () => {
     it("continues on failure (best-effort) and returns the failures", async () => {
       const order: string[] = [];
       const handles = [
-        makeHandle("a", { close: async () => { order.push("a"); } }),
-        makeHandle("b", { close: async () => { throw new Error("oops"); } }),
-        makeHandle("c", { close: async () => { order.push("c"); } }),
+        fakeCapabilityHandle("a", { close: async () => { order.push("a"); } }),
+        fakeCapabilityHandle("b", { close: async () => { throw new Error("oops"); } }),
+        fakeCapabilityHandle("c", { close: async () => { order.push("c"); } }),
       ];
       const logger = { info: () => {}, warn: () => {} };
       const failures = await closeAll(handles, logger);
@@ -372,7 +364,7 @@ describe("capability-manager", () => {
     });
 
     it("clean close returns no failures", async () => {
-      const handles = [makeHandle("a", { close: async () => {} })];
+      const handles = [fakeCapabilityHandle("a", { close: async () => {} })];
       const logger = { info: () => {}, warn: () => {} };
       const failures = await closeAll(handles, logger);
       expect(failures).toEqual([]);
@@ -381,8 +373,8 @@ describe("capability-manager", () => {
     it("a throwing info logger cannot stop remaining successful closes", async () => {
       const order: string[] = [];
       const handles = [
-        makeHandle("a", { close: async () => { order.push("a"); } }),
-        makeHandle("b", { close: async () => { order.push("b"); } }),
+        fakeCapabilityHandle("a", { close: async () => { order.push("a"); } }),
+        fakeCapabilityHandle("b", { close: async () => { order.push("b"); } }),
       ];
       const logger = {
         info: () => { throw new Error("logger transport down"); },
@@ -399,9 +391,9 @@ describe("capability-manager", () => {
       Object.defineProperty(hostile, "message", { get: () => { throw new Error("message getter"); } });
       Object.defineProperty(hostile, "toString", { value: () => { throw new Error("toString"); } });
       const handles = [
-        makeHandle("a", { close: async () => { order.push("a"); } }),
-        makeHandle("b", { close: async () => { throw hostile; } }),
-        makeHandle("c", { close: async () => { order.push("c"); } }),
+        fakeCapabilityHandle("a", { close: async () => { order.push("a"); } }),
+        fakeCapabilityHandle("b", { close: async () => { throw hostile; } }),
+        fakeCapabilityHandle("c", { close: async () => { order.push("c"); } }),
       ];
       const logger = {
         info: () => {},
@@ -422,8 +414,8 @@ describe("capability-manager", () => {
   describe("checkHealth", () => {
     it("all healthy → overall healthy", async () => {
       const handles = [
-        makeHandle("a", { healthCheck: async () => ok(undefined) }),
-        makeHandle("b", { healthCheck: async () => ok(undefined) }),
+        fakeCapabilityHandle("a", { healthCheck: async () => ok(undefined) }),
+        fakeCapabilityHandle("b", { healthCheck: async () => ok(undefined) }),
       ];
       const report = await checkHealth(handles);
       expect(report.overall).toBe("healthy");
@@ -432,8 +424,8 @@ describe("capability-manager", () => {
 
     it("one unhealthy → overall degraded", async () => {
       const handles = [
-        makeHandle("a", { healthCheck: async () => ok(undefined) }),
-        makeHandle("b", { healthCheck: async () => err("connection refused") }),
+        fakeCapabilityHandle("a", { healthCheck: async () => ok(undefined) }),
+        fakeCapabilityHandle("b", { healthCheck: async () => err("connection refused") }),
       ];
       const report = await checkHealth(handles);
       expect(report.overall).toBe("degraded");
@@ -445,14 +437,14 @@ describe("capability-manager", () => {
     });
 
     it("handles without healthCheck → no-check status", async () => {
-      const handles = [makeHandle("a")];
+      const handles = [fakeCapabilityHandle("a")];
       const report = await checkHealth(handles);
       expect(report.overall).toBe("healthy");
       expect(report.capabilities[0]?.status).toBe("no-check");
     });
 
     it("a throwing healthCheck accessor is contained as unhealthy", async () => {
-      const hostile = Object.defineProperty(makeHandle("a"), "healthCheck", {
+      const hostile = Object.defineProperty(fakeCapabilityHandle("a"), "healthCheck", {
         get: () => { throw new Error("accessor failed"); },
       });
 
@@ -468,7 +460,7 @@ describe("capability-manager", () => {
 
     it("healthCheck that throws → unhealthy", async () => {
       const handles = [
-        makeHandle("a", { healthCheck: async () => { throw new Error("timeout"); } }),
+        fakeCapabilityHandle("a", { healthCheck: async () => { throw new Error("timeout"); } }),
       ];
       const report = await checkHealth(handles);
       expect(report.overall).toBe("degraded");
@@ -480,8 +472,8 @@ describe("capability-manager", () => {
       const clientA = { foo: "bar" };
       const clientB = { baz: 42 };
       const handles = [
-        makeHandle("a", { client: clientA as never }),
-        makeHandle("b", { client: clientB as never }),
+        fakeCapabilityHandle("a", { client: clientA as never }),
+        fakeCapabilityHandle("b", { client: clientB as never }),
       ];
       const result = extractClients(handles);
       expect<unknown>(result).toEqual({ a: clientA, b: clientB });
@@ -503,7 +495,7 @@ describe("capability-manager", () => {
           clientKind: "llm",
           pricingModel: { kind: "request" },
         },
-        makeHandle("db", { client: plain }),
+        fakeCapabilityHandle("db", { client: plain }),
       ] as readonly CapabilityHandle[];
 
       const clients = extractClients(handles, {
@@ -597,8 +589,8 @@ describe("capability-manager", () => {
       // reachable if a future caller bypasses it — it must fail loudly here
       // rather than silently drop a handle (last-writer-wins).
       const handles = [
-        makeHandle("db", { client: { a: 1 } as never }),
-        makeHandle("db", { client: { b: 2 } as never }),
+        fakeCapabilityHandle("db", { client: { a: 1 } as never }),
+        fakeCapabilityHandle("db", { client: { b: 2 } as never }),
       ];
       expect(() => extractClients(handles)).toThrow(/duplicate capability handle name 'db'/);
     });

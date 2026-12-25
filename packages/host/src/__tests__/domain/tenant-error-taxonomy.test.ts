@@ -33,12 +33,6 @@ import type { TenantId } from "../../domain/tenant.js";
 
 const tid = (s: string) => s as unknown as TenantId;
 
-/** Classifies a supervisor error. The constructors return the wide `HostError`, so it is narrowed first. */
-const classify = (error: HostError) => {
-  if (!isSupervisorHostError(error)) throw new Error(`not a supervisor error: ${error.kind}`);
-  return classifyHostError(error);
-};
-
 describe("tenant error smart constructors", () => {
   it("tenantUnknown carries no discriminating field (non-leakage, FR-040)", () => {
     expect(tenantUnknown()).toEqual({ kind: "tenant-unknown" });
@@ -58,7 +52,7 @@ describe("tenant error smart constructors", () => {
         const accepted = Number.isSafeInteger(value) && value >= 0;
         if (accepted) {
           expect<number>(retryAfterSeconds(value)).toBe(value);
-          expect(tenantOverQuota(tid("acme"), value)).toHaveProperty("retryAfterSeconds", value);
+          expect<number>(tenantOverQuota(tid("acme"), value).retryAfterSeconds).toBe(value);
         } else {
           expect(() => retryAfterSeconds(value)).toThrow(
             "retryAfterSeconds must be a non-negative safe integer",
@@ -270,7 +264,7 @@ describe("classifyHostError (breaker classification, AD-10)", () => {
   });
 
   it("tenant-unknown: 404, NOT a circuit failure (settled rejection)", () => {
-    const c = classify(tenantUnknown());
+    const c = classifyHostError(tenantUnknown());
     expect(c.status).toBe(404);
     expect(c.countsAsCircuitFailure).toBe(false);
     // An unknown tenant is a settled answer: no Retry-After invites a retry.
@@ -279,14 +273,14 @@ describe("classifyHostError (breaker classification, AD-10)", () => {
   });
 
   it("tenant-over-quota: 429 + Retry-After, NOT a circuit failure (settled limit)", () => {
-    const c = classify(tenantOverQuota(tid("acme"), 30));
+    const c = classifyHostError(tenantOverQuota(tid("acme"), 30));
     expect(c.status).toBe(429);
     expect(c.countsAsCircuitFailure).toBe(false);
     expect(c.retryAfterSeconds).toBe(30);
   });
 
   it("worker-unavailable: 503 + Retry-After, DOES count (transient infra)", () => {
-    const c = classify(workerUnavailable(tid("acme")));
+    const c = classifyHostError(workerUnavailable(tid("acme")));
     expect(c.status).toBe(503);
     expect(c.countsAsCircuitFailure).toBe(true);
     expect(c.retryAfterSeconds).toBe(5);
@@ -297,14 +291,14 @@ describe("classifyHostError (breaker classification, AD-10)", () => {
     // The classifier's Retry-After and the value the live error-handler
     // middleware emits (via retryAfterSecondsFor) must be the SAME number —
     // no divergent hardcoded source.
-    expect(classify(e).retryAfterSeconds).toBe(retryAfterSecondsFor(e));
+    expect(classifyHostError(e).retryAfterSeconds).toBe(retryAfterSecondsFor(e));
   });
 
   it("property: a tenant's quota/unknown refusal NEVER trips a breaker", () => {
     fc.assert(
       fc.property(fc.stringMatching(/^[a-z]{3,8}$/), fc.integer({ min: 1, max: 3600 }), (t, r) => {
-        expect(classify(tenantUnknown()).countsAsCircuitFailure).toBe(false);
-        expect(classify(tenantOverQuota(tid(t), r)).countsAsCircuitFailure).toBe(false);
+        expect(classifyHostError(tenantUnknown()).countsAsCircuitFailure).toBe(false);
+        expect(classifyHostError(tenantOverQuota(tid(t), r)).countsAsCircuitFailure).toBe(false);
       }),
     );
   });
