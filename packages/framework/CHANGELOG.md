@@ -13,8 +13,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 - On BullMQ, a job enqueued without its own `attempts` now gets the queue's
   `defaultAttempts`. The default was erased, so such a job ran once and was not
-  retried. This includes the host's human-review runs, which should get five
-  attempts.
+  retried. The host's human-review runs were affected: after a passing Redis error
+  they waited for the next sweep (30 seconds by default) instead of being retried.
 
 ### Changed
 

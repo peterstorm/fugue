@@ -21,7 +21,7 @@ const jobOptionsOf = ({ priority, delayMs, attempts, jobId }: EnqueueOpts = {}):
   ...(priority !== undefined ? { priority } : {}),
   ...(delayMs !== undefined ? { delay: delayMs } : {}),
   ...(attempts !== undefined ? { attempts } : {}),
-  // BullMQ dedups a jobId only while the original is waiting/delayed/active.
+  // BullMQ ignores an add while a job with this jobId is still in Redis, finished or not.
   ...(jobId !== undefined ? { jobId } : {}),
 });
 
