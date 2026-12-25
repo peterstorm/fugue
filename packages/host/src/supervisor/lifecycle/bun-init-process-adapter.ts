@@ -28,7 +28,7 @@ import { readdirSync } from "node:fs";
 import { match } from "ts-pattern";
 import { logWithoutThrowing } from "../../diagnostic-logging.js";
 import type { LogPort } from "../../ports.js";
-import type { InitProcessPort } from "./thin-init.js";
+import type { InitProcessPort, ReapOutcome } from "./thin-init.js";
 import {
   ABNORMAL_SUPERVISOR_EXIT,
   classifyOwnerWaitRejection,
@@ -61,7 +61,7 @@ export const libcCandidates = (platform: string, arch: string): readonly string[
 
 const WNOHANG = 1;
 
-type ReapFn = () => void;
+type ReapFn = () => ReapOutcome;
 
 export type ReaperLoadResult =
   | { readonly kind: "loaded"; readonly reaper: ReapFn }
@@ -78,24 +78,24 @@ const nativeLoadDiagnostic = (error: unknown): string => {
 };
 
 /**
- * Call `reapOne` (one non-blocking `waitpid`) until it returns <= 0 (nothing
- * exited, or ECHILD); r > 0 drains a burst of coalesced exits.
+ * Call `reapOne` (one non-blocking `waitpid`) until it returns 0 (children, none
+ * exited) or less (ECHILD: no children); r > 0 drains a burst of coalesced exits.
  *
  * Never throws: it runs in a SIGCHLD handler, where a throw would take out PID 1.
  * An FFI fault ends the cycle and fires `onFault` once; the next SIGCHLD or the
- * interval retries. A rare EINTR reads as ECHILD and only defers the burst to the
- * next cycle.
+ * interval retries. ECHILD is the only error `waitpid(-1, …, WNOHANG)` can return:
+ * EINTR needs a blocking wait.
  */
-export const drainReap = (reapOne: () => number, onFault?: () => void): void => {
+export const drainReap = (reapOne: () => number, onFault?: () => void): ReapOutcome => {
   for (;;) {
     let r: number;
     try {
       r = reapOne();
     } catch {
       onFault?.();
-      break;
+      return "unknown";
     }
-    if (r <= 0) break;
+    if (r <= 0) return r === 0 ? "still-running" : "none-left";
   }
 };
 
@@ -165,8 +165,8 @@ interface WorkerBroadcastSeams {
  * so without this namespace teardown SIGKILLs them. Only when `selfPid === 1`:
  * as an ordinary child it would signal unrelated host processes.
  *
- * Fully observable, since a dropped broadcast means the grace-timer exit kills
- * workers mid-drain: an enumeration failure is an error log, and the
+ * Fully observable, since a worker that misses the broadcast keeps running until
+ * the grace timer kills it: an enumeration failure is an error log, and the
  * `enumerated`/`signalled` summary exposes a systematic EPERM. Never throws.
  */
 export const broadcastSignalToWorkers = (sig: "SIGTERM" | "SIGINT", seams: WorkerBroadcastSeams): void => {
@@ -331,8 +331,7 @@ interface BunInitAdapterConfig {
 interface BunInitProcessAdapter extends InitProcessPort {
   /**
    * Forward `sig` to the current supervisor and, as PID 1, to every worker. The
-   * supervise loop then parks instead of respawning; the binary exits after a
-   * bounded grace.
+   * supervise loop then stops instead of respawning.
    */
   readonly beginTermination: (sig: "SIGTERM" | "SIGINT") => void;
 }
@@ -346,7 +345,7 @@ export const createReapFaultEscalation = (
   logger?: LogPort,
 ): {
   readonly onFault: () => void;
-  readonly runCycle: (cycle: () => void) => void;
+  readonly runCycle: <T>(cycle: () => T) => T;
 } => {
   let consecutiveFaults = 0;
   return {
@@ -362,10 +361,11 @@ export const createReapFaultEscalation = (
         );
       }
     },
-    runCycle: (cycle: () => void): void => {
+    runCycle: (cycle) => {
       const before = consecutiveFaults;
-      cycle();
+      const outcome = cycle();
       if (consecutiveFaults === before) consecutiveFaults = 0;
+      return outcome;
     },
   };
 };
@@ -419,10 +419,6 @@ export const createBunInitProcessAdapter = (
 
   return {
     spawnSupervisor: () => {
-      if (terminating) {
-        // Shutting down: park the loop; the binary's grace-timeout exit ends it.
-        return { exited: new Promise<number | null>(() => {}) };
-      }
       let proc: SpawnedSupervisorProcess;
       try {
         // No custom process group: workers inherit PID 1's group and re-parent to
@@ -460,6 +456,8 @@ export const createBunInitProcessAdapter = (
     },
 
     reapZombies,
+
+    isTerminating: () => terminating,
 
     onSigchld: (handler) => {
       const onChld = (): void => handler();

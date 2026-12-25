@@ -19,9 +19,8 @@
 #      path. The SECRET (LLM keys, …) is resolved INSIDE the owning worker by its
 #      env-file `SecretsSource`; the supervisor structurally never dereferences it
 #      (AD-6 / FR-005).
-#   4. A `terminationGracePeriodSeconds` that covers the host's in-flight drain
-#      (`DRAIN_TIMEOUT_MS`) plus the thin-init forward-SIGTERM grace
-#      (`THIN_INIT_SHUTDOWN_GRACE_MS`).
+#   4. A `terminationGracePeriodSeconds` that covers the workers' in-flight drain
+#      (`DRAIN_TIMEOUT_MS`) plus their teardown (15s).
 #
 # Tenants are NOT defined here — they are provisioned at runtime via
 # `POST /admin/tenants` AFTER the pod is up (see docs/multi-tenant-deployment.md).
@@ -58,10 +57,10 @@ spec:
         app: fugue-host
         topology: multi-tenant
     spec:
-      # Bounded shutdown: must exceed DRAIN_TIMEOUT_MS (30s) + THIN_INIT_SHUTDOWN_GRACE_MS
-      # (10s) below so the supervisor finishes draining in-flight runs before the
-      # kubelet SIGKILLs the pod. 30 + 10 + 5s slack = 45s.
-      terminationGracePeriodSeconds: 45
+      # Upper bound only: PID 1 exits as soon as every worker has. It must exceed
+      # DRAIN_TIMEOUT_MS (30s) + worker teardown (15s), which is also how long PID 1
+      # waits at most, so the kubelet never SIGKILLs a draining worker. + 5s slack.
+      terminationGracePeriodSeconds: 50
 
       # ── initContainers: stage EACH team's baked DAG bundle into its own subdir ──
       # One per team. Each `fugue-dags-<team>` image bakes ONLY that team's
@@ -114,12 +113,9 @@ spec:
             - name: WORKER_UDS_DIR
               value: "/run/fugue"
             # In-flight drain budget on shutdown; paired with terminationGracePeriod.
+            # PID 1 waits this long + 15s at most (override: THIN_INIT_SHUTDOWN_GRACE_MS).
             - name: DRAIN_TIMEOUT_MS
               value: "30000"
-            # thin-init forwards SIGTERM to the supervisor then waits this long before
-            # exiting the pod. Keep < terminationGracePeriod − DRAIN_TIMEOUT_MS.
-            - name: THIN_INIT_SHUTDOWN_GRACE_MS
-              value: "10000"
             # Per-worker V8 heap cap (AD-9) — bounds one tenant's blast radius so it
             # cannot OOM the whole pod. Size against the container memory limit ÷
             # expected concurrent workers.

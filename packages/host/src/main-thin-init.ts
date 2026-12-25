@@ -3,8 +3,8 @@
  * See `supervisor/lifecycle/thin-init.ts` for the topology and restart policy.
  *
  * It deliberately does not `parseHostConfig`: a bad value must not crash-loop
- * PID 1, so it reads only its own three knobs with safe defaults and leaves all
- * other config to the supervisor.
+ * PID 1, so it reads only its own three knobs and the drain budget they must
+ * cover, with safe defaults, and leaves all other config to the supervisor.
  *
  * @satisfies AD-2  — production PID-1 that survives supervisor restarts.
  * @satisfies FR-019/FR-020/FR-021, SC-006 — live workers persist + are re-adopted.
@@ -12,15 +12,18 @@
 
 import path from "node:path";
 import { runThinInit } from "./supervisor/lifecycle/thin-init.js";
-import type { ThinInitConfig, InitProcessPort } from "./supervisor/lifecycle/thin-init.js";
+import type { ThinInitConfig, InitProcessPort, ReapOutcome } from "./supervisor/lifecycle/thin-init.js";
 import { createBunInitProcessAdapter } from "./supervisor/lifecycle/bun-init-process-adapter.js";
+import { DEFAULT_DRAIN_TIMEOUT_MS, MIN_DRAIN_TIMEOUT_MS, workerStopBudgetMs } from "./domain/drain-budget.js";
+import { logWithoutThrowing } from "./diagnostic-logging.js";
 import type { LogPort } from "./ports.js";
 import { createJsonConsoleLogger } from "./entrypoint-wiring.js";
 
 type ThinInitEnvName =
   | "THIN_INIT_MAX_SUPERVISOR_RESTARTS"
   | "THIN_INIT_SUPERVISOR_RESTART_WINDOW_MS"
-  | "THIN_INIT_SHUTDOWN_GRACE_MS";
+  | "THIN_INIT_SHUTDOWN_GRACE_MS"
+  | "DRAIN_TIMEOUT_MS";
 
 export interface ThinInitEnvWarning {
   readonly name: ThinInitEnvName;
@@ -31,6 +34,7 @@ export interface ThinInitEnvWarning {
 
 interface ThinInitEnvConfig extends ThinInitConfig {
   readonly shutdownGraceMs: number;
+  readonly drainTimeoutMs: number;
   readonly warnings: readonly ThinInitEnvWarning[];
 }
 
@@ -55,7 +59,9 @@ const parseIntEnv = (
 
 /**
  * An invalid value falls back to its default: PID 1 never refuses to start over a
- * typo. A grace of 0 is valid: exit at once, SIGKILLing draining workers.
+ * typo. The grace defaults to what a worker may take to stop, so raising
+ * `DRAIN_TIMEOUT_MS` raises it too. A grace of 0 is valid: exit at once,
+ * SIGKILLing draining workers.
  */
 export const parseThinInitEnv = (env: Readonly<Record<string, string | undefined>>): ThinInitEnvConfig => {
   const restarts = parseIntEnv(
@@ -70,65 +76,63 @@ export const parseThinInitEnv = (env: Readonly<Record<string, string | undefined
     60_000,
     1000,
   );
+  const drainTimeout = parseIntEnv(
+    "DRAIN_TIMEOUT_MS",
+    env.DRAIN_TIMEOUT_MS,
+    DEFAULT_DRAIN_TIMEOUT_MS,
+    MIN_DRAIN_TIMEOUT_MS,
+  );
   const shutdownGrace = parseIntEnv(
     "THIN_INIT_SHUTDOWN_GRACE_MS",
     env.THIN_INIT_SHUTDOWN_GRACE_MS,
-    10_000,
+    workerStopBudgetMs(drainTimeout.value),
     0,
   );
-  const warnings = [restarts.warning, window.warning, shutdownGrace.warning]
+  const warnings = [restarts.warning, window.warning, drainTimeout.warning, shutdownGrace.warning]
     .filter((warning): warning is ThinInitEnvWarning => warning !== null);
 
   return {
     maxRestartsPerWindow: restarts.value,
     windowMs: window.value,
     shutdownGraceMs: shutdownGrace.value,
+    drainTimeoutMs: drainTimeout.value,
     warnings: Object.freeze(warnings),
   };
 };
 
-/**
- * The loop returns only on give-up, but a pod SIGTERM can cause that give-up.
- * During shutdown, exiting now would SIGKILL workers mid-drain, so defer to the
- * grace timer; otherwise exit non-zero for orchestrator backoff.
- */
-export const decidePostLoopExit = (terminated: boolean): "defer-to-grace-timer" | "crash-loop-exit" =>
-  terminated ? "defer-to-grace-timer" : "crash-loop-exit";
-
 interface ShutdownDeps {
   readonly beginTermination: (sig: "SIGTERM" | "SIGINT") => void;
+  readonly isTerminating: () => boolean;
+  readonly reapZombies: () => ReapOutcome;
   readonly graceMs: number;
   readonly logger: LogPort;
   readonly exit: (code: number) => void;
-  /** Production passes a setTimeout that is not unref'd. */
+  /** Production passes timers that are not unref'd. */
   readonly setGraceTimer: (fn: () => void, ms: number) => void;
+  readonly setDrainPoll: (fn: () => void, ms: number) => void;
 }
 
-interface ShutdownHandler {
-  readonly onSignal: (sig: "SIGTERM" | "SIGINT") => void;
-  readonly isTerminated: () => boolean;
-}
+/** Polled, not SIGCHLD-driven: signals coalesce, and Bun may collect the last child itself. */
+const DRAIN_POLL_MS = 100;
 
 /**
- * The first signal forwards shutdown and arms `exit(0)` after the grace window;
- * a repeat must not re-arm the timer.
+ * The first signal forwards shutdown; PID 1 then exits as soon as no child is
+ * left, or when the grace window ends. A repeat must not re-arm the timers.
  */
-export const createShutdownHandler = (deps: ShutdownDeps): ShutdownHandler => {
-  // Mirrors the adapter's `terminating` flag; both are set via `beginTermination`.
-  let terminated = false;
-  return {
-    onSignal: (sig) => {
-      if (terminated) return;
-      terminated = true;
-      deps.logger.warn("[thin-init] shutdown signal received — draining supervisor + workers, exiting pod", {
-        sig,
-        graceMs: deps.graceMs,
-      });
-      deps.beginTermination(sig);
-      deps.setGraceTimer(() => deps.exit(0), deps.graceMs);
-    },
-    isTerminated: () => terminated,
-  };
+export const createShutdownHandler = (deps: ShutdownDeps): ((sig: "SIGTERM" | "SIGINT") => void) => (sig) => {
+  if (deps.isTerminating()) return;
+  const { graceMs, logger } = deps;
+  logWithoutThrowing(logger, "warn", "[thin-init] shutdown signal received — draining supervisor + workers, exiting pod", { sig, graceMs });
+  deps.beginTermination(sig);
+  deps.setGraceTimer(() => {
+    logWithoutThrowing(logger, "warn", "[thin-init] shutdown grace ended before every process exited — exiting pod, the rest are killed", { graceMs });
+    deps.exit(0);
+  }, graceMs);
+  deps.setDrainPoll(() => {
+    if (deps.reapZombies() !== "none-left") return;
+    logWithoutThrowing(logger, "info", "[thin-init] supervisor + workers have exited — exiting pod", { sig });
+    deps.exit(0);
+  }, DRAIN_POLL_MS);
 };
 
 interface GlobalErrorHandlers {
@@ -155,14 +159,15 @@ export const createGlobalErrorHandlers = (logger: LogPort): GlobalErrorHandlers 
 });
 
 /**
- * The reaper must outlive the supervise loop: a parked loop never reaps, and
- * after a shutdown-driven give-up PID 1 lives on through the grace window while
- * workers drain. The uninstaller is deliberately discarded.
+ * The reaper must outlive the supervise loop, which reaps only when a supervisor
+ * exits. The uninstaller is deliberately discarded.
  */
 export const installProcessLifetimeReaper = (
   proc: Pick<InitProcessPort, "onSigchld" | "reapZombies">,
 ): void => {
-  proc.onSigchld(() => proc.reapZombies());
+  proc.onSigchld(() => {
+    proc.reapZombies();
+  });
 };
 
 const installLastResortErrorNets = (logger: LogPort): void => {
@@ -178,6 +183,12 @@ const readThinInitConfig = (logger: LogPort): ThinInitEnvConfig => {
       ...warning,
     });
   }
+  if (cfg.shutdownGraceMs < cfg.drainTimeoutMs) {
+    logger.warn("[thin-init] THIN_INIT_SHUTDOWN_GRACE_MS is shorter than DRAIN_TIMEOUT_MS — a shutdown can kill workers mid-drain", {
+      shutdownGraceMs: cfg.shutdownGraceMs,
+      drainTimeoutMs: cfg.drainTimeoutMs,
+    });
+  }
   return cfg;
 };
 
@@ -185,36 +196,24 @@ const installShutdownSignals = (
   adapter: ReturnType<typeof createBunInitProcessAdapter>,
   cfg: ThinInitEnvConfig,
   logger: LogPort,
-): ShutdownHandler => {
+): void => {
   // PID 1 has no default signal dispositions: without a handler SIGTERM is ignored.
-  const shutdown = createShutdownHandler({
-    beginTermination: (sig) => adapter.beginTermination(sig),
+  const onSignal = createShutdownHandler({
+    ...adapter,
     graceMs: cfg.shutdownGraceMs,
     logger,
     exit: (code) => process.exit(code),
-    // Never unref: with the loop parked, an unref'd timer lets Bun exit at once
-    // and SIGKILL the workers the grace window exists to drain.
+    // Never unref: once the loop stops these timers alone keep PID 1 alive, and
+    // its exit SIGKILLs the workers still draining.
     setGraceTimer: (fn, ms) => {
       setTimeout(fn, ms);
     },
+    setDrainPoll: (fn, ms) => {
+      setInterval(fn, ms);
+    },
   });
-  process.on("SIGTERM", () => shutdown.onSignal("SIGTERM"));
-  process.on("SIGINT", () => shutdown.onSignal("SIGINT"));
-  return shutdown;
-};
-
-const exitAfterSuperviseLoop = (
-  shutdown: ShutdownHandler,
-  stoppedReason: string,
-  logger: LogPort,
-): void => {
-  if (decidePostLoopExit(shutdown.isTerminated()) === "defer-to-grace-timer") {
-    logger.info("[thin-init] supervise loop ended during shutdown — deferring to the grace timer for a clean drain+exit");
-    return;
-  }
-
-  logger.error("[thin-init] exiting after supervisor crash-loop budget exhausted", { stoppedReason });
-  process.exit(1);
+  process.on("SIGTERM", () => onSignal("SIGTERM"));
+  process.on("SIGINT", () => onSignal("SIGINT"));
 };
 
 const main = async (): Promise<void> => {
@@ -228,7 +227,7 @@ const main = async (): Promise<void> => {
 
   installProcessLifetimeReaper(adapter);
 
-  const shutdown = installShutdownSignals(adapter, cfg, logger);
+  installShutdownSignals(adapter, cfg, logger);
 
   logger.info("[thin-init] starting (PID 1)", {
     pid: process.pid,
@@ -237,14 +236,18 @@ const main = async (): Promise<void> => {
     windowMs: cfg.windowMs,
   });
 
-  const result = await runThinInit(
+  const { stoppedReason } = await runThinInit(
     adapter,
     { maxRestartsPerWindow: cfg.maxRestartsPerWindow, windowMs: cfg.windowMs },
     () => Date.now(),
     logger,
   );
 
-  exitAfterSuperviseLoop(shutdown, result.stoppedReason, logger);
+  // On "shutdown" the drain poll and the grace timer own the exit.
+  if (stoppedReason === "crash-loop") {
+    logger.error("[thin-init] exiting after supervisor crash-loop budget exhausted", { stoppedReason });
+    process.exit(1);
+  }
 };
 
 // Run only as the entrypoint, never when a test imports this module.

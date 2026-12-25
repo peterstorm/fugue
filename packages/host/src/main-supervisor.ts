@@ -11,6 +11,7 @@ import path from "node:path";
 import { rm } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { parseSupervisorConfig, tokenDigestPostureOf } from "./domain/config.js";
+import { workerStopBudgetMs } from "./domain/drain-budget.js";
 import { formatHostError, fsPurgeFailed } from "./domain/host-error.js";
 import type { HostError } from "./domain/host-error.js";
 import type { Result } from "@fuguejs/framework";
@@ -190,9 +191,6 @@ const createSpawnConfigView = (registry: TenantRegistryHandle): TenantSpawnConfi
   },
 });
 
-/** Slack past the worker's `DRAIN_TIMEOUT_MS` for its teardown, so a cooperating worker exits first. */
-const DRAIN_KILL_GRACE_MS = 15_000;
-
 const workerLifecycleConfig = (config: SupervisorConfig, workerEntry: string): WorkerLifecycleConfig => ({
   udsDir: config.WORKER_UDS_DIR,
   workerEntry,
@@ -203,7 +201,7 @@ const workerLifecycleConfig = (config: SupervisorConfig, workerEntry: string): W
   spawnReadyPollMs: 100,
   maxRestartsPerWindow: config.SUPERVISOR_MAX_WORKER_RESTARTS,
   restartWindowMs: config.SUPERVISOR_WORKER_RESTART_WINDOW_MS,
-  drainKillAfterMs: config.DRAIN_TIMEOUT_MS + DRAIN_KILL_GRACE_MS,
+  drainKillAfterMs: workerStopBudgetMs(config.DRAIN_TIMEOUT_MS),
 });
 
 interface LifecycleWiring {

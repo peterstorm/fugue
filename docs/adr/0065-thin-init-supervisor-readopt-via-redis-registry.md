@@ -169,6 +169,14 @@ Key invariants:
   rejected: it would need a per-pid wait or a `/proc` child scan with
   platform-specific waitid siginfo layouts, and it would weaken the "reap everything"
   guarantee for no gain.
+- **On pod shutdown, PID 1 exits when its last child has.** SIGTERM goes to the
+  supervisor and every worker, and the supervise loop stops instead of
+  restarting. PID 1 then asks the kernel every 100 ms whether it has a child
+  left: orphans re-parent to it, so `waitpid` answering ECHILD means that the
+  supervisor and all workers have exited. The wait is bounded by
+  `THIN_INIT_SHUTDOWN_GRACE_MS`, which defaults to what a worker may take to stop
+  (`DRAIN_TIMEOUT_MS` plus 15 s of teardown). Up to 0.9.2 PID 1 always waited a
+  fixed 10 s: too long for an idle pod, and too short for a 30 s drain.
 - **The registry is the source of truth for "who is alive."** Re-adoption is a
   deterministic reconcile (enumerate → probe → adopt/prune), not a guess. The
   supervisor's in-memory map is reconstructed from durable state on every restart.

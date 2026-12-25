@@ -14,6 +14,7 @@ import { ok, err, mapErr, fanConcurrencyCap } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import type { HostError } from "./host-error.js";
 import type { TenantId } from "./tenant.js";
+import { DEFAULT_DRAIN_TIMEOUT_MS, MIN_DRAIN_TIMEOUT_MS } from "./drain-budget.js";
 import { LlmBudgetDeclarationSchema } from "./llm-budget.js";
 import { FOUNDRY_AUTH_MODES, TRACE_CONTENT_MODES, observabilityPlanOf, type ObservabilityPlan } from "./observability-plan.js";
 import { parseEntraClientId, parseEntraTenantId } from "./entra-guid.js";
@@ -254,7 +255,7 @@ const HostConfigFieldsSchema = z.object({
   FAN_CHILD_CONCURRENCY_MAX: z.coerce.number().int().min(1).default(8).transform(fanConcurrencyCap),
   DEFAULT_DAG_TIMEOUT_MS: z.coerce.number().int().min(1000).default(60_000),
   MAX_DAG_TIMEOUT_MS: z.coerce.number().int().min(1000).default(120_000),
-  DRAIN_TIMEOUT_MS: z.coerce.number().int().min(1000).default(30_000),
+  DRAIN_TIMEOUT_MS: z.coerce.number().int().min(MIN_DRAIN_TIMEOUT_MS).default(DEFAULT_DRAIN_TIMEOUT_MS),
   LLM_PROVIDER: z.enum(["anthropic", "openai", "azure"]).default("anthropic"),
   ANTHROPIC_API_KEY: z.string().optional(),
   OPENAI_API_KEY: z.string().optional(),

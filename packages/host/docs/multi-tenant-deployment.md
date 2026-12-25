@@ -397,7 +397,7 @@ override applies). Defaults shown where the schema has one.
 | `WORKER_IDLE_EVICT_MS` | `900000` | Idle TTL before a non-pinned worker is evicted. |
 | `SUPERVISOR_REDIS_ACL_ENABLED` | `false` | Per-tenant Redis ACL minting (needs ACL-admin `REDIS_URL`). |
 | `DRAIN_TIMEOUT_MS` | `30000` | In-flight drain budget on shutdown. |
-| `THIN_INIT_SHUTDOWN_GRACE_MS` | `10000` | PID-1 grace after forwarding SIGTERM. Keep `< terminationGracePeriod − DRAIN_TIMEOUT_MS`. |
+| `THIN_INIT_SHUTDOWN_GRACE_MS` | `DRAIN_TIMEOUT_MS` + 15 s | Longest wait of PID 1 after SIGTERM. It exits earlier, as soon as the supervisor and all workers have. A value below `DRAIN_TIMEOUT_MS` can kill workers mid-drain and is warned about at boot. Keep it `< terminationGracePeriodSeconds`. |
 | `THIN_INIT_MAX_SUPERVISOR_RESTARTS` | `5` | Supervisor crash-loop budget. |
 | `SUPERVISOR_GRACE_WINDOW_MS` | `604800000` (7d) | Deregistered-tenant footprint retention before purge. |
 | `MAX_GLOBAL_CONCURRENCY` / `DEFAULT_DAG_CONCURRENCY` / `*_TIMEOUT_MS` | see config | Per-worker run limits (inherited; per-DAG `fugue.yaml` can override). |

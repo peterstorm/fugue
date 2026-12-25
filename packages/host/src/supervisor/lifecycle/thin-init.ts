@@ -63,6 +63,13 @@ export const decideSupervisorRestart = (
   };
 };
 
+/**
+ * What one reap cycle left behind. `none-left` is the kernel's word (ECHILD) that
+ * this process has no child, running or zombie; as PID 1 that covers every worker,
+ * since orphans re-parent to it. `unknown` is a failed `waitpid` call.
+ */
+export type ReapOutcome = "none-left" | "still-running" | "unknown";
+
 export interface InitProcessPort {
   /**
    * Spawn the supervisor process; resolves its exit code when it exits. MUST NOT
@@ -71,11 +78,13 @@ export interface InitProcessPort {
    */
   readonly spawnSupervisor: () => { readonly exited: Promise<number | null> };
   /** Reap re-parented zombie children; PID 1 calls it on SIGCHLD. */
-  readonly reapZombies: () => void;
+  readonly reapZombies: () => ReapOutcome;
+  /** Pod shutdown has begun: a supervisor exit is expected and must not be answered with a restart. */
+  readonly isTerminating: () => boolean;
   /**
    * Install a SIGCHLD handler, returning an uninstaller. The binary installs it
    * once for the process lifetime (`installProcessLifetimeReaper` in
-   * main-thin-init.ts), so reaping continues through the post-give-up grace window.
+   * main-thin-init.ts), so reaping continues while the workers drain after the loop has stopped.
    */
   readonly onSigchld: (handler: () => void) => () => void;
 }
@@ -87,7 +96,8 @@ export interface ThinInitConfig {
 
 /**
  * Keep the supervisor alive within the crash-loop budget, never killing the
- * workers. Resolves only when the budget is exhausted (the caller exits the pod).
+ * workers. Resolves when the budget is exhausted (the caller exits the pod) or when
+ * the supervisor has exited during pod shutdown (the caller awaits the workers).
  * The continuous SIGCHLD reaper belongs to the binary; this loop only reaps once
  * after each supervisor exit.
  */
@@ -96,16 +106,16 @@ export const runThinInit = async (
   config: ThinInitConfig,
   now: () => number,
   logger?: LogPort,
-): Promise<{ readonly stoppedReason: "crash-loop" }> => {
+): Promise<{ readonly stoppedReason: "crash-loop" | "shutdown" }> => {
   let budget = initialRestartBudget(config.maxRestartsPerWindow, config.windowMs, now());
 
-  // eslint-disable-next-line no-constant-condition
-  for (;;) {
+  while (!proc.isTerminating()) {
     const child = proc.spawnSupervisor();
     const code = await child.exited;
     // Clear orphans that exited while the supervisor was down; live workers are
     // re-adopted by the next supervisor.
     proc.reapZombies();
+    if (proc.isTerminating()) break;
 
     const decision = decideSupervisorRestart(budget, now());
     budget = decision.budget;
@@ -128,8 +138,8 @@ export const runThinInit = async (
       })
       .exhaustive();
 
-    if (stop) break;
+    if (stop) return { stoppedReason: "crash-loop" };
   }
 
-  return { stoppedReason: "crash-loop" };
+  return { stoppedReason: "shutdown" };
 };

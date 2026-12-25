@@ -9,6 +9,20 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- The host image stops as soon as its processes have exited. It always took 10
+  seconds, even when idle, and killed workers whose drain needed longer than that.
+- A normal stop no longer logs "supervisor exited; restarting".
+
+### Changed
+
+- `THIN_INIT_SHUTDOWN_GRACE_MS` is now the longest wait and defaults to
+  `DRAIN_TIMEOUT_MS` plus 15 seconds (45 seconds). If your manifest sets it to
+  `10000`, as the example did, remove it. Set `terminationGracePeriodSeconds` to 50
+  or more, as Kubernetes otherwise ends the pod first. The host warns at boot when
+  the value is shorter than the drain.
+
 ## [0.9.2] — 2026-12-24
 
 ### Fixed
