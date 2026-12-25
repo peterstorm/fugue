@@ -1,6 +1,7 @@
 {
   "name": "@fuguejs/live-e2e",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "private": true,
   "type": "module",
   "description": "Live end-to-end identity test against a throwaway Keycloak realm and Entra tenant.",
