@@ -14,7 +14,7 @@ import { Queue } from "bullmq";
 import { existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ok, err } from "@fuguejs/framework";
+import { createInMemoryBackend, ok, err } from "@fuguejs/framework";
 import type { Result, RunId, QueueBackend, JobLike, WorkerHandle, EnqueueOpts, QueueOpts } from "@fuguejs/framework";
 import type { HitlRedisPort, RedisPort } from "../../../ports.js";
 import { requireHitlRedisPort } from "../../../adapters/redis-connectivity.js";
@@ -24,6 +24,7 @@ import type { TenantId } from "../../../domain/tenant.js";
 import { createRunLeaseAuthority } from "../../ports.js";
 import type { RunLease } from "../../ports.js";
 import { createRunQueue as createRunQueueAdapter, hitlQueueName, parseRunTrigger } from "../run-queue.js";
+import { collectLogs } from "../../../adapters/__tests__/fixtures/log-capture.js";
 import { createInMemoryHitlRedis } from "./fixtures/in-memory-hitl-redis.js";
 
 /** Build a `TenantId` for a test from a known-good literal via the canonical constructor. */
@@ -402,6 +403,48 @@ describe("createRunQueue — single-flight lock", () => {
     const fb = fakeBackend();
     createRunQueue({ backend: fb.backend, redis, tenant: TENANT, lockTtlSec: 300, maxAttempts: 7 });
     expect(fb.getQueueOpts()?.defaultAttempts).toBe(7);
+  });
+
+  it("logs once when a wakeup has used its last attempt, with the reason", async () => {
+    const base = fakeRedis();
+    let tries = 0;
+    const redis: HitlRedisPort = {
+      ...base.redis,
+      async setNx() { tries += 1; return err({ kind: "redis-unavailable", operation: "lock" }); },
+    };
+    const backend = createInMemoryBackend();
+    const { logger, logs } = collectLogs();
+    const q = createRunQueue({ backend, redis, tenant: TENANT, lockTtlSec: 300, maxAttempts: 3, logger });
+    q.startWorker(okProcess);
+
+    expect((await q.queue.enqueue(RUN)).ok).toBe(true);
+    // The in-memory queue runs its jobs on `drain`, which the run queue does not expose.
+    await backend.createQueue(hitlQueueName(TENANT), { defaultAttempts: 3 }).drain();
+
+    expect(tries).toBe(3);
+    expect(logs).toEqual([{
+      level: "error",
+      msg: "hitl: wakeup gave up after its last attempt",
+      data: { jobId: RUN, attempts: 3, error: `hitl: lock acquire failed for ${RUN}: redis-unavailable` },
+    }]);
+  });
+
+  it("returns the worker, so a closed one takes no more wakeups", async () => {
+    const { redis } = fakeRedis();
+    const backend = createInMemoryBackend();
+    const q = createRunQueue({ backend, redis, tenant: TENANT, lockTtlSec: 300 });
+    let processed = 0;
+    const worker = q.startWorker(async () => { processed += 1; return ok(undefined); });
+    const drain = () => backend.createQueue(hitlQueueName(TENANT)).drain();
+
+    await q.queue.enqueue(RUN);
+    await drain();
+    expect(processed).toBe(1);
+
+    await worker.close();
+    await q.queue.enqueue(RUN);
+    await drain();
+    expect(processed).toBe(1);
   });
 
   it("rejects missing HITL transaction capabilities and narrows admin commands at composition", () => {

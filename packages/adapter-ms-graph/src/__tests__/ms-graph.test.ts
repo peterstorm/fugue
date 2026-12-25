@@ -200,6 +200,25 @@ describe("createMsGraphAdapter — getContent", () => {
     expect(seen[1]!.auth).toBeUndefined();
   });
 
+  it("lets the caller cancel both hops of a redirected /content download", async () => {
+    const signals: (AbortSignal | undefined)[] = [];
+    const handle = createMsGraphAdapter({
+      getAccessToken: async () => TOKEN,
+      fetchImpl: async (u, init) => {
+        signals.push(init.signal);
+        return u.endsWith("/content")
+          ? new Response(null, { status: 302, headers: { location: "https://storage.example.net/blob" } })
+          : new Response(new Uint8Array([1]), { status: 200 });
+      },
+    });
+    const caller = new AbortController();
+
+    expect(isOk(await handle.client.getContent(driveItemRef("d", "i"), { signal: caller.signal }))).toBe(true);
+    expect(signals.map((signal) => signal?.aborted)).toEqual([false, false]);
+    caller.abort();
+    expect(signals.map((signal) => signal?.aborted)).toEqual([true, true]);
+  });
+
   it("maps an error status from the off-origin redirect target to a node-crash (an expired presigned download URL → 403)", async () => {
     const cdnUrl = "https://storage.example.net/blob?sig=expired";
     const seen: string[] = [];

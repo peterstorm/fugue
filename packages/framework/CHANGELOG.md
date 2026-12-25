@@ -16,6 +16,10 @@ pre-1.0, so a minor bump may carry breaking changes.
   retried. The host's human-review runs were affected: after a passing Redis error
   they waited for the next sweep (30 seconds by default) instead of being retried.
 
+### Added
+
+- The host logs an error when a human-review wakeup has used its last attempt.
+
 ### Changed
 
 - Fugue's source now compiles under TypeScript's `exactOptionalPropertyTypes`, so a

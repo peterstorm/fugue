@@ -580,7 +580,7 @@ const persistedAuthorityChangeSchema = z.object({
 });
 const persistedNamesSchema = z.tuple([z.string()], z.string());
 const persistedReauthorizationRequiredSchema = z.discriminatedUnion("reason", [
-  // Rebuilt through `claimsField`: no challenge recovers with no `claims` key.
+  // Rebuilt through `claimsField`: a cause without a challenge is recovered without a `claims` key.
   z
     .object({ kind: z.literal("reauthorization-required"), reason: z.literal("refused"), claims: claimsChallengeSchema.optional() })
     .transform(({ kind, reason, claims }) => ({ kind, reason, ...claimsField(claims) })),
@@ -589,7 +589,7 @@ const persistedReauthorizationRequiredSchema = z.discriminatedUnion("reason", [
 const persistedAuthorityUnavailableCauseSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("federation-grant-missing"), grants: persistedNamesSchema }),
   z.object({ kind: z.literal("authority-unconfigured"), missing: persistedNamesSchema }),
-  // Rebuilt through its one builder: no code recovers with no `aadsts` key.
+  // Rebuilt through its one builder: a cause without a code is recovered without an `aadsts` key.
   z
     .object({ kind: z.literal("federation-rejected"), reason: z.enum(FEDERATION_REJECTION_REASONS), aadsts: aadstsCodeSchema.optional() })
     .transform(({ reason, aadsts }) => federationRejectedCause(reason, aadsts)),
