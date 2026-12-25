@@ -15,18 +15,14 @@ import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../../../domain/host-error.js";
 import type { HumanReviewNotifierPort } from "../../ports.js";
 import type { ReauthorizationNotice, ReviewNotification, RunNotification } from "../../types.js";
-import { ADAPTIVE_CARD_CONTENT_TYPE, adaptiveCard, notificationContentOf, notificationSummaryOf } from "../notification-content.js";
+import { adaptiveCard, cardMessage, notificationContentOf, notificationSummaryOf } from "../notification-content.js";
 import type { ReviewPageLink } from "../notification-content.js";
 import { buildReviewCard } from "./card.js";
 import type { ConversationStorePort, BotConnectorPort } from "./ports.js";
 
-const proactiveMessage = (summary: string, card: unknown): unknown => ({
-  type: "message",
-  text: summary,
-  attachments: [{ contentType: ADAPTIVE_CARD_CONTENT_TYPE, content: card }],
-});
+/** `summary` is what Teams shows in the notification. As `text` it was posted as a second message, apart from its card. */
+const proactiveMessage = (summary: string, card: unknown): unknown => ({ ...cardMessage(card), summary });
 
-/** The summary text names the principal the gated step acts as (FR-028). */
 export const buildReviewMessage = (n: ReviewNotification, page?: ReviewPageLink): unknown =>
   proactiveMessage(notificationSummaryOf(n), buildReviewCard(n, page));
 

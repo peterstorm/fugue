@@ -220,6 +220,14 @@ a different team. The HTTP decision body's display fields are not identity: the
 recorded `HumanAction.actor` is derived from the authenticated principal after
 resource authorization.
 
+**Which conversation is the team's (2026-12-25 amendment).** The first channel the
+bot is added to, until the bot is removed from that channel or from the whole team.
+Every membership event used to overwrite the reference, so adding the bot to a second
+channel moved the team's reviews and removing it there broke them. Taking the latest
+channel instead was rejected: anyone who may add an app to a channel could redirect a
+team's reviews unnoticed. Moving them takes two deliberate steps, and a run that needs
+a review in between fails with `notification-failed`.
+
 Creation is typed separately as `QueuedRunRecord`; the run-store create operation
 cannot accept a terminal or already-running lifecycle state into the active index.
 Its result also distinguishes confirmed creation from publication uncertainty.

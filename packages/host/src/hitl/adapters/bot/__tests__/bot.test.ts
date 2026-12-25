@@ -3,6 +3,7 @@
 // (approve/reject buttons, bot-added capture, auth), all with fakes.
 
 import { describe, it, expect, mock } from "bun:test";
+import fc from "fast-check";
 import { nonEmptyString, ok, err } from "@fuguejs/framework";
 import type { DagId, RunId, NodeId, Result } from "@fuguejs/framework";
 import { tryRunTimestampMs } from "../../../types.js";
@@ -17,7 +18,8 @@ import { buildResolvedCard, buildReviewCard, REVIEW_VERB } from "../card.js";
 import type { ResolvedReview } from "../card.js";
 import { buildReauthorizationMessage, buildReviewMessage, createBotFrameworkNotifier } from "../notifier.js";
 import { createInMemoryConversationStore, createRedisConversationStore } from "../conversation-store.js";
-import type { BotConnectorPort, VerifyBotToken } from "../ports.js";
+import { parseTeamsMessageId } from "../ports.js";
+import type { BotConnectorPort, ConversationStorePort, MessageEditPort, PostedMessage, VerifyBotToken } from "../ports.js";
 import { handleBotActivity } from "../messages-handler.js";
 import type { BotResponse } from "../messages-handler.js";
 import { isTrustedBotServiceUrl } from "../trusted-host.js";
@@ -25,7 +27,6 @@ import { markTeam } from "../../../../domain/auth.js";
 import { unbrokeredAccessOf } from "../../../../domain/run-authority.js";
 import { recordedAs } from "../../../../domain/__tests__/fixtures/admitted-run.js";
 import { epochMsOf } from "../../../../domain/duration.js";
-import type { RedisPort } from "../../../../ports.js";
 import { createMemoryRedis } from "../../../../adapters/__tests__/fixtures/memory-redis.js";
 import type { HostError } from "../../../../domain/host-error.js";
 import { tenantId } from "../../../../domain/tenant.js";
@@ -122,7 +123,7 @@ describe("bot notifier", () => {
     const connector: BotConnectorPort = { sendToConversation: async (ref, activity) => { sent.push({ ref: ref as { conversationId: string }, activity }); return ok(undefined); } };
     const conversations = createInMemoryConversationStore();
     await conversations.saveDefaultReference({ serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:default" });
-    await conversations.saveTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
+    await conversations.claimTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
 
     const res = await createBotFrameworkNotifier({ connector, conversations }).notify(notification);
 
@@ -136,7 +137,7 @@ describe("bot notifier", () => {
     const sent: unknown[] = [];
     const connector: BotConnectorPort = { sendToConversation: async (_ref, activity) => { sent.push(activity); return ok(undefined); } };
     const conversations = createInMemoryConversationStore();
-    await conversations.saveTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
+    await conversations.claimTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
     const reviewPage = (runId: string): string => `https://fugue.example.com/review?run=${runId}`;
 
     expect((await createBotFrameworkNotifier({ connector, conversations, reviewPage }).notify(notification)).ok).toBe(true);
@@ -149,11 +150,12 @@ describe("bot notifier", () => {
     expect(card.body.map((b) => b.text)).toContain("Acts as agent agent-mail with its own permissions: mail.send.");
   });
 
-  it("AS-043: the review message states the principal the gated step acts as, above the review card", () => {
-    const message = buildReviewMessage(notification) as { type: string; text: string; attachments: { contentType: string; content: unknown }[] };
-    expect(message.type).toBe("message");
-    expect(message.text).toBe("Acts as agent agent-mail with its own permissions: mail.send.");
-    expect(message.attachments).toEqual([{ contentType: "application/vnd.microsoft.card.adaptive", content: buildReviewCard(notification) }]);
+  it("the review message is its card alone: no text, which Teams posts as a second message, and a notification summary that names the run", () => {
+    expect(buildReviewMessage(notification)).toEqual({
+      type: "message",
+      summary: "Run run-1 is waiting for review at node review.",
+      attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content: buildReviewCard(notification) }],
+    });
   });
 
   it("AS-034: a re-authorization notice is sent to the owner team's channel as its own message: a summary line and a card with no buttons naming what to present, where and until when", async () => {
@@ -161,16 +163,17 @@ describe("bot notifier", () => {
     const sent: { ref: { conversationId: string }; activity: unknown }[] = [];
     const connector: BotConnectorPort = { sendToConversation: async (ref, activity) => { sent.push({ ref: ref as { conversationId: string }, activity }); return ok(undefined); } };
     const conversations = createInMemoryConversationStore();
-    await conversations.saveTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
+    await conversations.claimTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
 
     const res = await createBotFrameworkNotifier({ connector, conversations }).notify(notice);
 
     expect(res.ok).toBe(true);
     expect(sent.map((s) => s.ref.conversationId)).toEqual(["19:sales"]);
     expect(sent[0]!.activity).toEqual(buildReauthorizationMessage(notice));
-    const message = sent[0]!.activity as { type: string; text: string; attachments: { contentType: string; content: { body: { type: string; text?: string }[]; actions?: unknown } }[] };
+    const message = sent[0]!.activity as { type: string; summary: string; attachments: { contentType: string; content: { body: { type: string; text?: string }[]; actions?: unknown } }[] };
     expect(message.type).toBe("message");
-    expect(message.text).toBe("Run run-77 is awaiting re-authorization at node read-sites.");
+    expect(message).not.toHaveProperty("text");
+    expect(message.summary).toBe("Run run-77 is awaiting re-authorization at node read-sites.");
     expect(message.attachments.map((a) => a.contentType)).toEqual(["application/vnd.microsoft.card.adaptive"]);
     const card = message.attachments[0]!.content;
     // The presentation is the initiator's own call: no button on the notice.
@@ -310,6 +313,12 @@ const approversOf = (raw: ApproverTeamMap): ApproverTeams => parseApproverTeams(
 const APPROVER_TEAMS = approversOf({ [ALICE_OID]: ["sales"], [MALLORY_OID]: ["marketing"] });
 // The Teams team `aadGroupId` → fugue team map (HITL_TEAM_CHANNELS).
 const TEAM_CHANNELS: Record<string, string> = { "grp-sales": "sales" };
+/** Records every message edit; each comes to `result`. */
+const recordingEdits = (result: Awaited<ReturnType<MessageEditPort["editMessage"]>> = ok(undefined)) => {
+  const edits: { readonly message: PostedMessage; readonly activity: unknown }[] = [];
+  const messages: MessageEditPort = { editMessage: async (message, activity) => { edits.push({ message, activity }); return result; } };
+  return { edits, messages };
+};
 /** Build the bot deps with the FR-041 approver-map authz wiring. */
 const botDeps = (
   hitl: HitlRunService,
@@ -319,6 +328,7 @@ const botDeps = (
   verify: okVerify,
   hitl,
   conversations,
+  messages: recordingEdits().messages,
   approverTeams: APPROVER_TEAMS,
   teamChannels: TEAM_CHANNELS,
   ...overrides,
@@ -337,6 +347,32 @@ const invokeActivity = (
   from,
   value: { action: { data } },
 });
+
+const BOT_ID = "28:bot";
+const HUMAN_ID = "29:alice";
+const GENERAL = "19:general";
+const OTHER_CHANNEL = "19:private";
+
+/** A `conversationUpdate` as Teams sends it for a membership change in one channel of grp-sales. */
+const membershipActivity = (change: Record<string, unknown>, conversationId = GENERAL, aadGroupId = "grp-sales") => ({
+  type: "conversationUpdate",
+  serviceUrl: TRUSTED_SERVICE_URL,
+  channelId: "msteams",
+  conversation: { id: conversationId },
+  recipient: { id: BOT_ID },
+  channelData: { team: { aadGroupId } },
+  ...change,
+});
+const botAdded = (conversationId?: string, aadGroupId?: string) => membershipActivity({ membersAdded: [{ id: BOT_ID }] }, conversationId, aadGroupId);
+const botRemoved = (conversationId?: string, aadGroupId?: string) => membershipActivity({ membersRemoved: [{ id: BOT_ID }] }, conversationId, aadGroupId);
+/** The app taken out of the whole team: Teams sends no `conversationUpdate` for it. */
+const appUninstalled = (aadGroupId?: string) => membershipActivity({ type: "installationUpdate", action: "remove" }, GENERAL, aadGroupId);
+
+const salesChannelOf = async (conversations: ConversationStorePort): Promise<string | undefined> => {
+  const ref = await conversations.getTeamReference("sales");
+  if (!ref.ok) throw new Error(`no team reference to read: ${ref.error.kind}`);
+  return ref.value?.conversationId;
+};
 
 describe("bot messages handler", () => {
   it("rejects an inbound activity with an invalid token (401)", async () => {
@@ -361,7 +397,7 @@ describe("bot messages handler", () => {
     const conversations = createInMemoryConversationStore();
     const res = await handleBotActivity(
       botDeps(fakeHitl(), conversations),
-      { authHeader: "Bearer x", activity: { type: "conversationUpdate", serviceUrl: TRUSTED_SERVICE_URL, conversation: { id: "19:team" }, channelId: "msteams" } },
+      { authHeader: "Bearer x", activity: botAdded("19:team") },
     );
     expect(res.status).toBe(200);
     const ref = await conversations.getDefaultReference();
@@ -372,7 +408,7 @@ describe("bot messages handler", () => {
     const conversations = createInMemoryConversationStore();
     const res = await handleBotActivity(
       botDeps(fakeHitl(), conversations),
-      { authHeader: "Bearer x", activity: { type: "conversationUpdate", serviceUrl: "https://attacker.example.com/", conversation: { id: "19:evil" }, channelId: "msteams" } },
+      { authHeader: "Bearer x", activity: { ...botAdded("19:evil"), serviceUrl: "https://attacker.example.com/" } },
     );
     expect(res.status).toBe(200);
     // Nothing persisted — the connector must never POST its bearer token there.
@@ -381,17 +417,11 @@ describe("bot messages handler", () => {
   });
 
   // ── Per-team capture (FR-041, confidentiality routing) ───────────────────────
-  it("conversationUpdate with a MAPPED team aadGroupId stores a per-team reference (and the default)", async () => {
+  it("the bot added to a MAPPED team's channel stores a per-team reference (and the default)", async () => {
     const conversations = createInMemoryConversationStore();
     const res = await handleBotActivity(
       botDeps(fakeHitl(), conversations),
-      { authHeader: "Bearer x", activity: {
-        type: "conversationUpdate",
-        serviceUrl: TRUSTED_SERVICE_URL,
-        conversation: { id: "19:sales" },
-        channelId: "msteams",
-        channelData: { team: { aadGroupId: "grp-sales" } },
-      } },
+      { authHeader: "Bearer x", activity: botAdded("19:sales") },
     );
     expect(res.status).toBe(200);
     // grp-sales maps to fugue team "sales" → stored under that team key.
@@ -406,19 +436,14 @@ describe("bot messages handler", () => {
     const base = createInMemoryConversationStore();
     const conversations = {
       ...base,
-      async saveTeamReference(): Promise<Result<void, HostError>> {
+      async claimTeamReference(): Promise<Result<never, HostError>> {
         return err({ kind: "redis-unavailable", operation: "save team conversation" });
       },
     };
 
     const res = await handleBotActivity(
       botDeps(fakeHitl(), conversations),
-      { authHeader: "Bearer x", activity: {
-        type: "conversationUpdate",
-        serviceUrl: TRUSTED_SERVICE_URL,
-        conversation: { id: "19:sales" },
-        channelData: { team: { aadGroupId: "grp-sales" } },
-      } },
+      { authHeader: "Bearer x", activity: botAdded("19:sales") },
     );
 
     expect(res.status).toBe(503);
@@ -426,16 +451,11 @@ describe("bot messages handler", () => {
     expect(await base.getDefaultReference()).toEqual(ok(null));
   });
 
-  it("conversationUpdate with an UNMAPPED team aadGroupId stores only the default (no team reference)", async () => {
+  it("the bot added to an UNMAPPED team's channel stores only the default (no team reference)", async () => {
     const conversations = createInMemoryConversationStore();
     const res = await handleBotActivity(
       botDeps(fakeHitl(), conversations),
-      { authHeader: "Bearer x", activity: {
-        type: "conversationUpdate",
-        serviceUrl: TRUSTED_SERVICE_URL,
-        conversation: { id: "19:unknown" },
-        channelData: { team: { aadGroupId: "grp-not-mapped" } },
-      } },
+      { authHeader: "Bearer x", activity: botAdded("19:unknown", "grp-not-mapped") },
     );
     expect(res.status).toBe(200);
     // No fugue team for this aadGroupId → no per-team reference.
@@ -448,12 +468,7 @@ describe("bot messages handler", () => {
     const conversations = createInMemoryConversationStore();
     const res = await handleBotActivity(
       botDeps(fakeHitl(), conversations),
-      { authHeader: "Bearer x", activity: {
-        type: "conversationUpdate",
-        serviceUrl: TRUSTED_SERVICE_URL,
-        conversation: { id: "19:evil" },
-        channelData: { team: { aadGroupId: "constructor" } },
-      } },
+      { authHeader: "Bearer x", activity: botAdded("19:evil", "constructor") },
     );
     expect(res.status).toBe(200);
     // "constructor" is an inherited key on the map object — it must NOT resolve a
@@ -462,6 +477,83 @@ describe("bot messages handler", () => {
     // The default IS captured (the inbound reference is still trusted).
     const def = await conversations.getDefaultReference();
     expect(def.ok && def.value?.conversationId).toBe("19:evil");
+  });
+
+  // ── The team's review channel (seen live, 2026-12-25) ────────────────────────
+  const deliver = async (conversations: ConversationStorePort, activity: unknown, logger?: LogPort) =>
+    (await handleBotActivity(botDeps(fakeHitl(), conversations, logger ? { logger } : {}), { authHeader: "Bearer x", activity })).status;
+
+  it("adding the bot to a second channel leaves the team's reviews in the first, and warns", async () => {
+    const conversations = createInMemoryConversationStore();
+    const { logger, warnings } = warningLogger();
+    expect(await deliver(conversations, botAdded(GENERAL), logger)).toBe(200);
+    expect(await deliver(conversations, botAdded(OTHER_CHANNEL), logger)).toBe(200);
+    expect(await salesChannelOf(conversations)).toBe(GENERAL);
+    expect(warnings.map((w) => w.data)).toEqual([{ team: "sales" }]);
+  });
+
+  it("removing the bot from another channel keeps the team's review channel", async () => {
+    const conversations = createInMemoryConversationStore();
+    await deliver(conversations, botAdded(GENERAL));
+    expect(await deliver(conversations, botRemoved(OTHER_CHANNEL))).toBe(200);
+    expect(await salesChannelOf(conversations)).toBe(GENERAL);
+  });
+
+  it.each([
+    ["removing the bot from it", botRemoved(GENERAL)],
+    ["taking the app out of the team", appUninstalled()],
+  ])("%s gives the team's review channel up, warns, and the next channel added takes it", async (_label, removal) => {
+    const conversations = createInMemoryConversationStore();
+    const { logger, warnings } = warningLogger();
+    await deliver(conversations, botAdded(GENERAL));
+    expect(await deliver(conversations, removal, logger)).toBe(200);
+    expect(await salesChannelOf(conversations)).toBeUndefined();
+    expect(warnings.map((w) => w.data)).toEqual([{ team: "sales" }]);
+    await deliver(conversations, botAdded(OTHER_CHANNEL));
+    expect(await salesChannelOf(conversations)).toBe(OTHER_CHANNEL);
+  });
+
+  it("taking the app out of the team gives up a review channel other than the one the event names", async () => {
+    const conversations = createInMemoryConversationStore();
+    await deliver(conversations, botAdded(OTHER_CHANNEL));
+    await deliver(conversations, appUninstalled());
+    expect(await salesChannelOf(conversations)).toBeUndefined();
+  });
+
+  it.each([
+    ["a person joining", membershipActivity({ membersAdded: [{ id: HUMAN_ID }] }, OTHER_CHANNEL)],
+    ["a person leaving", membershipActivity({ membersRemoved: [{ id: HUMAN_ID }] })],
+    ["a channel created", membershipActivity({}, OTHER_CHANNEL)],
+    ["malformed members", membershipActivity({ membersAdded: "28:bot", membersRemoved: [null, 7, { id: 1 }] }, OTHER_CHANNEL)],
+    ["an app upgrade", membershipActivity({ type: "installationUpdate", action: "remove-upgrade" })],
+    ["the app removed from an unmapped team", appUninstalled("grp-not-mapped")],
+    ["the bot added with no conversation to post to", { ...botAdded(), conversation: undefined }],
+  ])("%s stores nothing and gives nothing up", async (_label, activity) => {
+    const empty = createInMemoryConversationStore();
+    expect(await deliver(empty, activity)).toBe(200);
+    expect(await empty.getDefaultReference()).toEqual(ok(null));
+    expect(await salesChannelOf(empty)).toBeUndefined();
+    const held = createInMemoryConversationStore();
+    await deliver(held, botAdded(GENERAL));
+    await deliver(held, activity);
+    expect(await salesChannelOf(held)).toBe(GENERAL);
+  });
+
+  it("a removal that names no team gives nothing up, and says so", async () => {
+    const conversations = createInMemoryConversationStore();
+    const { logger, warnings } = warningLogger();
+    await deliver(conversations, botAdded(GENERAL));
+    expect(await deliver(conversations, { ...botRemoved(GENERAL), channelData: {} }, logger)).toBe(200);
+    expect(await salesChannelOf(conversations)).toBe(GENERAL);
+    expect(warnings).toEqual([{ message: "hitl/bot: the bot was removed, but the activity names no team — no review channel given up", data: { conversationId: GENERAL } }]);
+  });
+
+  it("returns 503 when the review channel could not be given up, so Bot Framework sends the removal again", async () => {
+    const conversations: ConversationStorePort = {
+      ...createInMemoryConversationStore(),
+      releaseTeamReference: async () => err({ kind: "redis-unavailable", operation: "DEL" }),
+    };
+    expect(await deliver(conversations, botRemoved(GENERAL))).toBe(503);
   });
 
   const click = (hitl: HitlRunService, data: Record<string, unknown>, id: unknown = "activity-1") =>
@@ -567,6 +659,52 @@ describe("bot messages handler", () => {
     expect(redelivered).toEqual(accepted);
   });
 
+  // ── The card everyone else sees (seen live, 2026-12-25) ─────────────────────
+  const inChannel = { serviceUrl: TRUSTED_SERVICE_URL, conversation: { id: GENERAL }, replyToId: "message-1" };
+  const clickInChannel = (deps: Parameters<typeof botDeps>[2], hitl = fakeHitl(), activity: Record<string, unknown> = inChannel) =>
+    handleBotActivity(botDeps(hitl, undefined, deps), { authHeader: "Bearer x", activity: { ...invokeActivity(approveCard), ...activity } });
+
+  it.each(["accepted", "duplicate"] as const)("a click answered %s edits the card's message, so every approver sees who decided", async (outcome) => {
+    const { edits, messages } = recordingEdits();
+    const res = await clickInChannel({ messages }, fakeHitl(suspendedRecord(), () => ({ outcome, view: viewOf(suspendedRecord()) })));
+    const decided = (res.body as { value: unknown }).value;
+    expect(JSON.stringify(decided)).toContain("Approved by Alice.");
+    const messageId = parseTeamsMessageId("message-1");
+    if (!messageId.ok) throw new Error(messageId.error);
+    expect(edits).toEqual([{
+      message: { serviceUrl: TRUSTED_SERVICE_URL, conversationId: GENERAL, messageId: messageId.value },
+      activity: { type: "message", attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content: decided }] },
+    }]);
+  });
+
+  it("a click that decided nothing edits nothing: not a late one, a refused one, or one on an unknown run", async () => {
+    const { edits, messages } = recordingEdits();
+    await clickInChannel({ messages }, fakeHitl(suspendedRecord({ status: { kind: "completed", output: 1 } })));
+    await clickInChannel({ messages }, fakeHitl(suspendedRecord({ ownerTeam: markTeam("marketing") })));
+    await clickInChannel({ messages }, fakeHitl(null));
+    expect(edits).toEqual([]);
+  });
+
+  it.each([
+    ["the edit fails", inChannel, expect.stringContaining("bot token endpoint HTTP 401")],
+    ["the click names no message", { ...inChannel, replyToId: undefined }, "the click names no message"],
+    ["the click names an empty message id", { ...inChannel, replyToId: "" }, "the click names no message"],
+    ["the click names no service URL", { ...inChannel, serviceUrl: undefined }, "the click names no message"],
+    ["the click names no conversation", { ...inChannel, conversation: undefined }, "the click names no message"],
+  ])("when %s the clicker still gets the outcome, and a warning says the card looks open to the others", async (_label, activity, cause) => {
+    const { logger, warnings } = warningLogger();
+    const { messages } = recordingEdits(err({ kind: "notification-failed", operation: "bot token endpoint HTTP 401" }));
+    const res = await clickInChannel({ messages, logger }, undefined, activity);
+    expect(JSON.stringify(res.body)).toContain("Approved by Alice.");
+    await Promise.resolve();
+    expect(warnings).toEqual([{ message: "hitl/bot: the review card still looks open to everyone but the approver who decided it", data: { runId: "run-1", cause } }]);
+  });
+
+  it("the clicker's answer does not wait for the edit", async () => {
+    const res = await clickInChannel({ messages: { editMessage: () => new Promise(() => {}) } });
+    expect(res.status).toBe(200);
+  });
+
   it("maps reject with the card's reason input", async () => {
     const hitl = fakeHitl();
     const res = await click(hitl, { ...approveCard, decision: "reject", reason: "wrong tone" });
@@ -574,18 +712,23 @@ describe("bot messages handler", () => {
     expect(JSON.stringify(res.body)).toContain("Rejected by Alice.");
   });
 
-  it("an authorized click on an already-resolved run is not-pending: a resolved card naming its status", async () => {
-    const hitl = fakeHitl(suspendedRecord({ status: { kind: "completed", output: 1 } }));
-    const res = await click(hitl, approveCard);
+  /** A card in the answer would replace, for the clicker, the one that says who decided. */
+  const saidToClicker = (res: BotResponse): string => {
+    const body = res.body as { type: string; value: string };
     expect(res.status).toBe(200);
-    expect(JSON.stringify(res.body)).toContain("This review is already completed.");
+    expect(body.type).toBe("application/vnd.microsoft.activity.message");
+    return body.value;
+  };
+
+  it("an authorized click on an already-resolved run tells the clicker its status and leaves the card alone", async () => {
+    const hitl = fakeHitl(suspendedRecord({ status: { kind: "completed", output: 1 } }));
+    expect(saidToClicker(await click(hitl, approveCard))).toBe("This review is already completed.");
   });
 
   it("an authorized click the service finds not pending at a still-suspended gate says it was already decided", async () => {
     const view = viewOf(suspendedRecord());
     const hitl = fakeHitl(suspendedRecord(), () => ({ outcome: "not-pending", view }));
-    const res = await click(hitl, approveCard);
-    expect(JSON.stringify(res.body)).toContain("This review was already decided.");
+    expect(saidToClicker(await click(hitl, approveCard))).toBe("This review was already decided.");
   });
 
   it("a not-pending click while the run is still transient (queued/running) keeps the card with a 'still being prepared' message", async () => {
@@ -596,11 +739,7 @@ describe("bot messages handler", () => {
     // "still being prepared" MESSAGE activity, not an adaptive card.
     for (const transient of [{ kind: "running" } as const, { kind: "queued" } as const]) {
       const hitl = fakeHitl(suspendedRecord({ status: transient }));
-      const res = await click(hitl, approveCard);
-      expect(res.status).toBe(200);
-      const body = res.body as { type: string; value: string };
-      expect(body.type).toBe("application/vnd.microsoft.activity.message");
-      expect(body.value).toBe("This review is still being prepared; please try again in a moment.");
+      expect(saidToClicker(await click(hitl, approveCard))).toBe("This review is still being prepared; please try again in a moment.");
     }
   });
 
@@ -611,15 +750,12 @@ describe("bot messages handler", () => {
     expect(JSON.stringify(res.body)).toContain("Approved by Alice.");
   });
 
-  it("a stale card's click decides only the card's own gate, never the run's later one, and is refreshed as moved on", async () => {
+  it("a stale card's click decides only the card's own gate, never the run's later one, and its clicker is told it moved on", async () => {
     // The run has resumed and re-parked at a LATER gate ("review-2"); the click
     // arrives from the old card-A ("review"). The attempt names gate "review",
     // so it can never approve gate B, which the reviewer never saw.
     const hitl = fakeHitl(suspendedRecord({ status: { kind: "suspended", nodeId: "review-2" as NodeId, prompt: nonEmptyString("ok?") } }));
-    const res = await click(hitl, approveCard);
-    expect(res.status).toBe(200);
-    expect((res.body as { type: string }).type).toBe("application/vnd.microsoft.card.adaptive");
-    expect(JSON.stringify(res.body)).toContain("moved on to a later step");
+    expect(saidToClicker(await click(hitl, approveCard))).toBe("This review has moved on to a later step; use the current review card.");
     expect(decideAttemptsOf(hitl).map((a) => a.gate)).toEqual([{ kind: "named", nodeId: "review" as NodeId }]);
   });
 
@@ -823,12 +959,12 @@ describe("bot messages handler — approver authorization (FR-041, SC-006)", () 
   });
 
   it("an AUTHORIZED member STILL sees run status after authz (reorder preserves legitimate disclosure)", async () => {
-    // Authorized users keep getting the informative resolved card — the reorder
-    // gates disclosure on authz, it does not suppress it for members.
+    // Authorized users keep getting the run's status — the reorder gates
+    // disclosure on authz, it does not suppress it for members.
     const hitl = fakeHitl(suspendedRecord({ status: { kind: "completed", output: 1 } }));
     const res = await clickApprove(hitl, { name: "Alice", aadObjectId: ALICE_OID });
-    expectCard(res, hitl, 1);
-    expect(JSON.stringify(res.body)).toContain("already completed");
+    expect(res).toEqual({ status: 200, body: { statusCode: 200, type: "application/vnd.microsoft.activity.message", value: "This review is already completed." } });
+    expect(decideAttemptsOf(hitl)).toHaveLength(1);
   });
 });
 
@@ -912,7 +1048,7 @@ describe("createRedisConversationStore", () => {
     const redis = createMemoryRedis();
     const store = createRedisConversationStore(redis.port, TENANT);
     await store.saveDefaultReference({ serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:abc" });
-    await store.saveTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
+    await store.claimTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
     const teamKey = "fugue:tenant-a:hitl:bot:convref:team:sales";
     expect([...redis.keys()].sort()).toEqual([REF_KEY, teamKey].sort());
     expect(redis.ttlSecOf(REF_KEY)).toBeUndefined();
@@ -920,7 +1056,7 @@ describe("createRedisConversationStore", () => {
   });
 
   it("propagates a Redis get failure", async () => {
-    const broken: RedisPort = { ...createMemoryRedis().port, async get(): Promise<Result<string | null, HostError>> { return err({ kind: "redis-unavailable", operation: "GET" }); } };
+    const broken = { ...createMemoryRedis().port, async get(): Promise<Result<string | null, HostError>> { return err({ kind: "redis-unavailable", operation: "GET" }); } };
     const store = createRedisConversationStore(broken, TENANT);
     const got = await store.getDefaultReference();
     expect(got.ok).toBe(false);
@@ -933,8 +1069,8 @@ describe("createRedisConversationStore", () => {
     // A team with no reference returns null; the notifier treats that as no route and fails closed.
     expect(await store.getTeamReference("sales")).toEqual(ok(null));
 
-    await store.saveTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
-    await store.saveTeamReference("marketing", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:marketing" });
+    await store.claimTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
+    await store.claimTeamReference("marketing", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:marketing" });
 
     const sales = await store.getTeamReference("sales");
     const marketing = await store.getTeamReference("marketing");
@@ -947,11 +1083,144 @@ describe("createRedisConversationStore", () => {
   it("the in-memory store routes per-team references the same way (parity)", async () => {
     const store = createInMemoryConversationStore();
     expect(await store.getTeamReference("sales")).toEqual(ok(null));
-    await store.saveTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
+    await store.claimTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
     const got = await store.getTeamReference("sales");
     expect(got.ok && got.value?.conversationId).toBe("19:sales");
     // A different team still has no reference — no cross-team leakage.
     expect(await store.getTeamReference("marketing")).toEqual(ok(null));
+  });
+
+  // ── The team's review channel ───────────────────────────────────────────────
+  const refIn = (conversationId: string, serviceUrl = TRUSTED_SERVICE_URL) => ({ serviceUrl, conversationId });
+  const STORES: readonly [string, () => ConversationStorePort][] = [
+    ["in-memory", createInMemoryConversationStore],
+    ["Redis", () => createRedisConversationStore(createMemoryRedis().port, TENANT)],
+  ];
+
+  it.each(STORES)("%s: whatever the order of adds and removals, a team's reviews stay in the first channel added until the bot leaves it", async (_label, createStore) => {
+    const channel = fc.constantFrom("19:a", "19:b", "19:c");
+    const step = fc.oneof(
+      fc.record({ kind: fc.constant("add" as const), channel }),
+      fc.record({ kind: fc.constant("remove" as const), channel }),
+      fc.constant({ kind: "uninstall" as const }),
+    );
+    await fc.assert(fc.asyncProperty(fc.array(step, { maxLength: 12 }), async (steps) => {
+      const store = createStore();
+      let holder: string | undefined;
+      for (const s of steps) {
+        if (s.kind === "add") {
+          const expected = holder === undefined ? "claimed" : holder === s.channel ? "renewed" : "held-elsewhere";
+          expect(await store.claimTeamReference("sales", refIn(s.channel))).toEqual(ok(expected));
+          holder ??= s.channel;
+        } else {
+          const gone = holder !== undefined && (s.kind === "uninstall" || s.channel === holder);
+          const removal = s.kind === "uninstall" ? { kind: "team" as const } : { kind: "channel" as const, conversationId: s.channel };
+          expect(await store.releaseTeamReference("sales", removal)).toEqual(ok(gone));
+          if (gone) holder = undefined;
+        }
+        expect(await salesChannelOf(store)).toBe(holder);
+      }
+    }), { numRuns: 60 });
+  });
+
+  it.each(STORES)("%s: the holding channel's own claim renews its service URL; another channel's changes nothing", async (_label, createStore) => {
+    const store = createStore();
+    const moved = "https://smba.trafficmanager.net/emea/";
+    await store.claimTeamReference("sales", refIn("19:a"));
+    await store.claimTeamReference("sales", refIn("19:a", moved));
+    await store.claimTeamReference("sales", refIn("19:b"));
+    expect(await store.getTeamReference("sales")).toEqual(ok(refIn("19:a", moved)));
+  });
+
+  it.each(STORES)("%s: of two channels added at once, exactly one takes the reviews", async (_label, createStore) => {
+    const store = createStore();
+    const claims = await Promise.all(["19:a", "19:b"].map((id) => store.claimTeamReference("sales", refIn(id))));
+    expect(claims.map((c) => c.ok && c.value).toSorted()).toEqual(["claimed", "held-elsewhere"]);
+  });
+
+  const SALES_KEY = "fugue:tenant-a:hitl:bot:convref:team:sales";
+  /** A Redis store in which another writer acts once, right after the store first reads the team's key. */
+  const storeRacing = (meanwhile: (other: ConversationStorePort) => Promise<unknown>) => {
+    const { port } = createMemoryRedis();
+    const other = createRedisConversationStore(port, TENANT);
+    let raced = false;
+    const store = createRedisConversationStore({
+      ...port,
+      get: async (key) => {
+        const read = await port.get(key);
+        if (!raced) { raced = true; await meanwhile(other); }
+        return read;
+      },
+    }, TENANT);
+    return { store, other };
+  };
+
+  it("a renewal never undoes a removal and another channel's claim made while it was reading", async () => {
+    const { store, other } = storeRacing(async (o) => {
+      await o.releaseTeamReference("sales", { kind: "team" });
+      await o.claimTeamReference("sales", refIn("19:b"));
+    });
+    await other.claimTeamReference("sales", refIn("19:a"));
+    expect(await store.claimTeamReference("sales", refIn("19:a"))).toEqual(ok("held-elsewhere"));
+    expect(await salesChannelOf(other)).toBe("19:b");
+  });
+
+  it("a renewal whose channel was removed while it was reading claims it again", async () => {
+    const { store, other } = storeRacing((o) => o.releaseTeamReference("sales", { kind: "team" }));
+    await other.claimTeamReference("sales", refIn("19:a"));
+    expect(await store.claimTeamReference("sales", refIn("19:a"))).toEqual(ok("claimed"));
+  });
+
+  it("a channel removal keeps a reference written while it was reading", async () => {
+    const moved = refIn("19:a", "https://smba.trafficmanager.net/emea/");
+    const { store, other } = storeRacing((o) => o.claimTeamReference("sales", moved));
+    await other.claimTeamReference("sales", refIn("19:a"));
+    expect(await store.releaseTeamReference("sales", { kind: "channel", conversationId: "19:a" })).toEqual(ok(false));
+    expect(await other.getTeamReference("sales")).toEqual(ok(moved));
+  });
+
+  it("a claim on a key that keeps vanishing gives up with an error after three tries, so the event is sent again", async () => {
+    let tries = 0;
+    const { port } = createMemoryRedis();
+    const store = createRedisConversationStore({ ...port, setNx: async () => { tries += 1; return ok(false); } }, TENANT);
+    expect(await store.claimTeamReference("sales", refIn("19:a"))).toEqual(err({ kind: "redis-unavailable", operation: `claim ${SALES_KEY}: it kept changing` }));
+    expect(tries).toBe(3);
+  });
+
+  const DOWN: HostError = { kind: "redis-unavailable", operation: "test" };
+  const down = async () => err(DOWN);
+  const claimSales = (store: ConversationStorePort) => store.claimTeamReference("sales", refIn("19:a"));
+  const removeChannel = (store: ConversationStorePort) => store.releaseTeamReference("sales", { kind: "channel", conversationId: "19:a" });
+  const removeTeam = (store: ConversationStorePort) => store.releaseTeamReference("sales", { kind: "team" });
+  it.each([
+    ["a claim's create", { setNx: down }, claimSales],
+    ["a claim's read", { get: down }, claimSales],
+    ["a claim's renewal", { setAllIfValues: down }, claimSales],
+    ["a channel removal's read", { get: down }, removeChannel],
+    ["a channel removal's delete", { compareAndDelete: down }, removeChannel],
+    ["a team removal's delete", { del: down }, removeTeam],
+  ])("a Redis failure of %s is the store's error, never an ok", async (_label, broken, act) => {
+    const { port } = createMemoryRedis();
+    await claimSales(createRedisConversationStore(port, TENANT));
+    expect(await act(createRedisConversationStore({ ...port, ...broken }, TENANT))).toEqual(err(DOWN));
+  });
+
+  it("a renewed reference still never expires", async () => {
+    const redis = createMemoryRedis();
+    const store = createRedisConversationStore(redis.port, TENANT);
+    await claimSales(store);
+    expect(await claimSales(store)).toEqual(ok("renewed"));
+    expect(redis.ttlSecOf(SALES_KEY)).toBeUndefined();
+  });
+
+  it("a corrupt team reference refuses a claim, and taking the app out of the team clears it", async () => {
+    const redis = createMemoryRedis();
+    redis.seed("fugue:tenant-a:hitl:bot:convref:team:sales", "{not json");
+    const store = createRedisConversationStore(redis.port, TENANT);
+    expect((await store.claimTeamReference("sales", refIn("19:a"))).ok).toBe(false);
+    expect((await store.releaseTeamReference("sales", { kind: "channel", conversationId: "19:a" })).ok).toBe(false);
+    expect(await store.releaseTeamReference("sales", { kind: "team" })).toEqual(ok(true));
+    expect(await store.claimTeamReference("sales", refIn("19:a"))).toEqual(ok("claimed"));
   });
 
   // ── Cross-tenant isolation (SECURITY: AD-4 / FR-013 / SC-001) ───────────────
@@ -963,8 +1232,8 @@ describe("createRedisConversationStore", () => {
     await a.saveDefaultReference({ serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:a-default" });
     await b.saveDefaultReference({ serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:b-default" });
     // SAME team name "sales" in both tenants — only the tenant prefix separates them.
-    await a.saveTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:a-sales" });
-    await b.saveTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:b-sales" });
+    await a.claimTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:a-sales" });
+    await b.claimTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:b-sales" });
 
     // Each store reads back ONLY its own tenant's references — never the other's.
     const aDef = await a.getDefaultReference();

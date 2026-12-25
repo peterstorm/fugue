@@ -14,12 +14,12 @@ import { reauthorizationNoticeOf, reviewNotificationOf } from "./fixtures/run-no
 const review = reviewNotificationOf();
 const notice = reauthorizationNoticeOf();
 
-type CardMessage = { readonly text?: string; readonly attachments: readonly { readonly content: { readonly body: readonly unknown[] } }[] };
+type CardMessage = { readonly summary?: string; readonly attachments: readonly { readonly content: { readonly body: readonly unknown[] } }[] };
 
-/** The card body a transport sent, and the text above it (the webhook sends none). */
-const sentBy = (message: unknown): { readonly text: string | undefined; readonly body: readonly unknown[] } => {
-  const { text, attachments } = message as CardMessage;
-  return { text, body: attachments[0]?.content.body ?? [] };
+/** The card body a transport sent, and its notification summary (the webhook sends none). */
+const sentBy = (message: unknown): { readonly summary: string | undefined; readonly body: readonly unknown[] } => {
+  const { summary, attachments } = message as CardMessage;
+  return { summary, body: attachments[0]?.content.body ?? [] };
 };
 
 /** The most output text a card previews before it cuts the rest off. */
@@ -38,9 +38,9 @@ const previewOf = (output: unknown): string => {
 };
 
 describe("notificationContentOf — what a notification says", () => {
-  it("FR-028: a review's body states the principal the gated step acts as, and so does its summary", () => {
+  it("FR-028: a review's body states the principal the gated step acts as, and its summary names the run and the gate", () => {
     const { summary, body } = notificationContentOf(review);
-    expect(summary).toBe(describeActingPrincipal(review.executesAs));
+    expect(summary).toBe("Run run-1 is waiting for review at node review.");
     expect(body).toContainEqual({ type: "TextBlock", wrap: true, text: describeActingPrincipal(review.executesAs) });
   });
 
@@ -157,13 +157,13 @@ describe("both transports send the shared content, adding only their controls", 
   it.each<[string, RunNotification]>([
     ["a review", review],
     ["a re-authorization notice", notice],
-  ])("FR-028: for %s, the bot and webhook cards both open with the shared body, and the bot's text is its summary", (_label, n) => {
+  ])("FR-028: for %s, the bot and webhook cards both open with the shared body, and the bot sends its summary", (_label, n) => {
     const { summary, body } = notificationContentOf(n);
     const bot = sentBy(buildRunMessage(n));
     const webhook = sentBy(buildAdaptiveCardPayload(n, { approvalBaseUrl: "https://fugue.example.com" }));
     expect(bot.body.slice(0, body.length)).toEqual([...body]);
     expect(webhook.body).toEqual([...body]);
-    expect(bot.text).toBe(summary);
+    expect(bot.summary).toBe(summary);
   });
 
   it("the bot renders a review's output preview once per message: its summary line never builds the card body", () => {
@@ -176,6 +176,6 @@ describe("both transports send the shared content, adding only their controls", 
     const message = buildRunMessage(n);
     expect(callsPerRender).toBeGreaterThan(0);
     expect(calls).toBe(callsPerRender);
-    expect(sentBy(message).text).toBe(notificationSummaryOf(n));
+    expect(sentBy(message).summary).toBe(notificationSummaryOf(n));
   });
 });

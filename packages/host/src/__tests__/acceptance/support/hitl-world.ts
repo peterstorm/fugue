@@ -895,6 +895,7 @@ const teamsChannel = async (edges: WorldEdges, run: ComposedRunPath): Promise<Hi
     verify: createFakeVerifyBotToken(BOT_TOKEN),
     hitl: run.service,
     conversations: run.conversations,
+    messages: run.bot,
     // Parsed once, as host.ts's composition root parses it.
     approverTeams: parseApproverTeams(edges.config.HITL_APPROVER_TEAMS).approvers,
     teamChannels: edges.config.HITL_TEAM_CHANNELS,
@@ -903,13 +904,14 @@ const teamsChannel = async (edges: WorldEdges, run: ComposedRunPath): Promise<Hi
   const toBot = async (activity: unknown): Promise<BotReply> => handleBotActivity(botDeps, { authHeader: `Bearer ${BOT_TOKEN}`, activity });
   const inChannel = { serviceUrl: TEAMS_SERVICE_URL, channelId: "msteams", conversation: { id: TEAMS_CONVERSATION }, recipient: { id: BOT_ID } };
   // The production handler stores the reference the notifier routes team-a's cards to.
-  const joined = await toBot({ type: "conversationUpdate", ...inChannel, channelData: { team: { aadGroupId: TEAM_A_GROUP } } });
+  const joined = await toBot({ type: "conversationUpdate", ...inChannel, membersAdded: [{ id: BOT_ID }], channelData: { team: { aadGroupId: TEAM_A_GROUP } } });
   expect(joined.status).toBe(200);
   return async (data, from, activityId) =>
     toBot({
       type: "invoke",
       name: "adaptiveCard/action",
       id: activityId,
+      replyToId: "review-card-message",
       ...inChannel,
       from: { id: `29:${from.aadObjectId}`, aadObjectId: from.aadObjectId, name: from.name },
       value: { action: { type: "Action.Execute", verb: REVIEW_VERB, data } },
@@ -1091,5 +1093,5 @@ export const surfacesOf = (world: SurfaceSources): CapturedSurfaces =>
     origins: world.origins,
     runRecords: world.storage.entries(HITL_KEYSPACE),
     custodyAtRest: world.storage.entries(CUSTODY_KEYSPACE),
-    notifications: [...world.notifications, ...world.bot.sent, ...world.webhook.posted],
+    notifications: [...world.notifications, ...world.bot.sent, ...world.bot.edited, ...world.webhook.posted],
   });

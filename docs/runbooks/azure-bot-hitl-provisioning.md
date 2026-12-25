@@ -149,8 +149,11 @@ to a channel.
    Upload new app). Publishing through Graph (`POST /appCatalogs/teamsApps`)
    takes a signed-in user with `AppCatalog.Submit` or `AppCatalog.ReadWrite.All`;
    there is no app-only route.
-3. **Add the bot to the target channel.** This fires a `conversationUpdate`
-   activity → the host persists the conversation reference
+3. **Add the bot to the target channel**, before any other channel of the team: the
+   first one keeps the team's reviews until the bot is removed from it. A private
+   channel needs the app added under *Manage channel → Apps*.
+   Adding the bot fires a `conversationUpdate` activity → the host persists the
+   conversation reference
    (`messages-handler.ts` → `conversation-store.ts`), which is where proactive
    review cards will be posted.
 

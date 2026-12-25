@@ -145,8 +145,20 @@ To try all of it against a throwaway Keycloak and a real browser, run
    or replace by hand).
 6. **Upload / sideload** the app to your team (Teams → Apps → Manage your apps →
    Upload a custom app) and **add it to the channel** that should receive
-   reviews. Adding the bot fires a `conversationUpdate` the host captures as the
-   default conversation reference — proactive review cards post there.
+   reviews. Adding the bot fires a `conversationUpdate`, and the host stores that
+   channel as the review channel of the team `HITL_TEAM_CHANNELS` maps it to.
+
+### Which channel gets the reviews
+
+A team has one review channel: the first one the bot is added to.
+
+- **Adding the bot to another channel** changes nothing. The host logs a warning.
+- **To move the reviews**, remove the bot from the review channel, then add it to the new
+  one. A run that needs a review in between fails, because its card has nowhere to go.
+- **A private channel** needs the app added to it: *Manage channel → Apps*. Installing the
+  app in the team does not cover it, and posting there is refused with a 403.
+- **If the review channel is deleted**, remove the app from the team and add it again.
+  The host does not act on a deleted channel, and Teams sends nothing for a private one.
 
 ### Verify
 
@@ -155,7 +167,7 @@ To try all of it against a throwaway Keycloak and a real browser, run
 - Click a button → the card refreshes ("Approved by …") and `GET /runs/<id>`
   shows `completed`/`failed`.
 - No card? Confirm the bot was added to the channel (the host log shows
-  "captured conversation reference") and the messaging endpoint is reachable.
+  "captured per-team conversation reference") and the messaging endpoint is reachable.
 
 ## Security notes
 
@@ -172,7 +184,11 @@ To try all of it against a throwaway Keycloak and a real browser, run
   again before send, so the connector credential can never leak to an attacker
   host.
 - A decision is only ever consumed once, at the gate it targets; a click on an
-  already-resolved run refreshes the card without recording anything.
+  already-resolved run records nothing. Only its clicker is told.
+- A decision made in Teams edits the card for the whole channel. If the edit fails, the
+  decision stands, the card looks open to everyone else, and the host logs why.
+- **A decision made outside Teams does not change the card:** it keeps its buttons, and
+  a click on it says that the review is over.
 - A double-click / double-approval cannot double-run side-effecting nodes — a
   single-flight Redis lock serialises processing per run.
 

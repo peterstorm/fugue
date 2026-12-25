@@ -38,7 +38,7 @@ import type { HttpPost, HttpPostResponse } from "../../../adapters/fetch-http-po
 import type { GraphHttp, GraphRequest, GraphResponse } from "../../../adapters/graph-capability.js";
 import type { HitlRedisPort, LogPort, RedisExpiry, RedisPort, RedisValueGuard, SharedInfra } from "../../../ports.js";
 import type { UdsTransport } from "../../../supervisor/uds-proxy.js";
-import type { BotConnectorPort, ConversationReference, VerifyBotToken } from "../../../hitl/adapters/bot/ports.js";
+import type { BotConnectorPort, ConversationReference, MessageEditPort, PostedMessage, VerifyBotToken } from "../../../hitl/adapters/bot/ports.js";
 import type { WebhookHttp } from "../../../hitl/adapters/webhook-notifier.js";
 import { fakeInfra } from "../../fixtures/host-boot-fakes.js";
 import type { CredentialLedger } from "./credential-sentinel.js";
@@ -861,14 +861,21 @@ export const createSharedInfra = (deps: {
 
 // ── Notifier transports and the bot token verifier ───────────────────────────
 
-export type RecordingBotConnector = BotConnectorPort & {
+export type RecordingBotConnector = BotConnectorPort & MessageEditPort & {
+  readonly edited: readonly { readonly message: PostedMessage; readonly activity: unknown }[];
   readonly sent: readonly { readonly ref: ConversationReference; readonly activity: unknown }[];
 };
 
 export const createRecordingBotConnector = (): RecordingBotConnector => {
   const sent: { readonly ref: ConversationReference; readonly activity: unknown }[] = [];
+  const edited: { readonly message: PostedMessage; readonly activity: unknown }[] = [];
   return {
     sent,
+    edited,
+    editMessage: async (message, activity) => {
+      edited.push({ message, activity });
+      return ok(undefined);
+    },
     sendToConversation: async (ref, activity) => {
       sent.push({ ref, activity });
       return ok(undefined);

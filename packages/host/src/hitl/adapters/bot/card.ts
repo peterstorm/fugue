@@ -51,7 +51,7 @@ export type ResolvedReview = {
   readonly outcome: string;
 };
 
-/** The invoke response refreshes the original card in place, replacing the buttons with the outcome. */
+/** Replaces the review card, and its buttons, with the outcome. */
 export const buildResolvedCard = (review: ResolvedReview): unknown =>
   adaptiveCard([
     { type: "TextBlock", size: "Large", weight: "Bolder", text: "Review recorded" },

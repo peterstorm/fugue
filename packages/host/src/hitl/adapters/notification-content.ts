@@ -22,6 +22,12 @@ export const adaptiveCard = (body: readonly unknown[], actions?: readonly unknow
   ...(actions !== undefined ? { actions } : {}),
 });
 
+/** A Bot Framework message that is one card. */
+export const cardMessage = (card: unknown): { readonly type: "message"; readonly attachments: readonly unknown[] } => ({
+  type: "message",
+  attachments: [{ contentType: ADAPTIVE_CARD_CONTENT_TYPE, content: card }],
+});
+
 /**
  * Total rendering of the output under review. `JSON.stringify` throws on cyclic
  * values and `String(output)` can throw again on a null-prototype object or a
@@ -107,14 +113,14 @@ const reauthorizationNoticeBody = (n: ReauthorizationNotice): readonly unknown[]
   ];
 };
 
-/** A one-line summary a transport may show beside its card, and the card body. */
+/** A one-line summary for a transport's notification, and the card body. */
 export type NotificationContent = { readonly summary: string; readonly body: readonly unknown[] };
 
 /** The summary alone, for a transport that builds its own card (the bot's review card). */
 export const notificationSummaryOf = (n: RunNotification): string =>
   n.kind === "reauthorization-required"
     ? `Run ${n.runId} is awaiting re-authorization at node ${n.status.nodeId}.`
-    : describeActingPrincipal(n.executesAs);
+    : `Run ${n.runId} is waiting for review at node ${n.nodeId}.`;
 
 export const notificationContentOf = (n: RunNotification, page?: ReviewPageLink): NotificationContent => ({
   summary: notificationSummaryOf(n),

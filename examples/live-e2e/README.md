@@ -13,6 +13,7 @@ This is a functional test of the code, not live verification of a deployment. Th
 | `provision-agent-id.sh` | Under the Entra Agent ID model (runbook §8), beside the app registrations: per agent client, its own blueprint (`<client>-blueprint`, Graph beta) and principal, exactly one federated credential on it (that client's), and one agent identity under it; `Sites.Selected` for the sites agent's identity. Deletes the shared `fugue-e2e-blueprint` an earlier version made. Idempotent; records `.agentId` in `tenant.json`. |
 | `provision-dataverse.sh` | For each agent granted `dynamics:read`: a Dataverse application user for each of its Entra identities (app registration, and agent identity when provisioned), holding one custom role that can only read accounts (runbook §10.3). Records the org host for `DYNAMICS_ORG_HOST`. |
 | `provision-teams-bot.sh` | The in-Teams review transport (runbook `azure-bot-hitl-provisioning.md`): the bot's own Entra app and secret, an Azure Bot on the free F0 tier with the Teams channel and its endpoint at the host's tunnel, the Teams app package, and a team "Fugue e2e reviews" with the test user in it. Needs a Teams licence (a Microsoft 365 Business Basic trial) and an Azure subscription the admin is Contributor on. Records `teams.json`. |
+| `provision-approver.sh` | A second Teams approver, `fugue-e2e-approver`: a licensed Entra user in the e2e team beside the employee of `provision-frontend.sh`. `run-host.sh` then lets both approve. Records `approver.json` |
 | `admin-client.sh` | Sourced by the scripts that act as the admin with a Graph permission the Azure CLI's token lacks: one public client, `fugue-e2e-admin`, holding exactly `AppCatalog.ReadWrite.All`, `TeamsAppInstallation.ReadWriteForTeam` and `Sites.FullControl.All`, consented for the admin alone. One device-code sign-in, then its refresh token is kept in `$E2E_STATE/admin-client.json` (mode 600); a scope added later reaches the same token after consent propagates (it waits out `AADSTS65001`). It was first `fugue-e2e-teams-publisher`, renamed in place so an existing sign-in carries over. |
 | `publish-teams-app.sh` | Publishes the Teams app package to the tenant catalog and installs it in the team, which the Azure CLI login cannot do, as the admin through `admin-client.sh`. Run it with the host up under the bot transport. |
 | `provision-m365.sh` | App-mode resource grants on a tenant with Microsoft 365 licences (runbook §10.1, §10.2), for each of the mail and sites agents' Entra identities (app registration, and agent identity when provisioned). SharePoint: `read` on the root site for the sites agent (`Sites.Selected`), none on the e2e team's site (the control). Exchange, RBAC for Applications only: the test user's mailbox tagged `CustomAttribute10=fugue-e2e-mail`, a management scope over it, the identity registered with Exchange and assigned `Application Mail.Send` over that scope; the admin's mailbox is the control. It customizes a new tenant's Exchange organization first, which can take hours to reach every Exchange server (re-run until `New-ManagementScope` is accepted). Also makes `fugue-e2e-private`, a private group site without the test user, for delegated mode. Records `m365.json`. |
@@ -68,7 +69,7 @@ HOST_PUBLIC_URL=… ./provision-teams-bot.sh                  # again, with the 
 E2E_KEEP_REDIS=1 E2E_DELEGATION=off … ./restart-host.sh      # later restarts keep the captured channel
 ```
 
-`run-host.sh` with `teams.json` sets `BOT_APP_ID`, `BOT_APP_PASSWORD`, `BOT_TOKEN_URL` (new Azure Bots are single tenant), `HITL_APPROVER_TEAMS` (only the test user may approve team `e2e`) and `HITL_TEAM_CHANNELS` (the team's channel gets team `e2e`'s cards); `E2E_HITL_TRANSPORT=webhook` keeps the webhook instead. What the 2026-12-06 run showed, on a Business Basic trial:
+`run-host.sh` with `teams.json` sets `BOT_APP_ID`, `BOT_APP_PASSWORD`, `BOT_TOKEN_URL` (new Azure Bots are single tenant), `HITL_APPROVER_TEAMS` (the test user may approve team `e2e`; with `approver.json`, so may that account and the employee) and `HITL_TEAM_CHANNELS` (the team's channel gets team `e2e`'s cards); `E2E_HITL_TRANSPORT=webhook` keeps the webhook instead. What the 2026-12-06 run showed, on a Business Basic trial:
 
 | Case | Result |
 |---|---|
@@ -77,6 +78,19 @@ E2E_KEEP_REDIS=1 E2E_DELEGATION=off … ./restart-host.sh      # later restarts 
 | Admin clicks Approve (not in `HITL_APPROVER_TEAMS`) | "not authorized to act on this review"; the host refused it (`approver not authorized for the run's team`) and recorded nothing; the run stayed parked |
 | Test user clicks Approve | accepted (the single-tenant bot's Bot Framework token verified), the run resumed and completed with 10 accounts |
 | Test user clicks Reject with a reason | the run failed `rejected` ("node 'review' rejected: testing reject") and never minted a credential |
+
+The 2026-12-25 run, with delegated runs and two approvers (`provision-approver.sh`):
+
+| Case | Result |
+|---|---|
+| Approve a delegated run | completed with the signed-in user's own rights; the audit record names channel `teams` |
+| Restart the host while the run waits, then click the old card | accepted; the run completed |
+| Double click | one decision, one read |
+| Two approvers click the same card at once | one decision; both see who approved, and the later one is told "This review was already decided." |
+| Add the app to a second channel, then remove it there | reviews stay in the first channel; the host warns |
+| Remove the app from the team, then add it again | the review channel is given up, then captured again |
+| Private channel | 403 until the app is added under *Manage channel → Apps*; then the card posts and its buttons work |
+| Shared channel | not tested: the test accounts cannot create one |
 
 Teams refused the repository's original manifest (v1.16): it now requires manifest v1.25 with `supportsChannelFeatures: "tier1"` for a channel app, and v1.25 drops `packageName` and spells the scope `groupChat`.
 

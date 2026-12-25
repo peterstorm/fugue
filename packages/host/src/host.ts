@@ -64,7 +64,7 @@ import { createBotFrameworkNotifier } from "./hitl/adapters/bot/notifier.js";
 import { createBotConnector } from "./hitl/adapters/bot/connector.js";
 import { createBotTokenVerifier } from "./hitl/adapters/bot/verify.js";
 import { createRedisConversationStore } from "./hitl/adapters/bot/conversation-store.js";
-import type { ConversationStorePort } from "./hitl/adapters/bot/ports.js";
+import type { ConversationStorePort, MessageEditPort } from "./hitl/adapters/bot/ports.js";
 import { handleBotActivity } from "./hitl/adapters/bot/messages-handler.js";
 import { describeRejectedApproverKey, parseApproverTeams } from "./hitl/identity.js";
 import type { BotResponse } from "./hitl/adapters/bot/messages-handler.js";
@@ -293,7 +293,8 @@ export type HitlWiring =
 
 interface NotifierWiring {
   readonly notifier: HumanReviewNotifierPort | undefined;
-  readonly conversations: ConversationStorePort | undefined;
+  /** What the bot's inbound handler shares with its notifier. */
+  readonly bot: { readonly conversations: ConversationStorePort; readonly messages: MessageEditPort } | undefined;
 }
 
 /** The composition requires a queue backend, so its absence is decided here, once. */
@@ -321,23 +322,23 @@ export const buildHitlNotifier = (
         },
         sharedInfra.logger,
       );
-      return { notifier: createBotFrameworkNotifier({ connector, conversations, reviewPage }), conversations };
+      return { notifier: createBotFrameworkNotifier({ connector, conversations, reviewPage }), bot: { conversations, messages: connector } };
     })
     .with({ kind: "webhook" }, (webhook): NotifierWiring => ({
       notifier: createWebhookNotifier(
         { webhookUrl: webhook.webhookUrl, approvalBaseUrl: webhook.approvalBaseUrl, reviewPage },
         fetchWebhookHttp(),
       ),
-      conversations: undefined,
+      bot: undefined,
     }))
     .with({ kind: "disabled", reason: "bot-password-missing" }, (): NotifierWiring => {
       args.logger.warn("BOT_APP_ID is set but BOT_APP_PASSWORD is not — Bot Framework transport disabled");
-      return { notifier: undefined, conversations: undefined };
+      return { notifier: undefined, bot: undefined };
     })
     // Silent: HITL is opt-in.
     .with({ kind: "disabled", reason: "unconfigured" }, (): NotifierWiring => ({
       notifier: undefined,
-      conversations: undefined,
+      bot: undefined,
     }))
     .exhaustive();
 };
@@ -412,10 +413,10 @@ const connectInboundTransport = (
   selection: HitlNotifierSelection,
   args: HostHitlArgs,
   service: HitlRunService,
-  conversations: ConversationStorePort | undefined,
+  bot: NotifierWiring["bot"],
 ): TeamsBotHandle | undefined => {
   const { config, sharedInfra, logger } = args;
-  if (selection.kind === "bot-framework" && conversations !== undefined) {
+  if (selection.kind === "bot-framework" && bot !== undefined) {
     const verify = createBotTokenVerifier({ appId: selection.appId });
     // FR-041: parsed once; a key naming no approver is logged at boot.
     const approvers = parseApproverTeams(config.HITL_APPROVER_TEAMS);
@@ -426,7 +427,7 @@ const connectInboundTransport = (
         {
           verify,
           hitl: service,
-          conversations,
+          ...bot,
           // FR-041: authorized against the run's persisted owning team, as over HTTP.
           approverTeams: approvers.approvers,
           // FR-041: routes each team's cards to its own channel.
@@ -454,7 +455,7 @@ const connectInboundTransport = (
 const wireHitlRunEngine = async (args: HostHitlArgs): Promise<HitlWiring> => {
   const { config, logger, queueBackend } = args;
   const selection = selectHitlNotifierTransport(config);
-  const { notifier, conversations } = buildHitlNotifier(selection, args);
+  const { notifier, bot } = buildHitlNotifier(selection, args);
 
   if (notifier === undefined) return { kind: "disabled" };
   if (queueBackend === undefined) {
@@ -463,7 +464,7 @@ const wireHitlRunEngine = async (args: HostHitlArgs): Promise<HitlWiring> => {
   }
 
   const engine = await startDurableRunEngine(args, queueBackend, notifier);
-  const teamsBotHandle = connectInboundTransport(selection, args, engine.service, conversations);
+  const teamsBotHandle = connectInboundTransport(selection, args, engine.service, bot);
   return { kind: "enabled", engine, teamsBotHandle };
 };
 
