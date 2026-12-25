@@ -69,7 +69,8 @@ describe("runThinInit (faked process seams)", () => {
         spawnCount++;
         return { exited: Promise.resolve(1) }; // supervisor crashes immediately
       },
-      reapZombies: () => { reapCount++; },
+      reapZombies: () => { reapCount++; return "still-running"; },
+      isTerminating: () => false,
       onSigchld: () => () => {},
     };
 
@@ -92,11 +93,63 @@ describe("runThinInit (faked process seams)", () => {
     let reapCount = 0;
     const proc: InitProcessPort = {
       spawnSupervisor: () => ({ exited: Promise.resolve(1) }),
-      reapZombies: () => { reapCount++; },
+      reapZombies: () => { reapCount++; return "none-left"; },
+      isTerminating: () => false,
       onSigchld: () => { sigchldCalls++; return () => {}; },
     };
     await runThinInit(proc, { maxRestartsPerWindow: 0, windowMs: 60_000 }, () => 0);
     expect(sigchldCalls).toBe(0); // never installs/uninstalls a loop-scoped reaper
     expect(reapCount).toBeGreaterThanOrEqual(1); // but still does the boundary reap
+  });
+
+  test("a supervisor exit during pod shutdown stops the loop: no restart, no restart or crash-loop log, orphans reaped", async () => {
+    let terminating = false;
+    let spawnCount = 0;
+    let reapCount = 0;
+    const logs: string[] = [];
+    const log = (msg: string): void => { logs.push(msg); };
+    const proc: InitProcessPort = {
+      spawnSupervisor: () => {
+        spawnCount++;
+        terminating = true; // the signal lands while the supervisor runs
+        return { exited: Promise.resolve(0) };
+      },
+      reapZombies: () => { reapCount++; return "none-left"; },
+      isTerminating: () => terminating,
+      onSigchld: () => () => {},
+    };
+    // A zero budget: without the shutdown check this exit would read as a crash loop.
+    const result = await runThinInit(proc, { maxRestartsPerWindow: 0, windowMs: 60_000 }, () => 0, { info: log, warn: log, error: log });
+    expect(result.stoppedReason).toBe("shutdown");
+    expect(spawnCount).toBe(1);
+    expect(reapCount).toBe(1);
+    expect(logs).toEqual([]);
+  });
+
+  test.each([[1], [137], [null]])("a supervisor that exits with %p during pod shutdown is reported, not restarted", async (code) => {
+    let terminating = false;
+    const warnings: unknown[] = [];
+    const proc: InitProcessPort = {
+      spawnSupervisor: () => {
+        terminating = true;
+        return { exited: Promise.resolve(code) };
+      },
+      reapZombies: () => "none-left",
+      isTerminating: () => terminating,
+      onSigchld: () => () => {},
+    };
+    const logger = { info: () => {}, warn: (msg: string, data?: unknown) => { warnings.push([msg, data]); }, error: () => {} };
+    expect(await runThinInit(proc, { maxRestartsPerWindow: 5, windowMs: 60_000 }, () => 0, logger)).toEqual({ stoppedReason: "shutdown" });
+    expect(warnings).toEqual([["[thin-init] supervisor exited abnormally during pod shutdown", { exitCode: code }]]);
+  });
+
+  test("a shutdown that began before the loop never spawns a supervisor", async () => {
+    const proc: InitProcessPort = {
+      spawnSupervisor: () => { throw new Error("must not spawn during shutdown"); },
+      reapZombies: () => "none-left",
+      isTerminating: () => true,
+      onSigchld: () => () => {},
+    };
+    expect(await runThinInit(proc, { maxRestartsPerWindow: 5, windowMs: 60_000 }, () => 0)).toEqual({ stoppedReason: "shutdown" });
   });
 });

@@ -4,6 +4,7 @@ import { DEFAULT_FAN_CONCURRENCY_CAP, fanConcurrencyCap } from "@fuguejs/framewo
 import type { FanConcurrencyCap } from "@fuguejs/framework";
 import { parseHostConfig, parseFugueYaml, HostConfigSchema, FugueYamlSchema } from "../domain/config.js";
 import type { HostConfig, FugueYaml } from "../domain/config.js";
+import { MAX_DRAIN_TIMEOUT_MS } from "../domain/drain-budget.js";
 import type { AgentClientId } from "../domain/auth.js";
 
 /** An AGENT_CLIENT_SCOPES key as the parsed config holds it: an agent client id. */
@@ -53,6 +54,12 @@ describe("HostConfigSchema", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.SUPERVISOR_GRACE_WINDOW_MS).toBe(7 * 24 * 60 * 60 * 1000);
+  });
+
+  it("accepts the longest drain whose stop budget a timer can wait out, and refuses one more", () => {
+    // A timer fires at once when its delay is too long, so an accepted value would kill draining workers.
+    expect(parseHostConfig({ ...validEnv, DRAIN_TIMEOUT_MS: String(MAX_DRAIN_TIMEOUT_MS) }).ok).toBe(true);
+    expect(parseHostConfig({ ...validEnv, DRAIN_TIMEOUT_MS: String(MAX_DRAIN_TIMEOUT_MS + 1) }).ok).toBe(false);
   });
 
   it("parses a bounded HITL reconciliation interval and rejects a hot loop", () => {

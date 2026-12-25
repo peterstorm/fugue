@@ -15,6 +15,7 @@ import { describe, test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import fc from "fast-check";
 import {
   muslArchName,
   libcCandidates,
@@ -31,13 +32,13 @@ import {
 import {
   parseThinInitEnv,
   createShutdownHandler,
-  decidePostLoopExit,
   createGlobalErrorHandlers,
   installProcessLifetimeReaper,
 } from "../../../main-thin-init.js";
-import { runThinInit } from "../../../supervisor/lifecycle/thin-init.js";
+import { MAX_DRAIN_TIMEOUT_MS, MAX_TIMER_MS } from "../../../domain/drain-budget.js";
+import { runThinInit, type ReapOutcome } from "../../../supervisor/lifecycle/thin-init.js";
 import type { LogPort } from "../../../ports.js";
-import { harnessReport, runHarness } from "./harness-run.js";
+import { harnessReport, runHarness, type HarnessRun } from "./harness-run.js";
 import { throwingLogger, withStderrCaptured } from "../../fixtures/stderr-capture.js";
 
 const noopLogger: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
@@ -68,7 +69,7 @@ describe("parseThinInitEnv (pure)", () => {
     expect(parseThinInitEnv({})).toEqual({
       maxRestartsPerWindow: 5,
       windowMs: 60_000,
-      shutdownGraceMs: 10_000,
+      shutdownGraceMs: 45_000,
       warnings: [],
     });
   });
@@ -77,12 +78,12 @@ describe("parseThinInitEnv (pure)", () => {
     const cfg = parseThinInitEnv({
       THIN_INIT_MAX_SUPERVISOR_RESTARTS: "3",
       THIN_INIT_SUPERVISOR_RESTART_WINDOW_MS: "30000",
-      THIN_INIT_SHUTDOWN_GRACE_MS: "0",
+      THIN_INIT_SHUTDOWN_GRACE_MS: "45000",
     });
     expect(cfg).toEqual({
       maxRestartsPerWindow: 3,
       windowMs: 30_000,
-      shutdownGraceMs: 0,
+      shutdownGraceMs: 45_000,
       warnings: [],
     });
   });
@@ -96,11 +97,11 @@ describe("parseThinInitEnv (pure)", () => {
     expect(cfg).toEqual({
       maxRestartsPerWindow: 5,
       windowMs: 60_000,
-      shutdownGraceMs: 10_000,
+      shutdownGraceMs: 45_000,
       warnings: [
-        { name: "THIN_INIT_MAX_SUPERVISOR_RESTARTS", raw: "0", fallback: 5, minimum: 1 },
-        { name: "THIN_INIT_SUPERVISOR_RESTART_WINDOW_MS", raw: "500", fallback: 60_000, minimum: 1000 },
-        { name: "THIN_INIT_SHUTDOWN_GRACE_MS", raw: "abc", fallback: 10_000, minimum: 0 },
+        { kind: "invalid-value", name: "THIN_INIT_MAX_SUPERVISOR_RESTARTS", raw: "0", fallback: 5, minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+        { kind: "invalid-value", name: "THIN_INIT_SUPERVISOR_RESTART_WINDOW_MS", raw: "500", fallback: 60_000, minimum: 1000, maximum: Number.MAX_SAFE_INTEGER },
+        { kind: "invalid-value", name: "THIN_INIT_SHUTDOWN_GRACE_MS", raw: "abc", fallback: 45_000, minimum: 0, maximum: MAX_TIMER_MS },
       ],
     });
     expect(Object.isFrozen(cfg.warnings)).toBe(true);
@@ -115,16 +116,67 @@ describe("parseThinInitEnv (pure)", () => {
     expect(cfg).toEqual({
       maxRestartsPerWindow: 5,
       windowMs: 60_000,
-      shutdownGraceMs: 10_000,
+      shutdownGraceMs: 45_000,
       warnings: [],
     });
   });
 
   test('a finite but non-integer value ("3.5") emits a warning instead of being silently truncated', () => {
     const cfg = parseThinInitEnv({ THIN_INIT_SHUTDOWN_GRACE_MS: "3.5" });
-    expect(cfg.shutdownGraceMs).toBe(10_000);
+    expect(cfg.shutdownGraceMs).toBe(45_000);
     expect(cfg.warnings).toEqual([
-      { name: "THIN_INIT_SHUTDOWN_GRACE_MS", raw: "3.5", fallback: 10_000, minimum: 0 },
+      { kind: "invalid-value", name: "THIN_INIT_SHUTDOWN_GRACE_MS", raw: "3.5", fallback: 45_000, minimum: 0, maximum: MAX_TIMER_MS },
+    ]);
+  });
+});
+
+describe("parseThinInitEnv: the grace covers the workers' drain", () => {
+  test("raising DRAIN_TIMEOUT_MS raises the default grace, so a longer drain is not cut off", () => {
+    const cfg = parseThinInitEnv({ DRAIN_TIMEOUT_MS: "120000" });
+    expect(cfg).toMatchObject({ shutdownGraceMs: 135_000, warnings: [] });
+  });
+
+  test.each([
+    ["0", 0],
+    ["10000", 10_000],
+    ["44999", 44_999], // covers the drain, not the teardown
+  ])("an explicit grace of %s ms wins, with a warning that it is shorter than a worker may take to stop", (raw, shutdownGraceMs) => {
+    expect(parseThinInitEnv({ THIN_INIT_SHUTDOWN_GRACE_MS: raw })).toMatchObject({
+      shutdownGraceMs,
+      warnings: [{ kind: "grace-shorter-than-worker-stop", shutdownGraceMs, workerStopMs: 45_000 }],
+    });
+  });
+
+  test("an explicit grace of exactly the worker's stop budget does not warn", () => {
+    expect(parseThinInitEnv({ THIN_INIT_SHUTDOWN_GRACE_MS: "45000" }).warnings).toEqual([]);
+  });
+
+  test("the longest values a timer accepts are kept; one more falls back with a warning", () => {
+    expect(parseThinInitEnv({ DRAIN_TIMEOUT_MS: String(MAX_DRAIN_TIMEOUT_MS) })).toMatchObject({ shutdownGraceMs: MAX_TIMER_MS, warnings: [] });
+    expect(parseThinInitEnv({ THIN_INIT_SHUTDOWN_GRACE_MS: String(MAX_TIMER_MS) })).toMatchObject({ shutdownGraceMs: MAX_TIMER_MS, warnings: [] });
+    for (const env of [{ DRAIN_TIMEOUT_MS: String(MAX_DRAIN_TIMEOUT_MS + 1) }, { THIN_INIT_SHUTDOWN_GRACE_MS: String(MAX_TIMER_MS + 1) }]) {
+      const cfg = parseThinInitEnv(env);
+      expect(cfg.shutdownGraceMs).toBe(45_000);
+      expect(cfg.warnings.map((w) => w.kind)).toEqual(["invalid-value"]);
+    }
+  });
+
+  test("property: whatever the two variables say, the grace is one a timer accepts, and any grace too short for the drain is warned about", () => {
+    const raw = fc.option(fc.oneof(fc.integer().map(String), fc.double().map(String), fc.string()), { nil: undefined });
+    fc.assert(fc.property(raw, raw, (drain, grace) => {
+      const cfg = parseThinInitEnv({ DRAIN_TIMEOUT_MS: drain, THIN_INIT_SHUTDOWN_GRACE_MS: grace });
+      const budget = parseThinInitEnv({ DRAIN_TIMEOUT_MS: drain }).shutdownGraceMs;
+      expect(cfg.shutdownGraceMs).toBeGreaterThanOrEqual(0);
+      expect(cfg.shutdownGraceMs).toBeLessThanOrEqual(MAX_TIMER_MS);
+      expect(cfg.warnings.some((w) => w.kind === "grace-shorter-than-worker-stop")).toBe(cfg.shutdownGraceMs < budget);
+    }));
+  });
+
+  test("a DRAIN_TIMEOUT_MS the supervisor would refuse falls back with a warning", () => {
+    const cfg = parseThinInitEnv({ DRAIN_TIMEOUT_MS: "999" });
+    expect(cfg.shutdownGraceMs).toBe(45_000);
+    expect(cfg.warnings).toEqual([
+      { kind: "invalid-value", name: "DRAIN_TIMEOUT_MS", raw: "999", fallback: 30_000, minimum: 1000, maximum: MAX_DRAIN_TIMEOUT_MS },
     ]);
   });
 });
@@ -162,7 +214,7 @@ describe("resolveReaper (candidate resolution + fail-fast)", () => {
     const reap = resolveReaper(["a", "b", "c"], (c) => {
       tried.push(c);
       return c === "b"
-        ? { kind: "loaded", reaper: () => {} }
+        ? { kind: "loaded", reaper: () => "none-left" }
         : { kind: "failed", diagnostic: `${c} unavailable` };
     });
     expect(typeof reap).toBe("function");
@@ -191,19 +243,21 @@ describe("drainReap (pure drain loop)", () => {
     const results = [10, 11, 0];
     let i = 0;
     let calls = 0;
-    drainReap(() => {
+    const outcome = drainReap(() => {
       calls++;
       return results[i++] ?? 0;
     });
+    expect(outcome).toBe("still-running");
     expect(calls).toBe(3); // 10 → reap, 11 → reap, 0 → stop
   });
 
   test("stops immediately on ECHILD (r<0 — no children)", () => {
     let calls = 0;
-    drainReap(() => {
+    const outcome = drainReap(() => {
       calls++;
       return -1;
     });
+    expect(outcome).toBe("none-left");
     expect(calls).toBe(1);
   });
 
@@ -220,7 +274,7 @@ describe("drainReap (pure drain loop)", () => {
 
   test("a fault signals onFault exactly once — the wiring can count and escalate (a broken seam is NOT invisible)", () => {
     let signals = 0;
-    drainReap(
+    const outcome = drainReap(
       () => {
         throw new Error("simulated ffi marshalling fault");
       },
@@ -228,6 +282,7 @@ describe("drainReap (pure drain loop)", () => {
         signals++;
       },
     );
+    expect(outcome).toBe("unknown"); // never "none-left": a broken waitpid must not end a drain early
     expect(signals).toBe(1);
   });
 
@@ -408,53 +463,91 @@ describe("broadcastSignalToWorkers (pod-shutdown worker drain)", () => {
   });
 });
 
-// ── createShutdownHandler: grace sequencing (the path the unref bug regressed) ────
+// ── createShutdownHandler: exit when drained, bounded by the grace ────────────────
 
-describe("createShutdownHandler (grace sequencing + idempotency)", () => {
-  test("first signal forwards termination, then schedules exit(0) after the grace window (not immediately)", () => {
-    let begun: string | undefined;
-    let exitCode: number | undefined;
-    let timerFn: (() => void) | undefined;
-    let timerMs: number | undefined;
-    const h = createShutdownHandler({
-      beginTermination: (s) => { begun = s; },
+describe("createShutdownHandler (drain, grace and idempotency)", () => {
+  /** A pod whose timers fire by hand; `outcome` is what the next reap finds. */
+  const fakePod = (logger: LogPort = noopLogger) => {
+    const pod = {
+      outcome: "still-running" as ReapOutcome,
+      begun: [] as string[],
+      exits: [] as number[],
+      graceTimers: [] as { fn: () => void; ms: number }[],
+      drainPolls: [] as { fn: () => void; ms: number }[],
+    };
+    const onSignal = createShutdownHandler({
+      beginTermination: (sig) => { pod.begun.push(sig); },
+      isTerminating: () => pod.begun.length > 0,
+      reapZombies: () => pod.outcome,
       graceMs: 7000,
-      logger: noopLogger,
-      exit: (c) => { exitCode = c; },
-      setGraceTimer: (fn, ms) => { timerFn = fn; timerMs = ms; },
+      logger,
+      exit: (code) => { pod.exits.push(code); },
+      setGraceTimer: (fn, ms) => { pod.graceTimers.push({ fn, ms }); },
+      setDrainPoll: (fn, ms) => { pod.drainPolls.push({ fn, ms }); },
     });
-    h.onSignal("SIGTERM");
-    expect(begun).toBe("SIGTERM");
-    expect(h.isTerminated()).toBe(true);
-    expect(timerMs).toBe(7000);
-    expect(exitCode).toBeUndefined(); // exit ONLY when the grace timer fires
-    timerFn?.();
-    expect(exitCode).toBe(0);
+    return { pod, onSignal };
+  };
+
+  test("the first signal forwards termination and does not exit while a child is running", () => {
+    const { pod, onSignal } = fakePod();
+    onSignal("SIGTERM");
+    expect(pod.begun).toEqual(["SIGTERM"]);
+    expect(pod.graceTimers.map((t) => t.ms)).toEqual([7000]);
+    pod.drainPolls[0]?.fn();
+    expect(pod.exits).toEqual([]);
   });
 
-  test("repeated signals are idempotent — the grace timer is never re-armed", () => {
-    let beginCount = 0;
-    let timerCount = 0;
-    const h = createShutdownHandler({
-      beginTermination: () => { beginCount++; },
-      graceMs: 1000,
-      logger: noopLogger,
-      exit: () => {},
-      setGraceTimer: () => { timerCount++; },
-    });
-    h.onSignal("SIGTERM");
-    h.onSignal("SIGTERM");
-    h.onSignal("SIGINT");
-    expect(beginCount).toBe(1);
-    expect(timerCount).toBe(1);
+  test("exits 0 on the first poll that finds no child left, without waiting for the grace", () => {
+    const { logger, logs } = capturingLogger();
+    const { pod, onSignal } = fakePod(logger);
+    onSignal("SIGTERM");
+    pod.drainPolls[0]?.fn();
+    pod.outcome = "none-left";
+    pod.drainPolls[0]?.fn();
+    expect(pod.exits).toEqual([0]);
+    expect(logs.at(-1)).toMatchObject({ level: "info", msg: "[thin-init] supervisor + workers have exited — exiting pod" });
   });
 
-  test("decidePostLoopExit defers to the grace timer during shutdown (give-up must not SIGKILL draining workers)", () => {
-    // A pod SIGTERM can drive the supervise loop to give-up; PID 1 must then defer
-    // to the already-armed grace timer, NOT exit immediately.
-    expect(decidePostLoopExit(true)).toBe("defer-to-grace-timer");
-    // A genuine crash-loop give-up (no shutdown) exits non-zero for orchestrator backoff.
-    expect(decidePostLoopExit(false)).toBe("crash-loop-exit");
+  test("a broken waitpid never reads as drained: only the grace ends the pod", () => {
+    const { pod, onSignal } = fakePod();
+    onSignal("SIGTERM");
+    pod.outcome = "unknown";
+    pod.drainPolls[0]?.fn();
+    expect(pod.exits).toEqual([]);
+    pod.graceTimers[0]?.fn();
+    expect(pod.exits).toEqual([0]);
+  });
+
+  test.each(["still-running", "unknown"] as const)("the end of the grace exits 0 and says what PID 1 knows of its children: %s", (outcome) => {
+    const { logger, logs } = capturingLogger();
+    const { pod, onSignal } = fakePod(logger);
+    pod.outcome = outcome;
+    onSignal("SIGINT");
+    pod.graceTimers[0]?.fn();
+    expect(pod.exits).toEqual([0]);
+    expect(logs.at(-1)).toMatchObject({ level: "warn", data: { graceMs: 7000, children: outcome } });
+    expect(logs.at(-1)?.msg).toContain("shutdown grace ended");
+  });
+
+  test("repeated signals are idempotent: neither forwarded nor re-armed", () => {
+    const { pod, onSignal } = fakePod();
+    onSignal("SIGTERM");
+    onSignal("SIGTERM");
+    onSignal("SIGINT");
+    expect(pod.begun).toEqual(["SIGTERM"]);
+    expect(pod.graceTimers).toHaveLength(1);
+    expect(pod.drainPolls).toHaveLength(1);
+  });
+
+  test("a throwing logger stops neither the drain nor the exit", async () => {
+    const { pod, onSignal } = fakePod(throwingLogger);
+    pod.outcome = "none-left";
+    await withStderrCaptured(() => {
+      onSignal("SIGTERM");
+      pod.drainPolls[0]?.fn();
+    });
+    expect(pod.begun).toEqual(["SIGTERM"]);
+    expect(pod.exits).toEqual([0]);
   });
 });
 
@@ -494,7 +587,7 @@ describe("createGlobalErrorHandlers (PID 1 survives stray async faults)", () => 
 // ── installProcessLifetimeReaper: always-on PID-1 reaper (never uninstalled) ──────
 
 describe("installProcessLifetimeReaper (process-lifetime reaper)", () => {
-  test("installs a SIGCHLD handler that drives reapZombies and DISCARDS the uninstaller (survives the parked loop + grace window)", () => {
+  test("installs a SIGCHLD handler that drives reapZombies and DISCARDS the uninstaller (it outlives the supervise loop)", () => {
     let installed = 0;
     let uninstalled = 0;
     let reaped = 0;
@@ -505,7 +598,7 @@ describe("installProcessLifetimeReaper (process-lifetime reaper)", () => {
         driver = handler; // capture the installed handler to prove it reaps
         return () => { uninstalled++; };
       },
-      reapZombies: () => { reaped++; },
+      reapZombies: () => { reaped++; return "none-left"; },
     });
     expect(installed).toBe(1);
     expect(uninstalled).toBe(0); // structural: the uninstaller is deliberately never called
@@ -683,16 +776,14 @@ describe("createBunInitProcessAdapter (real spawn/exit/terminate)", () => {
     expect(logs.some((log) => log.msg.includes("failed to signal supervisor"))).toBe(false);
   });
 
-  test("after beginTermination, spawnSupervisor PARKS instead of respawning (no shutdown spawn-storm)", async () => {
+  test("beginTermination stops the supervise loop when the supervisor exits, instead of respawning it", async () => {
     const adapter = createBunInitProcessAdapter({ supervisorEntry: fakeExit7 });
+    expect(adapter.isTerminating()).toBe(false);
+    const loop = runThinInit(adapter, { maxRestartsPerWindow: 5, windowMs: 60_000 }, () => Date.now(), noopLogger);
     adapter.beginTermination("SIGTERM");
-    const parked = adapter.spawnSupervisor().exited;
-    const race = await Promise.race([
-      parked.then(() => "resolved"),
-      new Promise((r) => setTimeout(() => r("parked"), 300)),
-    ]);
-    expect(race).toBe("parked");
-  });
+    expect(adapter.isTerminating()).toBe(true);
+    expect(await loop).toEqual({ stoppedReason: "shutdown" });
+  }, 10_000);
 });
 
 // ── Fork-failure resilience: a synchronous spawn throw must NOT crash PID 1 ───────
@@ -983,7 +1074,8 @@ describe("settleSupervisorExit (never rejects; recovers a reaper-collected statu
           owned.record(pid, 7 << 8);
           return { exited: settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), claim, owned) };
         },
-        reapZombies: () => {},
+        reapZombies: () => "none-left",
+        isTerminating: () => false,
         onSigchld: () => () => {},
       },
       { maxRestartsPerWindow: 2, windowMs: 60_000 },
@@ -1010,6 +1102,59 @@ describe("the reaper/owner race, forced for real (own process; Linux /proc)", ()
     },
     25_000,
   );
+});
+
+// ── The real binary's exit: which code, and when ─────────────────────────────────
+
+/** From the signal to the binary's exit. A harness that lacks either line answers NaN, which fails every bound. */
+const stopMs = ({ stdout }: HarnessRun): number =>
+  Number(/RESULT exitedAt=(\d+)/.exec(stdout)?.[1]) - Number(/RESULT signalledAt=(\d+)/.exec(stdout)?.[1]);
+
+// No namespace needed, so these hold the binary's timers and exit codes where the PID-1 cases below are skipped.
+describe("the real thin-init binary, off PID 1", () => {
+  const runBinary = (supervisor: string, env: Readonly<Record<string, string>> = {}): Promise<HarnessRun> =>
+    runHarness(["env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), "bun", "run", join(__dirname, "init-shutdown-harness.ts"), supervisor]);
+
+  test("waits for a supervisor that takes 1 s to stop, reports its failed exit, and exits 0 long before the grace", async () => {
+    const run = await runBinary("fails-its-stop-after-1s");
+    const report = harnessReport(run);
+    const said = run.stdout + run.stderr;
+    expect(run.exitCode, report).toBe(0);
+    expect(said, report).toContain("supervisor exited abnormally during pod shutdown");
+    expect(said, report).toContain('"exitCode":5');
+    expect(said, report).toContain("supervisor + workers have exited");
+    expect(said, report).not.toContain("restarting");
+    expect(stopMs(run), report).toBeGreaterThanOrEqual(1000);
+    expect(stopMs(run), report).toBeLessThan(11_000);
+  }, 25_000);
+
+  test("exits 0 when the grace ends with a child still running, having warned at boot that the grace is short", async () => {
+    const run = await runBinary("ignores-sigterm", { THIN_INIT_SHUTDOWN_GRACE_MS: "500" });
+    const report = harnessReport(run);
+    const said = run.stdout + run.stderr;
+    expect(run.exitCode, report).toBe(0);
+    expect(said, report).toContain("THIN_INIT_SHUTDOWN_GRACE_MS is shorter than");
+    expect(said, report).toContain("shutdown grace ended");
+    expect(said, report).toContain('"children":"still-running"');
+    expect(stopMs(run), report).toBeGreaterThanOrEqual(500);
+    expect(stopMs(run), report).toBeLessThan(3500);
+  }, 25_000);
+
+  test("exits 1 when the supervisor crash-loops past its budget, so Kubernetes sees a failure", async () => {
+    const run = await runBinary("crash-loops", { THIN_INIT_MAX_SUPERVISOR_RESTARTS: "1" });
+    const report = harnessReport(run);
+    expect(run.exitCode, report).toBe(1);
+    expect(run.stdout + run.stderr, report).toContain("exiting after supervisor crash-loop budget exhausted");
+    const dir = /RESULT dir=(.+)/.exec(run.stdout)?.[1] ?? "";
+    expect(dir, report).toContain("thininit-shutdown-");
+    expect(existsSync(dir), report).toBe(false); // the harness cleans up after the binary's own exit
+  }, 25_000);
+
+  test("the harness refuses a fake supervisor it does not know, so a typo cannot pass as a crash loop", async () => {
+    const run = await runBinary("no-such-supervisor");
+    expect(run.exitCode, harnessReport(run)).toBe(1);
+    expect(run.stderr, harnessReport(run)).toContain("unknown fake supervisor: no-such-supervisor");
+  }, 25_000);
 });
 
 // ── End-to-end PID-1 reaping (gated on PID-namespace support) ────────────────────
@@ -1050,6 +1195,27 @@ describe("thin-init reaping end-to-end (real PID namespace)", () => {
       expect(run.exitCode, report).toBe(0);
       expect(run.stdout, report).toContain("RESULT pid=1"); // ran as PID 1
       expect(run.stdout, report).toContain("RESULT codes=[0,0,0]"); // all 3 workers caught SIGTERM and drained (exit 0)
+    },
+    25_000,
+  );
+
+  // The grace is 45 s by default, so ending within the test's bounds proves the exit follows the drain.
+  test.skipIf(!canUnshare).each([
+    ["an idle worker", 0],
+    ["a worker that drains for 3 s", 3000],
+  ])(
+    "the real binary, as PID 1, waits for %s and exits 0 as soon as it is done",
+    async (_label, drainMs) => {
+      const run = await runHarness(["unshare", "-rpf", "--mount-proc", "bun", "run", join(__dirname, "init-shutdown-harness.ts"), "leaves-worker", String(drainMs)]);
+      const report = harnessReport(run);
+      expect(run.exitCode, report).toBe(0);
+      expect(run.stdout, report).toContain("RESULT pid=1");
+      expect(run.stdout, report).toContain("RESULT worker=drained"); // never killed mid-drain
+      expect(run.stdout, report).toContain("supervisor + workers have exited");
+      expect(run.stdout + run.stderr, report).not.toContain("restarting"); // the supervisor's exit was expected
+      const tookMs = stopMs(run);
+      expect(tookMs, report).toBeGreaterThanOrEqual(drainMs);
+      expect(tookMs, report).toBeLessThan(drainMs + 10_000);
     },
     25_000,
   );
