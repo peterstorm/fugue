@@ -36,19 +36,26 @@ import type {
   NodeDef,
   FrameworkError,
   RunId as RunIdT,
+  Result,
 } from "@fuguejs/framework";
-import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../../domain/host-error.js";
 import type { LogPort } from "../../ports.js";
 import { markTeam } from "../../domain/auth.js";
-import type { AuthIdentity } from "../../domain/auth.js";
+import type { AuthIdentity, AgentClientId } from "../../domain/auth.js";
 import { parseEntraObjectId, parseEntraPrincipal } from "../../domain/entra-guid.js";
 import { parseRealmSubject } from "../../domain/jwt-validation.js";
 import { parseTeamsActivityId, tryRunTimestampMs } from "../types.js";
-import type { DecisionGate, TeamsClicker } from "../types.js";
+import type {
+  DecisionGate,
+  TeamsClicker,
+  HitlDecision,
+  HttpApproverRef,
+  RunRecord,
+  RunNotification,
+  ReviewNotification,
+} from "../types.js";
 import { tenantId } from "../../domain/tenant.js";
 import type { TenantId } from "../../domain/tenant.js";
-import type { HitlDecision, HttpApproverRef, RunRecord, RunNotification, ReviewNotification } from "../types.js";
 import type { RunStatusUpdate, WorkerStatusUpdate } from "../run-status.js";
 import type {
   RunStorePort,
@@ -65,7 +72,6 @@ import { createHitlRunService } from "../service.js";
 import type { HitlRunService } from "../service.js";
 import { readReview } from "../review.js";
 import type { ReviewReader } from "../review.js";
-import type { AgentClientId } from "../../domain/auth.js";
 import { openDelegationWindow } from "../../domain/delegated-custody.js";
 import { parseCustodySeconds } from "../../domain/__tests__/fixtures/custody-seconds.js";
 import type { DurationMs } from "../../domain/primitives.js";
@@ -1384,7 +1390,7 @@ describe("HITL run service — approval attempts (AS-043)", () => {
     expect(audit.records).toHaveLength(0);
     expect(world.queue.pending).toHaveLength(0);
     expect(diagnostics.records.filter((r) => r.level === "error").map((r) => [r.message, r.data])).toEqual([
-      ["hitl: approval attempt failed before its outcome was decided — not audited", { runId, channel: "http", approver: "realm user bob", error: "redis-unavailable" }],
+      ["hitl: approval attempt failed before its outcome was decided — not audited", { runId, channel: "http", approver: "realm user bob", error: "redis-unavailable", message: expect.stringContaining("SET NX") }],
     ]);
   });
 
@@ -1399,7 +1405,7 @@ describe("HITL run service — approval attempts (AS-043)", () => {
     expect(failed).toEqual(err({ kind: "redis-unavailable", operation: "GET run" }));
     expect(diagnostics.records.filter((r) => r.message === "hitl-decision")).toHaveLength(0);
     expect(diagnostics.records.filter((r) => r.level === "error").map((r) => r.data)).toEqual([
-      { runId, channel: "teams", approver: `teams user ${MEMBER_OID}`, error: "redis-unavailable" },
+      { runId, channel: "teams", approver: `teams user ${MEMBER_OID}`, error: "redis-unavailable", message: expect.stringContaining("GET run") },
     ]);
   });
 

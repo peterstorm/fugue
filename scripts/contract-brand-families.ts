@@ -132,6 +132,16 @@ export const BRAND_FAMILIES: readonly BrandFamily[] = [
     fixHint:
       "Read the record through the run store (RunStorePort.get / getMetadata) and bind it with boundFromRecord or delegatedBoundOf; build what a store writes as RunRecordFields or QueuedRunRecord. Tests: recordedAs in domain/__tests__/fixtures/admitted-run.ts.",
   }),
+  familyOf({
+    key: "run-access",
+    owner: "packages/host/src/domain/run-access.ts",
+    brands: ["RunAccess", "AppAccess", "DelegatingAccess", "UnbrokeredAccess", "AdmittedAccess"],
+    labels: ["RunAccess", "UnbrokeredAccess"],
+    summary:
+      "a run's access (CT-1, AD-5) is minted only in packages/host/src/domain/run-access.ts, by appAccessOf, delegatingAccessOf and unbrokeredAccessWith, which prove that no name appears twice across its maps and its passed-through names (AD-12) and that every entry is keyed by its own capability's name (IN-4), and freeze a copy. A cast elsewhere would skip those proofs, and routeRequirement would resolve an inconsistent access by map precedence; this rule refuses a cast to RunAccess, AppAccess, DelegatingAccess, UnbrokeredAccess or AdmittedAccess outside the owner file and the tests.",
+    fixHint:
+      "Build the access through run-access.ts: resolveAccess(requirements, brokered) or accessOf(requirements) on a brokered host, unbrokeredAccessOf(requirements) on an unbrokered one, accessFromWire / parseRunAccess for a stored one. Narrow an access you hold by its kind.",
+  }),
 ];
 
 /** The rule's name: the family prefix and the row's key. */

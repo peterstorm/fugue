@@ -73,7 +73,7 @@ import type {
   VerifyDelegatedStep,
 } from "./run-authority-contract.js";
 import type { EpochMs, NonEmptyArray } from "./primitives.js";
-import { notBrokeredNames, resolveAccess, unbrokeredAccessOf } from "./run-access.js";
+import { resolveAccess, unbrokeredAccessOf } from "./run-access.js";
 
 const initiatorOf = (identity: Extract<RunAuthorityIdentity, { readonly kind: "user" }>): Initiator => ({
   realmSub: identity.sub,
@@ -206,7 +206,7 @@ export const describeRunAuthority = (
   if (input.agent.kind === "unmapped") return err({ kind: "agent-client-unmapped", dagId: input.dagId });
   const { agentClientId } = input.agent;
   const brokered = classified.value;
-  const resolved = resolveAccess(brokered, notBrokeredNames(input.requirements, brokered));
+  const resolved = resolveAccess(input.requirements, brokered);
   if (resolved.kind === "app") return ok({ kind: "app", agentClientId, brokered, access: resolved.access });
   const [first, ...rest] = resolved.delegated;
   return ok({

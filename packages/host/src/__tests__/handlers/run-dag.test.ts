@@ -16,9 +16,8 @@ import type { AuthorityUnavailableCause, NodeContext, FrameworkError, DagId, Cap
 import { z } from "zod";
 import { settleBeforeDeadline } from "../../domain/settle-before-deadline.js";
 import type { RunDagDeps } from "../../http/handlers/run-dag.js";
-import type { RegisteredDag } from "../../domain/registry.js";
+import type { RegisteredDag, Registry } from "../../domain/registry.js";
 import type { HostState } from "../../domain/host-state.js";
-import type { Registry } from "../../domain/registry.js";
 import { freeze } from "../../domain/registry.js";
 import { initConcurrency, acquire, withDagLimit } from "../../domain/concurrency.js";
 import type { ConcurrencyState } from "../../domain/concurrency.js";

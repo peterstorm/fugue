@@ -2,6 +2,7 @@
 
 import { ok } from "@fuguejs/framework";
 import type { HitlRedisPort, RedisExpiry, RedisPort, RedisValueGuard } from "../../../ports.js";
+import type { RecordedCall } from "./recorded-call.js";
 
 // ── Storage: in-memory Redis ─────────────────────────────────────────────────
 
@@ -184,12 +185,6 @@ export const createInMemoryRedis = (): InMemoryRedis => {
 };
 
 // ── Storage: an observed Redis edge ──────────────────────────────────────────
-
-/** One recorded call through a fake's port: its method name and arguments, as passed. */
-export type RecordedCall<M extends string = string, A extends readonly unknown[] = readonly unknown[]> = {
-  readonly method: M;
-  readonly args: A;
-};
 
 /** One call through an observed Redis: any of the port's methods, its arguments as passed. */
 export type RedisCall = RecordedCall;

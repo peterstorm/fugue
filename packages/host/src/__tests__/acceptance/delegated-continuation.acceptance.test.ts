@@ -84,7 +84,22 @@ import { z } from "zod";
 import { DAG_INPUT, defineDag, nodeId as makeNodeId, REAUTHORIZATION_REASONS, toJson } from "@fuguejs/framework";
 import type { RegisteredDag } from "../../domain/registry.js";
 import { addDuration, durationOfMs, durationOfSeconds, epochMsOf } from "../../domain/duration.js";
-import { ACCEPTANCE_INITIATOR, AGENT_CLIENT, AGENT_ENTRA_ID, SITES_READ_DELEGATED_SCOPE, TENANT_ID, USER_OID, identityDeploymentOf, CUSTODY_KEYSPACE, GRAPH_CATALOG, MAIL_SEND, SITES_READ, custodyKeyOf, onBehalfOfExchanges, refreshRequests } from "./support/acceptance-world.js";
+import {
+  ACCEPTANCE_INITIATOR,
+  AGENT_CLIENT,
+  AGENT_ENTRA_ID,
+  SITES_READ_DELEGATED_SCOPE,
+  TENANT_ID,
+  USER_OID,
+  identityDeploymentOf,
+  CUSTODY_KEYSPACE,
+  GRAPH_CATALOG,
+  MAIL_SEND,
+  SITES_READ,
+  custodyKeyOf,
+  onBehalfOfExchanges,
+  refreshRequests,
+} from "./support/acceptance-world.js";
 import { createCapturingAuditSink } from "./support/capturing-sinks.js";
 import { createInMemoryRedis, observeRedis, oneShotFault } from "./support/in-memory-redis.js";
 import { stringClaim, issuedOfKind } from "./support/entra-token-endpoint.js";
@@ -97,16 +112,28 @@ import { assertCustodyCiphertextOnly, assertNoCredentialMaterial, capturedSurfac
 import type { CustodyOpenCheck } from "./support/credential-sentinel.js";
 import { probeOutcomeOfRunView, transplantOpenCheck } from "./support/custody-transplant-probe.js";
 import { refusalSchema } from "./support/hitl-wire-schemas.js";
-import { APPROVER, HITL_KEYSPACE, OUTSIDER, TEAMS_APPROVER, checkpointKeyOf, decodeStored, realmUserRef, runKeyOf, startedRunId, teamsUserRef } from "./support/hitl-fixtures.js";
+import {
+  APPROVER,
+  HITL_KEYSPACE,
+  OUTSIDER,
+  TEAMS_APPROVER,
+  checkpointKeyOf,
+  decodeStored,
+  realmUserRef,
+  runKeyOf,
+  startedRunId,
+  teamsUserRef,
+} from "./support/hitl-fixtures.js";
 import { TEAM_A_GROUP, buildHitlWorld } from "./support/hitl-world.js";
-import { eventually, actionOnCard, awaitReview, awaitStatus, custodyAtRest, statusOf } from "./support/hitl-waits.js";
-import { approvalsOf, siteReads, storedRunRecord, surfacesOf } from "./support/hitl-records.js";
+import { eventually, actionOnCard, awaitReview, awaitStatus, statusOf } from "./support/hitl-waits.js";
+import { custodyAtRest, approvalsOf, siteReads, storedRunRecord, surfacesOf } from "./support/hitl-records.js";
 import { capabilityNode, createNodeObservation, gatedWaveDag, registeredDag } from "./support/hitl-dags.js";
 import { isRecord, parseOrFail, unwrap } from "./support/parse.js";
 import { induceParkCause } from "./support/park-causes.js";
 import { useWorldScope } from "./support/world-scope.js";
 import type { BotReply, Exchange, TeamsUser } from "./support/hitl-fixtures.js";
-import type { GraphCall, ParkCause, ParkLever } from "./support/park-causes.js";
+import type { GraphCall } from "./support/hitl-edges.js";
+import type { ParkCause, ParkLever } from "./support/park-causes.js";
 import type { HitlWorld } from "./support/hitl-world.js";
 import type { NodeObservation } from "./support/hitl-dags.js";
 

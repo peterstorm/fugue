@@ -1,14 +1,27 @@
 /** The CT-3 catalog and DAGs: real framework nodes calling their narrowed handles, and the record of what each node saw. */
 
 import { z } from "zod";
-import { createFetchNode, createTransformNode, DAG_INPUT, defineDag, err, nodeId as makeNodeId, ok, withHumanReview } from "@fuguejs/framework";
+import {
+  createFetchNode,
+  createTransformNode,
+  DAG_INPUT,
+  defineDag,
+  err,
+  nodeId as makeNodeId,
+  ok,
+  withHumanReview,
+} from "@fuguejs/framework";
 import type { FrameworkError, Result } from "@fuguejs/framework";
 import type { RegisteredDag } from "../../../domain/registry.js";
 import { isRecord } from "./parse.js";
 import { declaredCapabilities, MAIL_SEND, registeredDagOf, SITES_READ, TEAM_A } from "./acceptance-world.js";
 import { MAIL, sha, SITE_ID } from "./hitl-fixtures.js";
-import type { NodeHook } from "./hitl-fixtures.js";
-import type { NodeHooks } from "./hitl-world.js";
+
+/** The per-testcase levers on the capability nodes: a hook set for a node runs before it calls its handles. */
+export type NodeHooks = { readonly set: (nodeId: string, hook: NodeHook) => void };
+
+/** A per-world lever on one node, acting on a fake edge; a returned error fails the node. */
+export type NodeHook = () => Promise<FrameworkError | void>;
 
 /** The append-only recorder the capability nodes write through: nothing it records can be reset or reordered. */
 export type NodeRecorder = {
@@ -71,9 +84,12 @@ export const createNodeObservation = (): NodeObservation => {
 const contextBesides = (ctx: unknown, requires: readonly string[]): Readonly<Record<string, unknown>> =>
   isRecord(ctx) ? Object.fromEntries(Object.entries(ctx).filter(([key, value]) => !requires.includes(key) && typeof value !== "function")) : {};
 
+/** The handle a node reads for `capability` off its context, or undefined when it was handed none. */
+const handleOf = (ctx: unknown, capability: string): unknown => (isRecord(ctx) ? ctx[capability] : undefined);
+
 /** The node calls each required capability's narrowed handle: sendMail for mail.send, readSite for sites.read. */
 const callHandle = async (ctx: unknown, capability: string, nodeId: string): Promise<Result<unknown, FrameworkError>> => {
-  const handle = isRecord(ctx) ? ctx[capability] : undefined;
+  const handle = handleOf(ctx, capability);
   if (capability === MAIL_SEND && isRecord(handle) && typeof handle.sendMail === "function") {
     const sendMail = handle.sendMail as (m: typeof MAIL) => Promise<Result<unknown, FrameworkError>>;
     return sendMail(MAIL);
@@ -101,7 +117,7 @@ export const capabilityNode = (observe: NodeObservation, id: string, requires: r
       const { recorder } = observe;
       recorder.ran(id);
       const handed = requires.flatMap((capability) => {
-        const handle = isRecord(ctx) ? ctx[capability] : undefined;
+        const handle = handleOf(ctx, capability);
         return [handle, ...(isRecord(handle) ? Object.values(handle) : [])];
       });
       recorder.handed(handed, contextBesides(ctx, requires));

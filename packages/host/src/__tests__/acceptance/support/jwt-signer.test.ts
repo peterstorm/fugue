@@ -1,6 +1,6 @@
 /**
- * Self-test of the JWT signer: its alias kids, and its refusal of another
- * signer's token.
+ * Self-test of the JWT signer: its alias kids, its refusal of another
+ * signer's token, and a harness fault thrown rather than reported as one.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -32,6 +32,13 @@ describe("createJwtSigner", () => {
     const signer = await createJwtSigner("kid");
     const other = await createJwtSigner("kid");
     const verified = await signer.verify(await other.sign({ sub: "s" }));
-    expect(verified.ok).toBe(false);
+    expect(verified).toEqual({ ok: false, error: "JWSSignatureVerificationFailed" });
+  });
+
+  test("a fault that is no verdict on the token is thrown, never reported as a refused token", async () => {
+    const signer = await createJwtSigner("kid");
+    const fault = new TypeError("harness fault");
+    const broken = new Proxy({}, { getPrototypeOf: () => { throw fault; } }) as unknown as string;
+    await expect(signer.verify(broken)).rejects.toBe(fault);
   });
 });

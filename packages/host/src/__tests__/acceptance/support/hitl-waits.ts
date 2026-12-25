@@ -3,9 +3,7 @@
 import { REVIEW_VERB } from "../../../hitl/adapters/bot/card.js";
 import type { RecordingBotConnector, RecordingWebhookHttp } from "./notifier-fakes.js";
 import { isRecord, parseOrFail } from "./parse.js";
-import { custodyKeyOf } from "./acceptance-world.js";
 import { runStatusSchema } from "./hitl-fixtures.js";
-import type { HitlWorld } from "./hitl-world.js";
 
 type RunReader = { readonly getRun: (runId: string) => Promise<{ readonly status: number; readonly json: unknown }> };
 
@@ -53,18 +51,6 @@ export const actionOnCard = (
   const action = found[0];
   if (action === undefined) throw new Error(`the delivered card for ${runId} carries no ${decision} action`);
   return action;
-};
-
-type StoredEntry = { readonly key: string; readonly value: string };
-
-/** The live entry stored under exactly `key` (entries reads by prefix, so a longer key sharing it is not this one), or undefined. */
-export const exactEntry = (world: Pick<HitlWorld, "storage">, key: string): StoredEntry | undefined =>
-  world.storage.entries(key).find((e) => e.key === key);
-
-/** The run's custody record at rest: its key and stored bytes, or nothing. */
-export const custodyAtRest = (world: Pick<HitlWorld, "storage">, runId: string): readonly StoredEntry[] => {
-  const stored = exactEntry(world, custodyKeyOf(runId));
-  return stored === undefined ? [] : [stored];
 };
 
 /** Polls `ready` until it holds; measured on the monotonic clock, so a frozen wall clock (setSystemTime) never stalls it. */

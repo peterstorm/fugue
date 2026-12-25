@@ -60,7 +60,13 @@
 
 import { beforeAll, describe, expect, test } from "bun:test";
 import { decodeJwt } from "jose";
-import { dagId as makeDagId, formatFrameworkError, invocationFor, nodeId as makeNodeId, runId as makeRunId } from "@fuguejs/framework";
+import {
+  dagId as makeDagId,
+  formatFrameworkError,
+  invocationFor,
+  nodeId as makeNodeId,
+  runId as makeRunId,
+} from "@fuguejs/framework";
 import type { FrameworkError, Result, RunId, ScopedCapabilityHandle } from "@fuguejs/framework";
 import type { HttpPostResponse } from "../../adapters/fetch-http-post.js";
 import { addDuration, durationOfMs, durationOfSeconds, epochMsOf } from "../../domain/duration.js";
@@ -69,9 +75,25 @@ import { redactSecret } from "../../domain/redacted-secret.js";
 import type { RegisteredDag } from "../../domain/registry.js";
 import type { ReauthorizationReason } from "../../domain/capability-authority-contract.js";
 import type { DynamicsReadHandle, MailSendHandle, SitesReadHandle } from "../../domain/capability-scope.js";
-import type { AuthorizedRun, DelegatedHeader, EntraObjectId, EntraTenantId, RealmSubject, RunAuthorityIdentity, RunMintingAuthority, RunStartWiring, TokenEndpointTransport } from "../../domain/run-authority-contract.js";
+import type {
+  AuthorizedRun,
+  DelegatedHeader,
+  EntraObjectId,
+  EntraTenantId,
+  RealmSubject,
+  RunAuthorityIdentity,
+  RunMintingAuthority,
+  RunStartWiring,
+  TokenEndpointTransport,
+} from "../../domain/run-authority-contract.js";
 import { ENTRA_EXCHANGE_AUDIENCE, createIdentityTransports } from "./support/identity-transports.js";
-import { ON_BEHALF_OF_GRANT, ENTRA_EXPIRES_IN_SEC, createIssuedTokens, issuedOfKind, stringClaim } from "./support/entra-token-endpoint.js";
+import {
+  ON_BEHALF_OF_GRANT,
+  ENTRA_EXPIRES_IN_SEC,
+  createIssuedTokens,
+  issuedOfKind,
+  stringClaim,
+} from "./support/entra-token-endpoint.js";
 import { createCapturingAuditSink, createCapturingLogger, createCapturingTracer } from "./support/capturing-sinks.js";
 import { createClockControl } from "./support/clock-control.js";
 import { createInMemoryRedis } from "./support/in-memory-redis.js";
@@ -81,9 +103,45 @@ import type { IdentityTransportFakes } from "./support/identity-transports.js";
 import type { CapturingAuditSink, CapturingLogger, CapturingTracer } from "./support/capturing-sinks.js";
 import type { IdentityDeployment } from "./support/identity-deployment.js";
 import type { InMemoryRedis } from "./support/in-memory-redis.js";
-import { assertCustodyCiphertextOnly, assertNoCredentialMaterial, capturedSurfaces, createCredentialLedger } from "./support/credential-sentinel.js";
+import {
+  assertCustodyCiphertextOnly,
+  assertNoCredentialMaterial,
+  capturedSurfaces,
+  createCredentialLedger,
+} from "./support/credential-sentinel.js";
 import type { CredentialLedger, CustodyOpenCheck, CustodyRecordAtRest } from "./support/credential-sentinel.js";
-import { AGENT_CLIENT, AGENT_ENTRA_ID, BLUEPRINT, CUSTODY_KEYSPACE, ENTRA_IDENTITY_MODELS as MODELS, ENTRA_STEPS, ENTRA_TENANT, GRAPH_CATALOG, GRAPH_DEFAULT_SCOPE, SITES_READ_DELEGATED_SCOPE, MAIL_SEND, NO_LLM_METER, SITES_READ, TEAM_A, TEAM_IDENTITY, TENANT_ID, USER_OID, USER_SUB, acceptanceDag, brokerAuditRecordsOf, createAcceptanceSigners, custodyKeyOf, delegatedAudienceOf, identityDeploymentOf, nowSec, onBehalfOfExchanges, RETIRED_CUSTODY_KID, refreshRequests, retireCustodyKid, signEntraUserToken } from "./support/acceptance-world.js";
+import {
+  AGENT_CLIENT,
+  AGENT_ENTRA_ID,
+  BLUEPRINT,
+  CUSTODY_KEYSPACE,
+  ENTRA_IDENTITY_MODELS as MODELS,
+  ENTRA_STEPS,
+  ENTRA_TENANT,
+  GRAPH_CATALOG,
+  GRAPH_DEFAULT_SCOPE,
+  SITES_READ_DELEGATED_SCOPE,
+  MAIL_SEND,
+  NO_LLM_METER,
+  SITES_READ,
+  TEAM_A,
+  TEAM_IDENTITY,
+  TENANT_ID,
+  USER_OID,
+  USER_SUB,
+  acceptanceDag,
+  brokerAuditRecordsOf,
+  createAcceptanceSigners,
+  custodyKeyOf,
+  delegatedAudienceOf,
+  identityDeploymentOf,
+  nowSec,
+  onBehalfOfExchanges,
+  RETIRED_CUSTODY_KID,
+  refreshRequests,
+  retireCustodyKid,
+  signEntraUserToken,
+} from "./support/acceptance-world.js";
 import type { AcceptanceSigners, BrokerAuditRecord, EntraIdentityModel as Model } from "./support/acceptance-world.js";
 import { probeOutcomeOfMint, transplantOpenCheck } from "./support/custody-transplant-probe.js";
 import { unwrap } from "./support/parse.js";

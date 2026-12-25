@@ -3,20 +3,17 @@
 import { match } from "ts-pattern";
 import { err, ok, safeErrorMessage } from "@fuguejs/framework";
 import type { Result, RunId } from "@fuguejs/framework";
-import { internalInvariantViolated } from "../domain/host-error.js";
+import { formatHostError, internalInvariantViolated } from "../domain/host-error.js";
 import type { HostError } from "../domain/host-error.js";
 import type { DelegationReauthorizationOutcome } from "../domain/delegated-custody-contract.js";
-import type { DelegatedHeader, RunAuthorityIdentity } from "../domain/run-authority-contract.js";
 import { delegatedBoundOf } from "../domain/run-authority.js";
 import type { ReauthorizationMark } from "./ports.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 import { auditReauthorization, awaitingWithoutDelegation, requestDirectWakeup } from "./run-service-context.js";
 import type { HitlRunContext } from "./run-service-context.js";
+import type { ReauthorizationPresentation } from "./run-service-contract.js";
 
 type ReauthorizeCtx = Pick<HitlRunContext, "runStore" | "runQueue" | "runAuthority" | "verifyReauthorization" | "audit" | "logger">;
-
-/** Who presents for a parked run, and the delegated header they present (parsed, never verified). */
-export type ReauthorizationPresentation = { readonly identity: RunAuthorityIdentity; readonly header: DelegatedHeader };
 
 type PresentationOutcome = Exclude<DelegationReauthorizationOutcome, { readonly outcome: "expired" }>;
 
@@ -76,6 +73,7 @@ export const reauthorizeRun = async (
     logWithoutThrowing(ctx.logger, "error", "hitl: re-authorization failed before its outcome was decided — not audited", {
       runId,
       error: decided.error.kind,
+      message: formatHostError(decided.error),
     });
     return decided;
   }

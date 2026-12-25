@@ -113,14 +113,26 @@ import type { InMemoryRedis } from "./support/in-memory-redis.js";
 import { createCredentialLedger } from "./support/credential-sentinel.js";
 import type { CredentialLedger } from "./support/credential-sentinel.js";
 import { custodyKindsOf } from "./support/custody-records.js";
-import { ADMIN_TOKEN, AGENT_CLIENT, ENTRA_TENANT, SOCKET_PATH, SUPERVISOR_HMAC_KEY, TEAM_A, TENANT_ID, identityDeploymentOf, tenantCheckedWorker, MAIL_SEND, SITES_READ } from "./support/acceptance-world.js";
+import {
+  ADMIN_TOKEN,
+  AGENT_CLIENT,
+  ENTRA_TENANT,
+  SOCKET_PATH,
+  SUPERVISOR_HMAC_KEY,
+  TEAM_A,
+  TENANT_ID,
+  identityDeploymentOf,
+  tenantCheckedWorker,
+  MAIL_SEND,
+  SITES_READ,
+} from "./support/acceptance-world.js";
 import { APPROVER, hitlSigners, startedRunId } from "./support/hitl-fixtures.js";
 import { TEAM_A_GROUP, buildHitlWorld } from "./support/hitl-world.js";
-import { eventually, awaitReview, awaitStatus, custodyAtRest, mentionsRun, statusOf } from "./support/hitl-waits.js";
+import { eventually, awaitReview, awaitStatus, mentionsRun, statusOf } from "./support/hitl-waits.js";
+import { custodyAtRest, storedRunRecord } from "./support/hitl-records.js";
 import { capabilityNode, createNodeObservation, registeredDag } from "./support/hitl-dags.js";
 import { createHeldQueue } from "./support/hitl-edges.js";
 import { parseOrFail, unwrap } from "./support/parse.js";
-import { storedRunRecord } from "./support/hitl-records.js";
 import { useWorldScope } from "./support/world-scope.js";
 import type { Exchange } from "./support/hitl-fixtures.js";
 import type { NodeObservation } from "./support/hitl-dags.js";

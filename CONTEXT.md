@@ -334,7 +334,7 @@ The host is the **imperative shell** that wires the framework into a production 
 
 | Component | Responsibility |
 |-----------|---------------|
-| `packages/host/src/hitl/service.ts` | The HITL run service's interface and construction; each operation is its own module beside it: `start-run.ts`, `process-run.ts` (execute, park, settle), `approve-run.ts`, `reauthorize-run.ts`, `reconcile-runs.ts`, `view-run.ts`, `review.ts` |
+| `packages/host/src/hitl/service.ts` | The HITL run service's interface and construction; each operation is its own module beside it: `start-run.ts`, `process-run.ts` (execute, park, settle), `approve-run.ts`, `reauthorize-run.ts`, `reconcile-runs.ts`, `read-run-view.ts`, `review.ts` |
 | `packages/host/src/hitl/human-review-hook.ts` | Bridges the framework's `onHumanReview` hook to the durable run store |
 | `packages/host/src/hitl/run-store-job.ts` / `packages/host/src/hitl/adapters/{run-queue,run-store,run-record-codec,run-executor}.ts` | BullMQ-over-Redis durable run queue, store, run record codec and resume worker. `run-record-codec.ts` is the pure run metadata codec both run stores import: the stored encoding and its one parse, and the sole `RecordedRun` minter (`parseRecordedMeta`) |
 | `packages/host/src/hitl/identity.ts` | Resolves a Teams card clicker to the `TeamsApprover` it authorizes against; a run's own authority is the persisted Run Authority, never an identity projection |

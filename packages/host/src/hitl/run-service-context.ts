@@ -4,11 +4,8 @@ import { err, ok, safeErrorMessage } from "@fuguejs/framework";
 import type { Result, RunId } from "@fuguejs/framework";
 import { formatHostError, internalInvariantViolated } from "../domain/host-error.js";
 import type { HostError } from "../domain/host-error.js";
-import type { AgentClientId } from "../domain/auth.js";
 import type {
-  DelegatedAudienceAnswer,
   DelegationReauthorizationOutcome,
-  RunAuthorityLifecycle,
   VerifyReauthorizationFn,
 } from "../domain/delegated-custody-contract.js";
 import type { DurationMs, EpochMs } from "../domain/primitives.js";
@@ -26,16 +23,7 @@ import type { RunTimestampMs } from "./types.js";
 import type { ReauthorizationPresenter } from "./run-view.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 import type { QueuedRunAdmission } from "./queued-run-admission.js";
-
-/**
- * What the service needs of the run-authority owner (AD-13, INV-4 sibling).
- * `delegatedAudience` (INV-5 sibling) is what a parked run's view and notice name.
- */
-export type HitlRunAuthority = {
-  readonly lifecycle: Pick<RunAuthorityLifecycle, "establishForRecord" | "endRun" | "reauthorize">;
-  readonly verifyReauthorization: VerifyReauthorizationFn;
-  readonly delegatedAudience: (agent: AgentClientId) => DelegatedAudienceAnswer;
-};
+import type { HitlRunAuthority } from "./run-service-contract.js";
 
 /** The injected collaborators with every construction-time default applied; each step picks the slice it uses. */
 export interface HitlRunContext {
@@ -72,18 +60,10 @@ export const readRunTimestamp = (clock: () => number): Result<RunTimestampMs, Ho
     const timestamp = tryRunTimestampMs(clock());
     return timestamp.ok
       ? timestamp
-      : err({
-          kind: "internal-invariant-violated",
-          message: `HITL clock returned an invalid timestamp: ${timestamp.error}`,
-          context: {},
-        });
+      : err(internalInvariantViolated(`HITL clock returned an invalid timestamp: ${timestamp.error}`, {}));
   } catch (error) {
     const detail = safeErrorMessage(error);
-    return err({
-      kind: "internal-invariant-violated",
-      message: `HITL clock threw outside its port contract: ${detail}`,
-      context: { error: detail },
-    });
+    return err(internalInvariantViolated(`HITL clock threw outside its port contract: ${detail}`, { error: detail }));
   }
 };
 

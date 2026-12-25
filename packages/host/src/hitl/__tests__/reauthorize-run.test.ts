@@ -668,7 +668,10 @@ describe("reauthorizeRun (AD-13)", () => {
     expect(world.enqueued).toEqual([]);
     expect(world.audit.lines.slice(auditsBefore)).toEqual([]);
     expect(world.logger.lines.slice(errorsBefore)).toEqual([
-      { msg: "hitl: re-authorization failed before its outcome was decided — not audited", data: { runId: id, error: "internal-invariant-violated" } },
+      {
+        msg: "hitl: re-authorization failed before its outcome was decided — not audited",
+        data: { runId: id, error: "internal-invariant-violated", message: expect.stringContaining("holds no delegated authority") },
+      },
     ]);
 
     const polled = await world.service.getRun(id);

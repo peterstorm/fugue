@@ -16,17 +16,19 @@
 import { describe, expect, it } from "bun:test";
 import { err, ok, runId as mkRunId } from "@fuguejs/framework";
 import type { DagId, RunId } from "@fuguejs/framework";
-import { createRouter, type RouterDeps } from "../../http/router.js";
+import { createRouter } from "../../http/router.js";
+import type { RouterDeps } from "../../http/router.js";
 import { reviewPageDocumentOf } from "../../http/review-page.js";
 import { createInMemoryTokenStore } from "../../adapters/token-store.js";
 import { initConcurrency } from "../../domain/concurrency.js";
 import { initCircuit } from "../../domain/circuit-breaker.js";
 import type { CircuitState } from "../../domain/circuit-breaker.js";
 import type { HostState } from "../../domain/host-state.js";
-import { freeze, type RegisteredDag } from "../../domain/registry.js";
+import { freeze } from "../../domain/registry.js";
+import type { RegisteredDag } from "../../domain/registry.js";
 import type { ManifestPublication } from "../../domain/manifest-authority.js";
 import type { HitlRunService } from "../../hitl/service.js";
-import type { ReauthorizationPresentation } from "../../hitl/reauthorize-run.js";
+import type { ReauthorizationPresentation } from "../../hitl/run-service-contract.js";
 import { revealSecret } from "../../domain/redacted-secret.js";
 import {
   FILES_BLUEPRINT,

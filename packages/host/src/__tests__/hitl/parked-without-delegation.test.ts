@@ -18,7 +18,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { DAG_INPUT, createTransformNode, defineDag, EXECUTOR_NODE_ID, ok, toJson, runId as mkRunId } from "@fuguejs/framework";
-import type { DagId, FrameworkError, NodeId, RunId } from "@fuguejs/framework";
+import type { DagId, FrameworkError, NodeId, RunId, Result } from "@fuguejs/framework";
 import { compileDagToMachine, persistDagContext } from "@fuguejs/framework/advanced";
 import { z } from "zod";
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../../hitl/adapters/run-store.js";
@@ -38,7 +38,6 @@ import { parseEntraPrincipal } from "../../domain/entra-guid.js";
 import { parseRealmSubject } from "../../domain/jwt-validation.js";
 import { tenantId } from "../../domain/tenant.js";
 import type { LogPort } from "../../ports.js";
-import type { Result } from "@fuguejs/framework";
 
 const unwrap = <T, E>(result: Result<T, E>, what: string): T => {
   if (!result.ok) throw new Error(`${what}: ${JSON.stringify(result.error)}`);

@@ -1,7 +1,6 @@
 /** What makes a delegated credential unavailable after resume, each cause induced at a fake edge. */
 
 import { match } from "ts-pattern";
-import type { GraphRequest, GraphResponse } from "../../../adapters/graph-capability.js";
 import type { HostConfig } from "../../../domain/config.js";
 import { durationOfSeconds } from "../../../domain/duration.js";
 import { custodySecondsOf } from "../../../domain/delegated-custody.js";
@@ -12,22 +11,12 @@ import { unwrap } from "./parse.js";
 import { CUSTODY_KEYSPACE, custodyKeyOf, retireCustodyKid } from "./acceptance-world.js";
 import type { HitlWorld } from "./hitl-world.js";
 import type { HttpPostResponse } from "../../../adapters/fetch-http-post.js";
-import type { CapturedFormPost } from "./entra-token-endpoint.js";
+import type { TokenEndpointScript } from "./identity-transports.js";
 
 /** Refuse every refresh redeem (Entra's invalid_grant); every other request takes the default answer. */
-export const refuseRefresh: Responder = (r) => (r.form.grant_type === "refresh_token" ? INVALID_GRANT : undefined);
+export const refuseRefresh: TokenEndpointScript = (r) => (r.form.grant_type === "refresh_token" ? INVALID_GRANT : undefined);
 
-/** One Graph request a handle made, as the Graph transport captured it: its method, URL and the bearer it presented. */
-export type GraphCall = GraphRequest;
-
-/** How Graph answers the CT-3 handles: a GET reads a site, a POST sends mail. */
-export const siteAndMailAnswer = (req: GraphRequest): GraphResponse =>
-  req.method === "GET" ? { status: 200, json: { displayName: "Acme site" } } : { status: 202, json: {} };
-
-/** A scripted token-endpoint answer, or undefined for the default answer. */
-export type Responder = (request: CapturedFormPost) => HttpPostResponse | undefined;
-
-export const INVALID_GRANT: HttpPostResponse = {
+const INVALID_GRANT: HttpPostResponse = {
   status: 400,
   json: { error: "invalid_grant", error_description: "AADSTS50057: The user account is disabled.", error_codes: [50057] },
 };

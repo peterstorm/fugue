@@ -11,25 +11,35 @@ import { err, ok } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import { z } from "zod";
-import { admittedCapabilityFrom, admittedCapabilityOf, grantOf, parseCapabilityName, parseDelegatedPermissions } from "./capability-catalog.js";
+import {
+  admittedCapabilityFrom,
+  admittedCapabilityOf,
+  grantOf,
+  parseCapabilityName,
+  parseDelegatedPermissions,
+  samePermissions,
+} from "./capability-catalog.js";
 import type { AuthorityGrant } from "./capability-catalog.js";
 import { frozenMapOf, frozenSetOf } from "./frozen-collections.js";
-import type { AccessEntry, AccessOfFn, AdmittedAccess, AdmittedCapability, AppAccess, AuthorityMode, CapabilityRequirement, DelegatedPermissions, DelegatingAccess, ParseRunAccessFn, RawCapabilityRequirement, RunAccess, UnbrokeredAccess, UnbrokeredAccessOfFn } from "./run-authority-contract.js";
+import type {
+  AccessEntry,
+  AccessOfFn,
+  AdmittedAccess,
+  AdmittedCapability,
+  AppAccess,
+  AuthorityMode,
+  CapabilityRequirement,
+  DelegatedPermissions,
+  DelegatingAccess,
+  ParseRunAccessFn,
+  RawCapabilityRequirement,
+  RunAccess,
+  UnbrokeredAccess,
+  UnbrokeredAccessOfFn,
+} from "./run-authority-contract.js";
 import type { NonEmptyArray, NonEmptyReadonlyMap } from "./primitives.js";
 
-/** `xs`, which its caller's type proves non-empty; an empty one is a defect. */
-export const atLeastOne = <T>(xs: readonly T[]): NonEmptyArray<T> => {
-  const [first, ...rest] = xs;
-  if (first === undefined) throw new Error("invariant: a list its type proves non-empty is empty");
-  return [first, ...rest];
-};
-
-/** Code-unit order: the same on every host, unlike a locale comparison. */
-export const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-
-export const sortedNames = (entries: ReadonlyMap<string, unknown>): string[] => [...entries.keys()].sort(byCodeUnit);
-
-// ── The run's access (built and read only here) ──────────────────────────────
+// ── The run's access (built only here) ──────────────────────────────────────
 
 type AppEntries = ReadonlyMap<string, AccessEntry<"app">>;
 type DelegatedEntries = ReadonlyMap<string, AccessEntry<"delegated">>;
@@ -109,8 +119,8 @@ type ResolvedAccess =
   | { readonly kind: "app"; readonly access: AppAccess }
   | { readonly kind: "delegating"; readonly access: DelegatingAccess; readonly delegated: NonEmptyArray<CapabilityRequirement> };
 
-export const resolveAccess = (requirements: readonly CapabilityRequirement[], passThrough: ReadonlySet<string>): ResolvedAccess => {
-  const byMode = requirementsByMode(requirements);
+const accessWith = (brokered: readonly CapabilityRequirement[], passThrough: ReadonlySet<string>): ResolvedAccess => {
+  const byMode = requirementsByMode(brokered);
   const app = appEntriesOf(byMode.app);
   const [first, ...rest] = byMode.delegated;
   if (first === undefined) return { kind: "app", access: appAccessOf(app, passThrough) };
@@ -122,7 +132,15 @@ export const resolveAccess = (requirements: readonly CapabilityRequirement[], pa
   };
 };
 
-export const accessOf: AccessOfFn = (requirements) => resolveAccess(requirements, new Set()).access;
+/**
+ * The access of a run over a brokered host: its `brokered` requirements, each
+ * in its mode, and the names of every other requirement passed through. The
+ * passed-through names are derived here, so no caller can name one twice.
+ */
+export const resolveAccess = (requirements: readonly RawCapabilityRequirement[], brokered: readonly CapabilityRequirement[]): ResolvedAccess =>
+  accessWith(brokered, notBrokeredNames(requirements, brokered));
+
+export const accessOf: AccessOfFn = (requirements) => accessWith(requirements, new Set()).access;
 
 export const unbrokeredAccessOf: UnbrokeredAccessOfFn = (requirements) =>
   unbrokeredAccessWith(new Set(requirements.map(({ capability }) => capability)));
@@ -130,7 +148,7 @@ export const unbrokeredAccessOf: UnbrokeredAccessOfFn = (requirements) =>
 const unbrokeredAccessWith = (passThrough: ReadonlySet<string>): UnbrokeredAccess =>
   Object.freeze({ kind: "unbrokered", passThrough: frozenSetOf(passThrough) }) as UnbrokeredAccess;
 
-export const notBrokeredNames = (
+const notBrokeredNames = (
   requirements: readonly RawCapabilityRequirement[],
   brokered: readonly CapabilityRequirement[],
 ): ReadonlySet<string> => {
@@ -271,7 +289,3 @@ export const parseRunAccess: ParseRunAccessFn = (raw) => {
   const access = accessFromWire(raw);
   return access.ok ? access : err("access-corrupt");
 };
-
-/** Canonical permission lists (sorted, no repeat) name the same permissions iff equal element by element. */
-export const samePermissions = (a: readonly string[], b: readonly string[]): boolean =>
-  a.length === b.length && a.every((permission, i) => permission === b[i]);

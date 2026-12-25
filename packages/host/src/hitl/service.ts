@@ -2,7 +2,7 @@
  * HITL run service (ADR-0060) — the durable-requeue engine, provider-agnostic.
  * This module is its interface and its construction; each operation is its own
  * module: start-run, process-run, approve-run, reauthorize-run, reconcile-runs,
- * view-run and review.
+ * read-run-view and review.
  *
  * INV-4 sibling: the run-authority lifecycle owns custody release; the service
  * releases nothing itself. INV-7: custody is re-established only through the
@@ -26,19 +26,22 @@ import type {
 } from "./ports.js";
 import type { ApprovalRequest, RunView } from "./types.js";
 import { readReview } from "./review.js";
-import type { ReviewAnswer } from "./review.js";
+import type {
+  ReviewAnswer,
+  ApprovalAnswer,
+  ReauthorizationPresentation,
+  ReconciliationAttempt,
+  HitlRunAuthority,
+} from "./run-service-contract.js";
 import { recordApproval } from "./approve-run.js";
-import type { ApprovalAnswer } from "./approve-run.js";
 import { processRun } from "./process-run.js";
 import { queuedRunAdmission } from "./queued-run-admission.js";
 import { createPerRunSequencer, reauthorizeRun } from "./reauthorize-run.js";
-import type { ReauthorizationPresentation } from "./reauthorize-run.js";
 import { reconcileActiveRuns } from "./reconcile-runs.js";
-import type { ReconciliationAttempt } from "./reconcile-runs.js";
 import { readEpochMs } from "./run-service-context.js";
-import type { HitlRunAuthority, HitlRunContext } from "./run-service-context.js";
+import type { HitlRunContext } from "./run-service-context.js";
 import { startRun } from "./start-run.js";
-import { getRun, viewRun } from "./view-run.js";
+import { getRun, viewRun } from "./read-run-view.js";
 
 interface HitlRunServiceDeps {
   readonly runStore: RunStorePort;

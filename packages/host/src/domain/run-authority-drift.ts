@@ -1,10 +1,19 @@
 /** Whether the host still grants what a run was admitted with, checked at each resume slice (AD-12, IN-22). */
 
 import { err, ok } from "@fuguejs/framework";
-import { classifyCapability, grantOf, resourceOf } from "./capability-catalog.js";
+import { classifyCapability, grantOf, resourceOf, samePermissions } from "./capability-catalog.js";
 import type { AuthorityGrant, CapabilityClass } from "./capability-catalog.js";
-import type { AccessEntry, AdmittedAccess, AuthorityChange, AuthorityMode, BrokeringNow, CapabilityScope, CheckAdmittedAuthorityFn } from "./run-authority-contract.js";
-import { admittedEntryOf, byCodeUnit, samePermissions } from "./run-access.js";
+import type {
+  AccessEntry,
+  AdmittedAccess,
+  AuthorityChange,
+  AuthorityMode,
+  BrokeringNow,
+  CapabilityScope,
+  CheckAdmittedAuthorityFn,
+} from "./run-authority-contract.js";
+import { admittedEntryOf } from "./run-access.js";
+import { byCodeUnit } from "./code-unit-order.js";
 
 const NOT_BROKERED: CapabilityClass = { kind: "not-brokered" };
 

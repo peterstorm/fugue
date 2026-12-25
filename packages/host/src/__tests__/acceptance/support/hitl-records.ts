@@ -6,12 +6,13 @@ import type { CapturedSurfaces } from "./credential-sentinel.js";
 import { parseOrFail } from "./parse.js";
 import { checkpointEnvelopeSchema } from "./hitl-wire-schemas.js";
 import type { ApprovalRecord } from "./hitl-wire-schemas.js";
-import { CUSTODY_KEYSPACE } from "./acceptance-world.js";
+import { CUSTODY_KEYSPACE, custodyKeyOf } from "./acceptance-world.js";
 import type { NodeObservation } from "./hitl-dags.js";
 import { checkpointKeyOf, decodeStored, HITL_KEYSPACE, runKeyOf } from "./hitl-fixtures.js";
-import { exactEntry } from "./hitl-waits.js";
 import type { HitlWorld } from "./hitl-world.js";
-import type { GraphCall } from "./park-causes.js";
+import type { GraphCall } from "./hitl-edges.js";
+
+type StoredEntry = { readonly key: string; readonly value: string };
 
 /** The run record's stored value, decoded. */
 export const storedRunRecord = (world: Pick<HitlWorld, "storage">, runId: string): unknown => {
@@ -64,3 +65,13 @@ export const surfacesOf = (world: SurfaceSources): CapturedSurfaces =>
     custodyAtRest: world.storage.entries(CUSTODY_KEYSPACE),
     notifications: [...world.notifications, ...world.bot.sent, ...world.bot.edited, ...world.webhook.posted],
   });
+
+/** The live entry stored under exactly `key` (entries reads by prefix, so a longer key sharing it is not this one), or undefined. */
+export const exactEntry = (world: Pick<HitlWorld, "storage">, key: string): StoredEntry | undefined =>
+  world.storage.entries(key).find((e) => e.key === key);
+
+/** The run's custody record at rest: its key and stored bytes, or nothing. */
+export const custodyAtRest = (world: Pick<HitlWorld, "storage">, runId: string): readonly StoredEntry[] => {
+  const stored = exactEntry(world, custodyKeyOf(runId));
+  return stored === undefined ? [] : [stored];
+};

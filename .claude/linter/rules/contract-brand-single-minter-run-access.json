@@ -1,0 +1,18 @@
+{
+  "kind": "regex",
+  "name": "contract-brand-single-minter-run-access",
+  "description": "#73: a run's access (CT-1, AD-5) is minted only in packages/host/src/domain/run-access.ts, by appAccessOf, delegatingAccessOf and unbrokeredAccessWith, which prove that no name appears twice across its maps and its passed-through names (AD-12) and that every entry is keyed by its own capability's name (IN-4), and freeze a copy. A cast elsewhere would skip those proofs, and routeRequirement would resolve an inconsistent access by map precedence; this rule refuses a cast to RunAccess, AppAccess, DelegatingAccess, UnbrokeredAccess or AdmittedAccess outside the owner file and the tests. Every cast form is refused: `as X` (which also catches `as unknown as X`), the angle-bracket `<X>x`, and, for a brand built on the contract's Brand, the literal `as Brand<..., \"X\">`. The linter reads one line at a time, so a cast split across lines is held by review. (the contract-brand-single-minter-* family, generated from scripts/contract-brand-families.ts by `bun run generate:brand-rules` and table-tested by scripts/__tests__/contract-brand-rules.test.ts).",
+  "extensions": [
+    ".ts",
+    ".tsx"
+  ],
+  "pattern": "\\bas\\s+(?:RunAccess|AppAccess|DelegatingAccess|UnbrokeredAccess|AdmittedAccess)\\b|(?<![\\w$])<\\s*(?:RunAccess|AppAccess|DelegatingAccess|UnbrokeredAccess|AdmittedAccess)\\s*>\\s*[\\w$(\\[{<]|(?:\\bas\\s+|(?<![\\w$])<\\s*)Brand<.*[\\\"'](?:RunAccess|UnbrokeredAccess)[\\\"']",
+  "flags": "",
+  "excludePatterns": [
+    "packages/host/src/domain/run-access.ts",
+    ".test.ts",
+    "__tests__/"
+  ],
+  "fixHint": "Build the access through run-access.ts: resolveAccess(requirements, brokered) or accessOf(requirements) on a brokered host, unbrokeredAccessOf(requirements) on an unbrokered one, accessFromWire / parseRunAccess for a stored one. Narrow an access you hold by its kind.",
+  "enabled": true
+}

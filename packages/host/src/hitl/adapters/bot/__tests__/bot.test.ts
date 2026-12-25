@@ -2,14 +2,14 @@
 // pure card builder, proactive notifier, and the inbound activity handler
 // (approve/reject buttons, bot-added capture, auth), all with fakes.
 
-import { describe, it, expect, mock } from "bun:test";
 import fc from "fast-check";
+import { describe, it, expect, mock } from "bun:test";
 import { nonEmptyString, ok, err } from "@fuguejs/framework";
 import type { DagId, RunId, NodeId, Result } from "@fuguejs/framework";
 import { tryRunTimestampMs } from "../../../types.js";
 import type { ApprovalAttempt, ApprovalRequest, DecideAttempt, RunMetadata, RunTimestampMs, RunView } from "../../../types.js";
 import { runViewOf } from "../../../run-view.js";
-import type { ApprovalAnswer } from "../../../approve-run.js";
+import type { ApprovalAnswer } from "../../../run-service-contract.js";
 import type { HitlRunService } from "../../../service.js";
 import { attemptAtRunOf } from "../../../__tests__/fixtures/identity-generators.js";
 import { parseApproverTeams } from "../../../identity.js";

@@ -10,14 +10,10 @@ import { reauthorizationWindowOpen } from "./run-view.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 import { readEpochMs } from "./run-service-context.js";
 import type { HitlRunContext } from "./run-service-context.js";
+import type { ReconciliationAttempt } from "./run-service-contract.js";
 
-type ReconcileCtx = Pick<HitlRunContext, "runStore" | "decisions" | "runQueue" | "clock" | "delegatedAudience" | "logger">;
-type InspectCtx = Pick<HitlRunContext, "runStore" | "decisions" | "clock" | "logger">;
-
-export type ReconciliationAttempt =
-  | { readonly kind: "woken"; readonly runId: RunId }
-  | { readonly kind: "wakeup-failed"; readonly runId: RunId; readonly error: HostError }
-  | { readonly kind: "inspection-failed"; readonly runId: RunId; readonly error: HostError };
+type ReconcileCtx = Pick<HitlRunContext, "runStore" | "decisions" | "runQueue" | "clock" | "logger">;
+type InspectCtx = Pick<HitlRunContext, "runStore" | "decisions" | "logger">;
 
 type ActiveRunInspection =
   | { readonly kind: "wake" }

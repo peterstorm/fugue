@@ -61,7 +61,7 @@ import type { HostConfig } from "../../../domain/config.js";
 import { createRedisTokenStore, tokenStoreRedisOf } from "../../../adapters/token-store.js";
 import { KEYED_TOKEN_POSTURE } from "../../fixtures/team-token.js";
 import { epochMsOf } from "../../../domain/duration.js";
-import type { HitlRedisPort, RedisPort, SharedInfra, LogPort } from "../../../ports.js";
+import type { HitlRedisPort, LogPort, RedisPort, SharedInfra } from "../../../ports.js";
 import type { CapabilityCatalog, IdentityTransports } from "../../../domain/run-authority-contract.js";
 import type { RunContinuityWiring } from "../../../domain/delegated-custody-contract.js";
 import { createCapturingLogger, createCapturingTracer } from "./capturing-sinks.js";
@@ -70,7 +70,7 @@ import { createFakeVerifyBotToken, createRecordingBotConnector, createRecordingW
 import type { RecordingBotConnector, RecordingWebhookHttp } from "./notifier-fakes.js";
 import { createIdentityTransports } from "./identity-transports.js";
 import type { CapturedFormPost, IssuedTokens } from "./entra-token-endpoint.js";
-import type { IdentityTransportFakes } from "./identity-transports.js";
+import type { IdentityTransportFakes, TokenEndpointScript } from "./identity-transports.js";
 import { createInMemoryRedis } from "./in-memory-redis.js";
 import type { InMemoryRedis } from "./in-memory-redis.js";
 import { createIssuedTokens } from "./entra-token-endpoint.js";
@@ -81,14 +81,23 @@ import type { JwtClaims, JwtSigner } from "./jwt-signer.js";
 import { createCredentialLedger } from "./credential-sentinel.js";
 import type { CredentialLedger } from "./credential-sentinel.js";
 import { unwrap } from "./parse.js";
-import { circuitStore, createForwarder, DELEGATED_HEADER, ENTRA_TENANT, realmJwtDeps, signEntraUserToken, signRealmUserToken, TENANT_ID, workerHarness } from "./acceptance-world.js";
+import {
+  circuitStore,
+  createForwarder,
+  DELEGATED_HEADER,
+  ENTRA_TENANT,
+  realmJwtDeps,
+  signEntraUserToken,
+  signRealmUserToken,
+  TENANT_ID,
+  workerHarness,
+} from "./acceptance-world.js";
 import type { AcceptanceSigners, EntraUserTokenKind, RealmUserTokenKind } from "./acceptance-world.js";
-import type { Responder, DisarmPark, GraphCall } from "./park-causes.js";
-import { createHeldQueue, fanOutNotifier, syncPathUnreached } from "./hitl-edges.js";
+import type { DisarmPark } from "./park-causes.js";
+import type { GraphCall, HeldQueue } from "./hitl-edges.js";
+import { createHeldQueue, fanOutNotifier, syncPathUnreached, siteAndMailAnswer } from "./hitl-edges.js";
 import { hitlSigners, INITIATOR, sha } from "./hitl-fixtures.js";
-import type { BotReply, Exchange, NodeHook, RealmUser, TeamsUser } from "./hitl-fixtures.js";
-import { siteAndMailAnswer } from "./park-causes.js";
-import type { HeldQueue } from "./hitl-edges.js";
+import type { BotReply, Exchange, RealmUser, TeamsUser } from "./hitl-fixtures.js";
 import type { WorldScope } from "./world-scope.js";
 import type { RegisteredDag } from "../../../domain/registry.js";
 
@@ -103,9 +112,6 @@ const TEAMS_CONVERSATION = "19:team-a-review-channel@thread.tacv2";
 /** The Teams team (aadGroupId) whose channel HITL_TEAM_CHANNELS routes team-a's cards to. */
 export const TEAM_A_GROUP = "6a7b8c9d-0e1f-4a2b-9c3d-5e6f7a8b9c0d";
 const WEBHOOK_URL = "https://hooks.acceptance.test/workflows/review";
-
-/** The per-testcase levers on the capability nodes: a hook set for a node runs before it calls its handles. */
-export type NodeHooks = { readonly set: (nodeId: string, hook: NodeHook) => void };
 
 // ── Tokens ───────────────────────────────────────────────────────────────────
 
@@ -197,7 +203,7 @@ export type HitlWorld = {
    * request the given responder answers takes that answer, any other the answer
    * before it. Returns the disarm that restores the answer before it.
    */
-  readonly scriptEntra: (responder: Responder) => DisarmPark;
+  readonly scriptEntra: (responder: TokenEndpointScript) => DisarmPark;
   readonly graph: readonly GraphCall[];
   readonly responses: readonly Exchange[];
   /** Every proxyToWorker failure, as the proxy reported it. */
@@ -223,8 +229,8 @@ type WorldEdges = Pick<HitlWorld, "config" | "env" | "ledger" | "issued" | "fake
 };
 
 /** The testcase's Entra script: the responder armed last, or none (the endpoint's own answer). */
-const entraScript = (): { readonly answer: Responder; readonly arm: HitlWorld["scriptEntra"] } => {
-  let current: Responder | undefined;
+const entraScript = (): { readonly answer: TokenEndpointScript; readonly arm: HitlWorld["scriptEntra"] } => {
+  let current: TokenEndpointScript | undefined;
   return {
     answer: (request) => current?.(request),
     arm: (responder) => {

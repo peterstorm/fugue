@@ -34,7 +34,7 @@ import { redactSecret } from "../../domain/redacted-secret.js";
 import { boundAs } from "../../domain/__tests__/fixtures/admitted-run.js";
 import { accessOf } from "../../domain/run-access.js";
 import { admitDelegatedPresentation, planRunAuthority } from "../../domain/run-authority.js";
-import { type Unbranded } from "../../domain/primitives.js";
+import type { Unbranded, EpochMs } from "../../domain/primitives.js";
 import type {
   AppAccess,
   BoundAuthority,
@@ -53,7 +53,6 @@ import type {
   RunAccess,
   UserDelegatedAuthority,
 } from "../../domain/run-authority-contract.js";
-import type { EpochMs } from "../../domain/primitives.js";
 import { BASE_ENV, DELEGATION_ENV, deploymentEnv, legsOf } from "./identity-deployment-env.js";
 
 /** The HITL run TTL every fixture deployment runs under: the largest custody max a leg here may take. */

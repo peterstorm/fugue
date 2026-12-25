@@ -1,6 +1,7 @@
 /**
- * Property tests for run-authority.ts: the two-pass run-start planner and the
- * run's access (CT-1, AD-5, AD-12, AD-13, AD-9).
+ * Property tests for run-authority.ts and the modules beside it (run-access.ts,
+ * run-authority-views.ts, -drift.ts and -wire.ts): the two-pass run-start
+ * planner and the run's access (CT-1, AD-5, AD-12, AD-13, AD-9).
  *
  * Every generated value is built the way production builds it: catalogs
  * through parseCapabilityCatalog, identity topologies through parseHostConfig

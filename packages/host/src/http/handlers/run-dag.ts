@@ -18,21 +18,13 @@
  */
 
 import type { Context } from "hono";
-import type {
-  Result,
-  NodeContext,
-  FrameworkError,
-  ScopedLlmMeter,
-  RunId,
-  DagId,
-} from "@fuguejs/framework";
+import type { Result, NodeContext, FrameworkError, ScopedLlmMeter, RunId, DagId, DagDef } from "@fuguejs/framework";
 import {
   formatFrameworkError,
   runId as makeRunId,
   safeErrorMessage,
   tryDagId,
 } from "@fuguejs/framework";
-import type { DagDef } from "@fuguejs/framework";
 import type { HostEnv } from "../env.js";
 import type { NodeContextForDag } from "../../domain/run-context.js";
 import { authorizeDagAccess } from "./dag-access.js";
@@ -51,9 +43,8 @@ import type { RegisteredDag, Registry } from "../../domain/registry.js";
 import { acquire, release } from "../../domain/concurrency.js";
 import type { AcquireToken, ConcurrencyState } from "../../domain/concurrency.js";
 import { checkCircuit, markSuccess, markFailure } from "../../domain/circuit-guard.js";
-import type { CircuitPermit } from "../../domain/circuit-guard.js";
+import type { CircuitPermit, CircuitPort, CircuitConfig } from "../../domain/circuit-guard.js";
 import { DEFAULTS } from "../../domain/circuit-breaker.js";
-import type { CircuitPort, CircuitConfig } from "../../domain/circuit-guard.js";
 import { classifyFrameworkError } from "../../domain/framework-error-http.js";
 import { durationOfMs, epochMsOf, remainingUntil } from "../../domain/duration.js";
 import type {

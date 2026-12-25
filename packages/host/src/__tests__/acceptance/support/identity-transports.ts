@@ -70,11 +70,6 @@ const formOf = (url: string, body: string): CapturedFormPost => ({
   form: Object.fromEntries(new URLSearchParams(body)),
 });
 
-const tokenResponse = (json: Record<string, unknown>): HttpPostResponse => ({
-  status: 200,
-  json: { token_type: "Bearer", expires_in: 3600, ...json },
-});
-
 const nowSec = (): number => Math.floor(Date.now() / 1000);
 
 /**
@@ -108,7 +103,7 @@ const realmTokenAnswer =
       { kid: REALM_ASSERTION_KID },
     );
     options.ledger.record("realm-assertion", assertion);
-    return tokenResponse({ access_token: assertion, expires_in: 300, scope });
+    return { status: 200, json: { token_type: "Bearer", access_token: assertion, expires_in: 300, scope } };
   };
 
 /** A form-POST transport that captures each request, then answers it by script or, failing that, by default. */

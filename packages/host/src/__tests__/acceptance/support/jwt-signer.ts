@@ -1,6 +1,6 @@
 /** JWT signing for realm and Entra user tokens and realm assertions, and a fake realm signature verifier. */
 
-import { exportJWK, generateKeyPair, jwtVerify, SignJWT } from "jose";
+import { errors, exportJWK, generateKeyPair, jwtVerify, SignJWT } from "jose";
 import type { CryptoKey, JWK } from "jose";
 import { err, ok } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
@@ -38,7 +38,9 @@ const verifyWith = async (publicKey: CryptoKey, token: string): Promise<Result<J
     const { payload } = await jwtVerify(token, publicKey, { algorithms: ["RS256"] });
     return ok(payload);
   } catch (e) {
-    return err(e instanceof Error ? e.name : "verification-failed");
+    // Only jose's own errors are a verdict on the token; anything else is a harness fault.
+    if (e instanceof errors.JOSEError) return err(e.name);
+    throw e;
   }
 };
 

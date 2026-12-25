@@ -16,7 +16,7 @@ import { parseDelegatedScope } from "../delegated-scope.js";
 import { parseDynamicsOrgHost, type DynamicsOrgHost } from "../dynamics-org-host.js";
 import { parseEntraClientId, parseEntraObjectId, parseEntraTenantId } from "../entra-guid.js";
 import { parseRealmSubject } from "../jwt-validation.js";
-import type { Unbranded } from "../primitives.js";
+import type { Unbranded, NonEmptyArray, NonEmptyReadonlySet } from "../primitives.js";
 import { cacheKeyOf, type EncodedCacheKey } from "../token-cache.js";
 import type {
   AuthorityMode,
@@ -29,7 +29,6 @@ import type {
   EntraTenantId,
   RealmSubject,
 } from "../run-authority-contract.js";
-import type { NonEmptyArray, NonEmptyReadonlySet } from "../primitives.js";
 
 /** The Ok value, or a thrown test failure naming the error. */
 export const unwrap = <T, E>(r: Result<T, E>): T => {

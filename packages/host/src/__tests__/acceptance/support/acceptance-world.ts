@@ -56,7 +56,20 @@ import { canonicalTeam, formatToken } from "../../../domain/auth.js";
 import type { AuthenticatedUser, Team } from "../../../domain/auth.js";
 import { epochMsOf } from "../../../domain/duration.js";
 import type { TokenStorePort } from "../../../ports.js";
-import type { AdmitRunAuthorityFn, AdmittedRun, AuthorizedRun, CapabilityCatalog, ComposeRunAuthorityWiringFn, DelegatedAuthorizationHeaderName, DelegatedTokenInvalidReason, Initiator, RunAuthority, RunAuthorityIdentity, RunStartWiring, SyncRunBracket } from "../../../domain/run-authority-contract.js";
+import type {
+  AdmitRunAuthorityFn,
+  AdmittedRun,
+  AuthorizedRun,
+  CapabilityCatalog,
+  ComposeRunAuthorityWiringFn,
+  DelegatedAuthorizationHeaderName,
+  DelegatedTokenInvalidReason,
+  Initiator,
+  RunAuthority,
+  RunAuthorityIdentity,
+  RunStartWiring,
+  SyncRunBracket,
+} from "../../../domain/run-authority-contract.js";
 import { parseEntraObjectId, parseEntraTenantId } from "../../../domain/entra-guid.js";
 import { parseRealmSubject } from "../../../domain/jwt-validation.js";
 import type { brokerAuditPayload } from "../../../adapters/broker-audit.js";

@@ -6,7 +6,13 @@
 
 import { describe, expect, test } from "bun:test";
 import { SignJWT } from "jose";
-import { ON_BEHALF_OF_GRANT, classifyEntraGrant, createIssuedTokens, entraTokenAnswer, issuedOfKind } from "./entra-token-endpoint.js";
+import {
+  ON_BEHALF_OF_GRANT,
+  classifyEntraGrant,
+  createIssuedTokens,
+  entraTokenAnswer,
+  issuedOfKind,
+} from "./entra-token-endpoint.js";
 import type { CapturedFormPost, IssuedToken } from "./entra-token-endpoint.js";
 import { createCredentialLedger } from "./credential-sentinel.js";
 import { isRecord } from "./parse.js";

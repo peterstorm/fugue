@@ -69,7 +69,15 @@
 
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
-import { DAG_INPUT, createTransformNode, dagId as makeDagId, defineDag, gitSha, ok, withHumanReview } from "@fuguejs/framework";
+import {
+  DAG_INPUT,
+  createTransformNode,
+  dagId as makeDagId,
+  defineDag,
+  gitSha,
+  ok,
+  withHumanReview,
+} from "@fuguejs/framework";
 import type { RegisteredDag } from "../../domain/registry.js";
 import type { HitlRedisPort, LogPort, RedisPort } from "../../ports.js";
 import { auditPayloadTagged, createCapturingAuditSink } from "./support/capturing-sinks.js";
@@ -79,8 +87,29 @@ import type { IdentityDeployment } from "./support/identity-deployment.js";
 import type { InMemoryRedis } from "./support/in-memory-redis.js";
 import { approvalChannelShapes, refusalSchema, storedDecisionSchema } from "./support/hitl-wire-schemas.js";
 import type { ApprovalRecord, HumanActionKind, StoredDecision } from "./support/hitl-wire-schemas.js";
-import { ACCEPTANCE_INITIATOR, AGENT_CLIENT, TEAM_A, TENANT_ID, USER_OID, USER_SUB, identityDeploymentOf, GRAPH_CATALOG, MAIL_SEND, SITES_READ, declaredCapabilities } from "./support/acceptance-world.js";
-import { APPROVER, OUTSIDER, TEAMS_APPROVER, checkpointKeyOf, decodeStored, realmUserRef, startedRunId, teamsUserRef } from "./support/hitl-fixtures.js";
+import {
+  ACCEPTANCE_INITIATOR,
+  AGENT_CLIENT,
+  TEAM_A,
+  TENANT_ID,
+  USER_OID,
+  USER_SUB,
+  identityDeploymentOf,
+  GRAPH_CATALOG,
+  MAIL_SEND,
+  SITES_READ,
+  declaredCapabilities,
+} from "./support/acceptance-world.js";
+import {
+  APPROVER,
+  OUTSIDER,
+  TEAMS_APPROVER,
+  checkpointKeyOf,
+  decodeStored,
+  realmUserRef,
+  startedRunId,
+  teamsUserRef,
+} from "./support/hitl-fixtures.js";
 import { TEAM_A_GROUP, buildHitlWorld, initiatorEntraToken } from "./support/hitl-world.js";
 import { eventually, actionOnCard, awaitReview, awaitStatus, mentionsRun, statusOf } from "./support/hitl-waits.js";
 import { approvalsOf, storedApprovals } from "./support/hitl-records.js";

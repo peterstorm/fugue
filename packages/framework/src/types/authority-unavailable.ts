@@ -177,8 +177,7 @@ const persistedReauthorizationRequiredSchema = z.discriminatedUnion("reason", [
     .transform(({ kind, reason, claims }) => ({ kind, reason, ...claimsField(claims) })),
   z.object({ kind: z.literal("reauthorization-required"), reason: z.enum(CUSTODY_REAUTHORIZATION_REASONS) }),
 ]);
-/** Annotated: an inferred type would name this module's private brand symbols in the declaration that embeds it. */
-export const persistedAuthorityUnavailableCauseSchema: z.ZodType<AuthorityUnavailableCause> = z.discriminatedUnion("kind", [
+const persistedCauseArms = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("federation-grant-missing"), grants: persistedNamesSchema }),
   z.object({ kind: z.literal("authority-unconfigured"), missing: persistedNamesSchema }),
   // Rebuilt through its one builder: a cause without a code is recovered without an `aadsts` key.
@@ -192,6 +191,23 @@ export const persistedAuthorityUnavailableCauseSchema: z.ZodType<AuthorityUnavai
     changes: z.tuple([persistedAuthorityChangeSchema], persistedAuthorityChangeSchema),
   }),
 ]);
+
+/** A cause's kind, with its reason where it has one: what a wire arm must exist for. */
+type CauseCase<C> = C extends { readonly kind: infer K extends string; readonly reason: infer R extends string }
+  ? `${K}/${R}`
+  : C extends { readonly kind: infer K extends string }
+    ? K
+    : never;
+type MissingPersistedCause = Exclude<CauseCase<AuthorityUnavailableCause>, CauseCase<z.output<typeof persistedCauseArms>>>;
+
+/**
+ * Exhaustive: a cause without a wire arm does not compile (a ZodType annotation
+ * alone accepts a schema of fewer arms). Annotated, because an inferred type
+ * would name this module's private brand symbols in the declaration that embeds it.
+ */
+export const persistedAuthorityUnavailableCauseSchema: [MissingPersistedCause] extends [never]
+  ? z.ZodType<AuthorityUnavailableCause>
+  : never = persistedCauseArms;
 
 /** The cause's declared fields only, so nothing riding on the value is rendered (INV-3). */
 export const formatAuthorityUnavailableCause = (cause: AuthorityUnavailableCause): string =>

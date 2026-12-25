@@ -19,9 +19,7 @@
  *   - delegated-custody.ts   CustodySeconds, DelegationWindow (INV-8)
  *   - entra-user-token.ts    VerifiedEntraClaims (validateEntraUserTokenClaims), issuerFor
  *   - run-access.ts          RunAccess, UnbrokeredAccess (accessOf, unbrokeredAccessOf, parseRunAccess)
- *   - run-authority.ts and its -views, -drift and -wire modules
- *                            DelegatedTokenExpectation, VerifiedDelegationGrant,
- *                            and every other Fn below
+ *   - run-authority.ts       DelegatedTokenExpectation, VerifiedDelegationGrant
  *   - bound-authority.ts     BoundAuthority (one binder per source: admission, establishment,
  *                            renewal, the persisted record)
  *   - run-authority-admission.ts  AdmittedRun (admitRunAuthority)
@@ -41,16 +39,7 @@
  * a claims request parsed and written out again, never Entra's text.
  */
 
-import type {
-  ClaimsChallenge,
-  DagId,
-  InvocationOrigin,
-  MintingAuthority,
-  NodeId,
-  Result,
-  RunId,
-  Tracer,
-} from "@fuguejs/framework";
+import type { ClaimsChallenge, DagId, InvocationOrigin, MintingAuthority, NodeId, Result, RunId, Tracer } from "@fuguejs/framework";
 import type { LogPort, RedisPort } from "../ports.js";
 import type { AgentClientId, Team } from "./auth.js";
 import type { CapabilityName } from "./capability-catalog.js";

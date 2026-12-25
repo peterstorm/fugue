@@ -3,12 +3,12 @@
 import { match } from "ts-pattern";
 import { ok } from "@fuguejs/framework";
 import type { NodeId, Result, RunId } from "@fuguejs/framework";
+import { formatHostError } from "../domain/host-error.js";
 import type { HostError } from "../domain/host-error.js";
 import type { EpochMs } from "../domain/primitives.js";
 import type {
   ApprovalRequest,
   DecideAttempt,
-  DecisionAttemptOutcome,
   DecisionGate,
   RunView,
   UnauthorizedAttempt,
@@ -27,20 +27,11 @@ import { approverDisplayOf } from "./approval-display.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 import { readEpochMs, requestDirectWakeup } from "./run-service-context.js";
 import type { HitlRunContext } from "./run-service-context.js";
-import { viewRun } from "./view-run.js";
-import type { ViewCtx } from "./view-run.js";
+import { viewRun } from "./read-run-view.js";
+import type { ViewCtx } from "./read-run-view.js";
+import type { ApprovalAnswer } from "./run-service-contract.js";
 
 type ApprovalCtx = ViewCtx & Pick<HitlRunContext, "decisions" | "runQueue" | "audit" | "logger">;
-
-/**
- * What one approval attempt came to (FR-028), with the run as the attempt read
- * it. An attempt at a run the store does not hold is `run-unknown` whatever
- * approver it named (a refusal needs a team to refuse against); its audit
- * record keeps the outcome the attempt came to.
- */
-export type ApprovalAnswer =
-  | { readonly outcome: Extract<DecisionAttemptOutcome, "accepted" | "duplicate" | "not-pending" | "unauthorized">; readonly view: RunView }
-  | { readonly outcome: "run-unknown" };
 
 const RUN_UNKNOWN: ApprovalAnswer = { outcome: "run-unknown" };
 
@@ -118,6 +109,7 @@ export const recordApproval = async (
       channel: request.channel,
       approver: approverDisplayOf(requestApproverOf(request)),
       error: resolved.error.kind,
+      message: formatHostError(resolved.error),
     });
     return resolved;
   }

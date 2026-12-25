@@ -3,7 +3,6 @@
 import { expect } from "bun:test";
 import { z } from "zod";
 import { gitSha, tryFromJson } from "@fuguejs/framework";
-import type { FrameworkError } from "@fuguejs/framework";
 import { parseOrFail } from "./parse.js";
 import { ACCEPTANCE_USER, createAcceptanceSigners, ENTRA_TENANT, TENANT_ID } from "./acceptance-world.js";
 import type { AcceptanceSigners, HttpExchange, RealmUserClaims } from "./acceptance-world.js";
@@ -63,11 +62,8 @@ export const startedRunId = (started: Exchange): string => {
   return parseOrFail(startedSchema, started.json, "the run start response").data.runId;
 };
 
-// ── The CT-3 catalog and DAGs: real framework nodes calling the narrowed handles ──
+// ── What the nodes act on ───────────────────────────────────────────────────
 
 export const sha = gitSha("e".repeat(40));
 export const MAIL = { from: "agent@acme.test", to: "lead@acme.test", subject: "Follow-up", body: "Drafted by the agent." };
 export const SITE_ID = "acme.sharepoint.com,site-1";
-
-/** A per-world lever on one node, acting on a fake edge; a returned error fails the node. */
-export type NodeHook = () => Promise<FrameworkError | void>;

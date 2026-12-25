@@ -6,8 +6,9 @@
  * `CapabilityCatalog`. The owner rows landed in Phase 1; the siblings join
  * this file in the Wave that adds each one:
  *
- *   - the run-authority module (here): admission's access, the mint-path
- *     route over it, and the drift row (its admitted-authority check reports
+ *   - the modules beside it that read a run's access (here): admission's access
+ *     (run-access.ts), the mint-path route over it (run-authority-views.ts), and
+ *     the drift row (run-authority-drift.ts: its admitted-authority check reports
  *     mode-changed, and resource-changed (IN-22), for exactly the entries whose
  *     owner answer changed between two catalogs)
  *   - the capability-authority adapter: the mint path over a run the real

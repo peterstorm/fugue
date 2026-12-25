@@ -2,7 +2,7 @@
 
 import type { Tracer } from "@fuguejs/framework";
 import type { LogPort } from "../../../ports.js";
-import type { RecordedCall } from "./in-memory-redis.js";
+import type { RecordedCall } from "./recorded-call.js";
 
 export type CapturedLogLine = {
   readonly level: "info" | "warn" | "error";

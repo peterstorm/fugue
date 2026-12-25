@@ -95,7 +95,7 @@ import type { EpochMs } from "../domain/primitives.js";
 import { tenantId } from "../domain/tenant-id.js";
 import { createRedisRunStore } from "../hitl/adapters/run-store.js";
 import { createRunLeaseAuthority } from "../hitl/ports.js";
-import type { RunStatusUpdate } from "../hitl/run-status.js";
+import type { RunStatusUpdate, WorkerStatusUpdate } from "../hitl/run-status.js";
 import { tryRunTimestampMs } from "../hitl/types.js";
 import { createInMemoryRedis } from "./acceptance/support/in-memory-redis.js";
 import { isRecord } from "./acceptance/support/parse.js";
@@ -114,7 +114,6 @@ import {
   userDelegatedBound,
 } from "./fixtures/delegation-fixtures.js";
 import { SILENT_LOGGER, UNBROKERED_AUTHORITY } from "./fixtures/run-authority-fakes.js";
-import type { WorkerStatusUpdate } from "../hitl/run-status.js";
 
 // ── Generated establishments and re-authorizations ───────────────────────────
 

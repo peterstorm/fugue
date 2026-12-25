@@ -17,7 +17,9 @@ import type {
   RouteRequirementFn,
   RunAccess,
 } from "./run-authority-contract.js";
-import { admittedEntryOf, atLeastOne, sortedNames } from "./run-access.js";
+import { admittedEntryOf } from "./run-access.js";
+import { byCodeUnit } from "./code-unit-order.js";
+import type { NonEmptyArray } from "./primitives.js";
 
 // ── Execution views ──────────────────────────────────────────────────────────
 
@@ -26,6 +28,15 @@ export const originOf: OriginOfFn = (run) =>
   run.kind === "agent"
     ? { kind: "agent", agentClientId: run.agentClientId }
     : { kind: "user", sub: run.initiator.realmSub, agentClientId: run.agentClientId };
+
+/** `xs`, which its caller's type proves non-empty; an empty one is a defect. */
+const atLeastOne = <T>(xs: readonly T[]): NonEmptyArray<T> => {
+  const [first, ...rest] = xs;
+  if (first === undefined) throw new Error("invariant: a list its type proves non-empty is empty");
+  return [first, ...rest];
+};
+
+const sortedNames = (entries: ReadonlyMap<string, unknown>): string[] => [...entries.keys()].sort(byCodeUnit);
 
 /** AD-9: who a run acts as, per capability; delegating exactly when the access is. */
 export const executesAsOf: ExecutesAsOfFn = (authority) => {
