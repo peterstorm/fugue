@@ -61,7 +61,7 @@ import type { QueueBackend, WorkerHandle } from "@fuguejs/framework";
 import { logWithoutThrowing } from "./diagnostic-logging.js";
 import type { HitlRunService } from "./hitl/service.js";
 import { createWebhookNotifier, fetchWebhookHttp } from "./hitl/adapters/webhook-notifier.js";
-import type { HumanReviewNotifierPort } from "./hitl/ports.js";
+import type { FindTeamsApprover, HumanReviewNotifierPort } from "./hitl/ports.js";
 import { createBotFrameworkNotifier } from "./hitl/adapters/bot/notifier.js";
 import { createBotConnector } from "./hitl/adapters/bot/connector.js";
 import { checkBotCredential, describeUnusableCertificate } from "./hitl/adapters/bot/bot-credential.js";
@@ -72,7 +72,8 @@ import { createRedisReviewCardStore } from "./hitl/adapters/bot/review-card-stor
 import { createReviewCards } from "./hitl/adapters/bot/review-cards.js";
 import type { ReviewCards } from "./hitl/adapters/bot/review-cards.js";
 import { handleBotActivity } from "./hitl/adapters/bot/messages-handler.js";
-import { describeRejectedApproverKey, parseApproverTeams } from "./hitl/identity.js";
+import { createGroupApprovers } from "./hitl/adapters/bot/group-approvers.js";
+import { describeRejectedApproverKey, listedApprovers, parseApproverTeams } from "./hitl/identity.js";
 import type { BotResponse } from "./hitl/adapters/bot/messages-handler.js";
 import { startSyncLoop } from "./sync/sync-loop.js";
 import type { SyncLoopHandle, SyncLogger, SyncConfig } from "./sync/sync-loop.js";
@@ -428,6 +429,18 @@ const startDurableRunEngine = async (
   return { service, worker, reconciliation };
 };
 
+/** Who approves in Teams: the members of `HITL_APPROVER_GROUPS` when set, else `HITL_APPROVER_TEAMS`, each parsed once. */
+export const approversOf = (
+  signIn: Extract<HitlNotifierSelection, { readonly kind: "bot-framework" }>,
+  config: Pick<HostConfig, "HITL_APPROVER_GROUPS" | "HITL_APPROVER_TEAMS">,
+  logger: LogPort,
+): FindTeamsApprover => {
+  if (config.HITL_APPROVER_GROUPS !== undefined) return createGroupApprovers(config.HITL_APPROVER_GROUPS, signIn, logger);
+  const { approvers, rejected } = parseApproverTeams(config.HITL_APPROVER_TEAMS);
+  for (const key of rejected) logger.warn(describeRejectedApproverKey(key));
+  return listedApprovers(approvers);
+};
+
 /** Log the live transport; the in-Teams one also gets its inbound endpoint. */
 const connectInboundTransport = (
   selection: HitlNotifierSelection,
@@ -438,9 +451,7 @@ const connectInboundTransport = (
   const { config, sharedInfra, logger } = args;
   if (selection.kind === "bot-framework" && bot !== undefined) {
     const verify = createBotTokenVerifier({ appId: selection.appId });
-    // FR-041: parsed once; a key naming no approver is logged at boot.
-    const approvers = parseApproverTeams(config.HITL_APPROVER_TEAMS);
-    for (const rejected of approvers.rejected) logger.warn(describeRejectedApproverKey(rejected));
+    const findApprover = approversOf(selection, config, logger);
     logger.info("HITL durable run engine enabled (Bot Framework in-Teams transport)");
     return (input) =>
       handleBotActivity(
@@ -449,7 +460,7 @@ const connectInboundTransport = (
           hitl: service,
           ...bot,
           // FR-041: authorized against the run's persisted owning team, as over HTTP.
-          approverTeams: approvers.approvers,
+          findApprover,
           // FR-041: routes each team's cards to its own channel.
           teamChannels: config.HITL_TEAM_CHANNELS,
           logger: sharedInfra.logger,

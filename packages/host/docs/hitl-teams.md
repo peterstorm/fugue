@@ -78,6 +78,9 @@ decision goes to the current gate.
 | `BOT_APP_CERTIFICATE_PATH` | bot transport, or the password | PEM file with the bot's certificate and its private key (ADR-0127). Read at every sign-in |
 | `BOT_APP_PASSWORD` | bot transport, or the certificate | Bot app client secret |
 | `BOT_TOKEN_URL` | optional | Override the BF token endpoint (single-tenant bots) |
+| `HITL_APPROVER_GROUPS` | bot transport, or the list | Entra group → team ids: a group's members approve for those teams ([who may approve](#who-may-approve), ADR-0128) |
+| `HITL_APPROVER_TEAMS` | bot transport, or the groups | User object id → team ids, kept by hand |
+| `HITL_TEAM_CHANNELS` | optional | Teams team id → team, for each team's own review channel |
 | `HITL_RUN_TTL_SEC` | optional | TTL for persisted runs/decisions (default 7 days) |
 | `HITL_LOCK_TTL_SEC` | optional | Single-flight lock TTL per execution slice (default 300s) |
 | `HITL_WORKER_CONCURRENCY` | optional | Concurrent run slices (default 4) |
@@ -100,7 +103,8 @@ from a team token and routes no signed-in user, so it refuses to boot with
 `REVIEW_PAGE_CLIENT_ID` set.
 
 **Who may review here is decided by the token's `teams` claim**, not by
-`HITL_APPROVER_TEAMS`, which only covers the buttons in Teams. Keep the two in step.
+`HITL_APPROVER_GROUPS` or `HITL_APPROVER_TEAMS`, which only cover the buttons in Teams.
+Keep the two in step, for example by filling the claim from the same Entra groups.
 
 Create a client for it in the realm (Keycloak):
 
@@ -154,6 +158,24 @@ To try all of it against a throwaway Keycloak and a real browser, run
    reviews. Adding the bot fires a `conversationUpdate`, and the host stores that
    channel as the review channel of the team `HITL_TEAM_CHANNELS` maps it to.
 
+### Who may approve
+
+Use Entra groups where you can: a person taken out of the group can no longer approve,
+without a change to the host. Entra needs some seconds to spread the change (six in our test). Every Teams team is itself such a group.
+
+1. Give the bot's app the application permissions `GroupMember.Read.All` and
+   `User.ReadBasic.All` on Microsoft Graph, with an administrator's consent. Entra can take
+   an hour before its tokens carry them.
+2. Set `BOT_TOKEN_URL` to the tenant's own endpoint. The host refuses to start without it.
+3. Set `HITL_APPROVER_GROUPS` to a JSON map from the group's object id to team ids, such as
+   `{"<group-id>":["business-sales"]}`. Members of nested groups count too.
+
+Every click asks Microsoft Graph. When it does not answer, nothing is recorded, the clicker
+is asked to try again, and the host logs why. A group with hidden membership does not work.
+
+Without groups, list each approver in `HITL_APPROVER_TEAMS` (`{"<user-object-id>":["business-sales"]}`)
+and restart the host for every change. The host refuses to start with both.
+
 ### Which channel gets the reviews
 
 A team has one review channel: the first one the bot is added to.
@@ -203,11 +225,11 @@ A team has one review channel: the first one the bot is added to.
   single-flight Redis lock serialises processing per run.
 
 - **Button clicks are authorized per team**, at parity with the HTTP approval
-  path. The clicker's `from.aadObjectId` is resolved through `HITL_APPROVER_TEAMS`
-  (`aadObjectId → team ids`) and checked against the run's owning DAG team; an
-  unknown or non-member clicker is refused ("not authorized to act on this
-  review") and nothing is recorded. With no `HITL_APPROVER_TEAMS`, no one can
-  approve from Teams. `HITL_TEAM_CHANNELS` (`aadGroupId → team`) routes each
+  path. The clicker's `from.aadObjectId` is resolved to teams through their Entra
+  groups (`HITL_APPROVER_GROUPS`, ADR-0128) or a list (`HITL_APPROVER_TEAMS`)
+  and checked against the run's owning DAG team; an unknown or non-member clicker
+  is refused ("not authorized to act on this review") and nothing is recorded.
+  With neither setting, no one can approve from Teams. `HITL_TEAM_CHANNELS` (`aadGroupId → team`) routes each
   team's cards to its own channel, a confidentiality measure on top of that check.
   Verified live on a test tenant on 2026-12-06 (`examples/live-e2e/README.md`,
   "Teams review cards").

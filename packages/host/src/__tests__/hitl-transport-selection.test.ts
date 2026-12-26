@@ -20,8 +20,12 @@
  *   - neither transport configured → disabled/unconfigured (HITL stays off).
  */
 
-import { describe, it, expect } from "bun:test";
-import { selectHitlNotifierTransport } from "../host.js";
+import { afterEach, describe, it, expect } from "bun:test";
+import { approversOf, selectHitlNotifierTransport } from "../host.js";
+import { parseApproverGroups } from "../domain/approver-groups.js";
+import { markTeam } from "../domain/auth.js";
+import { parseEntraObjectId } from "../domain/entra-guid.js";
+import { testLogger } from "./fixtures/host-boot-fakes.js";
 
 type SelectionConfig = Parameters<typeof selectHitlNotifierTransport>[0];
 
@@ -121,5 +125,39 @@ describe("selectHitlNotifierTransport (boot wiring, ADR-0060)", () => {
   it("neither transport configured → disabled/unconfigured (HITL stays off)", () => {
     const selection = selectHitlNotifierTransport(base({}));
     expect(selection).toEqual({ kind: "disabled", reason: "unconfigured" });
+  });
+});
+
+describe("approversOf (ADR-0128)", () => {
+  const BOT = { kind: "bot-framework", appId: "app-1", credential: { kind: "secret", secret: "pw-1" }, tokenUrl: "https://login.example/tenant/token" } as const;
+  const GROUP = "aaaaaaaa-0000-4000-8000-00000000000a";
+  const ALICE = "bbbbbbbb-0000-4000-8000-00000000000b";
+  const realFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = realFetch; });
+
+  /** Alice as `config` finds her, and every address asked. */
+  const findAlice = async (config: Parameters<typeof approversOf>[1]) => {
+    const urls: string[] = [];
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      urls.push(String(url));
+      return Response.json(String(url) === BOT.tokenUrl ? { access_token: "t", expires_in: 3600 } : { value: [GROUP] });
+    }) as typeof fetch;
+    const alice = parseEntraObjectId(ALICE);
+    if (!alice.ok) throw new Error(alice.error);
+    const found = await approversOf(BOT, config, testLogger())(alice.value);
+    return { found: found.ok ? found.value?.canRunDag(markTeam("sales")) : found.error, urls };
+  };
+
+  it("asks Entra, signed in at the bot's own endpoint, when groups are set", async () => {
+    const groups = parseApproverGroups({ [GROUP]: ["sales"] });
+    if (!groups.ok) throw new Error(groups.error);
+    expect(await findAlice({ HITL_APPROVER_GROUPS: groups.value, HITL_APPROVER_TEAMS: {} })).toEqual({
+      found: true,
+      urls: [BOT.tokenUrl, `https://graph.microsoft.com/v1.0/users/${ALICE}/checkMemberGroups`],
+    });
+  });
+
+  it("reads the list, asking nobody, when they are not", async () => {
+    expect(await findAlice({ HITL_APPROVER_GROUPS: undefined, HITL_APPROVER_TEAMS: { [ALICE]: ["sales"] } })).toEqual({ found: true, urls: [] });
   });
 });

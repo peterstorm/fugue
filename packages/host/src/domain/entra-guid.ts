@@ -12,6 +12,7 @@ import type { Result } from "@fuguejs/framework";
 import type {
   EntraApplicationObjectId,
   EntraClientId,
+  EntraGroupId,
   EntraObjectId,
   EntraPermissionId,
   EntraPrincipal,
@@ -27,6 +28,7 @@ type EntraIdOf = {
   readonly "entra-tenant-id-invalid": EntraTenantId;
   readonly "entra-client-id-invalid": EntraClientId;
   readonly "entra-object-id-invalid": EntraObjectId;
+  readonly "entra-group-id-invalid": EntraGroupId;
   readonly "entra-application-object-id-invalid": EntraApplicationObjectId;
   readonly "entra-service-principal-id-invalid": EntraServicePrincipalId;
   readonly "entra-permission-id-invalid": EntraPermissionId;
@@ -43,6 +45,8 @@ export const parseEntraTenantId = guidParser("entra-tenant-id-invalid");
 export const parseEntraClientId = guidParser("entra-client-id-invalid");
 
 export const parseEntraObjectId = guidParser("entra-object-id-invalid");
+
+export const parseEntraGroupId = guidParser("entra-group-id-invalid");
 
 export const parseEntraApplicationObjectId = guidParser("entra-application-object-id-invalid");
 

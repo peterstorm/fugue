@@ -1,10 +1,12 @@
 /** HITL approver identity (FR-041, US5, SC-006): who an HTTP caller or Teams card clicker approves as. */
 
+import { ok } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import { markTeam } from "../domain/auth.js";
 import type { AuthIdentity, Team, TeamsApprover } from "../domain/auth.js";
 import { parseEntraObjectId } from "../domain/entra-guid.js";
 import type { EntraObjectId } from "../domain/run-authority-contract.js";
+import type { ApproverUnchecked, FindTeamsApprover } from "./ports.js";
 import type { HttpApproverRef } from "./types.js";
 
 /**
@@ -78,7 +80,14 @@ export const describeRejectedApproverKey = (rejected: RejectedApproverKey): stri
  * The `TeamsApprover` a card click authorizes as, at parity with the HTTP path:
  * `canAccessDag` delegates to its `canRunDag` exactly as for a realm user
  * (FR-041). No realm subject or tenant is fabricated.
- *
+ */
+export const teamsApproverFor = (aadObjectId: EntraObjectId, teams: readonly Team[]): TeamsApprover => ({
+  kind: "teams-approver",
+  aadObjectId,
+  canRunDag: (dagTeam: Team) => teams.includes(dagTeam),
+});
+
+/**
  * Fail closed (SC-006): an unmapped `aadObjectId` is `undefined`, and the
  * caller refuses the click; an empty team set authorizes no team.
  */
@@ -87,10 +96,21 @@ export const teamsApproverIn = (
   aadObjectId: EntraObjectId,
 ): TeamsApprover | undefined => {
   const teams = approvers.get(aadObjectId);
-  if (teams === undefined) return undefined;
-  return {
-    kind: "teams-approver",
-    aadObjectId,
-    canRunDag: (dagTeam: Team) => teams.includes(dagTeam),
-  };
+  return teams === undefined ? undefined : teamsApproverFor(aadObjectId, teams);
 };
+
+/** Approvers from the configured list, which always answers. */
+export const listedApprovers = (approvers: ApproverTeams): FindTeamsApprover =>
+  async (aadObjectId) => ok(teamsApproverIn(approvers, aadObjectId));
+
+/** For the operator's log: what to mend before anyone can approve. */
+export const describeApproverUnchecked = (unchecked: ApproverUnchecked): string =>
+  match(unchecked)
+    .with({ kind: "bot-token-unavailable" }, ({ reason }) => reason)
+    .with({ kind: "directory-timeout" }, () => "Microsoft Graph did not answer in time")
+    .with({ kind: "directory-unreachable" }, ({ cause }) => `Microsoft Graph could not be reached (${cause})`)
+    .with({ kind: "directory-refused", status: 403 }, ({ code }) =>
+      `Microsoft Graph refused the bot's app: HTTP 403${code === undefined ? "" : ` (${code})`} — it needs the application permissions GroupMember.Read.All and User.ReadBasic.All with admin consent, which can take an hour to apply`)
+    .with({ kind: "directory-refused" }, ({ status, code }) => `Microsoft Graph refused: HTTP ${status}${code === undefined ? "" : ` (${code})`}`)
+    .with({ kind: "directory-unreadable" }, () => "Microsoft Graph's answer could not be read")
+    .exhaustive();

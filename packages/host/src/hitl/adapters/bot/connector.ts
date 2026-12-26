@@ -1,113 +1,29 @@
 /**
  * Production BotConnector (ADR-0060): posts a proactive activity to the Bot
- * Framework connector service, or edits one it posted, over `fetch` with an
- * app-only client_credentials token, cached until shortly before expiry. The
- * bot's credential (`bot-credential.ts`) is never logged.
+ * Framework connector service, or edits one it posted, over `fetch` with the
+ * bot's own token (`bot-token.ts`).
  */
 
 import { ok, err, safeErrorMessage } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
-import { z } from "zod";
-import type { BotCredential } from "../../../domain/bot-credential.js";
 import type { HostError } from "../../../domain/host-error.js";
-import { tokenRefusalOf } from "../../../domain/token-refusal.js";
 import { logWithoutThrowing } from "../../../diagnostic-logging.js";
 import type { LogPort } from "../../../ports.js";
-import { clientProofOf, describeUnusableCertificate } from "./bot-credential.js";
+import { createBotTokenSource } from "./bot-token.js";
+import type { BotSignIn } from "./bot-token.js";
 import { parseTeamsMessageId } from "./ports.js";
 import type { BotConnectorPort, ConversationReference, MessageEditPort, PostedMessage, TeamsMessageId } from "./ports.js";
 import { isJsonObject } from "../../json-object.js";
 import { isTrustedBotServiceUrl } from "./trusted-host.js";
 
-interface BotConnectorConfig {
-  readonly appId: string;
-  readonly credential: BotCredential;
-  /**
-   * Token endpoint. Default is the multi-tenant Bot Framework login. For a
-   * single-tenant bot, pass `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token`.
-   */
-  readonly tokenUrl?: string;
-  /** OAuth scope for the connector token. Default `https://api.botframework.com/.default`. */
-  readonly scope?: string;
+interface BotConnectorConfig extends BotSignIn {
   /** Defaults to `Date.now`. */
   readonly now?: () => number;
 }
 
-const DEFAULT_TOKEN_URL = "https://login.microsoftonline.com/botframework.com/oauth2/v2.0/token";
-const DEFAULT_SCOPE = "https://api.botframework.com/.default";
-
-const tokenResponseSchema = z.object({
-  access_token: z.string(),
-  // A non-positive value would mint a permanently stale grant; a non-integer/Infinity a never-expiring one.
-  expires_in: z.number().int().positive(),
-});
-
-type TokenResponse = z.infer<typeof tokenResponseSchema>;
-
-type TokenGrant = { readonly token: string; readonly expiresAtMs: number };
-
-type TokenRequest = {
-  readonly tokenUrl: string;
-  readonly scope: string;
-  readonly appId: string;
-  readonly credential: BotCredential;
-};
-
-/**
- * Refresh 60s early, capped at half the lifetime: a token with `expires_in < 60`
- * would otherwise be stale on write and refetched on every call.
- */
-const grantFrom = (response: TokenResponse, nowMs: number): TokenGrant => {
-  const skewSeconds = Math.min(60, response.expires_in / 2);
-  return {
-    token: response.access_token,
-    expiresAtMs: nowMs + (response.expires_in - skewSeconds) * 1000,
-  };
-};
+const CONNECTOR_SCOPE = "https://api.botframework.com/.default";
 
 const notificationFailed = (operation: string): HostError => ({ kind: "notification-failed", operation });
-
-/** The refusal's codes, which tell a certificate Entra does not know from an outage; empty when the answer names none. */
-const refusalSuffixOf = async (res: Response): Promise<string> => {
-  const body: unknown = await res.json().catch(() => undefined);
-  const { error, errorCodes } = tokenRefusalOf(body);
-  const codes = [...(error === undefined ? [] : [error]), ...errorCodes.map((code) => `AADSTS${code}`)];
-  return codes.length === 0 ? "" : ` (${codes.join(", ")})`;
-};
-
-const fetchTokenResponse = async (request: TokenRequest, nowMs: number, logger?: LogPort): Promise<Result<TokenResponse, HostError>> => {
-  const proof = await clientProofOf(request.credential, request, nowMs, logger);
-  if (!proof.ok) return err(notificationFailed(`bot token: ${describeUnusableCertificate(proof.error)}`));
-  const body = new URLSearchParams({
-    grant_type: "client_credentials",
-    client_id: request.appId,
-    ...proof.value,
-    scope: request.scope,
-  });
-  let res: Response;
-  try {
-    res = await fetch(request.tokenUrl, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: body.toString(),
-    });
-  } catch (e) {
-    return err(notificationFailed(`bot token fetch: ${safeErrorMessage(e)}`));
-  }
-  if (!res.ok) return err(notificationFailed(`bot token endpoint HTTP ${res.status}${await refusalSuffixOf(res)}`));
-  let raw: unknown;
-  try {
-    // A malformed 200 body is `notification-failed`, not an `onHumanReview` hook
-    // crash (which would burn the hook retry budget).
-    raw = await res.json();
-  } catch (e) {
-    return err(notificationFailed(`bot token response not valid JSON: ${safeErrorMessage(e)}`));
-  }
-  const parsed = tokenResponseSchema.safeParse(raw);
-  return parsed.success
-    ? ok(parsed.data)
-    : err(notificationFailed("bot token response missing access_token/expires_in"));
-};
 
 type Conversation = Pick<ConversationReference, "serviceUrl" | "conversationId">;
 
@@ -171,23 +87,7 @@ const postedMessageOf = async ({ serviceUrl, conversationId }: Conversation, res
 };
 
 export const createBotConnector = (config: BotConnectorConfig, logger?: LogPort): BotConnectorPort & MessageEditPort => {
-  const request: TokenRequest = {
-    tokenUrl: config.tokenUrl ?? DEFAULT_TOKEN_URL,
-    scope: config.scope ?? DEFAULT_SCOPE,
-    appId: config.appId,
-    credential: config.credential,
-  };
-  const now = config.now ?? Date.now;
-
-  let cached: TokenGrant | null = null;
-
-  const getToken = async (): Promise<Result<string, HostError>> => {
-    if (cached !== null && now() < cached.expiresAtMs) return ok(cached.token);
-    const response = await fetchTokenResponse(request, now(), logger);
-    if (!response.ok) return err(response.error);
-    cached = grantFrom(response.value, now());
-    return ok(cached.token);
-  };
+  const getToken = createBotTokenSource({ ...config, scope: CONNECTOR_SCOPE }, logger);
 
   const authorizedWrite = async (conversation: Conversation, write: ActivityWrite, activity: unknown): Promise<Result<Response, HostError>> => {
     // The only check of a click's or a kept card's serviceUrl; for a send, defence-in-depth behind the capture path's.
@@ -196,7 +96,7 @@ export const createBotConnector = (config: BotConnectorConfig, logger?: LogPort)
       return err(notificationFailed(`bot ${write.kind}: untrusted serviceUrl '${conversation.serviceUrl}'`));
     }
     const tokenRes = await getToken();
-    if (!tokenRes.ok) return err(tokenRes.error);
+    if (!tokenRes.ok) return err(notificationFailed(tokenRes.error.reason));
     return writeActivity(conversation, write, activity, tokenRes.value, logger);
   };
 

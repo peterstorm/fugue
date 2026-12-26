@@ -15,8 +15,9 @@ import { epochMsOf } from "../../../../domain/duration.js";
 import type { RunMetadata, RunTimestampMs } from "../../../types.js";
 import { approvalServiceOver } from "../../../__tests__/fixtures/approval-service.js";
 import type { ApprovalService } from "../../../__tests__/fixtures/approval-service.js";
-import { parseApproverTeams } from "../../../identity.js";
-import type { ApproverTeamMap, ApproverTeams } from "../../../identity.js";
+import { listedApprovers, parseApproverTeams } from "../../../identity.js";
+import type { ApproverTeamMap } from "../../../identity.js";
+import type { FindTeamsApprover } from "../../../ports.js";
 import type { LogPort } from "../../../../ports.js";
 import { buildResolvedCard, buildReviewCard, REVIEW_VERB } from "../card.js";
 import type { ResolvedReview } from "../card.js";
@@ -277,8 +278,8 @@ const ALICE_OID = "aaaaaaaa-0000-4000-8000-00000000000a";
 const MALLORY_OID = "dddddddd-0000-4000-8000-00000000000d";
 const UNKNOWN_OID = "99999999-0000-4000-8000-000000000009";
 /** The approvers of a config map, parsed as the composition root parses them once at boot. */
-const approversOf = (raw: ApproverTeamMap): ApproverTeams => parseApproverTeams(raw).approvers;
-const APPROVER_TEAMS = approversOf({ [ALICE_OID]: ["sales"], [MALLORY_OID]: ["marketing"] });
+const approversOf = (raw: ApproverTeamMap): FindTeamsApprover => listedApprovers(parseApproverTeams(raw).approvers);
+const FIND_APPROVER = approversOf({ [ALICE_OID]: ["sales"], [MALLORY_OID]: ["marketing"] });
 // The Teams team `aadGroupId` → fugue team map (HITL_TEAM_CHANNELS).
 const TEAM_CHANNELS: Record<string, string> = { "grp-sales": "sales" };
 /** Build the bot deps with the FR-041 approver-map authz wiring. */
@@ -291,7 +292,7 @@ const botDeps = (
   hitl,
   conversations,
   cards: reviewCardsOver(),
-  approverTeams: APPROVER_TEAMS,
+  findApprover: FIND_APPROVER,
   teamChannels: TEAM_CHANNELS,
   ...overrides,
 });
@@ -842,6 +843,35 @@ describe("bot messages handler — approver authorization (FR-041, SC-006)", () 
     expect(warnings).toEqual([{ message: "hitl/bot: decision refused — approver not authorized for the run's team", data: { runId: "run-1", cause } }]);
   });
 
+  it("a click whose clicker could not be checked decides nothing, says so without naming the run, and is an error in the log (ADR-0128)", async () => {
+    const hitl = hitlHolding();
+    const errors: unknown[] = [];
+    const logger: LogPort = { info: () => {}, warn: () => {}, error: (message, data) => { errors.push({ message, data }); } };
+    const res = await clickApprove(hitl, { name: "Alice", aadObjectId: ALICE_OID }, { logger, findApprover: async () => err({ kind: "directory-timeout" }) });
+    expect(res).toEqual({
+      status: 200,
+      body: {
+        statusCode: 200,
+        type: "application/vnd.microsoft.activity.message",
+        value: "Whether you may act on this review could not be checked, so nothing was recorded; please try again in a moment.",
+      },
+    });
+    expect(hitl.requests).toEqual([]);
+    expect(await hitl.decisionAt("review")).toBeNull();
+    expect(errors).toEqual([{
+      message: "hitl/bot: decision not taken — whether the clicker may approve could not be checked",
+      data: { runId: "run-1", error: "Microsoft Graph did not answer in time" },
+    }]);
+  });
+
+  it("a click with no usable object id asks nobody who approves", async () => {
+    const asked: string[] = [];
+    const findApprover: FindTeamsApprover = async (oid) => { asked.push(oid); return ok(undefined); };
+    await clickApprove(hitlHolding(), { name: "Anon" }, { findApprover });
+    await clickApprove(hitlHolding(), { name: "Alice", aadObjectId: "aad-alice" }, { findApprover });
+    expect(asked).toEqual([]);
+  });
+
   it.each([
     ["a non-GUID string", "aad-alice"],
     ["an empty string", ""],
@@ -851,7 +881,7 @@ describe("bot messages handler — approver authorization (FR-041, SC-006)", () 
     // Even a key the map happens to hold must not match an unparsed id.
     const hitl = hitlHolding();
     const res = await clickApprove(hitl, { name: "Alice", aadObjectId: malformed as string }, {
-      approverTeams: approversOf({ [ALICE_OID]: ["sales"], [MALLORY_OID]: ["marketing"], "aad-alice": ["sales"] }),
+      findApprover: approversOf({ [ALICE_OID]: ["sales"], [MALLORY_OID]: ["marketing"], "aad-alice": ["sales"] }),
     });
     await expectRefusedUnrecorded(res, hitl);
   });

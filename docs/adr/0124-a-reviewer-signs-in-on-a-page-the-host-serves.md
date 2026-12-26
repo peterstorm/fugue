@@ -35,7 +35,7 @@ Option 1. `GET /review?run=<id>` answers one static page. It is there only when 
 - A DAG whose reviewers use Teams no longer has to fit its output in a card, once the page is set up.
 - In a multi-tenant deployment a reviewer who only has Teams still sees 4,000 characters.
 - The page needs a public client in the realm, with the exact redirect address `<base>/review`, the host's audience, and the `entra_oid`, `entra_tid` and `teams` claims. `packages/host/docs/hitl-teams.md` lists it.
-- **Who may review on the page is decided by the `teams` claim**, while a button in Teams is decided by `HITL_APPROVER_TEAMS`. The two must agree, or a reviewer can use one and not the other.
+- **Who may review on the page is decided by the `teams` claim**, while a button in Teams is decided by `HITL_APPROVER_TEAMS` or, since [0128](0128-entra-groups-decide-who-approves-in-teams.md), Entra groups. The two must agree, or a reviewer can use one and not the other.
 - A script that ran in the page could use the reviewer's token. That is the cost against option 2, and the reason the page is small, loads nothing from elsewhere and runs under a strict policy.
 - A reason that was typed is lost when the realm refuses to renew the sign-in, because the page must leave to sign in again. When the realm only fails to answer, the page keeps the reason and says that nothing was sent.
 - A run that is rerouted back to the *same* gate has new output under the same `nodeId`. A decision made on the older output is then accepted for the newer one, as with a card in Teams.

@@ -14,7 +14,8 @@ import type {
 import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
 import type { AwaitingReauthorizationStatus, RecordVersion, Reestablished } from "../domain/delegated-custody-contract.js";
-import type { BoundAuthority } from "../domain/run-authority-contract.js";
+import type { BoundAuthority, EntraObjectId } from "../domain/run-authority-contract.js";
+import type { TeamsApprover } from "../domain/auth.js";
 import type {
   CheckpointEnvelope,
   HitlDecision,
@@ -184,6 +185,20 @@ export type VersionedRun = { readonly record: RunMetadata; readonly version: Rec
 export interface RunQueuePort {
   enqueue(runId: RunId): Promise<Result<void, HostError>>;
 }
+
+/** Why nobody could say whether a clicker is an approver; none carries a token or the directory's text. */
+export type ApproverUnchecked =
+  | { readonly kind: "bot-token-unavailable"; readonly reason: string }
+  | { readonly kind: "directory-timeout" }
+  | { readonly kind: "directory-unreachable"; readonly cause: string }
+  | { readonly kind: "directory-refused"; readonly status: number; readonly code?: string }
+  | { readonly kind: "directory-unreadable" };
+
+/**
+ * The approver a Teams clicker is, or `undefined` for a person who approves for
+ * no team. An Err is neither: nothing may be decided on it. Never rejects.
+ */
+export type FindTeamsApprover = (clicker: EntraObjectId) => Promise<Result<TeamsApprover | undefined, ApproverUnchecked>>;
 
 /** A gate and the decision recorded at it. */
 export type DecidedGate = { readonly runId: RunId; readonly nodeId: NodeId; readonly decision: HitlDecision };

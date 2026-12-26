@@ -415,6 +415,8 @@ Only needed when a DAG uses human-review gates or identity-scoped capabilities. 
 | `BOT_APP_CERTIFICATE_PATH` | — | PEM file with the bot's certificate and private key (ADR-0127). Set this or `BOT_APP_PASSWORD`, not both |
 | `BOT_APP_PASSWORD` | — | Bot Framework app secret, in place of the certificate |
 | `BOT_TOKEN_URL` | — | Bot Framework token endpoint override |
+| `HITL_APPROVER_GROUPS` | — | Entra group id → team ids: who may approve in Teams, asked of Microsoft Graph at every click (ADR-0128). Needs the tenant's `BOT_TOKEN_URL` |
+| `HITL_APPROVER_TEAMS` | — | User object id → team ids, a hand-kept list in place of the groups |
 | `REALM_JWT_ISSUER` | — | OIDC issuer for end-user (realm) JWT validation; setting it also makes the host *brokered* (ADR 0097) |
 | `REALM_JWT_AUDIENCE` | `fugue-host` | Expected audience for realm JWTs |
 | `AGENT_CLIENT_SCOPES` | — | Fail-closed scope policy for brokered capability tokens |

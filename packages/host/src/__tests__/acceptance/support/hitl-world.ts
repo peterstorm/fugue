@@ -43,7 +43,7 @@ import type { RunDagDeps } from "../../../http/handlers/run-dag.js";
 import { createApproveRunHandler, createGetRunHandler, createReauthorizeRunHandler } from "../../../http/handlers/runs.js";
 import { errorResponse } from "../../../http/response.js";
 import { handleBotActivity } from "../../../hitl/adapters/bot/messages-handler.js";
-import { parseApproverTeams } from "../../../hitl/identity.js";
+import { listedApprovers, parseApproverTeams } from "../../../hitl/identity.js";
 import { createBotFrameworkNotifier } from "../../../hitl/adapters/bot/notifier.js";
 import { createRedisConversationStore } from "../../../hitl/adapters/bot/conversation-store.js";
 import { createRedisReviewCardStore } from "../../../hitl/adapters/bot/review-card-store.js";
@@ -372,7 +372,7 @@ const teamsChannel = async (edges: WorldEdges, run: ComposedRunPath): Promise<Hi
     conversations: run.conversations,
     cards: run.cards,
     // Parsed once, as host.ts's composition root parses it.
-    approverTeams: parseApproverTeams(edges.config.HITL_APPROVER_TEAMS).approvers,
+    findApprover: listedApprovers(parseApproverTeams(edges.config.HITL_APPROVER_TEAMS).approvers),
     teamChannels: edges.config.HITL_TEAM_CHANNELS,
     logger: edges.logger,
   };

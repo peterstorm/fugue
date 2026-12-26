@@ -11,6 +11,7 @@
 
 import { describe, expect, it } from "bun:test";
 import {
+  approverSourceIssues,
   botTransportIssues,
   documentsAdapterIssues,
   parseHostConfig,
@@ -20,6 +21,7 @@ import {
   workerModeIssues,
   type ConfigIssue,
 } from "../config.js";
+import { parseApproverGroups } from "../approver-groups.js";
 
 const CREDENTIALS = { "fugue-agent-mail": { clientId: "fugue-agent-mail", clientSecret: "s3cret" } };
 
@@ -101,6 +103,31 @@ describe("workerModeIssues", () => {
     ["a secrets reference with no tenant", { TENANT_ID: undefined, FUGUE_SECRETS_REF: "/run/secrets/acme.env" }, [{ field: "TENANT_ID", message: PAIRED }]],
   ] as const)("%s", (_case, fields, issues) => {
     expect(workerModeIssues(fields)).toEqual(issues);
+  });
+});
+
+describe("approverSourceIssues (ADR-0128)", () => {
+  const group = parseApproverGroups({ "aaaaaaaa-0000-4000-8000-00000000000a": ["sales"] });
+  if (!group.ok) throw new Error(group.error);
+  const LIST = { "11111111-1111-1111-1111-111111111111": ["sales"] };
+  const TENANT_URL = "https://login.microsoftonline.com/3f2504e0-4f89-41d3-9a0c-0305e82c3301/oauth2/v2.0/token";
+  const BY_LIST = { HITL_APPROVER_GROUPS: undefined, HITL_APPROVER_TEAMS: LIST, BOT_APP_ID: "bot", BOT_TOKEN_URL: undefined };
+  const BY_GROUP = { HITL_APPROVER_GROUPS: group.value, HITL_APPROVER_TEAMS: {}, BOT_APP_ID: "bot", BOT_TOKEN_URL: TENANT_URL };
+  const BOTH = { field: "HITL_APPROVER_GROUPS", message: "Must not be set together with HITL_APPROVER_TEAMS: a person taken out of a group would keep the right the list gives" } as const;
+  const SHARED = {
+    field: "BOT_TOKEN_URL",
+    message: "must be the tenant's own token endpoint (https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token) when HITL_APPROVER_GROUPS is set: the groups are read as the bot's app in that tenant",
+  } as const;
+  it.each([
+    ["the list, over the shared sign-in", BY_LIST, []],
+    ["groups, over the tenant's sign-in", BY_GROUP, []],
+    ["groups with no bot", { ...BY_GROUP, BOT_APP_ID: undefined, BOT_TOKEN_URL: undefined }, []],
+    ["groups beside the list", { ...BY_GROUP, HITL_APPROVER_TEAMS: LIST }, [BOTH]],
+    ["groups over the default sign-in", { ...BY_GROUP, BOT_TOKEN_URL: undefined }, [SHARED]],
+    ["groups over the shared Bot Framework sign-in", { ...BY_GROUP, BOT_TOKEN_URL: "https://login.microsoftonline.com/botframework.com/oauth2/v2.0/token" }, [SHARED]],
+    ["groups over any organisation's sign-in", { ...BY_GROUP, BOT_TOKEN_URL: "https://login.microsoftonline.com/organizations/oauth2/v2.0/token" }, [SHARED]],
+  ] as const)("%s", (_case, fields, issues) => {
+    expect(approverSourceIssues(fields)).toEqual(issues);
   });
 });
 

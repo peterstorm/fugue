@@ -133,9 +133,9 @@ export type AuthIdentity =
 /**
  * A Teams user who clicked a review card's button (FR-041). Not an
  * `AuthIdentity`: a card click carries only the clicker's Entra object id, so no
- * realm subject, `azp` or tenant is fabricated. `canRunDag` tests the approver's
- * config-mapped membership (`HITL_APPROVER_TEAMS`). Built only by
- * `teamsApproverIn` (hitl/identity.ts).
+ * realm subject, `azp` or tenant is fabricated. `canRunDag` tests the teams the
+ * approver was found to approve for (`HITL_APPROVER_TEAMS` or
+ * `HITL_APPROVER_GROUPS`). Built only by `teamsApproverFor` (hitl/identity.ts).
  */
 export type TeamsApprover = {
   readonly kind: "teams-approver";

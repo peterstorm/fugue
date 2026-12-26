@@ -1,6 +1,6 @@
 /**
  * Tests for entra-guid.ts: the one Entra GUID grammar and the only parsers of
- * EntraTenantId, EntraClientId and EntraObjectId.
+ * EntraTenantId, EntraClientId, EntraObjectId and EntraGroupId.
  *
  * - each parser accepts a GUID in any letter case and returns its lowercase
  *   spelling, so two spellings of one id are one brand value (Entra GUIDs are
@@ -21,7 +21,7 @@ import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import type { Result } from "@fuguejs/framework";
 import { epochMsOf } from "../duration.js";
-import { parseEntraClientId, parseEntraObjectId, parseEntraTenantId } from "../entra-guid.js";
+import { parseEntraClientId, parseEntraGroupId, parseEntraObjectId, parseEntraTenantId } from "../entra-guid.js";
 import { issuerFor, validateEntraUserTokenClaims } from "../entra-user-token.js";
 import type { ClaimRefusal, EntraClientId, EntraObjectId, EntraTenantId } from "../run-authority-contract.js";
 import { delegatedTokenExpectation, entraClient, entraObject, entraTenant } from "./fixtures.js";
@@ -35,6 +35,7 @@ const PARSERS: Parser[] = [
   { name: "parseEntraTenantId", parse: parseEntraTenantId, error: "entra-tenant-id-invalid" },
   { name: "parseEntraClientId", parse: parseEntraClientId, error: "entra-client-id-invalid" },
   { name: "parseEntraObjectId", parse: parseEntraObjectId, error: "entra-object-id-invalid" },
+  { name: "parseEntraGroupId", parse: parseEntraGroupId, error: "entra-group-id-invalid" },
 ];
 
 const NOT_STRINGS: readonly unknown[] = [undefined, null, 0, 42, true, {}, [GUID], { toString: () => GUID }];

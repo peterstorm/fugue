@@ -26,7 +26,7 @@ against `main` at authoring time):
 | Inbound messaging endpoint | `packages/host/src/http/router.ts` — `registerTeamsBotRoute` mounts `app.post("/teams/messages", …)` | Registered **before** the team-token auth middleware (Teams authenticates with a Bot Framework JWT, not a `fug_` token). Only mounted when `deps.teamsBot` is wired, i.e. when `BOT_APP_ID` and its credential are set. |
 | Inbound auth (fail-closed) | `packages/host/src/hitl/adapters/bot/verify.ts` | Verifies the inbound `Authorization: Bearer <jwt>` against the Bot Framework JWKS; enforces issuer `https://api.botframework.com` and **audience = the bot's app id** (`BOT_APP_ID`), RS256 only. Any failure → 401; JWKS fetch failure → 503. |
 | Activity handling | `packages/host/src/hitl/adapters/bot/messages-handler.ts` | `conversationUpdate` (bot added) → persist conversation reference (default + per-team via `HITL_TEAM_CHANNELS`); `invoke adaptiveCard/action` with our verb → **authorize the clicker against the run's team** (see below), then record the decision and refresh the card. |
-| **In-Teams approver authz (per-team)** | `messages-handler.ts` + `packages/host/src/hitl/identity.ts` (`parseApproverTeams`, `teamsApproverIn`) | The button click carries the clicker's `from.aadObjectId`; it is resolved through `HITL_APPROVER_TEAMS`, parsed once at boot (fail-closed on an unknown id; a key that is not an Entra object id, or a duplicate of one, is logged as a boot warning) and gated on the SAME `canAccessDag` predicate the HTTP approve path uses, against the run's DAG-owning team. A non-member's (or unknown user's) click is refused and `recordApproval` is never called (SC-006). |
+| **In-Teams approver authz (per-team)** | `messages-handler.ts` + `packages/host/src/hitl/identity.ts` (`parseApproverTeams`, `teamsApproverIn`), or `packages/host/src/hitl/adapters/bot/group-approvers.ts` | The button click carries the clicker's `from.aadObjectId`; it is resolved through the Entra groups of `HITL_APPROVER_GROUPS`, asked at every click (ADR-0128), or through `HITL_APPROVER_TEAMS`, parsed once at boot (fail-closed on an unknown id; a key that is not an Entra object id, or a duplicate of one, is logged as a boot warning) and gated on the SAME `canAccessDag` predicate the HTTP approve path uses, against the run's DAG-owning team. A non-member's (or unknown user's) click is refused and `recordApproval` is never called (SC-006). |
 | Adaptive Card | `packages/host/src/hitl/adapters/bot/card.ts` | AdaptiveCard v1.4, Approve/Reject `Action.Execute` (verb `fugue.review`) with a required reason on reject. |
 | Proactive send | `packages/host/src/hitl/adapters/bot/connector.ts`, `bot-credential.ts` | Mints an app-only connector token via `client_credentials` using `BOT_APP_ID` and its credential (`BOT_APP_CERTIFICATE_PATH` or `BOT_APP_PASSWORD`); default token endpoint `https://login.microsoftonline.com/botframework.com/oauth2/v2.0/token`, scope `https://api.botframework.com/.default`. Single-tenant bots override via `BOT_TOKEN_URL`. |
 | `serviceUrl` allowlist | `packages/host/src/hitl/adapters/bot/trusted-host.ts` | The connector only ever sends its bearer token to `*.botframework.com` / `*.skype.com` / `smba.trafficmanager.net` (SSRF / credential-leak defence). |
@@ -37,7 +37,8 @@ against `main` at authoring time):
 > **In-Teams approver authorization (now enforced — read before installing).**
 > As of Phase 4 (commit `86f82db`), the in-Teams button path **does** bind the
 > clicking user to the run's owning team, at parity with the HTTP approve path.
-> The clicker's `from.aadObjectId` is resolved through `HITL_APPROVER_TEAMS`
+> The clicker's `from.aadObjectId` is resolved through `HITL_APPROVER_GROUPS`
+> (Entra group → team ids) or `HITL_APPROVER_TEAMS`
 > (config map: `aadObjectId → team ids`) to an approver identity — **fail-closed on
 > an unknown id** — and gated on the same `canAccessDag` check the HTTP path uses
 > (`messages-handler.ts`; `parseApproverTeams` and `teamsApproverIn` in `packages/host/src/hitl/identity.ts`). A
@@ -45,7 +46,8 @@ against `main` at authoring time):
 > Per-team conversation routing (`HITL_TEAM_CHANNELS`) additionally delivers each
 > team's cards to its own channel.
 >
-> **Operational requirement:** you MUST populate `HITL_APPROVER_TEAMS` with the
+> **Operational requirement:** you MUST set `HITL_APPROVER_GROUPS`, or populate
+> `HITL_APPROVER_TEAMS` with the
 > AAD object id → team mapping for every approver, or **no one** can approve (the
 > gate fails closed — an empty/absent map authorizes nothing). The old
 > "single-team-per-channel" deployment invariant is **no longer a security
@@ -135,7 +137,8 @@ Set these on the host (cross-checked against
 | `BOT_TOKEN_URL` | `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token` | **required for single-tenant bots**; omit for multi-tenant (defaults to the `botframework.com` login). Must be `https://`. |
 | `HITL_APPROVAL_BASE_URL` | your public host URL (e.g. `https://fugue.example.com`) | recommended; used to build deep-links |
 | `REVIEW_PAGE_CLIENT_ID` | the realm client of the review page | optional, single-tenant hosts only; adds a Review button that opens the whole output. Set up as in `packages/host/docs/hitl-teams.md`, "The review page" |
-| `HITL_APPROVER_TEAMS` | JSON `aadObjectId → string[]` (team ids) for every approver, e.g. `{"<aad-oid>":["business-sales"]}` | **required for in-Teams approvals** — the button-path authz gate fails closed without it (no one can approve) |
+| `HITL_APPROVER_GROUPS` | JSON `Entra group object id → string[]` (team ids), e.g. `{"<group-id>":["business-sales"]}`; the group's members approve | **this or `HITL_APPROVER_TEAMS` is required for in-Teams approvals**, never both; without either no one can approve. Needs the permissions below |
+| `HITL_APPROVER_TEAMS` | JSON `aadObjectId → string[]` (team ids) for every approver, e.g. `{"<aad-oid>":["business-sales"]}` | in place of the groups; a leaver keeps the right until the entry is removed and the host restarted |
 | `HITL_TEAM_CHANNELS` | JSON `aadGroupId → fugue team id`, e.g. `{"<aad-group-id>":"business-sales"}` | optional; routes each team's cards to its own channel (confidentiality) |
 
 Notes:
@@ -147,6 +150,26 @@ Notes:
 **Acceptance:** the host boots without a config error (the bot has one credential,
 its certificate is usable, and the `BOT_TOKEN_URL` https check passes), and
 `GET /health` is green.
+
+### Let Entra groups decide who approves
+
+`HITL_APPROVER_GROUPS` needs a tenant's `BOT_TOKEN_URL` and two application permissions on
+the bot's app: `GroupMember.Read.All` and `User.ReadBasic.All`. An administrator runs:
+
+```bash
+GRAPH=00000003-0000-0000-c000-000000000000
+for NAME in GroupMember.Read.All User.ReadBasic.All; do
+  ROLE=$(az ad sp show --id $GRAPH --query "appRoles[?value=='$NAME'].id" -o tsv)
+  az ad app permission add --id <BOT_APP_ID> --api $GRAPH --api-permissions "$ROLE=Role"
+done
+az ad app permission admin-consent --id <BOT_APP_ID>
+az ad group show --group "<group name>" --query id -o tsv   # the id for HITL_APPROVER_GROUPS
+```
+
+Entra can hand out tokens without the new permissions for up to an hour. Until then a click
+is answered "could not be checked", and the log names the two permissions.
+Test with one person in the group and one outside it. Then remove the first from the group,
+wait half a minute for Entra to spread the change, and click again.
 
 ### Replace the certificate, or move from a client secret to one
 
@@ -196,7 +219,7 @@ to a channel.
 `hitl/bot: captured default conversation reference for proactive reviews`
 (and `captured per-team conversation reference` when the channel's `aadGroupId` is
 mapped in `HITL_TEAM_CHANNELS`). Approval authorization is enforced per-team via
-`HITL_APPROVER_TEAMS` (§0), so a card reaching the wrong channel still cannot be
+`HITL_APPROVER_GROUPS` or `HITL_APPROVER_TEAMS` (§0), so a card reaching the wrong channel still cannot be
 actioned by a non-member — channel placement is now confidentiality, not the
 access gate.
 
@@ -266,9 +289,9 @@ for the production deployment and stays unticked until the operator runs it ther
 - [ ] **Azure Bot + Entra app created** — Microsoft App ID obtained; certificate added; Teams channel enabled (§2).
 - [ ] **Messaging endpoint set** to `https://<host>/teams/messages` (§3).
 - [ ] **`BOT_APP_ID` / `BOT_APP_CERTIFICATE_PATH` configured** on the host (+ `BOT_TOKEN_URL` if single-tenant); host boots clean, `/health` green (§4).
-- [ ] **`HITL_APPROVER_TEAMS` populated** with every approver's `aadObjectId → team ids` (§4) — without it the button-path authz gate fails closed and no approval can be recorded.
+- [ ] **`HITL_APPROVER_GROUPS` set** and its permissions consented to, or `HITL_APPROVER_TEAMS` populated with every approver's `aadObjectId → team ids` (§4) — without it the button-path authz gate fails closed and no approval can be recorded.
 - [ ] **Teams app manifest installed + bot added to its channel(s)** (§5); set `HITL_TEAM_CHANNELS` if routing per-team cards.
-- [ ] **Cross-team refusal verified** — a click from a user NOT in `HITL_APPROVER_TEAMS` for the run's team is refused with "not authorized" and records nothing (SC-006).
+- [ ] **Cross-team refusal verified** — a click from a user who may not approve for the run's team is refused with "not authorized" and records nothing (SC-006).
 - [ ] **Smoke test PASS** — one run observed `suspend → Adaptive Card delivered → Approve → resume → completed` (§6).
 - [ ] **Result recorded** — `runId`, UTC time, and final status captured here (or in issue #24).
 

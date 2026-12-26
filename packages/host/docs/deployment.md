@@ -251,6 +251,8 @@ with 501 when neither transport is configured. See [`hitl-teams.md`](./hitl-team
 | `BOT_APP_CERTIFICATE_PATH` | bot transport, or the password | PEM file with the bot's certificate and private key, readable by the host alone. Mount it as a directory: Kubernetes does not update a `subPath` mount when the secret changes |
 | `BOT_APP_PASSWORD` | bot transport, or the certificate | Bot app client secret |
 | `BOT_TOKEN_URL` | optional | Override the BF token endpoint (single-tenant bots) — must be `https://` |
+| `HITL_APPROVER_GROUPS` | bot transport, or `HITL_APPROVER_TEAMS` | JSON map from Entra group id to team ids: its members approve in Teams for those teams (ADR-0128). Needs the tenant's `BOT_TOKEN_URL` and two Graph permissions; the host refuses to boot with both settings |
+| `HITL_APPROVER_TEAMS` | bot transport, or `HITL_APPROVER_GROUPS` | JSON map from user object id to team ids, kept by hand |
 | `HITL_RUN_TTL_SEC` | optional | TTL for persisted runs/decisions (default 604800 = 7 days) |
 | `HITL_LOCK_TTL_SEC` | optional | Single-flight lock TTL per run slice (default 300) |
 | `HITL_WORKER_CONCURRENCY` | optional | Concurrent HITL run slices the worker processes (default 4) |

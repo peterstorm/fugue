@@ -232,7 +232,7 @@ Four separate axes, for every leg:
 | Delegated establishment and custody (on-behalf-of, AES-256-GCM sealed refresh credential in Redis) | Yes (`packages/host/src/adapters/delegation-establishment.ts`, `packages/host/src/adapters/custody-cipher.ts`, `packages/host/src/adapters/delegated-custody-store-redis.ts`, `packages/host/src/adapters/run-custody-cell.ts`; `packages/host/src/__tests__/acceptance/delegated-continuation.acceptance.test.ts`, `packages/host/src/__tests__/custody-release.matrix.test.ts`) | As the delegated mode; cap `DELEGATED_CUSTODY_MAX_SEC` (default min(604800, `HITL_RUN_TTL_SEC`)) | No evidence recorded | No: test-tenant functional run only (see above) |
 | Re-authorization of a parked HITL run (`POST /runs/:runId/delegation`) | Yes (`packages/host/src/hitl/reauthorize-run.ts`, `packages/host/src/http/handlers/runs.ts`; `packages/host/src/__tests__/acceptance/run-reauthorization.acceptance.test.ts`) | As the delegated mode, plus HITL | No evidence recorded | No: test-tenant functional run only, with the browser check in `examples/delegated-frontend` (see above) |
 | Resume-time authority drift check | Yes (`checkAdmittedAuthority` in `packages/host/src/domain/run-authority-drift.ts`; `packages/host/src/__tests__/acceptance/authority-drift.acceptance.test.ts`) | Always on for brokered HITL runs | No evidence recorded | No evidence recorded |
-| HITL approval recorded with its approver, every attempt audited | Yes (`packages/host/src/hitl/decision.ts`, `packages/host/src/hitl/adapters/decision-store.ts`; `packages/host/src/__tests__/acceptance/hitl-decision-record.acceptance.test.ts`) | On with HITL; Teams approvers through `HITL_APPROVER_TEAMS` | No evidence recorded | No evidence recorded |
+| HITL approval recorded with its approver, every attempt audited | Yes (`packages/host/src/hitl/decision.ts`, `packages/host/src/hitl/adapters/decision-store.ts`; `packages/host/src/__tests__/acceptance/hitl-decision-record.acceptance.test.ts`) | On with HITL; Teams approvers through `HITL_APPROVER_GROUPS` or `HITL_APPROVER_TEAMS` | No evidence recorded | No evidence recorded |
 | Resource containment (`Sites.Selected`, RBAC for Applications in Exchange, Dataverse application user) | Not code: Entra and resource configuration, per agent identity | The provisioning runbook | No evidence recorded | No: test-tenant functional run only; under Agent ID, Exchange and SharePoint refused the agent identity's app-only token (see above) |
 | Realm prerequisites (`entra_oid`/`entra_tid` claims, `entra-exchange` optional scope only on agent clients, no standard token exchange on agent clients) | Not in this repository (the realm config-as-code package) | Realm configuration, deployed before the host | No evidence recorded | No evidence recorded |
 
@@ -652,7 +652,8 @@ reason is a `ReauthorizationReason` (CT-2), naming which; the set is listed in
 
 ADR-0060 (suspend and resume). Approvals come from `POST /runs/:runId/approve`
 (realm user, team or admin) or from the Teams bot (Bot Framework token verified;
-the clicker's `aadObjectId` is authorized through `HITL_APPROVER_TEAMS` with the
+the clicker's `aadObjectId` is authorized through their Entra groups
+(`HITL_APPROVER_GROUPS`, ADR 0128) or the list `HITL_APPROVER_TEAMS`, with the
 same `canAccessDag` predicate, and conversations route per team through
 `HITL_TEAM_CHANNELS`).
 
@@ -685,7 +686,7 @@ values refuse the boot naming their key. Secrets are never logged.
 | Entra identity | `ENTRA_TENANT_ID` and `ENTRA_AGENT_IDENTITIES` (presence keys), `ENTRA_IDENTITY_MODEL` (`agent-id` or `app-registration`), `ENTRA_AGENT_BLUEPRINTS` (`agent-id` only: each agent client's own blueprint). `ENTRA_CLIENT_ID` is removed and refused by name |
 | Delegation (inside a wired Entra leg) | `DELEGATED_CUSTODY_KEYS` (`{active, keys: {kid: base64 32 bytes}}`; sensitive), `DELEGATED_CLIENT_APPS` (comma-separated GUIDs), `DELEGATED_SCOPE` (one scope token), `DELEGATED_CUSTODY_MAX_SEC` |
 | Dynamics | `DYNAMICS_ORG_HOST` (without it, `dynamics:*` capabilities are refused with zero egress) |
-| HITL | `HITL_RUN_TTL_SEC` (default 604800), `HITL_APPROVER_TEAMS`, `HITL_TEAM_CHANNELS`, `BOT_APP_ID`, `BOT_APP_CERTIFICATE_PATH` or `BOT_APP_PASSWORD` |
+| HITL | `HITL_RUN_TTL_SEC` (default 604800), `HITL_APPROVER_GROUPS` or `HITL_APPROVER_TEAMS`, `HITL_TEAM_CHANNELS`, `BOT_APP_ID`, `BOT_APP_CERTIFICATE_PATH` or `BOT_APP_PASSWORD` |
 
 Each leg is wired only when its own keys are present
 (`planAuthorityLegs`). A Keycloak leg missing keys names exactly those keys:

@@ -12,6 +12,7 @@ import { z } from "zod";
 import { match } from "ts-pattern";
 import { ok, err, mapErr, fanConcurrencyCap } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
+import { parseApproverGroups } from "./approver-groups.js";
 import { botCredentialOf } from "./bot-credential.js";
 import type { HostError } from "./host-error.js";
 import type { TenantId } from "./tenant.js";
@@ -468,6 +469,17 @@ const HostConfigFieldsSchema = z.object({
     "HITL_APPROVER_TEAMS must be a JSON object of aadObjectId → string[] (team ids)",
   ),
   /**
+   * `<Entra group id> → ["<team>", …]`, in place of HITL_APPROVER_TEAMS (ADR-0128):
+   * a group's members approve for its teams, asked of Microsoft Graph at each
+   * click. Needs the bot's tenant token endpoint (`approverSourceIssues`).
+   */
+  HITL_APPROVER_GROUPS: presentJsonEnv(
+    z.record(z.string(), z.array(z.string())),
+    "HITL_APPROVER_GROUPS must be valid JSON",
+    "HITL_APPROVER_GROUPS must be a JSON object of Entra group id → string[] (team ids)",
+    parseApproverGroups,
+  ),
+  /**
    * `aadGroupId → "<fugue-team>"` channel routing for the Bot Framework transport
    * (FR-041 (keycloak-entra-wiring), US5). A confidentiality measure, not the
    * security control: who may approve is gated by `canAccessDag`. Unmapped teams
@@ -846,6 +858,29 @@ export const botTransportIssues = (
     : issueWhen(c.BOT_APP_ID !== undefined, "BOT_APP_PASSWORD", "BOT_APP_CERTIFICATE_PATH or BOT_APP_PASSWORD is required when BOT_APP_ID is set");
 };
 
+/** The shared Bot Framework sign-in, which `BOT_TOKEN_URL` defaults to, issues no token for a tenant's directory. */
+const signsInAtOwnTenant = (tokenUrl: string | undefined): boolean =>
+  tokenUrl !== undefined && !["botframework.com", "common", "organizations"].includes(new URL(tokenUrl).pathname.split("/")[1] ?? "");
+
+/** One source of approvers: with both, a person who left the group could keep the right through the list. */
+export const approverSourceIssues = (
+  c: Pick<HostConfigFields, "HITL_APPROVER_GROUPS" | "HITL_APPROVER_TEAMS" | "BOT_APP_ID" | "BOT_TOKEN_URL">,
+): readonly ConfigIssue[] =>
+  c.HITL_APPROVER_GROUPS === undefined
+    ? []
+    : [
+        ...issueWhen(
+          Object.keys(c.HITL_APPROVER_TEAMS).length > 0,
+          "HITL_APPROVER_GROUPS",
+          "Must not be set together with HITL_APPROVER_TEAMS: a person taken out of a group would keep the right the list gives",
+        ),
+        ...issueWhen(
+          c.BOT_APP_ID !== undefined && !signsInAtOwnTenant(c.BOT_TOKEN_URL),
+          "BOT_TOKEN_URL",
+          "must be the tenant's own token endpoint (https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token) when HITL_APPROVER_GROUPS is set: the groups are read as the bot's app in that tenant",
+        ),
+      ];
+
 /**
  * NFR-014: with KEYCLOAK_TOKEN_URL unset the token URL derives from the issuer,
  * so an http:// issuer would POST the agent client secret in cleartext — refused
@@ -951,6 +986,7 @@ const HOST_CONFIG_CHECKS: readonly ((c: HostConfigFields) => readonly ConfigIssu
   oracleCapabilityIssues,
   cdratorBasicClientIssues,
   botTransportIssues,
+  approverSourceIssues,
   realmIssuerIssues,
   reviewPageIssues,
   workerModeIssues,
