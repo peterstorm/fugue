@@ -24,7 +24,7 @@
     "test": "bun test --path-ignore-patterns='dist/**'"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.91.1",
+    "@anthropic-ai/sdk": "^1.23.0",
     "@azure/identity": "^4.14.1",
     "@azure/monitor-opentelemetry-exporter": "1.0.0-beta.47",
     "@opentelemetry/api": "^1.9.1",
