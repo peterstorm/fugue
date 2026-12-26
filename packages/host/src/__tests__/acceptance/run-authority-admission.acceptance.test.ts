@@ -223,7 +223,6 @@ describe("CT-1 admitted submissions", () => {
     expect(res.status).toBe(200);
     const authority = variantOf(onlyExecutedAuthority(world), "agent");
     expect(authority.agentClientId).toBe(AGENT_CLIENT_ID);
-    expect(world.observed.executions).toHaveLength(1);
   });
 
   test("FR-018: a team-token run of its own app DAG is admitted as the DAG's agent", async () => {

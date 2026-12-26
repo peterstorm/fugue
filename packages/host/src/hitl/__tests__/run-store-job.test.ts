@@ -33,15 +33,13 @@ import type {
 import { createRunExecutionFenceAuthority, createRunLeaseAuthority } from "../ports.js";
 import type { RunExecutionJob, RunStorePort } from "../ports.js";
 import { parseTeamsActivityId } from "../types.js";
-import type { ApprovalChannel, ApprovalRecord, CheckpointEnvelope, DecidedAction, HitlDecision, RunRecord } from "../types.js";
+import type { ApprovalRecord, CheckpointEnvelope, HitlDecision, RunRecord } from "../types.js";
 import { makeRunStoreJobLike } from "../run-store-job.js";
 import type { RunStoreJob } from "../run-store-job.js";
-import { approvalRecordOf } from "../decision.js";
-import { parseEntraObjectId, parseEntraPrincipal } from "../../domain/entra-guid.js";
-import { parseRealmSubject } from "../../domain/jwt-validation.js";
-import { markTeam } from "../../domain/auth.js";
+import { approvalRecordOf, outcomeOf } from "../decision.js";
+import { parseEntraObjectId } from "../../domain/entra-guid.js";
 import { epochMsOf } from "../../domain/duration.js";
-import { oidOf, unwrap } from "./fixtures/identity-generators.js";
+import { unwrap } from "./fixtures/identity-generators.js";
 
 const RUN = "run-1" as RunId;
 const EXECUTION_FENCES = createRunExecutionFenceAuthority();
@@ -448,33 +446,6 @@ describe("makeRunStoreJobLike", () => {
   });
 });
 
-const ALICE_SUB = unwrap(parseRealmSubject("realm-alice"));
-const ALICE_ENTRA = unwrap(parseEntraPrincipal({ oid: "11111111-2222-4333-8444-555555555555", tid: "99999999-8888-4777-8666-555555555555" }));
-const CLICKER_OID = oidOf("aaaaaaaa-0000-4000-8000-00000000000a");
-const ACTIVITY = unwrap(parseTeamsActivityId("f:activity-1"));
-
-/**
- * Every approver kind a decision can name, with the exact actor text the gate
- * resolves with: the framework records it as who decided.
- */
-const APPROVERS: readonly { readonly channel: ApprovalChannel; readonly actor: string }[] = [
-  { channel: { channel: "http", approver: { kind: "realm-user", realmSub: ALICE_SUB, entra: ALICE_ENTRA } }, actor: "realm user realm-alice" },
-  { channel: { channel: "http", approver: { kind: "team", team: markTeam("sales") } }, actor: "team sales" },
-  { channel: { channel: "http", approver: { kind: "admin" } }, actor: "admin" },
-  {
-    channel: { channel: "teams", approver: { kind: "teams-user", aadObjectId: CLICKER_OID }, teamsActivityId: ACTIVITY },
-    actor: "teams user aaaaaaaa-0000-4000-8000-00000000000a",
-  },
-];
-
-/** Every action kind, each carrying every field its kind can carry. */
-const ACTIONS: readonly DecidedAction[] = [
-  { kind: "approve" },
-  { kind: "approve-with-edit", newOutput: { edited: true, recipients: ["ops"] } },
-  { kind: "reject", reason: "wrong recipients" },
-  { kind: "reroute", targetNodeId: "draft" as NodeId, reason: "redo the draft" },
-];
-
 describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () => {
   /** The job over `initial` holding `decision` for the gate, as the review hook delivers it. */
   const holding = (port: RunStorePort, decision: HitlDecision, approvals: readonly ApprovalRecord[] = []): RunStoreJob => {
@@ -483,16 +454,11 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
     return job;
   };
 
-  for (const { channel, actor } of APPROVERS) {
-    for (const action of ACTIONS) {
-      it(`AS-043: delivering a ${action.kind} by the ${channel.approver.kind} approver answers the whole action, its actor '${actor}'`, () => {
-        const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
-        const job = expectJob(jobOver(port, initial));
-        // Every field of the action passes through (newOutput, reason, targetNodeId), plus the approver as actor.
-        expect(job.deliver(GATE.nodeId, { ...channel, action, decidedAtMs: DECIDED_AT })).toEqual({ ...action, actor });
-      });
-    }
-  }
+  it("AS-043: delivery answers the gate's outcome for the decision it holds", () => {
+    const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
+    const job = expectJob(jobOver(port, initial));
+    expect(job.deliver(GATE.nodeId, TEAMS_DECISION)).toEqual(outcomeOf(TEAMS_DECISION));
+  });
 
   it("AS-043: a consumed decision's ApprovalRecord is written in the one checkpoint write past its gate, after the run's earlier approvals", async () => {
     const { port, envelopes } = fakeStore(() => Promise.resolve(ok(undefined)));

@@ -2,8 +2,8 @@
  * adapters/run-composition.ts: the per-run factories host.ts wires into its
  * two run paths, composed over the run-authority wiring.
  *
- *   - createRunContextFactory(sharedInfra, routedTenant) hands the
- *     bracket's authority through by identity and builds no origin.
+ *   - createRunContextFactory(sharedInfra, routedTenant) takes no authority:
+ *     its context is the base context, the meter and the spend renewal.
  *   - createDagExecutor(config) mints only through mintingAuthorityOf(the
  *     bracket's AuthorizedRun): every node of a brokered run through its one
  *     handle, as its origin; an unbrokered run mints nothing.

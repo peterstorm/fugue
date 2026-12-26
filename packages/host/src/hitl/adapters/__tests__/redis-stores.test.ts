@@ -32,6 +32,7 @@ import type {
 } from "../../../domain/run-authority-contract.js";
 import type { AgentClientId } from "../../../domain/auth.js";
 import type { ReauthorizedRecord, Reestablished } from "../../../domain/delegated-custody-contract.js";
+import type { ExpiringBytes } from "../../../domain/port/delegated-custody-store.js";
 import { encodeCustody } from "../../../domain/port/delegated-custody-store.js";
 import {
   custodyBindingOf,
@@ -741,7 +742,7 @@ describe("RedisRunStore — getRunVersioned and markReauthorized: the run store'
     const run = await parkedInMemory();
     const { version } = await run.versioned();
     const reestablished = await reestablishedAt(run.bound, ESTABLISHED_AT + 60_000);
-    const custody = new Map<string, { readonly value: string; readonly expiresInSec: number }>();
+    const custody = new Map<string, ExpiringBytes>();
     const next = { version, value: version.raw, ttlSec: RECORD_TTL_SEC } as ReauthorizedRecord;
     const answered = await inMemoryReauthorizationCommit({ runs, custody })(next, reestablished, epochMsOf(nowMs(reestablished)));
     return { answered, custody };
@@ -808,6 +809,20 @@ describe("RedisRunStore — getRunVersioned and markReauthorized: the run store'
     expect(await run.store.markReauthorized(version, await reestablishedAt(run.bound, ESTABLISHED_AT + 60_000))).toEqual(ok("not-current"));
     expect(unwrap(await run.store.getMetadata("run-1" as RunId))).toEqual(before);
     expect(run.store._custody.size).toBe(0);
+  });
+
+  it("the in-memory run store: of two concurrent marks of one version exactly one commits, record and custody both its own", async () => {
+    const run = await parkedInMemory();
+    const { version } = await run.versioned();
+    const rivals = [await reestablishedAt(run.bound, ESTABLISHED_AT + 30_000), await reestablishedAt(run.bound, ESTABLISHED_AT + 60_000)];
+
+    const answers = await Promise.all(rivals.map((rival) => run.store.markReauthorized(version, rival)));
+
+    const winners = rivals.filter((_, i) => { const answer = answers[i]; return answer?.ok === true && answer.value === "marked"; });
+    expect(winners).toHaveLength(1);
+    expect(answers).toContainEqual(ok("not-current"));
+    expect(run.store._custody.get("run-1")?.value).toBe(encodeCustody(winners[0]!.held));
+    expect(unwrap(await run.store.getMetadata("run-1" as RunId))?.authority).toEqual(winners[0]!.bound.authority);
   });
 
   it("the in-memory run store: under one second of the re-established custody left is window-closed, nothing written", async () => {

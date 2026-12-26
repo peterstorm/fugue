@@ -1,4 +1,4 @@
-# ADR-0104: New ports live in domain/port (flagged convention conflict)
+# ADR-0104: New identity ports are owned by the domain (flagged convention conflict)
 
 ## Status
 Accepted (2026-12-02)
@@ -137,10 +137,10 @@ their own (amended 2026-12-26, #75).**
   earn a second implementation become ports.
 
 **Negative:**
-- The host now has five places where ports live (the root aggregator, the
+- The host now has six places where ports live (the root aggregator, the
   HITL ports file, inline supervisor ports, seams declared in adapter files
-  such as `EntraClient`, and the new port directory), and
-  nothing marks which convention new code should follow outside this
+  such as `EntraClient`, the domain contract files, and the new port
+  directory), and nothing marks which convention new code should follow outside this
   redesign. This is the flagged conflict. Unifying the conventions is a
   separate decision.
 - The port directory is not the full list of identity ports: those a contract

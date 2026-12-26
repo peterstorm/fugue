@@ -10,8 +10,8 @@
  *     initiator `sub` rides along as attribution only
  *   - the run-authority lifecycle's sync bracket hands the run one minting
  *     handle under `originOf` that authority; `createRunContextFactory` builds
- *     the context under it, and `createDagExecutor` mints every node through
- *     it, nothing the broker is handed holding the bearer
+ *     the context inside the bracket, taking no authority, and
+ *     `createDagExecutor` mints every node through the handle, nothing the broker is handed holding the bearer
  *
  * At the framework seams, `InvocationOrigin` has no field beyond `kind`, `sub`
  * and `agentClientId`, and `ScopedCapabilityHandle` no key but capability

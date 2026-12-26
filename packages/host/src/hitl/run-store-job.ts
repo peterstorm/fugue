@@ -38,8 +38,7 @@ import { internalInvariantViolated } from "../domain/host-error.js";
 import type { RunExecutionFence, RunExecutionJob, RunLease, RunStorePort } from "./ports.js";
 import type { ApprovalRecord, HitlDecision, RunRecord } from "./types.js";
 import { proveRestorable } from "../adapters/node-checkpoint-encoding.js";
-import { approverDisplayOf } from "./approval-display.js";
-import { approvalRecordOf } from "./decision.js";
+import { approvalRecordOf, outcomeOf } from "./decision.js";
 import { isJsonObject } from "./json-object.js";
 import { parseStoredCheckpoint } from "./stored-checkpoint.js";
 import type { StoredCheckpoint } from "./stored-checkpoint.js";
@@ -96,7 +95,7 @@ export const makeRunStoreJobLike = (
     checkpointFailure: () => checkpoint.failure,
     deliver: (nodeId, decision) => {
       checkpoint.delivered.set(nodeId, decision);
-      return { ...decision.action, actor: approverDisplayOf(decision.approver) };
+      return outcomeOf(decision);
     },
     recordRejection: (nodeId) => recordRejection(checkpoint, nodeId),
   });
@@ -106,8 +105,9 @@ export const makeRunStoreJobLike = (
 export interface RunStoreJob extends RunExecutionJob {
   /**
    * Take delivery of the decision a gate resolves with, and answer the kernel's
-   * outcome for it. The outcome comes from here alone, so a gate cannot resolve
-   * with a decision this job does not hold for its `ApprovalRecord`.
+   * outcome for it. The service's review hook takes its outcome from here, so
+   * what a gate resolves with is what this job records; a gate consumed with
+   * no decision delivered fails the checkpoint.
    */
   readonly deliver: (nodeId: NodeId, decision: HitlDecision) => HumanReviewOutcome;
   /**

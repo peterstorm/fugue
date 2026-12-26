@@ -59,7 +59,7 @@ const fanOf = (child: DagDef) => createMapNode({
 const outerOf = (child: DagDef) => defineDag({
   id: "mapped-root", nodes: { fan: fanOf(child) }, edges: [{ from: DAG_INPUT, to: "fan" }], outputNodeId: "fan",
 });
-// ── The run's authority: the lifecycle decides it, the context hands it through ──
+// ── The run's authority: the lifecycle decides it, the minting handle carries it ──
 
 const ROOT_AGENT = "host-root-agent" as AgentClientId;
 const APP_ACCESS = (() => {

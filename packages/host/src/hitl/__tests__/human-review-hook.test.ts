@@ -28,7 +28,7 @@ const req = { nodeId: NODE, output: { x: 1 }, prompt: nonEmptyString("ok?") };
 const EXECUTES_AS: ActingPrincipal = { kind: "unbrokered" };
 
 const DECIDED_AT = epochMsOf(1_700_000_000_000);
-/** The one decision these tests resolve a gate with; run-store-job.test.ts covers every approver and action. */
+/** The one decision these tests resolve a gate with; decision-outcome.test.ts covers every approver and action. */
 const DECISION: HitlDecision = { channel: "http", approver: { kind: "admin" }, action: { kind: "approve" }, decidedAtMs: DECIDED_AT };
 
 const notifierSpy = () => {

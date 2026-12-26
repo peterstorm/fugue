@@ -48,8 +48,6 @@ import { collectLogs } from "../adapters/__tests__/fixtures/log-capture.js";
 import { mkTenant } from "./fixtures/host-boot-fakes.js";
 import { markTeam } from "../domain/auth.js";
 
-/** The realm Entra principal a user's run names its initiator by (FR-020); attribution only. */
-
 interface AugmentedLlmClient extends LlmClient {
   readonly sendAlias: LlmClient["sendStructured"];
 }
