@@ -33,13 +33,15 @@ import type {
 import { createRunExecutionFenceAuthority, createRunLeaseAuthority } from "../ports.js";
 import type { RunExecutionJob, RunStorePort } from "../ports.js";
 import { parseTeamsActivityId } from "../types.js";
-import type { ApprovalRecord, CheckpointEnvelope, HitlDecision, RunRecord } from "../types.js";
-import { createDeliveredDecisions, makeRunStoreJobLike } from "../run-store-job.js";
-import type { DeliveredDecisions, RunStoreJob } from "../run-store-job.js";
+import type { ApprovalChannel, ApprovalRecord, CheckpointEnvelope, DecidedAction, HitlDecision, RunRecord } from "../types.js";
+import { makeRunStoreJobLike } from "../run-store-job.js";
+import type { RunStoreJob } from "../run-store-job.js";
 import { approvalRecordOf } from "../decision.js";
-import { parseEntraObjectId } from "../../domain/entra-guid.js";
+import { parseEntraObjectId, parseEntraPrincipal } from "../../domain/entra-guid.js";
+import { parseRealmSubject } from "../../domain/jwt-validation.js";
+import { markTeam } from "../../domain/auth.js";
 import { epochMsOf } from "../../domain/duration.js";
-import { unwrap } from "./fixtures/identity-generators.js";
+import { oidOf, unwrap } from "./fixtures/identity-generators.js";
 
 const RUN = "run-1" as RunId;
 const EXECUTION_FENCES = createRunExecutionFenceAuthority();
@@ -142,15 +144,12 @@ const fakeStore = (saveResult: () => ReturnType<RunStorePort["saveCheckpoint"]>)
   return { port, saved, envelopes };
 };
 
-const NOTHING_DELIVERED = createDeliveredDecisions();
-
 /** The job over a stored checkpoint string with no approvals yet, unless given. */
 const jobOver = (
   port: RunStorePort,
   checkpoint: string,
-  delivered: Pick<DeliveredDecisions, "deliveredAt"> = NOTHING_DELIVERED,
   approvals: readonly ApprovalRecord[] = [],
-) => makeRunStoreJobLike(port, LEASE, { checkpoint, approvals }, delivered);
+) => makeRunStoreJobLike(port, LEASE, { checkpoint, approvals });
 
 const APPROVER_OID = unwrap(parseEntraObjectId("11111111-2222-3333-4444-555555555555"));
 const DECIDED_AT = epochMsOf(1_700_000_000_000);
@@ -449,16 +448,55 @@ describe("makeRunStoreJobLike", () => {
   });
 });
 
+const ALICE_SUB = unwrap(parseRealmSubject("realm-alice"));
+const ALICE_ENTRA = unwrap(parseEntraPrincipal({ oid: "11111111-2222-4333-8444-555555555555", tid: "99999999-8888-4777-8666-555555555555" }));
+const CLICKER_OID = oidOf("aaaaaaaa-0000-4000-8000-00000000000a");
+const ACTIVITY = unwrap(parseTeamsActivityId("f:activity-1"));
+
+/**
+ * Every approver kind a decision can name, with the exact actor text the gate
+ * resolves with: the framework records it as who decided.
+ */
+const APPROVERS: readonly { readonly channel: ApprovalChannel; readonly actor: string }[] = [
+  { channel: { channel: "http", approver: { kind: "realm-user", realmSub: ALICE_SUB, entra: ALICE_ENTRA } }, actor: "realm user realm-alice" },
+  { channel: { channel: "http", approver: { kind: "team", team: markTeam("sales") } }, actor: "team sales" },
+  { channel: { channel: "http", approver: { kind: "admin" } }, actor: "admin" },
+  {
+    channel: { channel: "teams", approver: { kind: "teams-user", aadObjectId: CLICKER_OID }, teamsActivityId: ACTIVITY },
+    actor: "teams user aaaaaaaa-0000-4000-8000-00000000000a",
+  },
+];
+
+/** Every action kind, each carrying every field its kind can carry. */
+const ACTIONS: readonly DecidedAction[] = [
+  { kind: "approve" },
+  { kind: "approve-with-edit", newOutput: { edited: true, recipients: ["ops"] } },
+  { kind: "reject", reason: "wrong recipients" },
+  { kind: "reroute", targetNodeId: "draft" as NodeId, reason: "redo the draft" },
+];
+
 describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () => {
-  const delivering = (nodeId: NodeId, decision: HitlDecision): DeliveredDecisions => {
-    const delivered = createDeliveredDecisions();
-    delivered.deliver(nodeId, decision);
-    return delivered;
+  /** The job over `initial` holding `decision` for the gate, as the review hook delivers it. */
+  const holding = (port: RunStorePort, decision: HitlDecision, approvals: readonly ApprovalRecord[] = []): RunStoreJob => {
+    const job = expectJob(jobOver(port, initial, approvals));
+    job.deliver(GATE.nodeId, decision);
+    return job;
   };
+
+  for (const { channel, actor } of APPROVERS) {
+    for (const action of ACTIONS) {
+      it(`AS-043: delivering a ${action.kind} by the ${channel.approver.kind} approver answers the whole action, its actor '${actor}'`, () => {
+        const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
+        const job = expectJob(jobOver(port, initial));
+        // Every field of the action passes through (newOutput, reason, targetNodeId), plus the approver as actor.
+        expect(job.deliver(GATE.nodeId, { ...channel, action, decidedAtMs: DECIDED_AT })).toEqual({ ...action, actor });
+      });
+    }
+  }
 
   it("AS-043: a consumed decision's ApprovalRecord is written in the one checkpoint write past its gate, after the run's earlier approvals", async () => {
     const { port, envelopes } = fakeStore(() => Promise.resolve(ok(undefined)));
-    const jobLike = await startJob(expectJob(jobOver(port, initial, delivering(GATE.nodeId, TEAMS_DECISION), [EARLIER_RECORD])));
+    const jobLike = await startJob(holding(port, TEAMS_DECISION, [EARLIER_RECORD]));
     const past = envelope("running");
 
     await jobLike.appendEvent(RESPONDED, "k1");
@@ -469,7 +507,7 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
 
   it("AS-043: the record is written once: later transitions carry the committed approvals unchanged", async () => {
     const { port, envelopes } = fakeStore(() => Promise.resolve(ok(undefined)));
-    const jobLike = await startJob(expectJob(jobOver(port, initial, delivering(GATE.nodeId, TEAMS_DECISION))));
+    const jobLike = await startJob(holding(port, TEAMS_DECISION));
     const recorded = [approvalRecordOf(GATE.nodeId, TEAMS_DECISION)];
 
     await jobLike.appendEvent(RESPONDED, "k1");
@@ -486,7 +524,7 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
     // human-responded event and the write that persists it must not discard
     // the consumed decision's ApprovalRecord.
     const { port, envelopes } = fakeStore(() => Promise.resolve(ok(undefined)));
-    const jobLike = await startJob(expectJob(jobOver(port, initial, delivering(GATE.nodeId, TEAMS_DECISION))));
+    const jobLike = await startJob(holding(port, TEAMS_DECISION));
 
     await jobLike.appendEvent(RESPONDED, "k1");
     await jobLike.appendEvent({ type: "node-started", nodeId: "next" }, "k2");
@@ -497,11 +535,10 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
 
   it("AS-043: two gates consumed before one checkpoint write are both recorded, in the order consumed", async () => {
     const second = "review-2" as NodeId;
-    const delivered = createDeliveredDecisions();
-    delivered.deliver(GATE.nodeId, TEAMS_DECISION);
-    delivered.deliver(second, { ...TEAMS_DECISION, action: { kind: "reject", reason: "no" } });
     const { port, envelopes } = fakeStore(() => Promise.resolve(ok(undefined)));
-    const jobLike = await startJob(expectJob(jobOver(port, initial, delivered)));
+    const job = holding(port, TEAMS_DECISION);
+    job.deliver(second, { ...TEAMS_DECISION, action: { kind: "reject", reason: "no" } });
+    const jobLike = await startJob(job);
 
     await jobLike.appendEvent(RESPONDED, "k1");
     await jobLike.appendEvent({ ...RESPONDED, nodeId: second }, "k2");
@@ -515,7 +552,7 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
 
   it("AS-043: an event that consumed no decision writes the stored approvals as they were", async () => {
     const { port, envelopes } = fakeStore(() => Promise.resolve(ok(undefined)));
-    const jobLike = await startJob(expectJob(jobOver(port, initial, NOTHING_DELIVERED, [EARLIER_RECORD])));
+    const jobLike = await startJob(expectJob(jobOver(port, initial, [EARLIER_RECORD])));
 
     await jobLike.appendEvent({ type: "node-started", nodeId: GATE.nodeId }, "k1");
     await jobLike.updateData(envelope("running"));
@@ -526,7 +563,7 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
   it("AS-043: a refused checkpoint write commits neither the checkpoint nor the approval, and a new slice stages nothing left over", async () => {
     const outcomes = [err({ kind: "run-lease-lost", runId: RUN } as const), ok(undefined)];
     const { port, envelopes } = fakeStore(() => Promise.resolve(outcomes.shift() ?? ok(undefined)));
-    const job = expectJob(jobOver(port, initial, delivering(GATE.nodeId, TEAMS_DECISION)));
+    const job = holding(port, TEAMS_DECISION);
     const first = await startJob(job);
 
     await first.appendEvent(RESPONDED, "k1");
@@ -551,7 +588,7 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
 
   it("AS-043: a human-responded event with a malformed node id is not a consumed decision", async () => {
     const { port, envelopes } = fakeStore(() => Promise.resolve(ok(undefined)));
-    const jobLike = await startJob(expectJob(jobOver(port, initial, delivering(GATE.nodeId, TEAMS_DECISION))));
+    const jobLike = await startJob(holding(port, TEAMS_DECISION));
 
     await jobLike.appendEvent({ ...RESPONDED, nodeId: "not a node id" }, "k1");
     await jobLike.updateData(envelope("running"));
@@ -561,7 +598,7 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
 
   it("AS-043: a reject's record is appended beside the last persisted checkpoint, once across retried passes", async () => {
     const { port, envelopes } = fakeStore(() => Promise.resolve(ok(undefined)));
-    const job = expectJob(jobOver(port, initial, delivering(GATE.nodeId, TEAMS_DECISION), [EARLIER_RECORD]));
+    const job = holding(port, TEAMS_DECISION, [EARLIER_RECORD]);
     await startJob(job);
 
     expect(await job.recordRejection(GATE.nodeId)).toEqual(ok(undefined));
@@ -573,7 +610,7 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
   it("AS-043: a refused reject record is the store's error, and a retry writes it", async () => {
     const outcomes = [err({ kind: "run-lease-lost", runId: RUN } as const), ok(undefined)];
     const { port, envelopes } = fakeStore(() => Promise.resolve(outcomes.shift() ?? ok(undefined)));
-    const job = expectJob(jobOver(port, initial, delivering(GATE.nodeId, TEAMS_DECISION)));
+    const job = holding(port, TEAMS_DECISION);
     await startJob(job);
 
     expect(await job.recordRejection(GATE.nodeId)).toEqual(err({ kind: "run-lease-lost", runId: RUN }));
@@ -585,7 +622,7 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
     const { port, envelopes } = fakeStore(() => Promise.resolve(ok(undefined)));
     const undelivered = expectJob(jobOver(port, initial));
     await startJob(undelivered);
-    const unstarted = expectJob(jobOver(port, initial, delivering(GATE.nodeId, TEAMS_DECISION)));
+    const unstarted = holding(port, TEAMS_DECISION);
 
     const results = [await undelivered.recordRejection(GATE.nodeId), await unstarted.recordRejection(GATE.nodeId)];
 

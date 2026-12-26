@@ -313,7 +313,7 @@ type ObservedInvocation = { readonly runId: RunId; readonly nodeId: string; read
 
 /** What the production hops were handed and returned, keyed by run id. */
 type Observed = {
-  readonly contexts: { readonly runId: RunId; readonly authority: RunAuthority; readonly built: NodeContextForDag }[];
+  readonly contexts: { readonly runId: RunId; readonly built: NodeContextForDag }[];
   readonly executions: { readonly runId: RunId; readonly run: AuthorizedRun }[];
   readonly invocations: ObservedInvocation[];
   readonly handles: ScopedCapabilityHandle[];
@@ -388,9 +388,9 @@ const observedHops = (seams: ProductionSeams, config: HostConfig, sharedInfra: S
   const createContext = seams.createRunContextFactory(sharedInfra, TENANT_ID);
   const executeDag = seams.createDagExecutor(config);
   return {
-    createContext: async (registered, runId, signal, authority) => {
-      const built = await createContext(registered, runId, signal, authority);
-      observed.contexts.push({ runId, authority, built });
+    createContext: async (registered, runId, signal) => {
+      const built = await createContext(registered, runId, signal);
+      observed.contexts.push({ runId, built });
       return built;
     },
     executeDag: <I, O>(dag: DagDef, input: I, ctx: NodeContext, run: AuthorizedRun, meterMintedLlm: ScopedLlmMeter) => {
@@ -507,7 +507,7 @@ const buildWorld = async (model: Model): Promise<World> => {
 type ObservedRun = {
   readonly submitted: Submitted;
   readonly runId: RunId;
-  /** The RunAuthority the route handed createContext. */
+  /** The RunAuthority the run executed under. */
   readonly authority: RunAuthority;
   /** The NodeContextForDag createContext returned. */
   readonly context: NodeContextForDag;
@@ -540,7 +540,7 @@ const runAs = async (w: World, authorization: string): Promise<ObservedRun> => {
   return {
     submitted,
     runId: context.runId,
-    authority: context.authority,
+    authority: execution.run.authority,
     context: context.built,
     authorized: execution.run,
     invocations: w.observed.invocations.filter((i) => i.runId === context.runId),
@@ -695,15 +695,12 @@ for (const model of MODELS) {
     );
 
     test(
-      `FR-020: the admitted user-app authority carries the initiator unchanged from createContext through the bracket's minting handle, every InvocationOrigin is originOf of it, and a team-origin run of the same DAG audits no initiator (${model})`,
+      `FR-020: the admitted user-app authority carries the initiator unchanged through the bracket's minting handle, every InvocationOrigin is originOf of it, and a team-origin run of the same DAG audits no initiator (${model})`,
       async () => {
         const w = await buildWorld(model);
         const userRun = await runAs(w, bearer(await w.realmUserToken()));
         expect(userRun.authority.kind).toBe("user-app");
         expect(userRun.authority).toMatchObject({ agentClientId: AGENT_CLIENT, initiator: ACCEPTANCE_INITIATOR, access: { kind: "app" } });
-        // createContext and executeDag are handed the one admitted authority: none dropped, swapped or rebuilt.
-        expect(userRun.context.authority).toBe(userRun.authority);
-        expect(userRun.authorized.authority).toBe(userRun.authority);
         const userAuthority = userRun.authorized.authority;
         if (userAuthority.kind === "unbrokered") throw new Error("expected a brokered user-app authority");
         const userOrigin = w.seams.originOf(userAuthority);
@@ -717,8 +714,6 @@ for (const model of MODELS) {
         const teamRun = await runAs(w, bearer(w.teamToken));
         expect(teamRun.authority).toMatchObject({ kind: "agent", agentClientId: AGENT_CLIENT, access: { kind: "app" } });
         expect(teamRun.authority).not.toHaveProperty("initiator");
-        expect(teamRun.context.authority).toBe(teamRun.authority);
-        expect(teamRun.authorized.authority).toBe(teamRun.authority);
         const teamAuthority = teamRun.authorized.authority;
         if (teamAuthority.kind === "unbrokered") throw new Error("expected a brokered agent authority");
         expect(w.seams.originOf(teamAuthority)).toEqual(AGENT_ORIGIN);
@@ -752,7 +747,7 @@ for (const model of MODELS) {
     );
 
     test(
-      `FR-004: createNodeContextForDag, called directly on the admitted user-app authority, passes it on unchanged with no origin of its own and no inbound bearer, as the route's context does (${model})`,
+      `FR-004: createNodeContextForDag, called directly for a user-app run, carries no authority, no origin and no inbound bearer, as the route's context does (${model})`,
       async () => {
         const w = await buildWorld(model);
         const run = await runAs(w, bearer(await w.realmUserToken()));
@@ -763,15 +758,11 @@ for (const model of MODELS) {
           w.dag,
           directRunId,
           new AbortController().signal,
-          run.authority,
           { routedTenant: TENANT_ID },
         );
-        expect(direct.authority).toBe(run.authority);
         expect(direct.ctx.runId).toBe(directRunId);
         expect(typeof direct.meterMintedLlm).toBe("function");
-        expect(Object.keys(direct)).not.toContain("origin");
-        expect(run.context.authority).toBe(run.authority);
-        expect(Object.keys(run.context)).not.toContain("origin");
+        for (const context of [direct, run.context]) expect(Object.keys(context).sort()).toEqual(["ctx", "meterMintedLlm", "retainSpend"]);
         const inbound = inboundBearerNeedles(w);
         expect(leaksIn([direct, run.context], inbound)).toEqual([]);
         expect(w.storage.entries(CUSTODY_KEYSPACE)).toEqual([]);

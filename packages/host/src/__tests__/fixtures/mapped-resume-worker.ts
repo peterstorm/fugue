@@ -7,7 +7,7 @@
 import Redis from "ioredis";
 import { z } from "zod";
 import { DAG_INPUT, DEFAULT_FAN_CONCURRENCY_CAP, createFetchNode, createMapNode, createTransformNode, defineDag, nodeId, noopTracer, ok, runId, withHumanReview } from "@fuguejs/framework";
-import type { HumanAction, NodeId, Result } from "@fuguejs/framework";
+import type { HumanReviewOutcome, NodeId, Result } from "@fuguejs/framework";
 import { createRedisConnectivity, requireHitlRedisPort } from "../../adapters/redis-connectivity.js";
 import { composeRunAuthorityWiring } from "../../adapters/run-authority-wiring.js";
 import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
@@ -19,7 +19,7 @@ import { tenantId } from "../../domain/tenant.js";
 import { createRunExecutor } from "../../hitl/adapters/run-executor.js";
 import { createRedisRunStore } from "../../hitl/adapters/run-store.js";
 import { createRunLeaseAuthority } from "../../hitl/ports.js";
-import { createDeliveredDecisions, makeRunStoreJobLike } from "../../hitl/run-store-job.js";
+import { makeRunStoreJobLike } from "../../hitl/run-store-job.js";
 import { tryRunTimestampMs, type DecidedAction } from "../../hitl/types.js";
 import { mappedHostInfra, registeredMapDag, RUN_RETENTION_SEC } from "./mapped-host.js";
 import { SILENT_LOGGER } from "./run-authority-fakes.js";
@@ -130,12 +130,9 @@ try {
   // The harness's review hook stands in for the service's: it delivers the
   // admin's decision of each gate, which the job records with the checkpoint
   // past that gate (FR-028).
-  const delivered = createDeliveredDecisions();
-  const job = unwrap(makeRunStoreJobLike(store, lease, record, delivered));
-  const decide = (gate: NodeId, action: DecidedAction): HumanAction => {
-    delivered.deliver(gate, { channel: "http", approver: { kind: "admin" }, action, decidedAtMs: epochMsOf(Date.now()) });
-    return action;
-  };
+  const job = unwrap(makeRunStoreJobLike(store, lease, record));
+  const decide = (gate: NodeId, action: DecidedAction): HumanReviewOutcome =>
+    job.deliver(gate, { channel: "http", approver: { kind: "admin" }, action, decidedAtMs: epochMsOf(Date.now()) });
   const outcome = await executor.run({
     runId: id, dagId: registered.id, input: {}, authority: boundFromRecord(record), signal, job,
     onHumanReview: async ({ nodeId: gate, output }) => {

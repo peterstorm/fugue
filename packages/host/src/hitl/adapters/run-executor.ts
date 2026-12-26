@@ -359,7 +359,7 @@ const executeSlice = async (
   progress: SliceProgress,
 ): Promise<SliceSettlement> => {
   const settled = await deps.runAuthority.withRecordedAuthority(req.authority, requirementsOf(registered.dag), async (run) => {
-    const { ctx, meterMintedLlm, retainSpend } = await createNodeContextForDag(deps.sharedInfra, registered, req.runId, fence.signal, run.authority, {
+    const { ctx, meterMintedLlm, retainSpend } = await createNodeContextForDag(deps.sharedInfra, registered, req.runId, fence.signal, {
       routedTenant: deps.tenant,
       resumableRunTtlSec: deps.runRetentionTtlSec,
     });

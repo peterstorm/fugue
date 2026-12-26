@@ -24,10 +24,9 @@
 import { err } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import { z } from "zod";
-import type { AppAcquisitionFault, FederationGrant, TokenEndpointFailure } from "../domain/capability-authority-contract.js";
+import type { AppAcquisitionFault, FederationGrant, RealmAssertionMint, TokenEndpointFailure } from "../domain/capability-authority-contract.js";
 import { inspectFederatedAssertion } from "../domain/federated-assertion.js";
 import { isOAuthErrorCode } from "../domain/oauth-error-code.js";
-import type { RealmAssertionMint } from "../domain/port/realm-assertion-mint.js";
 import type { AdmittedCapability, TokenEndpointTransport } from "../domain/run-authority-contract.js";
 import type { NonEmptyArray } from "../domain/primitives.js";
 import { classifyTokenEndpointError } from "../domain/token-endpoint-error.js";

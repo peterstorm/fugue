@@ -42,12 +42,6 @@ import {
   type CreateNodeContextOptions,
 } from "../adapters/node-context-factory.js";
 import { buildCacheKey } from "../domain/cache-keys.js";
-import { unbrokeredAccessOf } from "../domain/run-access.js";
-import type { EntraObjectId, EntraPrincipal, EntraTenantId, RealmSubject, RunAuthority } from "../domain/run-authority-contract.js";
-// The wiring tests are authority-agnostic: the context hands whatever authority
-// it is given through untouched, so they run under the admin's run on an
-// unbrokered host.
-import { UNBROKERED_AUTHORITY } from "./fixtures/run-authority-fakes.js";
 import { createFileSpendLedger } from "../adapters/spend-ledger-file.js";
 import { applyRedisSpendAppend } from "./fixtures/redis-spend-fake.js";
 import { collectLogs } from "../adapters/__tests__/fixtures/log-capture.js";
@@ -55,10 +49,6 @@ import { mkTenant } from "./fixtures/host-boot-fakes.js";
 import { markTeam } from "../domain/auth.js";
 
 /** The realm Entra principal a user's run names its initiator by (FR-020); attribution only. */
-const USER_ENTRA: EntraPrincipal = {
-  oid: "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f" as EntraObjectId,
-  tid: "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9" as EntraTenantId,
-};
 
 interface AugmentedLlmClient extends LlmClient {
   readonly sendAlias: LlmClient["sendStructured"];
@@ -205,7 +195,6 @@ type TestContextOptions = {
   readonly dag?: RegisteredDag;
   readonly run?: RunId;
   readonly signal?: AbortSignal;
-  readonly authority?: RunAuthority;
 };
 
 /** The `checkpointer` a node that requires it reads off the context, absent when it is not wired. */
@@ -219,7 +208,6 @@ const createTestContext = (opts: TestContextOptions = {}) =>
     opts.dag ?? makeDag(),
     opts.run ?? testRunId,
     opts.signal ?? new AbortController().signal,
-    opts.authority ?? UNBROKERED_AUTHORITY,
   );
 
 /**
@@ -509,7 +497,7 @@ describe("createNamespacedCache", () => {
 describe("createNodeContextForDag — node outputs", () => {
   it("wires no per-node writer, so an output is never stored where nothing reads it", async () => {
     const { ctx } = await createNodeContextForDag(
-      baseSharedInfra(), makeDag(), testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
+      baseSharedInfra(), makeDag(), testRunId, new AbortController().signal,
     );
     expect(ctx.checkpointWriter).toBeNull();
   });
@@ -653,7 +641,6 @@ describe("createNodeContextForDag — fail-closed tenant derivation (AD-4 / US2 
       evilTeamDag,
       testRunId,
       new AbortController().signal,
-      UNBROKERED_AUTHORITY,
     );
     await expect(promise).rejects.toThrow(/invalid owning team/i);
   });
@@ -685,7 +672,6 @@ describe("createNodeContextForDag — routed-tenant key namespacing (ADR-0067 / 
       dag,
       testRunId,
       new AbortController().signal,
-      UNBROKERED_AUTHORITY,
       { routedTenant: routed },
     );
 
@@ -706,7 +692,6 @@ describe("createNodeContextForDag — routed-tenant key namespacing (ADR-0067 / 
         makeDag(),
         testRunId,
         new AbortController().signal,
-        UNBROKERED_AUTHORITY,
         { routedTenant: mkTenant(tenant) },
       )).ctx.idempotencyNamespace;
 
@@ -723,7 +708,6 @@ describe("createNodeContextForDag — routed-tenant key namespacing (ADR-0067 / 
       dag,
       testRunId,
       new AbortController().signal,
-      UNBROKERED_AUTHORITY,
     );
 
     if (ctx.cache === null) throw new Error("expected a wired cache");
@@ -748,7 +732,6 @@ describe("createNodeContextForDag — static client wiring (SC-005)", () => {
       makeDag(),
       testRunId,
       new AbortController().signal,
-      UNBROKERED_AUTHORITY,
     );
 
     // `extractClients([httpHandle]).http === httpHandle.client` — the factory
@@ -921,7 +904,6 @@ describe("createNodeContextForDag — one authority across main/judge/custom LLM
       makeDag({ llmBudgetTokens: 45 }),
       testRunId,
       new AbortController().signal,
-      UNBROKERED_AUTHORITY,
     );
     if (ctx.llm === null || ctx.judgeLlm === null || ctx.budget === null) {
       throw new Error("expected all built-in clients");
@@ -1099,7 +1081,6 @@ describe("createNodeContextForDag — one authority across main/judge/custom LLM
         dag,
         testRunId,
         new AbortController().signal,
-        UNBROKERED_AUTHORITY,
       );
       if (first.ctx.llm === null || first.ctx.judgeLlm === null) throw new Error("expected LLMs");
       expect((await first.ctx.llm.sendStructured(structuredReq())).ok).toBe(true);
@@ -1112,7 +1093,6 @@ describe("createNodeContextForDag — one authority across main/judge/custom LLM
         dag,
         testRunId,
         new AbortController().signal,
-        UNBROKERED_AUTHORITY,
       );
       if (resumed.ctx.llm === null || resumed.ctx.budget === null) throw new Error("expected context");
       expect(resumed.ctx.budget.spent().tokens).toBe(30);
@@ -1130,7 +1110,6 @@ describe("createNodeContextForDag — one authority across main/judge/custom LLM
       makeDag(),
       testRunId,
       new AbortController().signal,
-      UNBROKERED_AUTHORITY,
     );
     if (ctx.llm === null || ctx.budget === null) throw new Error("expected metered context");
     expect(ctx.budget.remaining()).toEqual({ kind: "unbudgeted" });
@@ -1139,40 +1118,22 @@ describe("createNodeContextForDag — one authority across main/judge/custom LLM
   });
 });
 
-// ── The run's authority is handed through by identity (AS-039, CT-4) ─────────
+// ── The run's authority stays out of the context (AS-039, CT-4) ─────────────
 //
-// The factory no longer derives an origin from the caller: who a node acts as
-// is the run-authority lifecycle's decision (its handle carries `originOf` the
-// bracket's authority). The context the factory builds hands that authority
-// through unchanged, reads no agent client map, and has no slot for a user
-// credential.
+// Who a node acts as is the run-authority lifecycle's decision: its handle
+// carries `originOf` the bracket's authority. The factory takes no authority,
+// reads no agent client map, and its context has no slot for a user credential.
 
-/** A realm user's run on an unbrokered host: the initiator is attribution only. */
-const USER_AUTHORITY: RunAuthority = {
-  kind: "unbrokered",
-  principal: { kind: "user", initiator: { realmSub: "user-xyz" as RealmSubject, entra: USER_ENTRA } },
-  access: unbrokeredAccessOf([]),
-};
-
-describe("createNodeContextForDag — the run's authority, handed through by identity (AS-039)", () => {
-  for (const [name, authority] of [["the admin's agent-principal", UNBROKERED_AUTHORITY], ["a realm user's", USER_AUTHORITY]] as const) {
-    it(`AS-039: ${name} authority reaches the context as the very same value`, async () => {
-      const built = await createTestContext({ authority });
-      expect(built.authority).toBe(authority);
-      expect(built.ctx.runId).toBe(testRunId);
-    });
-  }
-
+describe("createNodeContextForDag — the run's authority never enters the context (AS-039)", () => {
   it("AS-039: an unmapped DAG builds its context: nothing at context build consults the agent client map", async () => {
     const unmapped = { ...makeDag(), id: dagId("unmapped-dag") };
-    const built = await createTestContext({ dag: unmapped, authority: USER_AUTHORITY });
-    expect(built.authority).toBe(USER_AUTHORITY);
+    const built = await createTestContext({ dag: unmapped });
     expect(built.ctx.dagId).toBe(dagId("unmapped-dag"));
   });
 
-  it("the run context is exactly the base context, the authority, the LLM meter and the spend renewal: no origin and no slot for a user credential", async () => {
-    const context = await createTestContext({ authority: USER_AUTHORITY });
-    expect(Object.keys(context).sort()).toEqual(["authority", "ctx", "meterMintedLlm", "retainSpend"]);
+  it("the run context is exactly the base context, the LLM meter and the spend renewal: no authority, no origin and no slot for a user credential", async () => {
+    const context = await createTestContext();
+    expect(Object.keys(context).sort()).toEqual(["ctx", "meterMintedLlm", "retainSpend"]);
   });
 
   it("the factory's options are tenant and retention: no agent client map, no minting flag, no subject-token sink", () => {
@@ -1214,7 +1175,7 @@ describe("createNodeContextForDag — spend survives a park/resume (FR-B-006)", 
 
   const sliceFor = async (shared: SharedInfra, dag: RegisteredDag) => {
     const { ctx } = await createNodeContextForDag(
-      shared, dag, testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
+      shared, dag, testRunId, new AbortController().signal,
     );
     if (ctx.llm === null) throw new Error("expected wired llm");
     return ctx.llm;
@@ -1444,7 +1405,6 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
       makeDag({ checkpointTtlMs }),
       testRunId,
       new AbortController().signal,
-      UNBROKERED_AUTHORITY,
       options,
     );
     expect((await ctx.llm?.sendStructured(structuredReq()))?.ok).toBe(true);
@@ -1468,7 +1428,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
     const shared = sharedWithRedis(llm, ledgerIncapable, captured.logger);
 
     await createNodeContextForDag(
-      shared, makeDag(), testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
+      shared, makeDag(), testRunId, new AbortController().signal,
     );
 
     const line = captured.logs.find((l) => l.msg.includes("Spend ledger is NOT durable"));
@@ -1500,7 +1460,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
       };
 
       const { ctx } = await createNodeContextForDag(
-        shared, makeDag(), testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
+        shared, makeDag(), testRunId, new AbortController().signal,
       );
       if (ctx.llm === null) throw new Error("expected wired llm");
       expect((await ctx.llm.sendStructured(structuredReq())).ok).toBe(true);
@@ -1531,7 +1491,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
     const shared = sharedWithRedis(llm, capable.redis, captured.logger);
 
     const { ctx } = await createNodeContextForDag(
-      shared, makeDag(), testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
+      shared, makeDag(), testRunId, new AbortController().signal,
     );
     if (ctx.llm === null) throw new Error("expected wired llm");
     await ctx.llm.sendStructured(structuredReq());
@@ -1581,7 +1541,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
 
     const slice = async () => {
       const { ctx } = await createNodeContextForDag(
-        shared, dag, testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
+        shared, dag, testRunId, new AbortController().signal,
       );
       if (ctx.llm === null) throw new Error("expected wired llm");
       return ctx.llm;
@@ -1617,7 +1577,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
     const { logger, logs } = collectLogs();
     const created = await createNodeContextForDag(
       sharedWithRedis(fakeLlm(10, 5).llm, { ...capableRedis().redis, retainSpend }, logger),
-      makeDag(config), testRunId, new AbortController().signal, UNBROKERED_AUTHORITY, { resumableRunTtlSec: 60 },
+      makeDag(config), testRunId, new AbortController().signal, { resumableRunTtlSec: 60 },
     );
     return { ...created, logs };
   };
@@ -1643,7 +1603,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
       spendLedger: { ...createInMemorySpendLedger(), metadata: { role: "authoritative", backend: "file", durability: "restart" } },
     };
     const { retainSpend } = await createNodeContextForDag(
-      shared, makeDag(), testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
+      shared, makeDag(), testRunId, new AbortController().signal,
     );
     await retainSpend();
     expect(capable.retentions).toEqual([]);
@@ -1666,7 +1626,7 @@ describe("createNodeContextForDag — prompt precedence", () => {
 
   const promptsOf = async (dag: RegisteredDag, shared: SharedInfra) => {
     const { ctx } = await createNodeContextForDag(
-      shared, dag, testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
+      shared, dag, testRunId, new AbortController().signal,
     );
     if (ctx.prompts === null) throw new Error("expected a prompt accessor");
     return ctx.prompts;

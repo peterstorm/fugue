@@ -258,7 +258,8 @@ describe("createRouter — custom route overrides", () => {
     const { observed } = route;
     expect(observed.admits.map(({ registered }) => registered.id)).toEqual([dagId("lead-scoring")]);
     expect(observed.brackets).toHaveLength(1);
-    expect(observed.contexts).toEqual([UNBROKERED_AUTHORITY]);
+    expect(observed.contexts).toHaveLength(1);
+    expect(observed.executions.map((run) => run.authority)).toEqual([UNBROKERED_AUTHORITY]);
     expect<unknown>(observed.executions).toEqual([{ kind: "unbrokered", authority: UNBROKERED_AUTHORITY }]);
     expect(observed.order).toEqual(["admit", "bracket", "context", "execute"]);
   });

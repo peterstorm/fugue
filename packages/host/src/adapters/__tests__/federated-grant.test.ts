@@ -23,7 +23,7 @@ import type {
   ResourceAudience,
 } from "../../domain/capability-authority-contract.js";
 import { gateAdmitted } from "../../domain/capability-gate.js";
-import type { RealmAssertionMint } from "../../domain/port/realm-assertion-mint.js";
+import type { RealmAssertionMint } from "../../domain/capability-authority-contract.js";
 import type { AdmittedCapability } from "../../domain/run-authority-contract.js";
 import { federatedGrant } from "../federated-grant.js";
 import { admittedOf, MAIL_SEND } from "./fixtures/capability-authority-kit.js";

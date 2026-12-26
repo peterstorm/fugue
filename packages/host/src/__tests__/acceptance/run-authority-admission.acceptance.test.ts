@@ -187,12 +187,13 @@ const expectNoJwksRequest = (world: World): void => {
   expect(world.fakes.requests.entraJwks).toHaveLength(0);
 };
 
-/** The authority the run's one createContext was handed, as the recording observation point typed it. */
-const onlyContext = (world: World): RunAuthority => {
+/** The authority the run's one execution ran under, after exactly one context was built for the run. */
+const onlyExecutedAuthority = (world: World): RunAuthority => {
   expect(world.observed.contexts).toHaveLength(1);
-  const [authority] = world.observed.contexts;
-  if (authority === undefined) throw new Error("no run context was created");
-  return authority;
+  expect(world.observed.executions).toHaveLength(1);
+  const [run] = world.observed.executions;
+  if (run === undefined) throw new Error("the run was never executed");
+  return run.authority;
 };
 
 /** The admitted run the route's one hitl.startRun was handed. */
@@ -220,7 +221,7 @@ describe("CT-1 admitted submissions", () => {
     const world = await buildWorld();
     const res = await world.submit({ dag: "app", authorization: bearer(ADMIN_TOKEN) });
     expect(res.status).toBe(200);
-    const authority = variantOf(onlyContext(world), "agent");
+    const authority = variantOf(onlyExecutedAuthority(world), "agent");
     expect(authority.agentClientId).toBe(AGENT_CLIENT_ID);
     expect(world.observed.executions).toHaveLength(1);
   });
@@ -229,7 +230,7 @@ describe("CT-1 admitted submissions", () => {
     const world = await buildWorld();
     const res = await world.submit({ dag: "app", authorization: bearer(world.teamTokens.teamA) });
     expect(res.status).toBe(200);
-    expect(onlyContext(world)).toMatchObject({ kind: "agent", agentClientId: AGENT_CLIENT });
+    expect(onlyExecutedAuthority(world)).toMatchObject({ kind: "agent", agentClientId: AGENT_CLIENT });
   });
 
   test("ADR-0113: a team token is stored only under the keyed digest, and authenticates through it", async () => {
@@ -255,7 +256,7 @@ describe("CT-1 admitted submissions", () => {
     const res = await world.submit({ dag: "app", authorization: bearer(legacy) });
 
     expect(res.status).toBe(200);
-    expect(onlyContext(world)).toMatchObject({ kind: "agent", agentClientId: AGENT_CLIENT });
+    expect(onlyExecutedAuthority(world)).toMatchObject({ kind: "agent", agentClientId: AGENT_CLIENT });
     expect(legacyKeys()).toEqual([]);
     expect(world.storage.entries(tokensPrefix)).toHaveLength(2);
   });
@@ -264,14 +265,14 @@ describe("CT-1 admitted submissions", () => {
     const world = await buildWorld();
     const res = await world.submit({ dag: "plain", authorization: bearer(ADMIN_TOKEN) });
     expect(res.status).toBe(200);
-    expect(onlyContext(world)).toMatchObject({ kind: "agent", agentClientId: AGENT_CLIENT });
+    expect(onlyExecutedAuthority(world)).toMatchObject({ kind: "agent", agentClientId: AGENT_CLIENT });
   });
 
   test("FR-007: a user run needing only app capabilities is admitted user-app carrying its initiator, with no Entra token", async () => {
     const world = await buildWorld();
     const res = await world.submit({ dag: "app", authorization: bearer(await world.realmUserToken()) });
     expect(res.status).toBe(200);
-    const authority = variantOf(onlyContext(world), "user-app");
+    const authority = variantOf(onlyExecutedAuthority(world), "user-app");
     expect(authority.agentClientId).toBe(AGENT_CLIENT_ID);
     expect(authority.initiator).toEqual(ACCEPTANCE_INITIATOR);
     expect(world.fakes.requests.entraJwks).toHaveLength(0);
@@ -323,7 +324,7 @@ describe("CT-1 admitted submissions", () => {
       delegated: bearer(await world.entraUserToken()),
     });
     expect(res.status).toBe(200);
-    const authority = variantOf(onlyContext(world), "user-delegated");
+    const authority = variantOf(onlyExecutedAuthority(world), "user-delegated");
     expect(authority.agentClientId).toBe(AGENT_CLIENT_ID);
     expect(authority.initiator).toEqual(ACCEPTANCE_INITIATOR);
   });
@@ -628,7 +629,7 @@ describe("CT-1 admin and team paths", () => {
     const world = await buildWorld({ brokered: false });
     const res = await world.submit({ dag: "app", authorization: bearer(ADMIN_TOKEN) });
     expect(res.status).toBe(200);
-    const authority = variantOf(onlyContext(world), "unbrokered");
+    const authority = variantOf(onlyExecutedAuthority(world), "unbrokered");
     expect(authority.principal).toEqual({ kind: "agent" });
     expect([...authority.access.passThrough]).toEqual([MAIL_SEND]);
     expect(world.fakes.tokenEgress()).toBe(0);
@@ -638,7 +639,7 @@ describe("CT-1 admin and team paths", () => {
     const world = await buildWorld({ brokered: false });
     const own = await world.submit({ dag: "plain", authorization: bearer(world.teamTokens.teamA) });
     expect(own.status).toBe(200);
-    expect(onlyContext(world)).toMatchObject({ kind: "unbrokered", principal: { kind: "agent" } });
+    expect(onlyExecutedAuthority(world)).toMatchObject({ kind: "unbrokered", principal: { kind: "agent" } });
     const other = await world.submit({ dag: "teamB", authorization: bearer(world.teamTokens.teamA) });
     expect(other.status).toBe(403);
     expect(other.json.error).toBe("forbidden");
@@ -785,7 +786,7 @@ describe("CT-1 credential material", () => {
         audit: world.auditRecords,
         spans: world.spans,
         errors: world.errors,
-        origins: [...world.observed.contexts, ...world.observed.executions, ...world.observed.hitlStarts],
+        origins: [...world.observed.executions, ...world.observed.hitlStarts],
       }),
       world.ledger.needles(),
     );

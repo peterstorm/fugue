@@ -33,9 +33,8 @@
  *
  * The sibling row for `http/handlers/run-dag.ts` submits a sync run to the
  * real route over the owner (`runAuthority`) and the real createDagExecutor:
- * the route opens one withEstablishedAuthority, hands createContext the
- * bracket's authority and executeDag its AuthorizedRun, so every node mints
- * through that one handle, and an unbrokered run mints nothing.
+ * the route opens one withEstablishedAuthority, builds one context and
+ * hands executeDag the bracket's AuthorizedRun, so every node mints through that one handle, and an unbrokered run mints nothing.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -68,7 +67,7 @@ import type { RunDagDeps } from "../http/handlers/run-dag.js";
 import { initCircuit } from "../domain/circuit-breaker.js";
 import { initConcurrency } from "../domain/concurrency.js";
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../hitl/adapters/run-store.js";
-import { createDeliveredDecisions, makeRunStoreJobLike } from "../hitl/run-store-job.js";
+import { makeRunStoreJobLike } from "../hitl/run-store-job.js";
 import { tryRunTimestampMs } from "../hitl/types.js";
 import type { RunExecutionRequest } from "../hitl/ports.js";
 import { fakeRedis, makeConfig } from "./fixtures/host-boot-fakes.js";
@@ -494,7 +493,9 @@ describe("INV-6 sibling row: createDagExecutor mints only through the bracket's 
 
 /** The real sync route over the owner and the real createDagExecutor, admitting every submission as `kind`. */
 const syncRoute = (kind: RunKind, dag: ReturnType<typeof chainDag>, lifecycle: ReturnType<typeof ownerWith>["lifecycle"], id: RunId) => {
-  const contexts: RunAuthority[] = [];
+  const contexts: RunId[] = [];
+  const executedUnder: RunAuthority[] = [];
+  const executeDag = createDagExecutor(HOST_CONFIG);
   const registered = registeredMapDag(dag, "handles-team");
   let concurrency = initConcurrency(50, 10);
   const deps: RunDagDeps = {
@@ -506,11 +507,14 @@ const syncRoute = (kind: RunKind, dag: ReturnType<typeof chainDag>, lifecycle: R
     },
     circuit: { get: () => initCircuit(T0), set: () => {} },
     circuitConfig: { threshold: 5, windowMs: 60_000 },
-    createContext: async (_registered, contextRunId, _signal, authority) => {
-      contexts.push(authority);
-      return { ctx: makeNodeContext({ runId: contextRunId, dagId: dag.id }), authority, meterMintedLlm: meter };
+    createContext: async (_registered, contextRunId, _signal) => {
+      contexts.push(contextRunId);
+      return { ctx: makeNodeContext({ runId: contextRunId, dagId: dag.id }), meterMintedLlm: meter };
     },
-    executeDag: createDagExecutor(HOST_CONFIG),
+    executeDag: (runDag, input, ctx, run, meterMintedLlm) => {
+      executedUnder.push(run.authority);
+      return executeDag(runDag, input, ctx, run, meterMintedLlm);
+    },
     clock: () => T0,
     newRunId: () => id,
   };
@@ -519,7 +523,7 @@ const syncRoute = (kind: RunKind, dag: ReturnType<typeof chainDag>, lifecycle: R
     const res = await requestRun(app, dag.id, "0");
     return { status: res.status, json: (await res.json()) as Record<string, unknown> };
   };
-  return { submit, contexts };
+  return { submit, contexts, executedUnder };
 };
 
 describe("INV-6 sibling row: the sync route mints only through its one bracket's handle", () => {
@@ -535,7 +539,8 @@ describe("INV-6 sibling row: the sync route mints only through its one bracket's
         expect(answered.status).toBe(200);
         expect(answered.json.data).toBe(length);
         expect(handles.length).toBe(isBrokered(kind) ? 1 : 0);
-        expect<unknown[]>(route.contexts).toEqual([handles[0]?.bound.authority ?? planOf(kind)]);
+        expect(route.contexts).toEqual([id]);
+        expect<unknown[]>(route.executedUnder).toEqual([handles[0]?.bound.authority ?? planOf(kind)]);
         expect(mints.length).toBe(isBrokered(kind) ? length : 0);
         for (const mint of mints) {
           expect(mint.handle).toBe(id);
@@ -578,7 +583,7 @@ const queuedSlice = async (dag: ReturnType<typeof chainDag>, bound: BoundAuthori
     createdAtMs: SEEDED_AT,
     updatedAtMs: SEEDED_AT,
   });
-  const job = makeRunStoreJobLike(store, leases.acquire(id, "matrix-owner"), { checkpoint, approvals: [] }, createDeliveredDecisions());
+  const job = makeRunStoreJobLike(store, leases.acquire(id, "matrix-owner"), { checkpoint, approvals: [] });
   if (!job.ok) throw new Error("job");
   return {
     runId: id,

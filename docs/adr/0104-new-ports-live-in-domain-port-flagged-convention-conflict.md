@@ -78,19 +78,19 @@ a refactor of shipped code and outside this redesign's scope.
 
 ## Decision
 
-**New identity ports live in `packages/host/src/domain/port/`, their adapters
-in `packages/host/src/adapters/`, and each port has at least two
-implementations.**
+**New identity ports are owned by `packages/host/src/domain/`, their adapters
+live in `packages/host/src/adapters/`, and each port has at least two
+implementations. A port a contract file declares is imported from that
+contract; `packages/host/src/domain/port/` holds the ports with a module of
+their own (amended 2026-12-26, #75).**
 
-- `packages/host/src/domain/port/realm-assertion-mint.ts` names
-  `RealmAssertionMint`, which CT-2 declares once in
+- `RealmAssertionMint` is declared once, by CT-2, in
   `packages/host/src/domain/capability-authority-contract.ts`. It has two
   implementations: `packages/host/src/adapters/realm-assertion-mint-http.ts`
   (`createHttpRealmAssertionMint`) and the dark mint path's in
   `packages/host/src/adapters/unwired-mint-path.ts`
   (`unconfigured{why: absent}` naming the missing keys).
-- `packages/host/src/domain/port/entra-agent-authority.ts` names
-  `EntraAgentAuthority`, also declared in the CT-2 contract. It has three
+- `EntraAgentAuthority` is declared in the same contract. It has three
   implementations: `packages/host/src/adapters/entra-agent-id-authority.ts`,
   `packages/host/src/adapters/entra-app-registration-authority.ts` and the
   dark mint path's in `packages/host/src/adapters/unwired-mint-path.ts`.
@@ -143,10 +143,10 @@ implementations.**
   nothing marks which convention new code should follow outside this
   redesign. This is the flagged conflict. Unifying the conventions is a
   separate decision.
-- Two port types are declared in the contract files and only named in the
-  port directory, and importers are not consistent. The realm mint adapters
-  import through the port module. The Entra authority adapters, the Redis
-  store and the fake import directly from the contract files.
+- The port directory is not the full list of identity ports: those a contract
+  declares are found in the contract. Until 2026-12-26 two modules there only
+  re-exported a contract's type, and importers disagreed on which path to use;
+  they were deleted (#75).
 - The custody port module is not types-only, as the TypeScript rule's layout
   describes the port directory. It holds pure functions on purpose, so that
   the store implementations stay aligned.

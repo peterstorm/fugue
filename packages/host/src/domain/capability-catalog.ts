@@ -442,25 +442,28 @@ export type CapabilityClass =
   /** A brokered namespace (or a case, whitespace or invisible-character variant of one) without the exact key: refused capability-unknown. */
   | { readonly kind: "unknown"; readonly capability: string };
 
-const classifyIn = (catalog: CapabilityCatalog, namespaces: BrokeredNamespaces, raw: string): CapabilityClass => {
-  const scope = catalog.get(raw);
-  if (scope !== undefined) return { kind: "brokered", scope };
-  return inBrokeredNamespace(namespaces, raw) ? { kind: "unknown", capability: raw } : { kind: "not-brokered" };
+/** The one classification over `catalog`, its namespaces derived once, so a catalog is never read against another's. */
+const classifierOf = (catalog: CapabilityCatalog): ((raw: string) => CapabilityClass) => {
+  const namespaces = brokeredNamespacesOf(catalog);
+  return (raw) => {
+    const scope = catalog.get(raw);
+    if (scope !== undefined) return { kind: "brokered", scope };
+    return inBrokeredNamespace(namespaces, raw) ? { kind: "unknown", capability: raw } : { kind: "not-brokered" };
+  };
 };
 
 /** Classify one raw requirement name. Recomputes the namespaces per call; batches use `classifyCapabilities`. */
-export const classifyCapability = (catalog: CapabilityCatalog, raw: string): CapabilityClass =>
-  classifyIn(catalog, brokeredNamespacesOf(catalog), raw);
+export const classifyCapability = (catalog: CapabilityCatalog, raw: string): CapabilityClass => classifierOf(catalog)(raw);
 
 /** The brokered requirements in inventory order (not-brokered dropped), or every unknown one. */
 export const classifyCapabilities = (
   catalog: CapabilityCatalog,
   requirements: readonly RawCapabilityRequirement[],
 ): Result<readonly CapabilityRequirement[], NonEmptyArray<RequirementRef>> => {
-  const namespaces = brokeredNamespacesOf(catalog);
+  const classify = classifierOf(catalog);
   const classified = requirements.map((requirement) => ({
     requirement,
-    cls: classifyIn(catalog, namespaces, requirement.capability),
+    cls: classify(requirement.capability),
   }));
   const [first, ...rest] = classified.flatMap(({ requirement, cls }) => (cls.kind === "unknown" ? [requirement] : []));
   if (first !== undefined) return err([first, ...rest]);

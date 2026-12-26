@@ -422,6 +422,8 @@ export type AuditPort = Brand<LogPort, "AuditPort">;
  * The capability authority's dependencies: no catalog and no legs; `identityOf` carries the
  * one dark-leg decision.
  *
+ *   - brokered: the catalog's namespaces without the catalog, because the mint path routes by
+ *     the admitted access and must never read a mode (INV-2).
  *   - assignedScopes: AGENT_CLIENT_SCOPES; an unassigned scope is refused before egress (FR-013).
  *   - dynamicsOrgHost: absent, a `dynamics` capability is refused dynamics-org-host-unset (FR-042).
  *   - audit: every mint, reuse and refusal is one structured record with no credential

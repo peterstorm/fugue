@@ -32,7 +32,6 @@ import {
   safeErrorMessage,
 } from "@fuguejs/framework";
 import type { RegisteredDag } from "../domain/registry.js";
-import type { RunAuthority } from "../domain/run-authority-contract.js";
 import type { RedisPort, SharedInfra, LogPort, SpendLedgerPort } from "../ports.js";
 import {
   extractClients,
@@ -459,15 +458,14 @@ export interface CreateNodeContextOptions {
 }
 
 /**
- * The base NodeContext for one DAG run, returned with the run's authority
- * handed through by identity.
+ * The base NodeContext for one DAG run.
  *
  * The base carries boot-scoped static clients plus run-scoped metered LLM
  * facades (`extractClients` is the single trust-boundary cast). Per-node
  * authority is layered on top by the framework at dispatch: declared
  * `"<provider>:<operation>"` scopes are minted from the run's minting authority
- * (`mintingAuthorityOf`, INV-6) and merged over this base. Nothing here reads
- * the authority; an unmapped DAG was already refused at admission.
+ * (`mintingAuthorityOf`, INV-6) and merged over this base. The run's
+ * authority never enters here; an unmapped DAG was already refused at admission.
  *
  * @satisfies FR-013, FR-032, FR-041, SC-008 (host spec)
  * @satisfies FR-205 — pools (connect/close/healthCheck) remain boot-scoped
@@ -477,7 +475,6 @@ export const createNodeContextForDag = async (
   dag: RegisteredDag,
   runId: RunId,
   signal: AbortSignal,
-  runAuthority: RunAuthority,
   options: CreateNodeContextOptions = {},
 ): Promise<CreatedNodeContext> => {
   const { routedTenant, resumableRunTtlSec } = options;
@@ -519,7 +516,6 @@ export const createNodeContextForDag = async (
 
   return {
     ctx,
-    authority: runAuthority,
     meterMintedLlm,
     retainSpend: retainSpendOf(hydratedLedger, shared.logger, { dagId, runId }),
   };

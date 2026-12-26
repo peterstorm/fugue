@@ -19,7 +19,7 @@ import { markTeam } from "../../../domain/auth.js";
 import { tenantId } from "../../../domain/tenant.js";
 import type { TenantId } from "../../../domain/tenant.js";
 import { tryRunTimestampMs } from "../../types.js";
-import type { ApprovalRecord, DecidedAction, HitlDecision, QueuedRunRecord, RunTimestampMs, TeamsActivityId } from "../../types.js";
+import type { ApprovalRecord, DecidedAction, HitlDecision, QueuedRunRecord, RunRecord, RunTimestampMs, TeamsActivityId } from "../../types.js";
 import { approvalRecordOf } from "../../decision.js";
 import { epochMsOf, durationOfSeconds } from "../../../domain/duration.js";
 import type {
@@ -31,7 +31,7 @@ import type {
   UserDelegatedAuthority,
 } from "../../../domain/run-authority-contract.js";
 import type { AgentClientId } from "../../../domain/auth.js";
-import type { Reestablished } from "../../../domain/delegated-custody-contract.js";
+import type { ReauthorizedRecord, Reestablished } from "../../../domain/delegated-custody-contract.js";
 import { encodeCustody } from "../../../domain/port/delegated-custody-store.js";
 import {
   custodyBindingOf,
@@ -53,6 +53,7 @@ import type { RunStatusUpdate, WorkerStatusUpdate } from "../../run-status.js";
 import {
   createInMemoryRunLeaseAuthority,
   createInMemoryRunStore,
+  inMemoryReauthorizationCommit,
   createRedisRunStore as createRedisRunStoreAdapter,
 } from "../run-store.js";
 import { createRedisDecisionStore } from "../decision-store.js";
@@ -682,6 +683,25 @@ describe("RedisRunStore — getRunVersioned and markReauthorized: the run store'
     expect(unwrap(await run.store.getMetadata("run-1" as RunId))?.status).toEqual({ kind: "running" });
   });
 
+  it.each([
+    ["RedisRunStore", () => parkedRun(), RECORD_TTL_SEC],
+    ["InMemoryRunStore", () => parkedInMemory(), 604_800],
+  ])("INV-7 / %s: custody that would outlive the record is refused as a defect, nothing written", async (_name, park, recordTtlSec) => {
+    const run = await park();
+    const { version } = await run.versioned();
+    const reestablished = await reestablishedAt(run.bound, ESTABLISHED_AT + 60_000);
+    // A store clock behind the establishment's: more custody left than the record is kept for.
+    run.moveTo(reestablished.held.sealed.binding.expiresAtMs - (recordTtlSec + 1) * 1_000);
+
+    const answered = await run.store.markReauthorized(version, reestablished);
+
+    expect(answered.ok ? undefined : answered.error).toMatchObject({
+      kind: "internal-invariant-violated",
+      message: "the re-authorization commit refused: custody-outlives-record",
+    });
+    expect(unwrap(await run.store.getMetadata("run-1" as RunId))?.status).toEqual(AWAITING);
+  });
+
   it("the in-memory run store never holds a record it cannot encode (a bigint input): create answers the Redis store's encoder Err, so no version of it can reach markReauthorized", async () => {
     const store = createInMemoryRunStore(createInMemoryRunLeaseAuthority(), () => ESTABLISHED_AT);
     const unencodable = record({ authority: delegatedAuthority(), input: { unencodable: 1n } });
@@ -714,6 +734,54 @@ describe("RedisRunStore — getRunVersioned and markReauthorized: the run store'
       value: encodeCustody(reestablished.held),
       expiresInSec: custodyTtlSecOf(reestablished.held.sealed.binding.expiresAtMs, epochMsOf(ESTABLISHED_AT + 120_000)),
     });
+  });
+
+  /** The in-memory commit called on its own, as createReauthorizationCommit is over Redis, holding `runs`. */
+  const committingInMemory = async (runs: Map<string, RunRecord>, nowMs: (reestablished: Reestablished) => number) => {
+    const run = await parkedInMemory();
+    const { version } = await run.versioned();
+    const reestablished = await reestablishedAt(run.bound, ESTABLISHED_AT + 60_000);
+    const custody = new Map<string, { readonly value: string; readonly expiresInSec: number }>();
+    const next = { version, value: version.raw, ttlSec: RECORD_TTL_SEC } as ReauthorizedRecord;
+    const answered = await inMemoryReauthorizationCommit({ runs, custody })(next, reestablished, epochMsOf(nowMs(reestablished)));
+    return { answered, custody };
+  };
+
+  it("the in-memory commit refuses a closed window itself, whatever its caller planned", async () => {
+    const { answered, custody } = await committingInMemory(new Map(), ({ held }) => held.sealed.binding.expiresAtMs - 999);
+    expect(answered).toEqual(err({ kind: "window-closed" }));
+    expect(custody.size).toBe(0);
+  });
+
+  it("the in-memory commit of a run no longer held is not-current, nothing written", async () => {
+    const runs = new Map<string, RunRecord>();
+    const { answered, custody } = await committingInMemory(runs, () => ESTABLISHED_AT + 60_000);
+    expect(answered).toEqual(ok("not-current"));
+    expect([runs.size, custody.size]).toEqual([0, 0]);
+  });
+
+  it("the in-memory run store refuses to create a run it already holds, as the Redis store does", async () => {
+    const run = await parkedInMemory();
+    expect(await run.store.create(record())).toEqual(err({ kind: "internal-invariant-violated", message: "run 'run-1' already exists", context: {} }));
+    expect(unwrap(await run.store.getMetadata("run-1" as RunId))?.status).toEqual(AWAITING);
+  });
+
+  it("the in-memory run store: a held record that no longer encodes is the store failing, never a lost race", async () => {
+    const run = await parkedInMemory();
+    const { version } = await run.versioned();
+    const held = run.store._runs as Map<string, RunRecord>;
+    const stored = held.get("run-1");
+    if (stored === undefined) throw new Error("the run is not held");
+    held.set("run-1", { ...stored, input: { unencodable: 1n } });
+
+    const answered = await run.store.markReauthorized(version, await reestablishedAt(run.bound, ESTABLISHED_AT + 60_000));
+
+    expect(answered.ok ? undefined : answered.error).toEqual({
+      kind: "internal-invariant-violated",
+      message: expect.stringContaining("run metadata is not losslessly serializable"),
+      context: {},
+    });
+    expect(run.store._custody.size).toBe(0);
   });
 
   it("the in-memory run store: a version a concurrent commit already superseded is not-current, nothing written", async () => {

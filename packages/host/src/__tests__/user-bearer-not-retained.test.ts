@@ -178,7 +178,7 @@ describe("FR-004: a user-origin sync run binds no bearer token", () => {
     const mints: Invocation[] = [];
 
     const answered = await recordingLifecycle(mints).withEstablishedAuthority(admitted, durationOfSeconds(60), async (run) => {
-      const context = await createContext(registered, rid, new AbortController().signal, run.authority);
+      const context = await createContext(registered, rid, new AbortController().signal);
       const result = await createDagExecutor(config)<number, number>(chainDag, 1, context.ctx, run, context.meterMintedLlm);
       return { ending: { outcome: "completed" }, value: { context, run, result } };
     });
@@ -188,8 +188,8 @@ describe("FR-004: a user-origin sync run binds no bearer token", () => {
 
     const attribution: InvocationOrigin = { kind: "user", sub: "user-fr004", agentClientId: AGENT_CLIENT };
     expect(originOf(plan)).toEqual(attribution);
-    expect(context.authority).toBe(plan);
-    expect(Object.keys(context)).not.toContain("origin");
+    expect(run.authority).toBe(plan);
+    expect(Object.keys(context).sort()).toEqual(["ctx", "meterMintedLlm", "retainSpend"]);
     expect(mintingOrigin).toEqual(attribution);
     expect(result).toEqual(ok(4));
     expect(mints.map((inv) => String(inv.nodeId)).sort()).toEqual(["first", "second"]);

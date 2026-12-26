@@ -27,6 +27,7 @@ import { parseDagCheckpoint } from "@fuguejs/framework/advanced";
 import type {
   DagMachineContextPersisted,
   DagPhase,
+  HumanReviewOutcome,
   JobLike,
   NodeId,
 } from "@fuguejs/framework";
@@ -37,6 +38,7 @@ import { internalInvariantViolated } from "../domain/host-error.js";
 import type { RunExecutionFence, RunExecutionJob, RunLease, RunStorePort } from "./ports.js";
 import type { ApprovalRecord, HitlDecision, RunRecord } from "./types.js";
 import { proveRestorable } from "../adapters/node-checkpoint-encoding.js";
+import { approverDisplayOf } from "./approval-display.js";
 import { approvalRecordOf } from "./decision.js";
 import { isJsonObject } from "./json-object.js";
 import { parseStoredCheckpoint } from "./stored-checkpoint.js";
@@ -60,26 +62,6 @@ const envelopeSnapshot = (serialized: string): Envelope => {
 };
 
 /**
- * The decisions one worker pass's review hook handed the kernel, by gate
- * (FR-028), so a staged `ApprovalRecord` is exactly the decision the run
- * advanced on. Per pass: a retried pass re-reads and re-delivers its decision.
- */
-export interface DeliveredDecisions {
-  readonly deliver: (nodeId: NodeId, decision: HitlDecision) => void;
-  readonly deliveredAt: (nodeId: NodeId) => HitlDecision | undefined;
-}
-
-export const createDeliveredDecisions = (): DeliveredDecisions => {
-  const delivered = new Map<NodeId, HitlDecision>();
-  return {
-    deliver: (nodeId, decision) => {
-      delivered.set(nodeId, decision);
-    },
-    deliveredAt: (nodeId) => delivered.get(nodeId),
-  };
-};
-
-/**
  * A job over the run store, seeded from the run's stored checkpoint and
  * approvals. Each checkpoint is persisted with the run's approvals in one write
  * (FR-028). `err(internal-invariant-violated)` if the stored checkpoint is corrupt.
@@ -88,7 +70,6 @@ export const makeRunStoreJobLike = (
   runStore: RunStorePort,
   lease: RunLease,
   stored: Pick<RunRecord, "checkpoint" | "approvals">,
-  delivered: Pick<DeliveredDecisions, "deliveredAt">,
 ): Result<RunStoreJob, HostError> => {
   const initialEnvelope = parseStoredCheckpoint(lease.runId, stored.checkpoint);
   if (!initialEnvelope.ok) return initialEnvelope;
@@ -96,7 +77,7 @@ export const makeRunStoreJobLike = (
   const checkpoint: RunCheckpoint = {
     runStore,
     lease,
-    delivered,
+    delivered: new Map(),
     envelope: initialEnvelope.value,
     approvals: stored.approvals,
     staged: [],
@@ -113,22 +94,32 @@ export const makeRunStoreJobLike = (
       return ok(sliceJobLike(checkpoint, fence.value));
     },
     checkpointFailure: () => checkpoint.failure,
+    deliver: (nodeId, decision) => {
+      checkpoint.delivered.set(nodeId, decision);
+      return { ...decision.action, actor: approverDisplayOf(decision.approver) };
+    },
     recordRejection: (nodeId) => recordRejection(checkpoint, nodeId),
   });
 };
 
-/**
- * The executor's job plus the one record the kernel cannot write: the kernel
- * checkpoints no failed state, so the service records a reject's
- * `ApprovalRecord` here once the slice failed `rejected` (FR-028).
- */
+/** The executor's job plus what the service puts on a run's record beside the kernel's checkpoints (FR-028). */
 export interface RunStoreJob extends RunExecutionJob {
+  /**
+   * Take delivery of the decision a gate resolves with, and answer the kernel's
+   * outcome for it. The outcome comes from here alone, so a gate cannot resolve
+   * with a decision this job does not hold for its `ApprovalRecord`.
+   */
+  readonly deliver: (nodeId: NodeId, decision: HitlDecision) => HumanReviewOutcome;
+  /**
+   * Record a reject once the slice failed `rejected`: the kernel checkpoints
+   * no failed state, so no checkpoint write carries its `ApprovalRecord`.
+   */
   readonly recordRejection: (nodeId: NodeId) => Promise<Result<void, HostError>>;
 }
 
 /** Idempotent: a retried pass re-delivers the same decision, and a record already last is not appended again. */
 const recordRejection = async (checkpoint: RunCheckpoint, nodeId: NodeId): Promise<Result<void, HostError>> => {
-  const decision = checkpoint.delivered.deliveredAt(nodeId);
+  const decision = checkpoint.delivered.get(nodeId);
   if (decision === undefined || checkpoint.fence === undefined) {
     return err(internalInvariantViolated(
       `gate '${nodeId}' rejected without a delivered decision in a started slice`,
@@ -151,7 +142,8 @@ const recordRejection = async (checkpoint: RunCheckpoint, nodeId: NodeId): Promi
 interface RunCheckpoint {
   readonly runStore: RunStorePort;
   readonly lease: RunLease;
-  readonly delivered: Pick<DeliveredDecisions, "deliveredAt">;
+  /** By gate, for this worker pass: a retried pass re-reads and re-delivers its decision. */
+  readonly delivered: Map<NodeId, HitlDecision>;
   envelope: Envelope;
   approvals: readonly ApprovalRecord[];
   /**
@@ -219,7 +211,7 @@ const sliceJobLike = (
     // ApprovalRecord is staged for the kernel's next checkpoint write.
     const nodeId = consumedGateOf(event);
     if (nodeId === null) return;
-    const decision = checkpoint.delivered.deliveredAt(nodeId);
+    const decision = checkpoint.delivered.get(nodeId);
     if (decision === undefined) {
       return failCheckpoint(
         checkpoint,

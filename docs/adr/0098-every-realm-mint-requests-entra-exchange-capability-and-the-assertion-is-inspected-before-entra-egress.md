@@ -62,8 +62,7 @@ capability (AS-003).
 **Every realm mint is `client_credentials` as the agent's own realm client with `scope="entra-exchange <capability>"` and no `audience` parameter, and the minted assertion is inspected for the Entra-exchange audience and both grants before it can reach Entra.**
 
 - **Port.** `RealmAssertionMint.mintFederationAssertion(agent, capability, signal)`
-  is declared in `packages/host/src/domain/capability-authority-contract.ts`
-  and named in `packages/host/src/domain/port/realm-assertion-mint.ts`. It
+  is declared in `packages/host/src/domain/capability-authority-contract.ts`. It
   returns `Result<FederatedAssertion, AppAcquisitionFault>` and never rejects.
   Its only callers are the app path in
   `packages/host/src/adapters/capability-authority.ts`, delegation

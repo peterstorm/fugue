@@ -30,8 +30,8 @@ import { boundFromRecord } from "../domain/bound-authority.js";
 import type { RunExecOutcome, RunLease, RunStorePort } from "./ports.js";
 import type { ReauthorizationNotice, RunMetadata, RunRecord } from "./types.js";
 import { actingPrincipalOf, delegatedRunOf, reauthorizationViewOf, reauthorizationWindowOpen } from "./run-view.js";
-import { createDeliveredDecisions, makeRunStoreJobLike } from "./run-store-job.js";
-import type { DeliveredDecisions, RunStoreJob } from "./run-store-job.js";
+import { makeRunStoreJobLike } from "./run-store-job.js";
+import type { RunStoreJob } from "./run-store-job.js";
 import { makeOnDecisionConsumed, makeOnHumanReview } from "./human-review-hook.js";
 import { discloseAndLogFrameworkError, logWithoutThrowing } from "../diagnostic-logging.js";
 import { auditReauthorization, AWAITING_WITHOUT_DELEGATION, presenterAt, readEpochMs } from "./run-service-context.js";
@@ -132,7 +132,6 @@ const executeRun = async (
   lease: RunLease,
   record: RunRecord,
   job: RunStoreJob,
-  delivered: DeliveredDecisions,
 ): Promise<Result<ProcessRunOutcome, HostError>> => {
   const { decisions, notifier, executor, logger } = ctx;
   const runId = lease.runId;
@@ -143,7 +142,7 @@ const executeRun = async (
     dagId: record.dagId,
     ownerTeam: record.ownerTeam,
     executesAs: actingPrincipalOf(record),
-    delivered,
+    job,
     logger,
   });
   // ADR-0060: the decision is consumed only once the post-gate checkpoint is
@@ -320,9 +319,7 @@ const processLeasedRun = async (ctx: ExecuteCtx, lease: RunLease): Promise<Resul
   const marked = await runStore.setStatus(lease, { kind: "running" });
   if (!marked.ok) return marked;
 
-  // The review hook delivers a decision; the job records it with the checkpoint past its gate (FR-028).
-  const delivered = createDeliveredDecisions();
-  const jobLikeResult = makeRunStoreJobLike(runStore, lease, record, delivered);
+  const jobLikeResult = makeRunStoreJobLike(runStore, lease, record);
   if (!jobLikeResult.ok) {
     // A corrupt checkpoint will not heal on retry: settle failed and end it.
     logWithoutThrowing(logger, "error", "hitl: corrupt checkpoint — settling run failed", {
@@ -332,7 +329,7 @@ const processLeasedRun = async (ctx: ExecuteCtx, lease: RunLease): Promise<Resul
     const settled = await runStore.setStatus(lease, { kind: "failed", error: asRunFailure(jobLikeResult.error) });
     return settled.ok ? ok(endedAs("corrupt-checkpoint")) : settled;
   }
-  return executeRun(ctx, lease, record, jobLikeResult.value, delivered);
+  return executeRun(ctx, lease, record, jobLikeResult.value);
 };
 
 const abandonedFailure = (thrown: unknown): FrameworkError => ({
