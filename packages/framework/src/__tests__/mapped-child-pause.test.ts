@@ -211,7 +211,9 @@ describe("a mapped child never pauses the run", () => {
     });
 
     // The resumable entry, whose own gates WOULD suspend on this hook.
-    const result = await runDagStatefulOutcome(gatedChildDag(), { items: [1] }, ctx, {
+    const dag = gatedChildDag();
+    const result = await runDagStatefulOutcome(dag, { items: [1] }, ctx, {
+      jobLike: durableJobOf(dag, { items: [1] }),
       onHumanReview: async () => {
         hookCalls += 1;
         return { kind: "pending" };
@@ -247,7 +249,7 @@ describe("a mapped child never pauses the run", () => {
 
     const first = sliceOf("mapped-child-park");
     expect(await first.run()).toEqual({ ok: true, value: { kind: "parked", nodeId: N("fan"), error: refused } });
-    expect(job.data.state).toEqual({ kind: "parked", wave: 0, nodeId: N("fan"), error: refused });
+    expect<unknown>(job.data.state).toEqual({ kind: "parked", wave: 0, nodeId: N("fan"), error: refused });
     expect(runs()).toEqual([1, 2, 3]);
     expect(fanStartsOf(first.observer)).toEqual([0]);
     // Consulted twice, both by the root: once by the wave's park decision and

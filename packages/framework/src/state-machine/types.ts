@@ -96,11 +96,10 @@ export interface KernelRunOpts<S, E, C> {
   now?: (() => number) | undefined;
   /**
    * Deterministic per-transition dedup key: `ordinal` is the prior
-   * checkpoint's `transitions`, `prevStateKey` the prior state's key. Injected
-   * by the shell so the kernel stays runtime-agnostic (no node:crypto); a
-   * shell keyer digests `transitionDedupPreimage(ordinal, prevStateKey,
-   * event)`. When omitted, the runner uses that preimage verbatim (unique, but
-   * unbounded and `|`-bearing).
+   * checkpoint's `transitions`, `prevStateKey` the prior state's key. Omitted,
+   * it is a digest of `transitionDedupPreimage` (`sha256DedupKey`), which every
+   * durable adapter accepts. A replacement must be as unique per transition and
+   * fit its adapter's key grammar (the file journal's is `isDedupKey`).
    */
   computeDedupKey?: (ordinal: TransitionOrdinal, prevStateKey: string, event: E) => string;
   /** Logger for kernel-internal warnings (e.g. onTrace threw); defaults to silent. */

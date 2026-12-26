@@ -40,8 +40,11 @@ export interface RunOptions<P extends FrameworkError = FrameworkError> {
   readonly parkOn?: ParkOn<P>;
   /**
    * Crash-resume checkpoint (ADR-0017). Checkpointed nodes are skipped, their
-   * output validated against the current `outputSchema`. `runId` is
-   * informational. The checkpoint holds no DAG input: pass the original input.
+   * output validated against the current `outputSchema`. `runId` names the run
+   * that wrote the checkpoint and must be `ctx.runId`: records, and a map's
+   * finished items, are looked up under the run id, so under another one those
+   * items run again. It is the caller's statement; the map carries no proof of
+   * it. The checkpoint holds no DAG input: pass the original input.
    */
   readonly resume?: {
     readonly runId: string;
@@ -98,9 +101,28 @@ export interface RunOptions<P extends FrameworkError = FrameworkError> {
   readonly onTrace?: KernelRunOpts<DagPhase, DagEvent, DagMachineContext>["onTrace"];
 }
 
+/** The durability advisory (ADR-0019): retries or conditional routing without a durable job. */
+const warnWhenNotDurable = <P extends FrameworkError>(dag: DagDef, ctx: NodeContext, opts?: RunOptions<P>): void => {
+  const dagDeclaresRetries =
+    dag.defaultRetryLimit !== undefined ||
+    (dag.retryLimits !== undefined && Object.keys(dag.retryLimits).length > 0);
+  const dagDeclaresConditionalEdges = dag.edges.some(
+    (e) => isConditionalEdge(e) || isDefaultEdge(e),
+  );
+  if (
+    !opts?.jobLike &&
+    !opts?.suppressRoutingWarnings &&
+    (dagDeclaresRetries || dagDeclaresConditionalEdges)
+  ) {
+    ctx.logger?.warn?.(
+      "[runDag] DAG declares retries/conditional edges but no `jobLike` provided — runtime semantics intact, but durability across worker crashes is not guaranteed.",
+    );
+  }
+};
+
 /**
  * Shared pre-flight for `runDag` and `runResumableDagJob`: the HITL contract,
- * the durability advisory, and the options translated into `DagRunOpts`.
+ * the resumed run's id, the durability advisory, and the options translated into `DagRunOpts`.
  */
 const kernelOptionsOf = <P extends FrameworkError>(
   dag: DagDef,
@@ -119,21 +141,16 @@ const kernelOptionsOf = <P extends FrameworkError>(
     });
   }
 
-  const dagDeclaresRetries =
-    dag.defaultRetryLimit !== undefined ||
-    (dag.retryLimits !== undefined && Object.keys(dag.retryLimits).length > 0);
-  const dagDeclaresConditionalEdges = dag.edges.some(
-    (e) => isConditionalEdge(e) || isDefaultEdge(e),
-  );
-  if (
-    !opts?.jobLike &&
-    !opts?.suppressRoutingWarnings &&
-    (dagDeclaresRetries || dagDeclaresConditionalEdges)
-  ) {
-    ctx.logger?.warn?.(
-      "[runDag] DAG declares retries/conditional edges but no `jobLike` provided — runtime semantics intact, but durability across worker crashes is not guaranteed.",
-    );
+  if (opts?.resume !== undefined && opts.resume.runId !== ctx.runId) {
+    return err({
+      kind: "node-crash",
+      retriability: "non-retriable",
+      nodeId: EXECUTOR_NODE_ID,
+      message: `[runDag] resume.runId '${opts.resume.runId}' is not this run's id '${ctx.runId}' — resume a run under its own run id, where its records and finished map items are kept`,
+    });
   }
+
+  warnWhenNotDurable(dag, ctx, opts);
 
   return ok({
     parkOn: opts?.parkOn,
@@ -206,14 +223,15 @@ const resumableOutcomeOf = async <I, O, P extends FrameworkError>(
 ): Promise<Result<StatefulOutcome<O, P>, FrameworkError>> => {
   const kernelOpts = kernelOptionsOf(dag, ctx, opts);
   if (!kernelOpts.ok) return kernelOpts;
-  if (kernelOpts.value.jobLike === undefined) {
+  const { jobLike } = kernelOpts.value;
+  if (jobLike === undefined) {
     return runDagStatefulUnpaused<I, O, P>(
       dag, input, ctx,
       cannotSuspend(dag, "runResumableDagJob", "a runResumableDagJob without a durable jobLike cannot pause"),
       kernelOpts.value,
     );
   }
-  return runDagStatefulOutcome<I, O, P>(dag, input, ctx, kernelOpts.value);
+  return runDagStatefulOutcome<I, O, P>(dag, input, ctx, { ...kernelOpts.value, jobLike });
 };
 
 /**
@@ -238,20 +256,6 @@ export const runResumableDagJob = async <I, O, P extends FrameworkError = Framew
     .with({ kind: "parked" }, (p) => p)
     .exhaustive();
 };
-
-/**
- * Resume a previously-failed run from a checkpoint: `runDag` with the `resume`
- * option. `input` is the run's original DAG input. The checkpoint holds node
- * outputs only, so every node that runs again reads `$input` from here; the
- * root of a run that failed at its root reads nothing else (issue #57).
- */
-export const resumeRun = async <I, O>(
-  runId: string,
-  dag: DagDef,
-  input: I,
-  ctx: NodeContext,
-  checkpoint: Map<string, unknown>,
-): Promise<Result<O, FrameworkError>> => runDag<I, O>(dag, input, ctx, { resume: { runId, checkpoint } });
 
 /**
  * `runDag` for a queue worker's `process` callback: rethrows on `err`, since a

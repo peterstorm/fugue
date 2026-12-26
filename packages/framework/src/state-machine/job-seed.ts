@@ -8,6 +8,7 @@ import {
   GENESIS_TRANSITIONS,
   parseTransitionOrdinal,
   TRANSITIONS_FIELD,
+  type InvalidTransitionOrdinal,
 } from "./transition-ordinal.js";
 import type { KernelCheckpoint } from "./types.js";
 
@@ -39,31 +40,46 @@ const isPlainObject = (value: unknown): value is object =>
 const isResumedSeed = <S, C>(seed: JobSeed<S, C>): seed is ResumedJobSeed<S, C> =>
   Object.hasOwn(seed, RESUMED_FIELD);
 
+/** Why a job seed is refused. `message` is one printable line. */
+export type JobSeedError =
+  | InvalidTransitionOrdinal
+  | {
+      readonly kind: "not-a-seed" | "fresh-with-ordinal" | "fresh-and-resumed" | "not-a-checkpoint";
+      readonly message: string;
+    };
+
+const refuse = (kind: Exclude<JobSeedError["kind"], "invalid-transition-ordinal">, message: string): Result<never, JobSeedError> =>
+  err({ kind, message });
+
 /**
- * Parse a seed into the starting checkpoint; untyped callers can pass anything.
- * A fresh seed with an own `transitions` is refused, and a resumed ordinal must
- * parse (absent is refused, never defaulted).
+ * Parse a seed into the starting checkpoint. The `JobSeed` type already forbids
+ * every refused shape; they are checked because a seed can be a stored
+ * checkpoint or come from untyped code, and a wrong one would silently restart
+ * a run at genesis. A resumed ordinal must parse (absent is refused, never defaulted).
  */
-export const parseJobSeed = <S, C>(seed: JobSeed<S, C>): Result<KernelCheckpoint<S, C>, string> => {
+export const parseJobSeed = <S, C>(seed: JobSeed<S, C>): Result<KernelCheckpoint<S, C>, JobSeedError> => {
   if (!isPlainObject(seed)) {
-    return err("a job seed must be { state, context } for a fresh run or { resumed: checkpoint }");
+    return refuse("not-a-seed", "a job seed must be { state, context } for a fresh run or { resumed: checkpoint }");
   }
   if (!isResumedSeed(seed)) {
     if (Object.hasOwn(seed, TRANSITIONS_FIELD)) {
-      return err(
+      return refuse(
+        "fresh-with-ordinal",
         "a fresh job seed starts at the genesis ordinal and carries no transitions; seed a resumed run as { resumed: checkpoint }",
       );
     }
     return ok({ state: seed.state, context: seed.context, transitions: GENESIS_TRANSITIONS });
   }
   if (Object.hasOwn(seed, "state") || Object.hasOwn(seed, "context")) {
-    return err("a job seed is either fresh { state, context } or { resumed: checkpoint }, not both");
+    return refuse("fresh-and-resumed", "a job seed is either fresh { state, context } or { resumed: checkpoint }, not both");
   }
   const checkpoint = seed.resumed;
   if (!isPlainObject(checkpoint)) {
-    return err("a resumed job seed's checkpoint must be a { state, context, transitions } object");
+    return refuse("not-a-checkpoint", "a resumed job seed's checkpoint must be a { state, context, transitions } object");
   }
   const transitions = parseTransitionOrdinal(checkpoint.transitions);
-  if (!transitions.ok) return err(`resumed checkpoint: ${transitions.error}`);
+  if (!transitions.ok) {
+    return err({ ...transitions.error, message: `resumed checkpoint: ${transitions.error.message}` });
+  }
   return ok({ state: checkpoint.state, context: checkpoint.context, transitions: transitions.value });
 };

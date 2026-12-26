@@ -11,6 +11,7 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { computePromptHash } from "../prompts/hash.js";
+import { byCodeUnit } from "../types/code-unit-order.js";
 import { ok, err, type Result } from "../types/result.js";
 
 export interface RegistryEntry {
@@ -25,22 +26,12 @@ export const freshRegistryEntry = (body: string): RegistryEntry => ({
 });
 
 /**
- * Canonical key order: raw UTF-16 codepoint comparison, never `localeCompare`
- * (host-locale dependent, so two machines could write different bytes).
- */
-const codepointCompare = (a: string, b: string): number => {
-  if (a < b) return -1;
-  if (a > b) return 1;
-  return 0;
-};
-
-/**
- * The prompts/registry.json byte format: 2-space JSON, keys in codepoint
+ * The prompts/registry.json byte format: 2-space JSON, keys in code-unit
  * order, trailing newline. Shared by every writer so `check` sees no spurious diff.
  */
 export const serializeRegistry = (entries: Record<string, RegistryEntry>): string => {
   const sorted = Object.fromEntries(
-    Object.entries(entries).sort(([a], [b]) => codepointCompare(a, b)),
+    Object.entries(entries).sort(([a], [b]) => byCodeUnit(a, b)),
   );
   return `${JSON.stringify(sorted, null, 2)}\n`;
 };
@@ -78,8 +69,8 @@ export const readPromptFiles = async (dagDir: string): Promise<ReadonlyMap<strin
     if ((e as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return map;
     throw e;
   }
-  // Codepoint order makes every derived result independent of readdir order.
-  for (const entry of [...entries].sort(codepointCompare)) {
+  // Code-unit order makes every derived result independent of readdir order.
+  for (const entry of [...entries].sort(byCodeUnit)) {
     if (!entry.endsWith(".txt")) continue;
     map.set(entry.slice(0, -4), await readFile(join(dir, entry), "utf-8"));
   }

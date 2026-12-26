@@ -5,7 +5,7 @@
 // calling the caller's guard.
 
 import { match } from "ts-pattern";
-import { messageOf, retriabilityOf, type FrameworkError } from "../types/errors.js";
+import { isNonRetriable, messageOf, type FrameworkError, type NonRetriableError } from "../types/errors.js";
 import type { NodeId } from "../types/ids.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 
@@ -20,7 +20,7 @@ export type ParkGuardCrash = Extract<FrameworkError, { kind: "node-crash" }>;
  * guard, a retriable failure (the retry machinery owns it), or a refusal.
  */
 export type ParkVerdict<P extends FrameworkError> =
-  | { readonly kind: "parkable"; readonly error: P }
+  | { readonly kind: "parkable"; readonly error: P & NonRetriableError }
   | { readonly kind: "not-parkable" }
   | { readonly kind: "guard-threw"; readonly crash: ParkGuardCrash };
 
@@ -30,7 +30,7 @@ export const parkVerdict = <P extends FrameworkError>(
   nodeId: NodeId,
   error: FrameworkError,
 ): ParkVerdict<P> => {
-  if (parkOn === undefined || retriabilityOf(error) !== "non-retriable") return { kind: "not-parkable" };
+  if (parkOn === undefined || !isNonRetriable(error)) return { kind: "not-parkable" };
   try {
     return parkOn(error) ? { kind: "parkable", error } : { kind: "not-parkable" };
   } catch (thrown) {
@@ -47,33 +47,37 @@ export const parkVerdict = <P extends FrameworkError>(
   }
 };
 
-export interface NodeFailure {
+export interface NodeFailure<E extends FrameworkError = FrameworkError> {
   readonly nodeId: NodeId;
-  readonly error: FrameworkError;
+  readonly error: E;
 }
 
 /** The wave's park decision; `primary` is the failure the wave's event names. */
 export type WaveFailureVerdict =
-  | { readonly kind: "park"; readonly primary: NodeFailure; readonly coFailedNodeIds: readonly NodeId[] }
+  | { readonly kind: "park"; readonly primary: NodeFailure<NonRetriableError>; readonly coFailedNodeIds: readonly NodeId[] }
   | { readonly kind: "fail"; readonly primary: NodeFailure; readonly coFailedNodeIds: readonly NodeId[] };
 
-/**
- * The first non-parkable failure in wave order (a throwing guard's failure
- * becomes its `node-crash`), or `undefined`. The predicate is not consulted
- * after the first hard failure.
- */
+type ClassifiedFailure =
+  | { readonly kind: "parkable"; readonly failure: NodeFailure<NonRetriableError> }
+  | { readonly kind: "hard"; readonly failure: NodeFailure };
+
+/** One failure against `parkOn`; a throwing guard's failure becomes its `node-crash`. */
+const classifiedFailureOf = ({ nodeId, error }: NodeFailure, parkOn: ParkOn<FrameworkError> | undefined): ClassifiedFailure =>
+  match(parkVerdict(parkOn, nodeId, error))
+    .returnType<ClassifiedFailure>()
+    .with({ kind: "parkable" }, (v) => ({ kind: "parkable", failure: { nodeId, error: v.error } }))
+    .with({ kind: "not-parkable" }, () => ({ kind: "hard", failure: { nodeId, error } }))
+    .with({ kind: "guard-threw" }, ({ crash }) => ({ kind: "hard", failure: { nodeId, error: crash } }))
+    .exhaustive();
+
+/** The first hard failure in wave order, or `undefined`. The predicate is not consulted after it. */
 const firstHardFailure = (
   failures: readonly NodeFailure[],
   parkOn: ParkOn<FrameworkError> | undefined,
 ): NodeFailure | undefined => {
   for (const failure of failures) {
-    const hard = match(parkVerdict(parkOn, failure.nodeId, failure.error))
-      .returnType<NodeFailure | undefined>()
-      .with({ kind: "parkable" }, () => undefined)
-      .with({ kind: "not-parkable" }, () => failure)
-      .with({ kind: "guard-threw" }, ({ crash }) => ({ nodeId: failure.nodeId, error: crash }))
-      .exhaustive();
-    if (hard !== undefined) return hard;
+    const classified = classifiedFailureOf(failure, parkOn);
+    if (classified.kind === "hard") return classified.failure;
   }
   return undefined;
 };
@@ -87,9 +91,14 @@ export const waveFailureVerdict = (
   failures: readonly [NodeFailure, ...NodeFailure[]],
   parkOn: ParkOn<FrameworkError> | undefined,
 ): WaveFailureVerdict => {
-  const hard = firstHardFailure(failures, parkOn);
-  const primary = hard ?? failures[0];
   // A wave names each node once, so the id identifies the primary even with a replaced error.
-  const coFailedNodeIds = failures.map((failure) => failure.nodeId).filter((id) => id !== primary.nodeId);
-  return { kind: hard === undefined ? "park" : "fail", primary, coFailedNodeIds };
+  const coFailedWith = (primary: NodeFailure): readonly NodeId[] =>
+    failures.map((failure) => failure.nodeId).filter((id) => id !== primary.nodeId);
+  const failAt = (primary: NodeFailure): WaveFailureVerdict => ({ kind: "fail", primary, coFailedNodeIds: coFailedWith(primary) });
+  const [head, ...rest] = failures;
+  const first = classifiedFailureOf(head, parkOn);
+  if (first.kind === "hard") return failAt(first.failure);
+  const hard = firstHardFailure(rest, parkOn);
+  if (hard !== undefined) return failAt(hard);
+  return { kind: "park", primary: first.failure, coFailedNodeIds: coFailedWith(first.failure) };
 };

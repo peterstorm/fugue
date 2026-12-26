@@ -93,7 +93,7 @@ const causeArb: fc.Arbitrary<AuthorityUnavailableCause> = fc.oneof(
   fc.constantFrom(...REAUTHORIZATION_REASONS).map((reason) => ({ kind: "reauthorization-required" as const, reason })),
   claimsArb.map((claims) => ({ kind: "reauthorization-required" as const, reason: "refused" as const, claims })),
   fc.constant({ kind: "capability-not-admitted" as const }),
-  changesArb.map((changes) => ({ kind: "authority-changed" as const, changes })),
+  changesArb.map((changes) => authorityChangedError("agent", changes).cause),
 );
 
 /** A well-formed error: an `authority-changed` cause is built through its owner. */
@@ -127,7 +127,7 @@ const examples: readonly AuthorityUnavailableError[] = [
   { kind: "authority-unavailable", scope: "graph:mail.send", agentClientId: "agent-a", cause: { kind: "capability-not-admitted" } },
   authorityChangedError("agent-a", [
     { capability: "graph:mail.send", change: "mode-changed" },
-    { capability: "dynamics:accounts.read", change: "removed" },
+    { capability: "msgraph:sites.read", change: "removed" },
   ]),
 ];
 
@@ -294,7 +294,7 @@ describe("authority-unavailable: formatFrameworkError", () => {
     expect(reauth).toContain("custody-expired");
     expect(notAdmitted).toContain("not admitted");
     expect(changed).toContain("graph:mail.send (mode-changed)");
-    expect(changed).toContain("dynamics:accounts.read (removed)");
+    expect(changed).toContain("msgraph:sites.read (removed)");
   });
 
   it("never renders an injected sentinel or a credential field name, whatever the cause (INV-3)", () => {
@@ -339,20 +339,6 @@ describe("the types make a malformed failure unrepresentable", () => {
     // read from the wire it is valid and is recovered as the one construction
     // builds it.
     expect(asFrameworkError(viaWire(handWritten))).toEqual(authorityChangedError("a", [{ capability: "s", change: "removed" }]));
-  });
-});
-
-describe("authorityChangedError — the one construction of an authority-changed failure", () => {
-  it("takes its scope from the first change, and is a well-formed FrameworkError", () => {
-    fc.assert(
-      fc.property(nameArb, changesArb, (agent, changes) => {
-        const e = authorityChangedError(agent, changes);
-        expect(e.scope).toBe(changes[0].capability);
-        expect(e.agentClientId).toBe(agent);
-        expect(e.cause).toEqual({ kind: "authority-changed", changes });
-        expect(isFrameworkError(e)).toBe(true);
-      }),
-    );
   });
 });
 

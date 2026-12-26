@@ -7,6 +7,7 @@ import { aadstsCodeSchema, omitAadsts } from "./aadsts-code.js";
 import type { AadstsCode, WithoutAadsts } from "./aadsts-code.js";
 import { claimsChallengeSchema, claimsField } from "./claims-challenge.js";
 import type { ClaimsChallenge } from "./claims-challenge.js";
+import { byCodeUnit } from "./code-unit-order.js";
 
 /** Every reason a `federation-rejected` cause can carry; the cause's reason type is read off this list. */
 export const FEDERATION_REJECTION_REASONS = ["issuer", "subject", "audience", "unknown"] as const;
@@ -25,9 +26,19 @@ export type AuthorityChangedCapability = {
 /** A list with at least one element: a cause that names nothing is unrepresentable. */
 type NonEmptyArray<T> = readonly [T, ...T[]];
 
+declare const __authorityChangesBrand: unique symbol;
+
+/**
+ * A run's authority changes in canonical form: sorted by capability, then by
+ * change, no pair twice. One capability can carry two changes (its grant and
+ * its resource). Minted only by `authorityChangedError`, so equal drifts are
+ * equal failures whatever order they were found in.
+ */
+export type AuthorityChanges = NonEmptyArray<AuthorityChangedCapability> & { readonly [__authorityChangesBrand]: void };
+
 type AuthorityChangedCause = {
   readonly kind: "authority-changed";
-  readonly changes: NonEmptyArray<AuthorityChangedCapability>;
+  readonly changes: AuthorityChanges;
 };
 
 type FederationRejectionReason = (typeof FEDERATION_REJECTION_REASONS)[number];
@@ -107,6 +118,12 @@ type AuthorityUnavailableFields = {
   readonly agentClientId: string;
 };
 
+/** A failure whose cause is `authority-changed`: canonical changes, and the scope they give. */
+export type AuthorityChangedError = AuthorityUnavailableFields & {
+  readonly scope: AuthorityChangedScope;
+  readonly cause: AuthorityChangedCause;
+};
+
 /**
  * The agent client `agentClientId` cannot act with authority for `scope`, for
  * `cause` (AD-8, FR-015). Non-retriable: replay re-derives the same answer.
@@ -116,10 +133,7 @@ export type AuthorityUnavailableError =
       readonly scope: string;
       readonly cause: Exclude<AuthorityUnavailableCause, AuthorityChangedCause>;
     })
-  | (AuthorityUnavailableFields & {
-      readonly scope: AuthorityChangedScope;
-      readonly cause: AuthorityChangedCause;
-    });
+  | AuthorityChangedError;
 
 declare const __callerSafeBrand: unique symbol;
 
@@ -153,16 +167,38 @@ export type CallerSafeAuthorityUnavailable = AuthorityUnavailableError extends i
 export const callerSafeAuthorityUnavailable = (e: AuthorityUnavailableError): CallerSafeAuthorityUnavailable =>
   ({ ...e, cause: omitAadsts(e.cause) }) as CallerSafeAuthorityUnavailable;
 
-/** The one construction of an `authority-changed` failure: `scope` is derived from the first change. */
+const byCapabilityThenChange = (a: AuthorityChangedCapability, b: AuthorityChangedCapability): number =>
+  byCodeUnit(a.capability, b.capability) || byCodeUnit(a.change, b.change);
+
+/**
+ * The canonical form of a non-empty change list, each entry reduced to its two
+ * declared fields. Idempotent; sorting and dropping repeats keep it non-empty.
+ */
+const canonicalChangesOf = (changes: NonEmptyArray<AuthorityChangedCapability>): AuthorityChanges =>
+  changes
+    .map(({ capability, change }) => ({ capability, change }))
+    .sort(byCapabilityThenChange)
+    .filter((change, i, sorted) => {
+      const previous = sorted[i - 1];
+      return previous === undefined || byCapabilityThenChange(previous, change) !== 0;
+    }) as unknown as AuthorityChanges;
+
+/**
+ * The one construction of an `authority-changed` failure: the changes in
+ * canonical order, and `scope` the first one's capability.
+ */
 export const authorityChangedError = (
   agentClientId: string,
   changes: NonEmptyArray<AuthorityChangedCapability>,
-): AuthorityUnavailableError => ({
-  kind: "authority-unavailable",
-  scope: changes[0].capability as AuthorityChangedScope,
-  agentClientId,
-  cause: { kind: "authority-changed", changes },
-});
+): AuthorityChangedError => {
+  const canonical = canonicalChangesOf(changes);
+  return {
+    kind: "authority-unavailable",
+    scope: canonical[0].capability as AuthorityChangedScope,
+    agentClientId,
+    cause: { kind: "authority-changed", changes: canonical },
+  };
+};
 // Cause objects strip unknown keys, so a field smuggled onto a cause (a
 // credential, say) never survives recovery.
 const persistedAuthorityChangeSchema = z.object({
@@ -200,13 +236,18 @@ type CauseCase<C> = C extends { readonly kind: infer K extends string; readonly 
     : never;
 type MissingPersistedCause = Exclude<CauseCase<AuthorityUnavailableCause>, CauseCase<z.output<typeof persistedCauseArms>>>;
 
+/** A cause as it is stored: the changes as written, canonical once `authorityChangedError` rebuilds the failure. */
+type PersistedCause =
+  | Exclude<AuthorityUnavailableCause, AuthorityChangedCause>
+  | { readonly kind: "authority-changed"; readonly changes: NonEmptyArray<AuthorityChangedCapability> };
+
 /**
  * Exhaustive: a cause without a wire arm does not compile (a ZodType annotation
  * alone accepts a schema of fewer arms). Annotated, because an inferred type
  * would name this module's private brand symbols in the declaration that embeds it.
  */
 export const persistedAuthorityUnavailableCauseSchema: [MissingPersistedCause] extends [never]
-  ? z.ZodType<AuthorityUnavailableCause>
+  ? z.ZodType<PersistedCause>
   : never = persistedCauseArms;
 
 /** The cause's declared fields only, so nothing riding on the value is rendered (INV-3). */

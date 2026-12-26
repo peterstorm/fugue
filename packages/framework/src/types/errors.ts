@@ -756,6 +756,13 @@ export const retriabilityOf = (e: FrameworkError): Retriability =>
     )
     .exhaustive();
 
+declare const __nonRetriableBrand: unique symbol;
+
+/** An error replay cannot clear, by `retriabilityOf`. Only `isNonRetriable` narrows to it. */
+export type NonRetriableError = FrameworkError & { readonly [__nonRetriableBrand]: void };
+
+export const isNonRetriable = (e: FrameworkError): e is NonRetriableError => retriabilityOf(e) === "non-retriable";
+
 /**
  * The summary threaded into `retry-exhausted.lastError`: the bare `message` of
  * `node-crash`/`transient`, the whole value JSON-stringified for every other

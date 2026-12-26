@@ -30,7 +30,7 @@ export {
   parseTransitionOrdinal,
   transitionDedupPreimage,
 } from "./state-machine/transition-ordinal.js";
-export type { TransitionOrdinal } from "./state-machine/transition-ordinal.js";
+export type { InvalidTransitionOrdinal, TransitionOrdinal } from "./state-machine/transition-ordinal.js";
 export { createInMemoryJob } from "./queue/in-memory-job.js";
 export type { InMemoryJob, InMemoryJobOptions } from "./queue/in-memory-job.js";
 // How a JobLike adapter (createInMemoryJob, createFileJob) is seeded: a fresh
@@ -111,6 +111,8 @@ export {
 } from "./types/authority-unavailable.js";
 export type {
   AuthorityChangedCapability,
+  AuthorityChangedError,
+  AuthorityChanges,
   AuthorityUnavailableCause,
   AuthorityUnavailableError,
   CallerSafeAuthorityUnavailable,

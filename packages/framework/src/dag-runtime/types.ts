@@ -1,7 +1,7 @@
 // DAG runtime types: DagPhase, DagEvent, DagMachineContext, HumanAction.
 
 import type { DagDef, EdgeDef } from "../types/dag.js";
-import type { FrameworkError } from "../types/errors.js";
+import type { FrameworkError, NonRetriableError } from "../types/errors.js";
 import type { Decision } from "./routing.js";
 import type { IncomingSources } from "../shared/incoming.js";
 import type { NodeId } from "../types/ids.js";
@@ -77,11 +77,12 @@ export type DagPhase =
        * Parked on a caller-classified failure (AD-13, ADR 0096): every failed node
        * of `wave` satisfied `parkOn`. A durable halt, never terminal: a resume
        * re-runs the wave like `retrying` (no delay); the retry budget is untouched.
+       * `parkOn` itself is the caller's and is not stored: the outcome boundary asks it again.
        */
       readonly kind: "parked";
       readonly wave: number;
       readonly nodeId: NodeId;
-      readonly error: FrameworkError;
+      readonly error: NonRetriableError;
     }
   | { readonly kind: "succeeded"; readonly output: unknown }
   | { readonly kind: "failed"; readonly error: FrameworkError };
@@ -109,10 +110,10 @@ export const isDagPhaseKind = (k: unknown): k is DagPhase["kind"] =>
   typeof k === "string" && DAG_PHASE_KINDS.has(k);
 
 /** What a failed wave carries, whether it fails (`node-failed`) or parks (`node-parked`). */
-type WaveFailurePayload = {
+type WaveFailurePayload<E extends FrameworkError> = {
   /** The primary failure. */
   readonly nodeId: NodeId;
-  readonly error: FrameworkError;
+  readonly error: E;
   /** Outputs of siblings that completed in the same wave before this failure. */
   readonly partialOutputs?: ReadonlyMap<NodeId, unknown> | undefined;
   /** Siblings of `nodeId` that also failed in the same wave. */
@@ -138,7 +139,7 @@ export type DagEvent =
       /** Nodes whose post-wave freshness bookkeeping is durably complete. */
       readonly freshnessCompletedNodeIds?: ReadonlySet<NodeId>;
     }
-  | (WaveFailurePayload & {
+  | (WaveFailurePayload<FrameworkError> & {
       /**
        * The transition persists `partialOutputs` so a retry skips succeeded
        * siblings, and pre-increments the `coFailedNodeIds`' retry counters.
@@ -149,7 +150,7 @@ export type DagEvent =
       /** Present only when the failure occurred after freshness emission began. */
       readonly freshnessCompletedNodeIds?: ReadonlySet<NodeId>;
     })
-  | (WaveFailurePayload & {
+  | (WaveFailurePayload<NonRetriableError> & {
       /**
        * Every failed node of the wave satisfied `parkOn` (ADR 0096): park at
        * `nodeId`, the first failure in wave order. `coFailedNodeIds` are for the

@@ -8,6 +8,7 @@ import { parseDagCheckpoint } from "../advanced.js";
 import { GENESIS_TRANSITIONS } from "../state-machine/transition-ordinal.js";
 import { nonEmptyString } from "../types/non-empty-string.js";
 import { freshnessExecutionEpoch } from "../types/witness.js";
+import { nonRetriable } from "./_non-retriable.js";
 
 const NODE = nodeId("review");
 const GATE = { nodeId: NODE, output: null, prompt: nonEmptyString("Approve?"), pendingReviews: [nodeId("next")], wave: 1 };
@@ -18,7 +19,7 @@ const PHASES: { readonly [Kind in DagPhase["kind"]]: Extract<DagPhase, { readonl
   suspended: { kind: "suspended", ...GATE },
   retrying: { kind: "retrying", wave: 0, nodeId: NODE, attempt: 1, nextDelayMs: 0 },
   "retrying-hook": { kind: "retrying-hook", ...GATE, attempt: 1, nextDelayMs: 0 },
-  parked: { kind: "parked", wave: 0, nodeId: NODE, error: { kind: "aborted", reason: "test" } },
+  parked: { kind: "parked", wave: 0, nodeId: NODE, error: nonRetriable({ kind: "aborted", reason: "test" }) },
   succeeded: { kind: "succeeded", output: null },
   failed: { kind: "failed", error: { kind: "aborted", reason: "test" } },
 };
@@ -44,6 +45,11 @@ describe("parseDagCheckpoint", () => {
       }
     });
   }
+
+  it("refuses a parked phase whose error a retry would clear: a wave never parks on one", () => {
+    const state = { ...PHASES.parked, error: { kind: "transient", nodeId: NODE, message: "blip" } };
+    expect(parseDagCheckpoint({ state, context })).toEqual({ ok: false, error: "state" });
+  });
 
   it("names the damaged part, and reads a missing ordinal as genesis", () => {
     const state = PHASES.pending;

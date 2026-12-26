@@ -1,12 +1,12 @@
-// Direct unit + property tests for the DAG runtime's production dedup keyer
-// (dag-runtime/dedup-key.ts). The file journal's dedup-key grammar demands a
+// Direct unit + property tests for the kernel's default dedup key
+// (state-machine/dedup-key.ts). The file journal's dedup-key grammar demands a
 // bounded, charset-safe key, and the transition ordinal must be part of the
 // digest input, or a resumed slice could re-derive an earlier slice's key.
 
 import { describe, it, expect } from "bun:test";
 import { createHash } from "node:crypto";
 import fc from "fast-check";
-import { sha256DedupKey } from "../dag-runtime/dedup-key.js";
+import { sha256DedupKey } from "../state-machine/dedup-key.js";
 import { transitionDedupPreimage } from "../state-machine/transition-ordinal.js";
 import { isDedupKey } from "../file.js";
 import { T } from "./_transition-helpers.js";

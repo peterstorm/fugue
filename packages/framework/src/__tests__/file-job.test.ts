@@ -30,7 +30,7 @@ import { runStateMachine } from "../state-machine/runner.js";
 import { replayEvents } from "../state-machine/replay.js";
 import type { JobLike, KernelCheckpoint, Machine, KernelRunOpts } from "../state-machine/types.js";
 import { GENESIS_TRANSITIONS, type TransitionOrdinal } from "../state-machine/transition-ordinal.js";
-import { sha256DedupKey } from "../dag-runtime/dedup-key.js";
+import { sha256DedupKey } from "../state-machine/dedup-key.js";
 import { T } from "./_transition-helpers.js";
 import { captureThrow } from "./_capture-helpers.js";
 import {
@@ -94,15 +94,10 @@ const genesis = (): { state: S; context: C } => ({ state: { kind: "pending", cou
 /** The genesis seed as the job's `data` exposes it: at the genesis transition ordinal. */
 const genesisCheckpoint = (): KernelCheckpoint<S, C> => ({ ...genesis(), transitions: GENESIS_TRANSITIONS });
 
-// The keyer is the production one the DAG shell injects (`sha256DedupKey`,
-// FR-015-safe): the same transition re-derives the same key across worker
-// invocations, which is exactly what makes the crash window safe (FR-004).
-// The runner's fallback (the raw preimage) is intentionally NOT used here
-// (kernel fallback, documented in ADR-0076): the default-keyer × file-adapter
-// path is pinned separately in the "kernel without computeDedupKey" describe.
+// The kernel's own dedup key: the same transition re-derives the same key across
+// worker invocations, which is what makes the crash window safe (FR-004).
 const runOpts = (): KernelRunOpts<S, E, C> => ({
   errorEventOf: () => ({ type: "DONE" }),
-  computeDedupKey: sha256DedupKey,
 });
 
 // ---------------------------------------------------------------------------
@@ -654,56 +649,56 @@ describe("createFileJob — typed factory validation", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Default-keyer attribution (FR-015 gate) — the kernel WITHOUT an injected
-// computeDedupKey uses the runner's fallback (the raw dedup-key preimage),
-// which always emits "|"-bearing keys; the file adapter's FR-015 gate must reject them
-// with a message ATTRIBUTING the cause, not a bare charset rejection
+// The kernel's own dedup key fits the journal's key grammar (#74), so a
+// file-backed run needs no computeDedupKey.
 // ---------------------------------------------------------------------------
 
-describe("createFileJob — kernel without computeDedupKey (default fallback keyer)", () => {
-  it("fails the FR-015 gate with an attributable message; nothing durable is written", async () => {
+describe("createFileJob — kernel without computeDedupKey", () => {
+  const drive = (job: JobLike<S, unknown, C>) =>
+    runStateMachine(job, machine, (state: S): Promise<E> =>
+      Promise.resolve(state.kind === "pending" && state.count === 0 ? { type: "STEP" } : { type: "DONE" }),
+    { errorEventOf: (): E => ({ type: "DONE" }) });
+
+  it("runs to the end, and every record carries sha256DedupKey of its transition", async () => {
     const dir = tempDir();
-    const job = createFileJob<S, C>({ directory: dir, initial: genesis() });
-    const executor = (state: S): Promise<E> =>
-      Promise.resolve(state.kind === "pending" && state.count === 0 ? { type: "STEP" } : { type: "DONE" });
+    await drive(createFileJob<S, C>({ directory: dir, initial: genesis() }));
 
-    // NO computeDedupKey: the runner's fallback emits the preimage
-    // `<ordinal>|<stateKey length>:<stateKey>|<eventType>` — a "|"-bearing key
-    // that FR-015 excludes ("|" is the keyless digest field separator, ADR-0076).
-    const error = await runStateMachine(job, machine, executor, {
-      errorEventOf: (): E => ({ type: "DONE" }),
-    }).then(() => null, (e: unknown) => e);
+    const records = readFileEventRecords(dir);
+    if (!records.ok) throw new Error(`unreadable log: ${records.error.kind}`);
+    expect(records.value.map(({ event }) => event)).toEqual([{ type: "STEP" }, { type: "DONE" }]);
+    const keyOf = (ordinal: number, count: number, event: E): string =>
+      sha256DedupKey(T(ordinal), machine.stateKey({ kind: "pending", count }), event);
+    expect(records.value.map(({ dedupKey }) => String(dedupKey))).toEqual([
+      keyOf(0, 0, { type: "STEP" }),
+      keyOf(1, 1, { type: "DONE" }),
+    ]);
+  });
 
-    const typed = asCacheError(error, "appendEvent");
-    const message = typed.message;
-    expect(message).toContain("FR-015");
-    // Attributable: names the caller-bug fix, not just the invalid key.
-    expect(message).toMatch(/computeDedupKey/);
-    expect(message).toContain("fallback");
-    // The FR-015 rejection is DETERMINISTIC — every kernel-fallback key
-    // contains "|", so no retry can clear the gate. The JobLike boundary must
-    // carry the journal's permanent class through the attributable rewrap (a
-    // plain-string reason would infer no class at all) so retriabilityOf
-    // fast-fails instead of burning the node's retry budget (ADR-0080); the
-    // checkpoint-side twin pins the same class at "non-lossless checkpoint
-    // rejections are classified permanent".
-    expect(typed.failureClass).toBe("permanent");
-    expect(retriabilityOf(typed)).toBe("non-retriable");
-    // Fail-fast: the append aborted before anything became durable.
-    expect(createFileJournal(dir).readCheckpoint()).toBeNull();
+  it("logs a transition once when the process dies between the append and the checkpoint", async () => {
+    const dir = tempDir();
+    const dying = createFileJob<S, C>({ directory: dir, initial: genesis() });
+    const crash = new Error("died before the checkpoint");
+    await expect(drive({
+      get data() { return dying.data; },
+      appendEvent: (event, key) => dying.appendEvent(event, key),
+      updateData: () => Promise.reject(crash),
+      updateProgress: (pct) => dying.updateProgress(pct),
+    })).rejects.toBe(crash);
+
+    // The next process starts from the checkpoint it finds: still the seed.
+    await drive(createFileJob<S, C>({ directory: dir, initial: genesis() }));
+
     const events = readFileEvents(dir);
-    expect(events.ok).toBe(true);
-    if (!events.ok) return;
-    expect(events.value).toEqual([]);
+    if (!events.ok) throw new Error(`unreadable log: ${events.error.kind}`);
+    expect(events.value.map(({ event }) => event)).toEqual([{ type: "STEP" }, { type: "DONE" }]);
   });
 });
 
 // Round-9 A4 (pr-test-analyzer-3 / round-8 A13) — ride-through nesting pin.
 // `job.ts`'s appendEvent catch lets an already-typed journal rejection RIDE
 // THROUGH unchanged (`if (isFrameworkError(error)) throw error;`); the round-8
-// plan concedes "no test pins the double-nested text". The `|`-hint branch
-// above pins ITS OWN rewrap, so this pin exercises the PLAIN ride-through
-// branch: a non-`|` FR-015-invalid key is rejected by the JOURNAL's boundary
+// plan concedes "no test pins the double-nested text". An FR-015-invalid key is
+// rejected by the JOURNAL's boundary
 // (typed cache-error, permanent) and must reach the caller with the operation
 // prefix EXACTLY ONCE — a regression to re-wrapping in job.ts would read
 // "appendEvent failed at run directory D: cache appendEvent failed at run
@@ -712,7 +707,7 @@ describe("createFileJob — appendEvent ride-through (round-8 A13 nesting)", () 
   it("propagates the journal's own typed rejection un-nested (prefix exactly once)", async () => {
     const dir = tempDir();
     const job = createFileJob<S, C>({ directory: dir, initial: genesis() });
-    // "bad key" — FR-015-invalid (whitespace) but NOT the "|" class, so the
+    // "bad key" — FR-015-invalid (whitespace), so the
     // journal rejects it at parseOptionalDedupKey BEFORE any mkdir/lock/I/O
     // and the job's catch takes the plain ride-through branch.
     const error = await job.appendEvent({ type: "STEP" }, "bad key").then(
@@ -722,11 +717,8 @@ describe("createFileJob — appendEvent ride-through (round-8 A13 nesting)", () 
     const typed = asCacheError(error, "appendEvent");
     expect(typed.failureClass).toBe("permanent");
     expect(retriabilityOf(typed)).toBe("non-retriable");
-    // The JOURNAL's own FR-015 diagnostic content, verbatim — and NOT the
-    // job-level "|"-hint rewrap (which would name KernelRunOpts.computeDedupKey
-    // as the caller-bug fix).
+    // The JOURNAL's own FR-015 diagnostic content, verbatim.
     expect(typed.message).toContain("value is not FR-015-valid");
-    expect(typed.message).not.toContain("provide KernelRunOpts.computeDedupKey");
     // Nesting depth: the operation prefix appears EXACTLY ONCE — the journal's
     // message, unrewrapped by the JobLike shell (round-8 A13 ride-through).
     expect(typed.message.split("appendEvent failed at").length - 1).toBe(1);

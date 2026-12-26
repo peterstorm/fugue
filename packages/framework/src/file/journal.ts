@@ -165,7 +165,7 @@ export const createFileJournal = (
       throw fileOperationError(
         "appendEvent",
         `run directory ${directory}`,
-        `${parsedKey.error}; value is not FR-015-valid — expected omitted/undefined, explicit keyless "", or keyed ^[A-Za-z0-9:_-]{1,256}$ with no "|"; if this came from runStateMachine's "|"-bearing fallback, inject a digest-based computeDedupKey`,
+        `${parsedKey.error}; value is not FR-015-valid — expected omitted/undefined, explicit keyless "", or keyed ^[A-Za-z0-9:_-]{1,256}$ with no "|"`,
         "permanent",
       );
     }

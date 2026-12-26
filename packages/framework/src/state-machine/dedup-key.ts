@@ -1,14 +1,11 @@
-// SHA-256 dedup key injected into the state-machine kernel. Lives in the DAG
-// runtime shell so the kernel stays runtime-agnostic: it owns the preimage only.
+// The kernel's default dedup key: a bounded digest of the transition preimage.
+// Every durable adapter's key grammar accepts it, so no caller has to know one.
 
 import { createHash } from "node:crypto";
-import {
-  transitionDedupPreimage,
-  type TransitionOrdinal,
-} from "../state-machine/transition-ordinal.js";
+import { transitionDedupPreimage, type TransitionOrdinal } from "./transition-ordinal.js";
 
 /**
- * Deterministic per-transition key: 16 hex chars of the SHA-256 of the kernel's
+ * Deterministic per-transition key: 16 hex chars of the SHA-256 of
  * `transitionDedupPreimage`. A crash between `appendEvent` and `updateData`
  * restarts from the same ordinal and re-derives the same key, while a resumed
  * slice never re-derives an earlier one's. `[0-9a-f]` satisfies the file

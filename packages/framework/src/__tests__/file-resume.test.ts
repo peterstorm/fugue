@@ -87,7 +87,6 @@ import * as fc from "fast-check";
 import { runStateMachine } from "../state-machine/runner.js";
 import type { JobLike, Machine, KernelRunOpts } from "../state-machine/types.js";
 import { GENESIS_TRANSITIONS } from "../state-machine/transition-ordinal.js";
-import { sha256DedupKey } from "../dag-runtime/dedup-key.js";
 import type { ResumeFileJobArgs } from "../file.js";
 import {
   createFileJob,
@@ -197,14 +196,10 @@ const hostileThrownValueMatrix = (): readonly HostileThrownValue[] => [
 // ---------------------------------------------------------------------------
 
 
-// The keyer is the production one the DAG shell injects (`sha256DedupKey`,
-// FR-015-safe): the same transition re-derives the same key across worker
-// invocations, which is exactly what makes the crash window safe (FR-004).
-// The runner's fallback (the raw preimage) is NOT used (it emits "|"-bearing
-// keys FR-015 excludes).
+// The kernel's own dedup key: the same transition re-derives the same key across
+// worker invocations, which is what makes the crash window safe (FR-004).
 const runOpts = (): KernelRunOpts<S, E, C> => ({
   errorEventOf: () => ({ type: "DONE" }),
-  computeDedupKey: sha256DedupKey,
 });
 
 /** The kernel's normal executor: STEP once, then DONE to succeed. */
@@ -2006,7 +2001,6 @@ describe("resumeFileJob — transition ordinal", () => {
       Promise.resolve(context.value < 3 ? { type: "POKE" } : { type: "DONE" });
     const pokeOpts = (): KernelRunOpts<S, PokeE, C> => ({
       errorEventOf: () => ({ type: "DONE" }),
-      computeDedupKey: sha256DedupKey,
     });
     const dir = tempDir();
 

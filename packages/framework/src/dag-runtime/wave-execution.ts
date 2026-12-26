@@ -59,17 +59,15 @@ const waveFailureEvent = (
   partialOutputs: ReadonlyMap<NodeId, unknown>,
   parkOn: ParkOn<FrameworkError> | undefined,
 ): DagEvent => {
-  const { kind, primary, coFailedNodeIds } = waveFailureVerdict(failures, parkOn);
-  const failed = {
-    nodeId: primary.nodeId,
-    error: primary.error,
+  const verdict = waveFailureVerdict(failures, parkOn);
+  const siblings = {
     partialOutputs: sizedOrUndefined(partialOutputs),
-    coFailedNodeIds: coFailedNodeIds.length > 0 ? coFailedNodeIds : undefined,
+    coFailedNodeIds: verdict.coFailedNodeIds.length > 0 ? verdict.coFailedNodeIds : undefined,
   };
-  return match(kind)
+  return match(verdict)
     .returnType<DagEvent>()
-    .with("park", () => ({ type: "node-parked", ...failed }))
-    .with("fail", () => ({ type: "node-failed", ...failed }))
+    .with({ kind: "park" }, ({ primary }) => ({ type: "node-parked", ...primary, ...siblings }))
+    .with({ kind: "fail" }, ({ primary }) => ({ type: "node-failed", ...primary, ...siblings }))
     .exhaustive();
 };
 

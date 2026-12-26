@@ -27,8 +27,8 @@ describe("parseJobSeed — fresh runs", () => {
     const parsed = parseJobSeed({ state: "s", context: null, transitions: 5 } as unknown as JobSeed<string, null>);
     expect(parsed.ok).toBe(false);
     if (!parsed.ok) {
-      expect(parsed.error).toContain("fresh");
-      expect(parsed.error).toContain("resumed");
+      expect(parsed.error.kind).toBe("fresh-with-ordinal");
+      expect(parsed.error.message).toContain("{ resumed: checkpoint }");
     }
   });
 
@@ -51,7 +51,10 @@ describe("parseJobSeed — resumed runs", () => {
   it("refuses a resumed checkpoint without its ordinal (no genesis default)", () => {
     const parsed = parseJobSeed({ resumed: { state: "s", context: null } } as unknown as JobSeed<string, null>);
     expect(parsed.ok).toBe(false);
-    if (!parsed.ok) expect(parsed.error).toContain("transitions must be a non-negative safe integer");
+    if (!parsed.ok) {
+      expect(parsed.error.kind).toBe("invalid-transition-ordinal");
+      expect(parsed.error.message).toContain("resumed checkpoint: transitions must be a non-negative safe integer");
+    }
   });
 
   it.each([
@@ -62,7 +65,10 @@ describe("parseJobSeed — resumed runs", () => {
   ] as const)("refuses a resumed checkpoint with a %s ordinal", (_label, transitions) => {
     const parsed = parseJobSeed({ resumed: { state: "s", context: null, transitions } } as unknown as JobSeed<string, null>);
     expect(parsed.ok).toBe(false);
-    if (!parsed.ok) expect(parsed.error).toContain("transitions must be a non-negative safe integer");
+    if (!parsed.ok) {
+      expect(parsed.error.kind).toBe("invalid-transition-ordinal");
+      expect(parsed.error.message).toContain("resumed checkpoint: transitions must be a non-negative safe integer");
+    }
   });
 
   it("refuses an ambiguous seed that is both fresh and resumed", () => {
@@ -72,7 +78,7 @@ describe("parseJobSeed — resumed runs", () => {
       resumed: { state: "s", context: null, transitions: T(1) },
     } as unknown as JobSeed<string, null>);
     expect(parsed.ok).toBe(false);
-    if (!parsed.ok) expect(parsed.error).toContain("both");
+    if (!parsed.ok) expect(parsed.error.kind).toBe("fresh-and-resumed");
   });
 
   it.each([
@@ -81,7 +87,7 @@ describe("parseJobSeed — resumed runs", () => {
     ["string", "checkpoint"],
   ] as const)("refuses a %s resumed checkpoint", (_label, resumed) => {
     const parsed = parseJobSeed({ resumed } as unknown as JobSeed<string, null>);
-    expect(parsed.ok).toBe(false);
+    expect(parsed).toMatchObject({ ok: false, error: { kind: "not-a-checkpoint" } });
   });
 });
 
@@ -93,7 +99,7 @@ describe("parseJobSeed — non-object seeds", () => {
     ["number", 7],
   ] as const)("refuses a %s seed", (_label, seed) => {
     const parsed = parseJobSeed(seed as unknown as JobSeed<string, null>);
-    expect(parsed.ok).toBe(false);
+    expect(parsed).toMatchObject({ ok: false, error: { kind: "not-a-seed" } });
   });
 });
 

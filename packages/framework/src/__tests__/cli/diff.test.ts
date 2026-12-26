@@ -27,6 +27,7 @@ import { testNodeContext } from "../_context-factories.js";
 import { D, R } from "../_id-helpers.js";
 import { runBin } from "./_run-bin.js";
 import { letters, type LettersVersion } from "./fixtures/letters.js";
+import { runDag } from "../../executor/run-dag.js";
 
 type Version = LettersVersion & { readonly prompt?: string | undefined };
 
@@ -146,7 +147,7 @@ describe("the report is what then happens", () => {
     };
     const callsOf = async (version: Version): Promise<number> => {
       const { ctx, calls } = contextFor(version, { cache: cache as never });
-      const done = await runDagStatefulOutcome(letters(version), input, ctx, { onHumanReview: approve });
+      const done = await runDag(letters(version), input, ctx, { onHumanReview: approve, suppressRoutingWarnings: true });
       expect(done.ok).toBe(true);
       return calls.length;
     };

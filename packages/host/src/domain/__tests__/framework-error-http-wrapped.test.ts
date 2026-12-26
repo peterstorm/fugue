@@ -42,7 +42,7 @@ const STATUS_BY_CAUSE: ReadonlyArray<readonly [AuthorityUnavailableCause, number
   [federationRejectedCause("audience"), 502],
   [{ kind: "reauthorization-required", reason: "refused" }, 401],
   [{ kind: "capability-not-admitted" }, 403],
-  [{ kind: "authority-changed", changes: [{ capability: "msgraph:mail.send", change: "mode-changed" }] }, 409],
+  [authorityChangedError("agent-x", [{ capability: "msgraph:mail.send", change: "mode-changed" }]).cause, 409],
 ];
 
 describe("retry-exhausted rooted in authority-unavailable", () => {

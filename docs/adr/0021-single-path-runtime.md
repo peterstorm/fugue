@@ -38,8 +38,9 @@ Concretely:
   2. **Durability advisory (ADR 0019)** — warn when the DAG declares retries or conditional edges but the caller did not provide a durable `JobLike`.
   3. **Translate `resume: { runId, checkpoint }`** into `DagRunOpts.resumeCheckpoint`, then delegate.
 - The legacy `RunOptions.resume` field is preserved on the public surface; it is reinterpreted as a per-node checkpoint replay threaded through `runNodeShared` (see "Resume semantics" below).
-- `resumeRun(runId, dag, input, ctx, checkpoint)` is a thin wrapper around `runDag(dag, input, ctx, { resume: { runId, checkpoint } })`. A checkpoint holds node outputs only, so the caller passes the run's original input.
-  - *Amended 2026-12-07 (#57):* this bullet first read `resumeRun(runId, dag, ctx, checkpoint)` over `runDag(dag, undefined, …)`. That `undefined` input was a defect: every node that ran again and read `$input` failed its input validation.
+- resumeRun(runId, dag, input, ctx, checkpoint) is a thin wrapper around `runDag(dag, input, ctx, { resume: { runId, checkpoint } })`. A checkpoint holds node outputs only, so the caller passes the run's original input.
+  - *Amended 2026-12-07 (#57):* this bullet first read resumeRun(runId, dag, ctx, checkpoint) over `runDag(dag, undefined, …)`. That `undefined` input was a defect: every node that ran again and read `$input` failed its input validation.
+  - *Amended 2026-12-26 ([ADR 0130](0130-the-framework-api-says-what-it-relies-on.md)):* the wrapper is removed. Call `runDag` with `resume`, whose `runId` must be `ctx.runId`.
 - `executor/ ↔ dag-runtime/` cycle-prevention is enforced in `packages/framework/src/scripts/check-imports.ts`: neither folder may import from the other.
 
 ## Resume semantics
@@ -75,7 +76,7 @@ Unifying the paths required deciding on one semantic. **Determinism wins**: vali
 
 ## Migration notes
 
-- The `RunOptions.resume.runId` field is informational. The authoritative `runId` is `ctx.runId`.
+- `RunOptions.resume.runId` must equal `ctx.runId` ([0130](0130-the-framework-api-says-what-it-relies-on.md)). It was informational when this record was written.
 - `runDag` no longer needs `opts.resume` to be incompatible with `jobLike`, `humanReview`, or `retryLimits`. These now compose: `resume + jobLike` replays the per-node checkpoint inside a durable run; `resume + humanReview` skips the checkpointed nodes and gates on the reviewer for the remaining ones.
 - Tests that previously asserted `Err({ kind: "node-crash", message: "incompatible" })` for resume + SM-only opts have been deleted (`packages/framework/src/__tests__/executor.test.ts`). Their replacements assert the composition behavior.
 

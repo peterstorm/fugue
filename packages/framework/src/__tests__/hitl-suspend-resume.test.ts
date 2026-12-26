@@ -534,10 +534,21 @@ describe("HITL suspend (ADR-0060) — runResumableDagJob without a durable jobLi
     expect(job.data.state).toMatchObject({ kind: "suspended", nodeId: "a" });
   });
 
-  it("the kernel entry runDagStatefulOutcome under its in-memory job still surfaces suspended", async () => {
+  it("the kernel entry that pauses does not compile without a job to keep the pause", () => {
+    // Never called: the compiler is the assertion.
+    const withoutJob = () =>
+      // @ts-expect-error a pause lives only in its checkpoint, so `jobLike` is required
+      runDagStatefulOutcome(gatedDag(), null, makeCtx(), { onHumanReview: async () => PENDING });
+    expect(withoutJob).toBeFunction();
+  });
+
+  it("the kernel entry surfaces a suspend over the job it was given", async () => {
+    const dag = gatedDag();
     const observer = new RecordingObserver();
 
-    const outcome = await runDagStatefulOutcome(gatedDag(), null, observedCtx(observer), { onHumanReview: async () => PENDING });
+    const outcome = await runDagStatefulOutcome(dag, null, observedCtx(observer), {
+      jobLike: durableJob(dag, null), onHumanReview: async () => PENDING,
+    });
 
     expect(outcome).toEqual({
       ok: true,

@@ -43,7 +43,10 @@ describe("parseTransitionOrdinal", () => {
   ])("refuses a %s", (_label, raw) => {
     const parsed = parseTransitionOrdinal(raw);
     expect(parsed.ok).toBe(false);
-    if (!parsed.ok) expect(parsed.error).toContain("transitions must be a non-negative safe integer");
+    if (!parsed.ok) {
+      expect(parsed.error.kind).toBe("invalid-transition-ordinal");
+      expect(parsed.error.message).toContain("transitions must be a non-negative safe integer");
+    }
   });
 });
 

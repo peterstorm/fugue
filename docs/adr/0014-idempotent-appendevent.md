@@ -109,10 +109,10 @@ decimal digits and cannot contain `|`; the length prefix fixes where the state
 key ends, so a state key or event type containing `|` or `:` cannot
 impersonate another split. Distinct triples therefore never share a preimage
 (a fast-check property in `packages/framework/src/__tests__/transition-ordinal.test.ts`).
-`sha256DedupKey` (`packages/framework/src/dag-runtime/dedup-key.ts`, moved
-from the shared layer because the shared layer may not import the state
-machine) digests the preimage to 16 hex characters for the DAG runtime; a
-kernel run with no `computeDedupKey` uses the preimage itself.
+`sha256DedupKey` (`packages/framework/src/state-machine/dedup-key.ts`) digests
+the preimage to 16 hex characters. It is the kernel's default since
+[ADR 0130](0130-the-framework-api-says-what-it-relies-on.md); before that, a
+kernel run with no `computeDedupKey` used the preimage itself.
 
 ### Legacy checkpoints
 

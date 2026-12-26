@@ -4,7 +4,7 @@
 
 import { parseCheckpointTransitions } from "../state-machine/transition-ordinal.js";
 import type { KernelCheckpoint } from "../state-machine/types.js";
-import { PersistedFrameworkErrorSchema } from "../types/errors.js";
+import { isNonRetriable, PersistedFrameworkErrorSchema } from "../types/errors.js";
 import { type NodeId, tryNodeId } from "../types/ids.js";
 import { asNonEmptyString } from "../types/non-empty-string.js";
 import { type Result, ok, err } from "../types/result.js";
@@ -107,7 +107,7 @@ const DAG_PHASE_PARSERS = {
   parked: (state) => {
     const nodeId = parseNodeId(state.nodeId);
     const error = PersistedFrameworkErrorSchema.safeParse(state.error);
-    return nodeId !== null && nonNegativeInteger(state.wave) && error.success
+    return nodeId !== null && nonNegativeInteger(state.wave) && error.success && isNonRetriable(error.data)
       ? { kind: "parked", wave: state.wave, nodeId, error: error.data }
       : null;
   },

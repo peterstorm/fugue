@@ -68,4 +68,14 @@ describe("adaptBullMQJob — job data with no recorded transition ordinal", () =
     expect(() => job.data).toThrow(/corrupt job data for queue "corrupt-q" job "legacy-job": transitions must be a non-negative safe integer/);
     expect(warnings).toEqual([]);
   });
+
+  it("a checkpoint without an ordinal is not written, and the refusal names the job and the reason", async () => {
+    const written: unknown[] = [];
+    const bullJob = Object.assign(bullJobWith({}), { updateData: async (data: unknown) => { written.push(data); } });
+    const job = adaptBullMQJob<S, C>(bullJob as unknown as Job<{ state: S; context: C }>, noStreamRedis, "write-q");
+    await expect(job.updateData({ state: { kind: "running" }, context: { n: 4 } } as never)).rejects.toThrow(
+      'updateData refused for queue "write-q" job "legacy-job": transitions must be a non-negative safe integer, got undefined',
+    );
+    expect(written).toEqual([]);
+  });
 });

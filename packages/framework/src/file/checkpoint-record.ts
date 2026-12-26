@@ -88,7 +88,7 @@ const serializeFileCheckpointUnchecked = <S, C>(
   // Parse the ordinal; never trust the brand from an untyped caller.
   const transitions = parseTransitionOrdinal(data.transitions);
   if (!transitions.ok) {
-    throw new Error(`serializeFileCheckpoint: ${transitions.error} (FR-009)`);
+    throw new Error(`serializeFileCheckpoint: ${transitions.error.message} (FR-009)`);
   }
   const kernelData: KernelCheckpoint<S, C> = {
     state: data.state,

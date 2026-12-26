@@ -145,7 +145,7 @@ const splitCheckpointTransitions = (
     return ok({ payload: data, transitions: GENESIS_TRANSITIONS });
   }
   const transitions = parseCheckpointTransitions(data);
-  if (!transitions.ok) return transitions;
+  if (!transitions.ok) return err(transitions.error.message);
   const payload = Object.fromEntries(Object.entries(data).filter(([key]) => key !== TRANSITIONS_FIELD));
   return ok({ payload, transitions: transitions.value });
 };
@@ -246,7 +246,7 @@ const resumedTransitions = (
   const ordinal = parseTransitionOrdinal(events.length);
   return ordinal.ok
     ? ordinal
-    : err(frameworkError.checkpointCorrupt(runId, `event log length: ${ordinal.error}`));
+    : err(frameworkError.checkpointCorrupt(runId, `event log length: ${ordinal.error.message}`));
 };
 
 /**

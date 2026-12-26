@@ -20,13 +20,16 @@ import {
   nonEmptyString,
   parseTransitionOrdinal,
   GENESIS_TRANSITIONS,
+  isNonRetriable,
 } from "@fuguejs/framework";
 import type {
   RunId,
   NodeId,
   DagPhase,
   DagMachineContextPersisted,
+  FrameworkError,
   KernelCheckpoint,
+  NonRetriableError,
   Result,
   TransitionOrdinal,
 } from "@fuguejs/framework";
@@ -76,6 +79,14 @@ const VALID_CONTEXT: DagMachineContextPersisted = {
   freshnessCompletedNodeIds: new Set(),
   freshnessExecutionEpoch: freshnessExecutionEpoch(0),
 };
+const refused: FrameworkError = {
+  kind: "authority-unavailable",
+  scope: "dynamics:accounts.read",
+  agentClientId: "agent-park",
+  cause: { kind: "reauthorization-required", reason: "refused" },
+};
+if (!isNonRetriable(refused)) throw new Error("a re-authorization is never retriable");
+const REFUSED: NonRetriableError = refused;
 const VALID_PHASES: Record<DagPhase["kind"], DagPhase> = {
   pending: { kind: "pending" },
   running: { kind: "running", wave: 0 },
@@ -87,12 +98,7 @@ const VALID_PHASES: Record<DagPhase["kind"], DagPhase> = {
     kind: "parked",
     wave: 0,
     nodeId: GATE.nodeId,
-    error: {
-      kind: "authority-unavailable",
-      scope: "dynamics:accounts.read",
-      agentClientId: "agent-park",
-      cause: { kind: "reauthorization-required", reason: "refused" },
-    },
+    error: REFUSED,
   },
   succeeded: { kind: "succeeded", output: null },
   failed: { kind: "failed", error: { kind: "aborted", reason: "test" } },
@@ -333,6 +339,7 @@ describe("makeRunStoreJobLike", () => {
       { ...VALID_PHASES.parked, nodeId: "not a node id" },
       { ...VALID_PHASES.parked, error: { kind: "totally-bogus" } },
       { ...VALID_PHASES.parked, error: undefined },
+      { ...VALID_PHASES.parked, error: { kind: "transient", nodeId: "n", message: "retriable" } },
     ];
 
     for (const state of invalidStates) {
