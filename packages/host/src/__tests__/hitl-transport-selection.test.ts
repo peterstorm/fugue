@@ -68,8 +68,12 @@ describe("selectHitlNotifierTransport (boot wiring, ADR-0060)", () => {
     expect(selection.kind).toBe("bot-framework");
   });
 
-  it("a lone BOT_APP_ID with no webhook is disabled/bot-credential-missing (the shell's single boot warning)", () => {
-    const selection = selectHitlNotifierTransport(base({ BOT_APP_ID: "app-1" }));
+  it.each([
+    ["no credential", {}],
+    ["a blank password", { BOT_APP_PASSWORD: "" }],
+    ["two credentials, which the config parse refuses", { BOT_APP_PASSWORD: "pw-1", BOT_APP_CERTIFICATE_PATH: "/run/secrets/bot.pem" }],
+  ])("BOT_APP_ID with %s and no webhook is disabled/bot-credential-missing (the shell's single boot warning)", (_case, credential) => {
+    const selection = selectHitlNotifierTransport(base({ BOT_APP_ID: "app-1", ...credential }));
     expect(selection).toEqual({ kind: "disabled", reason: "bot-credential-missing" });
   });
 

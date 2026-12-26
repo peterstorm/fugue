@@ -23,16 +23,16 @@ against `main` at authoring time):
 
 | Concern | Code (verified path) | Notes |
 |---|---|---|
-| Inbound messaging endpoint | `packages/host/src/http/router.ts` — `registerTeamsBotRoute` mounts `app.post("/teams/messages", …)` | Registered **before** the team-token auth middleware (Teams authenticates with a Bot Framework JWT, not a `fug_` token). Only mounted when `deps.teamsBot` is wired, i.e. when `BOT_APP_ID`/`BOT_APP_PASSWORD` are set. |
+| Inbound messaging endpoint | `packages/host/src/http/router.ts` — `registerTeamsBotRoute` mounts `app.post("/teams/messages", …)` | Registered **before** the team-token auth middleware (Teams authenticates with a Bot Framework JWT, not a `fug_` token). Only mounted when `deps.teamsBot` is wired, i.e. when `BOT_APP_ID` and its credential are set. |
 | Inbound auth (fail-closed) | `packages/host/src/hitl/adapters/bot/verify.ts` | Verifies the inbound `Authorization: Bearer <jwt>` against the Bot Framework JWKS; enforces issuer `https://api.botframework.com` and **audience = the bot's app id** (`BOT_APP_ID`), RS256 only. Any failure → 401; JWKS fetch failure → 503. |
 | Activity handling | `packages/host/src/hitl/adapters/bot/messages-handler.ts` | `conversationUpdate` (bot added) → persist conversation reference (default + per-team via `HITL_TEAM_CHANNELS`); `invoke adaptiveCard/action` with our verb → **authorize the clicker against the run's team** (see below), then record the decision and refresh the card. |
 | **In-Teams approver authz (per-team)** | `messages-handler.ts` + `packages/host/src/hitl/identity.ts` (`parseApproverTeams`, `teamsApproverIn`) | The button click carries the clicker's `from.aadObjectId`; it is resolved through `HITL_APPROVER_TEAMS`, parsed once at boot (fail-closed on an unknown id; a key that is not an Entra object id, or a duplicate of one, is logged as a boot warning) and gated on the SAME `canAccessDag` predicate the HTTP approve path uses, against the run's DAG-owning team. A non-member's (or unknown user's) click is refused and `recordApproval` is never called (SC-006). |
 | Adaptive Card | `packages/host/src/hitl/adapters/bot/card.ts` | AdaptiveCard v1.4, Approve/Reject `Action.Execute` (verb `fugue.review`) with a required reason on reject. |
-| Proactive send | `packages/host/src/hitl/adapters/bot/connector.ts` | Mints an app-only connector token via `client_credentials` using `BOT_APP_ID` + `BOT_APP_PASSWORD`; default token endpoint `https://login.microsoftonline.com/botframework.com/oauth2/v2.0/token`, scope `https://api.botframework.com/.default`. Single-tenant bots override via `BOT_TOKEN_URL`. |
+| Proactive send | `packages/host/src/hitl/adapters/bot/connector.ts`, `bot-credential.ts` | Mints an app-only connector token via `client_credentials` using `BOT_APP_ID` and its credential (`BOT_APP_CERTIFICATE_PATH` or `BOT_APP_PASSWORD`); default token endpoint `https://login.microsoftonline.com/botframework.com/oauth2/v2.0/token`, scope `https://api.botframework.com/.default`. Single-tenant bots override via `BOT_TOKEN_URL`. |
 | `serviceUrl` allowlist | `packages/host/src/hitl/adapters/bot/trusted-host.ts` | The connector only ever sends its bearer token to `*.botframework.com` / `*.skype.com` / `smba.trafficmanager.net` (SSRF / credential-leak defence). |
 | Suspend → 202 → poll | `packages/host/src/http/handlers/run-dag.ts` — `startHitlRun` calls `deps.hitl.startRun(admitted, input)`, returns `202 { runId, status: "queued" }` | A DAG with a `humanReview` gate runs on the durable HITL engine instead of inline. |
 | Approve (HTTP parity path) | `packages/host/src/http/handlers/runs.ts` — `POST /runs/:runId/approve`, `GET /runs/:runId` | The button path mirrors this; both end in `HitlRunService.recordApproval` (`packages/host/src/hitl/approve-run.ts`). |
-| Boot-time config pairing | `packages/host/src/domain/config.ts` (`superRefine`) | `BOT_APP_ID` set ⇒ `BOT_APP_PASSWORD` **required**; `BOT_TOKEN_URL` must be `https://`. The pair is enforced at startup, not on first review. |
+| Boot-time checks | `packages/host/src/domain/config.ts` (`botTransportIssues`), `packages/host/src/host.ts` (`checkBotCertificate`) | `BOT_APP_ID` set ⇒ exactly one of `BOT_APP_CERTIFICATE_PATH` and `BOT_APP_PASSWORD`; the certificate's file must be usable; `BOT_TOKEN_URL` must be `https://`. Enforced at startup, not on first review. Whether Entra knows the certificate shows at the first sign-in. |
 
 > **In-Teams approver authorization (now enforced — read before installing).**
 > As of Phase 4 (commit `86f82db`), the in-Teams button path **does** bind the
@@ -157,8 +157,10 @@ The host logs "the bot's certificate expires soon" from 30 days before the date.
 2. Replace the file at `BOT_APP_CERTIFICATE_PATH`. The host reads it at its next
    sign-in, without a restart. Coming from a client secret, set the variable, unset
    `BOT_APP_PASSWORD` and restart.
-3. Start a run with a review and check that its card arrives. A host that was not
-   restarted may still use the token it has, for up to a day, so wait that long.
+3. Restart the host, or wait a day: until its token expires, a running host does
+   not sign in again. Then start a run with a review and check that its card
+   arrives. A refusal is in the log with Entra's code; `AADSTS700027` means that
+   the app registration does not have this certificate (yet).
 4. Remove the old credential. Until then it still works for whoever holds it:
 
    ```bash

@@ -16,7 +16,8 @@ It was not certain that a bot may use a certificate, because Microsoft's bot doc
 - **`BOT_APP_CERTIFICATE_PATH` names one PEM file** with the certificate and its unencrypted private key. It replaces `BOT_APP_PASSWORD`; setting both refuses the boot. The password keeps working for hosts that have no certificate.
 - **The key never leaves the host.** For each sign-in the host signs a statement (`PS256`, named by the certificate's SHA-256 thumbprint) that is good for one endpoint and five minutes.
 - **The file is read at every sign-in.** A certificate is replaced by replacing the file. A restart is not needed.
-- **An unusable certificate refuses the boot**, before the host connects to anything: a file that cannot be read, a key that is encrypted or is not RSA of at least 2048 bits, no certificate that belongs to the key, or one that has expired. From 30 days before it expires, each sign-in logs a warning. If the file becomes unusable later, cards fail with the same reason as `notification-failed`, and the host keeps running.
+- **An unusable certificate refuses the boot**, before `createHost` asks Redis anything or loads a DAG: a file that cannot be read, a key that is encrypted or is not RSA of at least 2048 bits, no certificate that belongs to the key, or none that is valid now. Of several valid ones, the longest-lasting is used. From 30 days before it expires, each sign-in logs a warning. If the file becomes unusable later, cards fail with the same reason as `notification-failed` from the next sign-in, which may be a day away, and the host keeps running.
+- **Only Entra knows whether it accepts the certificate**, so that shows at the first sign-in. The failure names Entra's error codes, never its text.
 - No refusal or log line holds any of the file's content.
 
 ## Consequences

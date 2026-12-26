@@ -29,16 +29,16 @@ export interface KeyPair {
 
 export const rsaKeyPair = (modulusLength = 2048): KeyPair => generateKeyPairSync("rsa", { modulusLength });
 
-export const keyPemOf = ({ privateKey }: KeyPair): string => privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+export const keyPemOf = ({ privateKey }: KeyPair, type: "pkcs8" | "pkcs1" = "pkcs8"): string => privateKey.export({ type, format: "pem" }).toString();
 
 /** To the second, as X.509 keeps time. */
-export const certificatePemOf = ({ privateKey, publicKey }: KeyPair, expiresAtMs: number): string => {
+export const certificatePemOf = ({ privateKey, publicKey }: KeyPair, expiresAtMs: number, startsAtMs = Date.UTC(2020, 0, 1)): string => {
   const name = nameOf("fugue-test-bot");
   const statement = sequence(
     tlv(0x02, Buffer.from([1])),
     SHA256_WITH_RSA,
     name,
-    sequence(utcTime(Date.UTC(2020, 0, 1)), utcTime(expiresAtMs)),
+    sequence(utcTime(startsAtMs), utcTime(expiresAtMs)),
     name,
     publicKey.export({ type: "spki", format: "der" }),
   );

@@ -20,6 +20,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 ### Changed
 
 - The refusal of a `BOT_APP_ID` without a credential now names both settings.
+- When Microsoft refuses the bot's sign-in, the failure names its error codes, not only the
+  HTTP status.
 
 ## [0.11.0] — 2026-12-26
 

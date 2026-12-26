@@ -12,6 +12,7 @@ import { z } from "zod";
 import { match } from "ts-pattern";
 import { ok, err, mapErr, fanConcurrencyCap } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
+import { botCredentialOf } from "./bot-credential.js";
 import type { HostError } from "./host-error.js";
 import type { TenantId } from "./tenant.js";
 import { DEFAULT_DRAIN_TIMEOUT_MS, MAX_DRAIN_TIMEOUT_MS, MIN_DRAIN_TIMEOUT_MS } from "./drain-budget.js";
@@ -450,7 +451,7 @@ const HostConfigFieldsSchema = z.object({
    * A PEM file with the bot's certificate and private key, in place of
    * BOT_APP_PASSWORD (ADR-0127). Read again at every sign-in.
    */
-  BOT_APP_CERTIFICATE_PATH: z.string().min(1).optional(),
+  BOT_APP_CERTIFICATE_PATH: z.string().optional(),
   /** Sensitive: never logged. */
   BOT_APP_PASSWORD: z.string().optional(),
   /** Bot Framework token endpoint override (single-tenant bots). Must be https. */
@@ -834,23 +835,15 @@ export const cdratorBasicClientIssues = (
     "CDRATOR_CLIENT_ID and CDRATOR_CLIENT_SECRET must be set together (HTTP Basic on the token request needs both)",
   );
 
-/** A bot has exactly one credential; a blank password is none. */
+/** A credential without a bot is unused, but two are refused even so. */
 export const botTransportIssues = (
   c: Pick<HostConfigFields, "BOT_APP_ID" | "BOT_APP_CERTIFICATE_PATH" | "BOT_APP_PASSWORD">,
 ): readonly ConfigIssue[] => {
-  const hasCertificate = c.BOT_APP_CERTIFICATE_PATH !== undefined;
-  return [
-    ...issueWhen(
-      c.BOT_APP_ID !== undefined && !hasCertificate && !c.BOT_APP_PASSWORD,
-      "BOT_APP_PASSWORD",
-      "BOT_APP_CERTIFICATE_PATH or BOT_APP_PASSWORD is required when BOT_APP_ID is set",
-    ),
-    ...issueWhen(
-      hasCertificate && Boolean(c.BOT_APP_PASSWORD),
-      "BOT_APP_CERTIFICATE_PATH",
-      "Must not be set together with BOT_APP_PASSWORD: the bot has one credential",
-    ),
-  ];
+  const credential = botCredentialOf(c);
+  if (credential.ok) return [];
+  return credential.error === "ambiguous"
+    ? [{ field: "BOT_APP_CERTIFICATE_PATH", message: "Must not be set together with BOT_APP_PASSWORD: the bot has one credential" }]
+    : issueWhen(c.BOT_APP_ID !== undefined, "BOT_APP_PASSWORD", "BOT_APP_CERTIFICATE_PATH or BOT_APP_PASSWORD is required when BOT_APP_ID is set");
 };
 
 /**

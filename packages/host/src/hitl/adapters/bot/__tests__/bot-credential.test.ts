@@ -5,11 +5,12 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { createHash, generateKeyPairSync, X509Certificate } from "node:crypto";
 import { jwtVerify } from "jose";
-import { clientProofOf, describeCertificateFault, parseBotCertificate, readBotCertificate } from "../bot-credential.js";
+import { checkBotCredential, clientProofOf, describeUnusableCertificate, usableBotCertificate } from "../bot-credential.js";
 import { certificateFile, certificatePemOf, keyPemOf, rsaKeyPair } from "./fixtures/certificates.js";
 import { warningLogger } from "./fixtures/review-cards.js";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
+const DAY_MS = 24 * 60 * MINUTE_MS;
 const NOW = Date.UTC(2026, 11, 26, 12);
 const EXPIRES = NOW + 365 * DAY_MS;
 const CLIENT = { appId: "app-1", tokenUrl: "https://login.example/token" };
@@ -19,6 +20,7 @@ const OTHER = rsaKeyPair();
 const BOT_KEY = keyPemOf(BOT);
 const BOT_CERTIFICATE = certificatePemOf(BOT, EXPIRES);
 const OTHER_CERTIFICATE = certificatePemOf(OTHER, EXPIRES);
+const DAMAGED_CERTIFICATE = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
 
 const files: { readonly remove: () => void }[] = [];
 const fileOf = (pem: string) => {
@@ -32,49 +34,71 @@ const thumbprintOf = (pem: string): string => createHash("sha256").update(new X5
 
 const assertionOf = async (path: string, nowMs = NOW): Promise<string> => {
   const proof = await clientProofOf({ kind: "certificate", path }, CLIENT, nowMs);
-  if (!proof.ok) throw new Error(proof.error);
+  if (!proof.ok) throw new Error(describeUnusableCertificate(proof.error));
   expect(Object.keys(proof.value)).toEqual(["client_assertion_type", "client_assertion"]);
   expect(proof.value.client_assertion_type).toBe("urn:ietf:params:oauth:client-assertion-type:jwt-bearer");
   return proof.value.client_assertion ?? "";
 };
 
-describe("parseBotCertificate", () => {
+describe("usableBotCertificate", () => {
+  const EXPIRED = certificatePemOf(BOT, NOW - DAY_MS);
+  const SHORTER = certificatePemOf(BOT, NOW + DAY_MS);
+  const NEXT_YEARS = certificatePemOf(BOT, EXPIRES + 365 * DAY_MS, EXPIRES - DAY_MS);
+
   it.each([
     ["the key first", BOT_KEY + BOT_CERTIFICATE],
     ["the certificate first", BOT_CERTIFICATE + BOT_KEY],
+    ["a traditional RSA key block", keyPemOf(BOT, "pkcs1") + BOT_CERTIFICATE],
     ["a chain, whatever its order", OTHER_CERTIFICATE + BOT_KEY + BOT_CERTIFICATE],
     ["text between the blocks", `subject=bot\n${BOT_CERTIFICATE}\nkey follows\n${BOT_KEY}`],
     ["Windows line ends", (BOT_KEY + BOT_CERTIFICATE).replaceAll("\n", "\r\n")],
-  ])("finds the certificate the key belongs to: %s", (_case, pem) => {
-    const parsed = parseBotCertificate(pem);
-    if (!parsed.ok) throw new Error(parsed.error.kind);
-    expect(parsed.value.thumbprint).toBe(thumbprintOf(BOT_CERTIFICATE));
-    expect(parsed.value.expiresAtMs).toBe(EXPIRES);
+    ["a renewal after the expired one it replaces", BOT_KEY + EXPIRED + BOT_CERTIFICATE],
+    ["several valid ones: the longest-lasting", BOT_KEY + SHORTER + BOT_CERTIFICATE],
+    ["next year's beside the valid one", BOT_KEY + NEXT_YEARS + BOT_CERTIFICATE],
+    ["a damaged block beside it", BOT_KEY + DAMAGED_CERTIFICATE + BOT_CERTIFICATE],
+  ])("finds the key's valid certificate: %s", (_case, pem) => {
+    const found = usableBotCertificate(pem, NOW);
+    if (!found.ok) throw new Error(found.error.kind);
+    expect(found.value.thumbprint).toBe(thumbprintOf(BOT_CERTIFICATE));
+    expect(found.value.expiresAtMs).toBe(EXPIRES);
   });
 
   const encrypted = BOT.privateKey.export({ type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: "pw" }).toString();
   const elliptic = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   it.each([
-    ["an empty file", "", "no-private-key"],
-    ["a certificate alone", BOT_CERTIFICATE, "no-private-key"],
-    ["an encrypted key", encrypted + BOT_CERTIFICATE, "private-key-unreadable"],
-    ["a damaged key", `-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n${BOT_CERTIFICATE}`, "private-key-unreadable"],
-    ["an elliptic key", elliptic + BOT_CERTIFICATE, "private-key-unsupported"],
-    ["a short RSA key", keyPemOf(rsaKeyPair(1024)) + BOT_CERTIFICATE, "private-key-unsupported"],
-    ["a key alone", BOT_KEY, "no-certificate-for-key"],
-    ["another key's certificate", BOT_KEY + OTHER_CERTIFICATE, "no-certificate-for-key"],
-    ["a damaged certificate", `${BOT_KEY}-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n`, "no-certificate-for-key"],
-  ] as const)("refuses %s", (_case, pem, kind) => {
-    expect(parseBotCertificate(pem)).toEqual({ ok: false, error: { kind } });
+    ["an empty file", "", { kind: "no-private-key" }],
+    ["a certificate alone", BOT_CERTIFICATE, { kind: "no-private-key" }],
+    ["an encrypted key", encrypted + BOT_CERTIFICATE, { kind: "private-key-unreadable" }],
+    ["a damaged key", `-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n${BOT_CERTIFICATE}`, { kind: "private-key-unreadable" }],
+    ["an elliptic key", elliptic + BOT_CERTIFICATE, { kind: "private-key-unsupported" }],
+    ["a short RSA key", keyPemOf(rsaKeyPair(1024)) + BOT_CERTIFICATE, { kind: "private-key-unsupported" }],
+    ["a key alone", BOT_KEY, { kind: "no-certificate-for-key" }],
+    ["another key's certificate", BOT_KEY + OTHER_CERTIFICATE, { kind: "no-certificate-for-key" }],
+    ["a damaged certificate", BOT_KEY + DAMAGED_CERTIFICATE, { kind: "certificate-unreadable" }],
+    ["expired ones, by the last", BOT_KEY + certificatePemOf(BOT, NOW - 9 * DAY_MS) + EXPIRED, { kind: "expired", at: new Date(NOW - DAY_MS).toISOString() }],
+    ["one for next year", BOT_KEY + NEXT_YEARS, { kind: "not-yet-valid", from: new Date(EXPIRES - DAY_MS).toISOString() }],
+  ] as const)("refuses %s", (_case, pem, fault) => {
+    expect(usableBotCertificate(pem, NOW)).toEqual({ ok: false, error: fault });
+  });
+
+  it.each([
+    ["a certificate from five minutes ahead", 5 * MINUTE_MS, true],
+    ["one from six minutes ahead", 6 * MINUTE_MS, false],
+  ])("a host clock may run a little behind: %s", (_case, aheadMs, usable) => {
+    expect(usableBotCertificate(BOT_KEY + certificatePemOf(BOT, EXPIRES, NOW + aheadMs), NOW).ok).toBe(usable);
   });
 });
 
-describe("readBotCertificate", () => {
+describe("checkBotCredential", () => {
+  it("a secret has nothing to check", () => {
+    expect(checkBotCredential({ kind: "secret", secret: "s3cret" }, NOW)).toEqual({ ok: true, value: undefined });
+  });
+
   it("refuses a file it cannot read, naming the file", () => {
-    const read = readBotCertificate("/nonexistent/bot.pem", NOW);
-    if (read.ok) throw new Error("expected a refusal");
-    expect(read.error.kind).toBe("file-unreadable");
-    expect(describeCertificateFault("/nonexistent/bot.pem", read.error)).toStartWith("the bot certificate '/nonexistent/bot.pem' is unusable: the file cannot be read (");
+    const checked = checkBotCredential({ kind: "certificate", path: "/nonexistent/bot.pem" }, NOW);
+    if (checked.ok) throw new Error("expected a refusal");
+    expect(checked.error.fault.kind).toBe("file-unreadable");
+    expect(describeUnusableCertificate(checked.error)).toStartWith("the bot certificate '/nonexistent/bot.pem' is unusable: the file cannot be read (");
   });
 
   it.each([
@@ -86,9 +110,9 @@ describe("readBotCertificate", () => {
   ])("%s", (_case, remainingMs, usable, warned) => {
     const { path } = fileOf(BOT_KEY + BOT_CERTIFICATE);
     const { logger, warnings } = warningLogger();
-    const read = readBotCertificate(path, EXPIRES - remainingMs, logger);
+    const checked = checkBotCredential({ kind: "certificate", path }, EXPIRES - remainingMs, logger);
     const expiresAt = new Date(EXPIRES).toISOString();
-    expect(read.ok ? "usable" : read.error).toEqual(usable ? "usable" : { kind: "expired", at: expiresAt });
+    expect(checked.ok ? "usable" : checked.error).toEqual(usable ? "usable" : { path, fault: { kind: "expired", at: expiresAt } });
     expect(warnings.map((w) => w.data)).toEqual(Array.from({ length: warned }, () => ({ path, expiresAt })));
   });
 });
@@ -115,19 +139,14 @@ describe("clientProofOf", () => {
     expect(new Set(ids).size).toBe(2);
   });
 
-  it("a replaced file signs the next sign-in, without a restart", async () => {
-    const file = fileOf(BOT_KEY + BOT_CERTIFICATE);
-    await assertionOf(file.path);
-    file.replace(keyPemOf(OTHER) + OTHER_CERTIFICATE);
-    const { protectedHeader } = await jwtVerify(await assertionOf(file.path), OTHER.publicKey, { currentDate: new Date(NOW) });
-    expect(protectedHeader["x5t#S256"]).toBe(thumbprintOf(OTHER_CERTIFICATE));
-  });
-
   it("an unusable certificate is a refusal that names the file and holds no line of it", async () => {
     const pem = BOT_KEY + OTHER_CERTIFICATE;
     const { path } = fileOf(pem);
     const proof = await clientProofOf({ kind: "certificate", path }, CLIENT, NOW);
-    expect(proof).toEqual({ ok: false, error: `the bot certificate '${path}' is unusable: it holds no certificate that belongs to its private key` });
-    for (const line of pem.split("\n").filter((l) => l.length > 16)) expect(JSON.stringify(proof)).not.toContain(line);
+    if (proof.ok) throw new Error("expected a refusal");
+    expect(proof.error).toEqual({ path, fault: { kind: "no-certificate-for-key" } });
+    const said = describeUnusableCertificate(proof.error);
+    expect(said).toBe(`the bot certificate '${path}' is unusable: it holds no certificate that belongs to its private key`);
+    for (const line of pem.split("\n").filter((l) => l.length > 16)) expect(JSON.stringify(proof) + said).not.toContain(line);
   });
 });

@@ -1,7 +1,7 @@
 /**
- * The bot's certificate at boot and at its first card (ADR-0127): a host whose
- * bot could not sign in refuses to start, before it connects anything, and a
- * usable certificate reaches the token endpoint in place of the password.
+ * The bot's certificate at boot and at its first card (ADR-0127): `createHost`
+ * refuses a bot that could not sign in before it asks Redis or git anything, and
+ * a usable certificate reaches the token endpoint in place of the password.
  */
 
 import { afterEach, expect, it } from "bun:test";
@@ -25,14 +25,14 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
-const botConfigOf = (pem: string) => {
+const botWith = (pem: string) => {
   const file = certificateFile(pem);
   cleanups.push(file.remove);
-  return { path: file.path, config: makeConfig({ BOT_APP_ID: "app-1", BOT_APP_CERTIFICATE_PATH: file.path, BOT_TOKEN_URL: TOKEN_URL }) };
+  return { file, config: makeConfig({ BOT_APP_ID: "app-1", BOT_APP_CERTIFICATE_PATH: file.path, BOT_TOKEN_URL: TOKEN_URL }) };
 };
 
 it("createHost refuses an expired certificate before it reads Redis or the DAGs", async () => {
-  const { path, config } = botConfigOf(EXPIRED);
+  const { file, config } = botWith(EXPIRED);
   const touched: string[] = [];
   const { redis } = fakeRedis();
   const refused = await createHost({
@@ -45,27 +45,27 @@ it("createHost refuses an expired certificate before it reads Redis or the DAGs"
   });
   expect(refused).toEqual(err({
     kind: "config-invalid",
-    message: `BOT_APP_CERTIFICATE_PATH: the bot certificate '${path}' is unusable: it expired at 2021-01-01T00:00:00.000Z`,
+    message: `BOT_APP_CERTIFICATE_PATH: the bot certificate '${file.path}' is unusable: it expired at 2021-01-01T00:00:00.000Z`,
   }));
   expect(touched).toEqual([]);
 });
 
 it("a usable certificate, a password and no bot at all pass the boot check", () => {
-  const { config } = botConfigOf(USABLE);
+  const { config } = botWith(USABLE);
   for (const selected of [config, makeConfig({ BOT_APP_ID: "app-1", BOT_APP_PASSWORD: "pw" }), makeConfig()]) {
     expect(checkBotCertificate(selectHitlNotifierTransport(selected), Date.now(), testLogger())).toEqual(ok(undefined));
   }
 });
 
 it("the wired bot signs in with its certificate, and stops at the sign-in once the file is no longer usable", async () => {
-  const { config, path } = botConfigOf(USABLE);
+  const { config, file } = botWith(USABLE);
   const tokenRequests: URLSearchParams[] = [];
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
     if (String(url) !== TOKEN_URL) return Response.json({ id: "message-1" });
     tokenRequests.push(new URLSearchParams(String(init?.body)));
     return Response.json({ access_token: "t", expires_in: 3600 });
   }) as typeof fetch;
-  const notifierOf = () => {
+  const notifyFromNewBot = () => {
     const wired = buildHitlNotifier(selectHitlNotifierTransport(config), {
       config, sharedInfra: fakeInfra(createMemoryRedis({ now: () => 0 }).port), routedTenant: mkTenant("acme"), logger: testLogger(),
     });
@@ -74,13 +74,13 @@ it("the wired bot signs in with its certificate, and stops at the sign-in once t
       .then(() => wired.notifier?.notify(reviewNotificationOf()));
   };
 
-  expect(await notifierOf()).toEqual(ok(undefined));
+  expect(await notifyFromNewBot()).toEqual(ok(undefined));
   expect(tokenRequests.map((fields) => [...fields.keys()])).toEqual([["grant_type", "client_id", "client_assertion_type", "client_assertion", "scope"]]);
 
-  await Bun.write(path, EXPIRED);
-  expect(await notifierOf()).toEqual(err({
+  file.replace(EXPIRED);
+  expect(await notifyFromNewBot()).toEqual(err({
     kind: "notification-failed",
-    operation: `bot token: the bot certificate '${path}' is unusable: it expired at 2021-01-01T00:00:00.000Z`,
+    operation: `bot token: the bot certificate '${file.path}' is unusable: it expired at 2021-01-01T00:00:00.000Z`,
   }));
   expect(tokenRequests).toHaveLength(1);
 });

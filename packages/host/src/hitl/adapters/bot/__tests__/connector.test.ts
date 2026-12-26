@@ -3,10 +3,12 @@
 // guard. Drives the real connector over a fake `fetch` + injected clock.
 
 import { describe, it, expect, afterEach } from "bun:test";
-import type { BotCredential } from "../bot-credential.js";
+import { decodeProtectedHeader } from "jose";
+import type { BotCredential } from "../../../../domain/bot-credential.js";
 import { createBotConnector } from "../connector.js";
 import { parseTeamsMessageId } from "../ports.js";
 import type { ConversationReference, TeamsMessageId } from "../ports.js";
+import { certificateFile, certificatePemOf, keyPemOf, rsaKeyPair } from "./fixtures/certificates.js";
 import { warningLogger } from "./fixtures/review-cards.js";
 
 const TOKEN_URL = "https://login.example/token";
@@ -60,12 +62,40 @@ describe("createBotConnector", () => {
     expect(calls.filter((c) => c.url.includes("/v3/conversations/"))).toHaveLength(3);
   });
 
-  it("maps a token-endpoint non-2xx to notification-failed", async () => {
-    installFetch((url) => (url === TOKEN_URL ? resp(401, {}) : resp(200, {})));
+  it.each([
+    ["names the refusal's codes, never its text", async () => ({ error: "invalid_client", error_description: "AADSTS700027: secret-ish text", error_codes: [700027] }), "bot token endpoint HTTP 401 (invalid_client, AADSTS700027)"],
+    ["names no code it does not know", async () => ({ error: "<script>", error_codes: ["x"] }), "bot token endpoint HTTP 401"],
+    ["is the status alone without a readable answer", async () => { throw new SyntaxError("not JSON"); }, "bot token endpoint HTTP 401"],
+  ])("a refused token request %s", async (_label, json, operation) => {
+    installFetch((url) => (url === TOKEN_URL ? { ok: false, status: 401, json } : resp(200, {})));
     const connector = createBotConnector({ appId: "a", credential: SECRET, tokenUrl: TOKEN_URL, now: () => 1 });
-    const res = await connector.sendToConversation(ref, {});
-    expect(res.ok).toBe(false);
-    if (!res.ok) expect(res.error.kind).toBe("notification-failed");
+    expect(await connector.sendToConversation(ref, {})).toEqual({ ok: false, error: { kind: "notification-failed", operation } });
+  });
+
+  it("a running bot signs its next sign-in with the replaced certificate, and warns at each while it expires soon (ADR-0127)", async () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    let nowMs = Date.UTC(2026, 11, 26);
+    const [before, after] = [rsaKeyPair(), rsaKeyPair()];
+    const soon = nowMs + 10 * DAY_MS;
+    const file = certificateFile(keyPemOf(before) + certificatePemOf(before, soon));
+    const calls = installFetch((url) => resp(200, url === TOKEN_URL ? tokenBody(3600) : {}));
+    const { logger, warnings } = warningLogger();
+    const connector = createBotConnector({ appId: "a", credential: { kind: "certificate", path: file.path }, tokenUrl: TOKEN_URL, now: () => nowMs }, logger);
+    try {
+      expect((await connector.sendToConversation(ref, {})).ok).toBe(true);
+      file.replace(keyPemOf(after) + certificatePemOf(after, nowMs + 365 * DAY_MS));
+      expect((await connector.sendToConversation(ref, {})).ok).toBe(true);
+      nowMs += 3600 * 1000;
+      expect((await connector.sendToConversation(ref, {})).ok).toBe(true);
+    } finally {
+      file.remove();
+    }
+    const thumbprints = calls
+      .filter((c) => c.url === TOKEN_URL)
+      .map((c) => decodeProtectedHeader(new URLSearchParams(String(c.init?.body)).get("client_assertion") ?? "")["x5t#S256"]);
+    expect(thumbprints).toHaveLength(2); // the second send used the token the first one got
+    expect(new Set(thumbprints).size).toBe(2);
+    expect(warnings.map((w) => w.data)).toEqual([{ path: file.path, expiresAt: new Date(soon).toISOString() }]);
   });
 
   it("keeps a hostile token-fetch throw inside the notification-failed Result", async () => {

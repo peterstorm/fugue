@@ -37,8 +37,8 @@ import type {
   TokenEndpointGrant,
 } from "../domain/capability-authority-contract.js";
 import { parseEntraTenantId } from "../domain/entra-guid.js";
-import { isOAuthErrorCode } from "../domain/oauth-error-code.js";
 import { redactSecret, revealSecret } from "../domain/redacted-secret.js";
+import { tokenRefusalOf } from "../domain/token-refusal.js";
 import type {
   EntraClientId,
   EntraTenantId,
@@ -166,10 +166,8 @@ const unansweredFailureOf = (logger: LogPort, grant: TokenEndpointGrant, unanswe
   return NETWORK;
 };
 
-/** Entra leaves out what does not apply. A body that is no object has none of the fields. */
-const errorBodySchema = z
-  .object({ error: z.unknown().optional(), error_codes: z.array(z.unknown()).catch([]), claims: z.unknown().optional() })
-  .catch({ error_codes: [] });
+/** A body that is no object has no `claims`. */
+const claimsBodySchema = z.object({ claims: z.unknown().optional() }).catch({});
 
 type StatusFailure = Extract<TokenEndpointFailure, { readonly kind: "status" }>;
 
@@ -193,13 +191,9 @@ const claimsReadingOf = (claims: unknown): ClaimsReading => {
 
 /** Raw numeric AADSTS entries: only the classifier mints an AadstsCode. */
 const statusFailureOf = (status: number, body: unknown): Extract<EntraAnswer<never>, { readonly kind: "failed" }> => {
-  const parsed = errorBodySchema.parse(body);
-  const errorCodes = parsed.error_codes.filter((entry): entry is number => typeof entry === "number");
-  const reading = claimsReadingOf(parsed.claims);
+  const reading = claimsReadingOf(claimsBodySchema.parse(body).claims);
   const claims = claimsField(reading.kind === "challenge" ? reading.challenge : undefined);
-  const failure: StatusFailure = isOAuthErrorCode(parsed.error)
-    ? { kind: "status", status, error: parsed.error, errorCodes, ...claims }
-    : { kind: "status", status, errorCodes, ...claims };
+  const failure: StatusFailure = { kind: "status", status, ...tokenRefusalOf(body), ...claims };
   return { kind: "failed", failure, refusedClaims: reading.kind === "refused" ? reading.refused : undefined };
 };
 

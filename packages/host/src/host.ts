@@ -14,6 +14,8 @@ import { match } from "ts-pattern";
 import { ok, err, runId as makeRunId, safeErrorMessage } from "@fuguejs/framework";
 import type { Result, DagId, CapabilityHandle, GitSha } from "@fuguejs/framework";
 import { tokenDigestPostureOf, type HostConfig } from "./domain/config.js";
+import { botCredentialOf } from "./domain/bot-credential.js";
+import type { BotCredential } from "./domain/bot-credential.js";
 import type { HostState } from "./domain/host-state.js";
 import { booting, bootComplete, beginDrain, drainComplete, redisDied, redisRecovered } from "./domain/host-state.js";
 import type { Registry } from "./domain/registry.js";
@@ -62,8 +64,7 @@ import { createWebhookNotifier, fetchWebhookHttp } from "./hitl/adapters/webhook
 import type { HumanReviewNotifierPort } from "./hitl/ports.js";
 import { createBotFrameworkNotifier } from "./hitl/adapters/bot/notifier.js";
 import { createBotConnector } from "./hitl/adapters/bot/connector.js";
-import { describeCertificateFault, readBotCertificate } from "./hitl/adapters/bot/bot-credential.js";
-import type { BotCredential } from "./hitl/adapters/bot/bot-credential.js";
+import { checkBotCredential, describeUnusableCertificate } from "./hitl/adapters/bot/bot-credential.js";
 import { createBotTokenVerifier } from "./hitl/adapters/bot/verify.js";
 import { createRedisConversationStore } from "./hitl/adapters/bot/conversation-store.js";
 import type { ConversationStorePort } from "./hitl/adapters/bot/ports.js";
@@ -244,12 +245,6 @@ export type HitlNotifierSelection =
       readonly reason: "bot-credential-missing" | "unconfigured";
     };
 
-/** `botTransportIssues` refuses a config with both. */
-const botCredentialOf = (config: Pick<HostConfig, "BOT_APP_CERTIFICATE_PATH" | "BOT_APP_PASSWORD">): BotCredential | undefined => {
-  if (config.BOT_APP_CERTIFICATE_PATH !== undefined) return { kind: "certificate", path: config.BOT_APP_CERTIFICATE_PATH };
-  return config.BOT_APP_PASSWORD !== undefined ? { kind: "secret", secret: config.BOT_APP_PASSWORD } : undefined;
-};
-
 export const selectHitlNotifierTransport = (
   config: Pick<
     HostConfig,
@@ -258,11 +253,11 @@ export const selectHitlNotifierTransport = (
   >,
 ): HitlNotifierSelection => {
   const credential = botCredentialOf(config);
-  if (config.BOT_APP_ID !== undefined && credential !== undefined) {
+  if (config.BOT_APP_ID !== undefined && credential.ok) {
     return {
       kind: "bot-framework",
       appId: config.BOT_APP_ID,
-      credential,
+      credential: credential.value,
       ...(config.BOT_TOKEN_URL !== undefined ? { tokenUrl: config.BOT_TOKEN_URL } : {}),
     };
   }
@@ -279,14 +274,11 @@ export const selectHitlNotifierTransport = (
   return { kind: "disabled", reason: "unconfigured" };
 };
 
-/** Refuses the boot of a bot whose certificate could not sign it in, rather than its first review card. */
+/** Refuses the boot when the certificate's file is unusable, rather than the first review card. */
 export const checkBotCertificate = (selection: HitlNotifierSelection, nowMs: number, logger: LogPort): Result<void, HostError> => {
-  if (selection.kind !== "bot-framework" || selection.credential.kind !== "certificate") return ok(undefined);
-  const { path } = selection.credential;
-  const certificate = readBotCertificate(path, nowMs, logger);
-  return certificate.ok
-    ? ok(undefined)
-    : err({ kind: "config-invalid", message: `BOT_APP_CERTIFICATE_PATH: ${describeCertificateFault(path, certificate.error)}` });
+  if (selection.kind !== "bot-framework") return ok(undefined);
+  const checked = checkBotCredential(selection.credential, nowMs, logger);
+  return checked.ok ? checked : err({ kind: "config-invalid", message: `BOT_APP_CERTIFICATE_PATH: ${describeUnusableCertificate(checked.error)}` });
 };
 
 export interface HitlReconciliationHandle {
@@ -360,7 +352,7 @@ export const buildHitlNotifier = (
       bot: undefined,
     }))
     .with({ kind: "disabled", reason: "bot-credential-missing" }, (): NotifierWiring => {
-      args.logger.warn("BOT_APP_ID is set but neither BOT_APP_CERTIFICATE_PATH nor BOT_APP_PASSWORD is — Bot Framework transport disabled");
+      args.logger.warn("BOT_APP_ID is set without exactly one of BOT_APP_CERTIFICATE_PATH and BOT_APP_PASSWORD — Bot Framework transport disabled");
       return { notifier: undefined, bot: undefined };
     })
     // Silent: HITL is opt-in.
@@ -1169,8 +1161,9 @@ const bootReviewSettings = async (config: HostConfig, logger: LogPort): ReturnTy
 /**
  * Boot order: review settings → startup → catalog → run-authority wiring →
  * capabilities → ready → HITL → router → server → sync loop → Redis probe. A
- * settings, catalog or identity refusal stops boot before anything connects or binds. One wiring feeds both
- * the router and HITL, so a run's start-time custody is visible on resume.
+ * settings refusal comes before Redis is asked; a catalog or identity refusal,
+ * before a capability connects or a port is bound. One wiring feeds both the
+ * router and HITL, so a run's start-time custody is visible on resume.
  */
 export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, HostError>> => {
   const { config, git, loader, redis, sharedInfra, logger } = deps;
