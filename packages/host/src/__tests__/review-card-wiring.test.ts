@@ -27,7 +27,7 @@ it.each(["the notifier", "the inbound handler"] as const)("the bot transport cha
   const redis = createMemoryRedis({ now: () => 0 });
   const config = makeConfig({ HITL_RUN_TTL_SEC: "900" });
   const { notifier, bot } = buildHitlNotifier(
-    { kind: "bot-framework", appId: "app", appPassword: "secret", tokenUrl: TOKEN_URL },
+    { kind: "bot-framework", appId: "app", credential: { kind: "secret", secret: "secret" }, tokenUrl: TOKEN_URL },
     { config, sharedInfra: fakeInfra(redis.port), routedTenant: mkTenant("acme"), logger: testLogger() },
   );
   await bot?.conversations.claimTeamReference("sales", { serviceUrl: "https://smba.trafficmanager.net/emea/", conversationId: "19:sales" });

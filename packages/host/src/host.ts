@@ -14,6 +14,8 @@ import { match } from "ts-pattern";
 import { ok, err, runId as makeRunId, safeErrorMessage } from "@fuguejs/framework";
 import type { Result, DagId, CapabilityHandle, GitSha } from "@fuguejs/framework";
 import { tokenDigestPostureOf, type HostConfig } from "./domain/config.js";
+import { botCredentialOf } from "./domain/bot-credential.js";
+import type { BotCredential } from "./domain/bot-credential.js";
 import type { HostState } from "./domain/host-state.js";
 import { booting, bootComplete, beginDrain, drainComplete, redisDied, redisRecovered } from "./domain/host-state.js";
 import type { Registry } from "./domain/registry.js";
@@ -62,6 +64,7 @@ import { createWebhookNotifier, fetchWebhookHttp } from "./hitl/adapters/webhook
 import type { HumanReviewNotifierPort } from "./hitl/ports.js";
 import { createBotFrameworkNotifier } from "./hitl/adapters/bot/notifier.js";
 import { createBotConnector } from "./hitl/adapters/bot/connector.js";
+import { checkBotCredential, describeUnusableCertificate } from "./hitl/adapters/bot/bot-credential.js";
 import { createBotTokenVerifier } from "./hitl/adapters/bot/verify.js";
 import { createRedisConversationStore } from "./hitl/adapters/bot/conversation-store.js";
 import type { ConversationStorePort } from "./hitl/adapters/bot/ports.js";
@@ -220,15 +223,15 @@ const warnIdentityTopology = (config: HostConfig, wiring: Pick<RunAuthorityWirin
 };
 
 /**
- * HITL notifier transport (ADR-0060). Precedence: a complete Bot Framework pair,
- * then `TEAMS_WEBHOOK_URL` (so a complete webhook beats an incomplete bot pair),
+ * HITL notifier transport (ADR-0060). Precedence: a Bot Framework id with its
+ * credential, then `TEAMS_WEBHOOK_URL` (so a webhook beats a bot with none),
  * then a lone `BOT_APP_ID` (disabled, warned once), then unconfigured.
  */
 export type HitlNotifierSelection =
   | {
       readonly kind: "bot-framework";
       readonly appId: string;
-      readonly appPassword: string;
+      readonly credential: BotCredential;
       readonly tokenUrl?: string;
     }
   | {
@@ -239,20 +242,22 @@ export type HitlNotifierSelection =
     }
   | {
       readonly kind: "disabled";
-      readonly reason: "bot-password-missing" | "unconfigured";
+      readonly reason: "bot-credential-missing" | "unconfigured";
     };
 
 export const selectHitlNotifierTransport = (
   config: Pick<
     HostConfig,
-    "BOT_APP_ID" | "BOT_APP_PASSWORD" | "BOT_TOKEN_URL" | "TEAMS_WEBHOOK_URL" | "HITL_APPROVAL_BASE_URL" | "PORT"
+    | "BOT_APP_ID" | "BOT_APP_CERTIFICATE_PATH" | "BOT_APP_PASSWORD" | "BOT_TOKEN_URL"
+    | "TEAMS_WEBHOOK_URL" | "HITL_APPROVAL_BASE_URL" | "PORT"
   >,
 ): HitlNotifierSelection => {
-  if (config.BOT_APP_ID !== undefined && config.BOT_APP_PASSWORD !== undefined) {
+  const credential = botCredentialOf(config);
+  if (config.BOT_APP_ID !== undefined && credential.ok) {
     return {
       kind: "bot-framework",
       appId: config.BOT_APP_ID,
-      appPassword: config.BOT_APP_PASSWORD,
+      credential: credential.value,
       ...(config.BOT_TOKEN_URL !== undefined ? { tokenUrl: config.BOT_TOKEN_URL } : {}),
     };
   }
@@ -264,9 +269,16 @@ export const selectHitlNotifierTransport = (
     };
   }
   if (config.BOT_APP_ID !== undefined) {
-    return { kind: "disabled", reason: "bot-password-missing" };
+    return { kind: "disabled", reason: "bot-credential-missing" };
   }
   return { kind: "disabled", reason: "unconfigured" };
+};
+
+/** Refuses the boot when the certificate's file is unusable, rather than the first review card. */
+export const checkBotCertificate = (selection: HitlNotifierSelection, nowMs: number, logger: LogPort): Result<void, HostError> => {
+  if (selection.kind !== "bot-framework") return ok(undefined);
+  const checked = checkBotCredential(selection.credential, nowMs, logger);
+  return checked.ok ? checked : err({ kind: "config-invalid", message: `BOT_APP_CERTIFICATE_PATH: ${describeUnusableCertificate(checked.error)}` });
 };
 
 export interface HitlReconciliationHandle {
@@ -320,7 +332,7 @@ export const buildHitlNotifier = (
       const connector = createBotConnector(
         {
           appId: bot.appId,
-          appPassword: bot.appPassword,
+          credential: bot.credential,
           ...(bot.tokenUrl !== undefined ? { tokenUrl: bot.tokenUrl } : {}),
         },
         sharedInfra.logger,
@@ -339,8 +351,8 @@ export const buildHitlNotifier = (
       ),
       bot: undefined,
     }))
-    .with({ kind: "disabled", reason: "bot-password-missing" }, (): NotifierWiring => {
-      args.logger.warn("BOT_APP_ID is set but BOT_APP_PASSWORD is not — Bot Framework transport disabled");
+    .with({ kind: "disabled", reason: "bot-credential-missing" }, (): NotifierWiring => {
+      args.logger.warn("BOT_APP_ID is set without exactly one of BOT_APP_CERTIFICATE_PATH and BOT_APP_PASSWORD — Bot Framework transport disabled");
       return { notifier: undefined, bot: undefined };
     })
     // Silent: HITL is opt-in.
@@ -1140,11 +1152,18 @@ const hostInstanceOf = (
   get server() { return resources.server.peek() ?? null; },
 });
 
+/** What human review reads from outside the config: the bot's certificate and the review page. */
+const bootReviewSettings = async (config: HostConfig, logger: LogPort): ReturnType<typeof configuredReviewPage> => {
+  const certificate = checkBotCertificate(selectHitlNotifierTransport(config), Date.now(), logger);
+  return certificate.ok ? configuredReviewPage(config) : certificate;
+};
+
 /**
- * Boot order: startup → catalog → run-authority wiring → capabilities → ready →
- * HITL → router → server → sync loop → Redis probe. A catalog or identity
- * refusal stops boot before anything connects or binds. One wiring feeds both
- * the router and HITL, so a run's start-time custody is visible on resume.
+ * Boot order: review settings → startup → catalog → run-authority wiring →
+ * capabilities → ready → HITL → router → server → sync loop → Redis probe. A
+ * settings refusal comes before Redis is asked; a catalog or identity refusal,
+ * before a capability connects or a port is bound. One wiring feeds both the
+ * router and HITL, so a run's start-time custody is visible on resume.
  */
 export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, HostError>> => {
   const { config, git, loader, redis, sharedInfra, logger } = deps;
@@ -1153,7 +1172,7 @@ export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, H
   const runtime = createHostRuntime(config);
   const resources = createHostResources();
 
-  const page = await configuredReviewPage(config);
+  const page = await bootReviewSettings(config, logger);
   if (!page.ok) return page;
   const startupResult = await executeStartup({ config, redis, git, loader, logger });
   if (!startupResult.ok) return startupResult as Result<never, HostError>;

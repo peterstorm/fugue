@@ -238,8 +238,8 @@ DAGs need them.
 
 **Human-in-the-loop (Teams approvals).** Required when any DAG declares a
 `humanReview` gate — HITL runs on the durable BullMQ-over-Redis queue backend
-(no extra service; it reuses `REDIS_URL`). Setting either the webhook URL or the
-`BOT_APP_ID`/`BOT_APP_PASSWORD` pair enables HITL; a `humanReview` DAG is refused
+(no extra service; it reuses `REDIS_URL`). Setting either the webhook URL or
+`BOT_APP_ID` with its credential enables HITL; a `humanReview` DAG is refused
 with 501 when neither transport is configured. See [`hitl-teams.md`](./hitl-teams.md).
 
 | Env var | Required | Purpose |
@@ -248,7 +248,8 @@ with 501 when neither transport is configured. See [`hitl-teams.md`](./hitl-team
 | `HITL_APPROVAL_BASE_URL` | webhook transport | Public host URL for the card's link: a review opens `<base>/runs/<id>/review`, a re-authorization notice `<base>/runs/<id>` |
 | `REVIEW_PAGE_CLIENT_ID` | optional | Public realm client of the review page at `<base>/review`, which cards then link to. Single-tenant hosts only: the supervisor refuses to boot with it. Requires `REALM_JWT_ISSUER` and `HITL_APPROVAL_BASE_URL`, both https; see [`hitl-teams.md`](./hitl-teams.md#the-review-page) |
 | `BOT_APP_ID` | bot transport | Bot Framework / Entra app (client) id — takes precedence over the webhook |
-| `BOT_APP_PASSWORD` | bot transport | Bot app client secret (required when `BOT_APP_ID` is set) |
+| `BOT_APP_CERTIFICATE_PATH` | bot transport, or the password | PEM file with the bot's certificate and private key, readable by the host alone. Mount it as a directory: Kubernetes does not update a `subPath` mount when the secret changes |
+| `BOT_APP_PASSWORD` | bot transport, or the certificate | Bot app client secret |
 | `BOT_TOKEN_URL` | optional | Override the BF token endpoint (single-tenant bots) — must be `https://` |
 | `HITL_RUN_TTL_SEC` | optional | TTL for persisted runs/decisions (default 604800 = 7 days) |
 | `HITL_LOCK_TTL_SEC` | optional | Single-flight lock TTL per run slice (default 300) |

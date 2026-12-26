@@ -105,13 +105,20 @@ describe("workerModeIssues", () => {
 });
 
 describe("botTransportIssues", () => {
-  const MISSING = { field: "BOT_APP_PASSWORD", message: "Required when BOT_APP_ID is set" } as const;
+  const MISSING = { field: "BOT_APP_PASSWORD", message: "BOT_APP_CERTIFICATE_PATH or BOT_APP_PASSWORD is required when BOT_APP_ID is set" } as const;
+  const BOTH = { field: "BOT_APP_CERTIFICATE_PATH", message: "Must not be set together with BOT_APP_PASSWORD: the bot has one credential" } as const;
+  const NONE = { BOT_APP_ID: undefined, BOT_APP_CERTIFICATE_PATH: undefined, BOT_APP_PASSWORD: undefined };
+  const BOT = { ...NONE, BOT_APP_ID: "bot" };
   it.each([
-    ["no bot transport", { BOT_APP_ID: undefined, BOT_APP_PASSWORD: undefined }, []],
-    ["the app id and password", { BOT_APP_ID: "bot", BOT_APP_PASSWORD: "pw" }, []],
-    ["an app id with no password", { BOT_APP_ID: "bot", BOT_APP_PASSWORD: undefined }, [MISSING]],
-    ["an app id with a blank password", { BOT_APP_ID: "bot", BOT_APP_PASSWORD: "" }, [MISSING]],
-    ["a password with no app id", { BOT_APP_ID: undefined, BOT_APP_PASSWORD: "pw" }, []],
+    ["no bot transport", NONE, []],
+    ["the app id and password", { ...BOT, BOT_APP_PASSWORD: "pw" }, []],
+    ["the app id and certificate", { ...BOT, BOT_APP_CERTIFICATE_PATH: "/bot.pem" }, []],
+    ["a certificate beside a blank password", { ...BOT, BOT_APP_CERTIFICATE_PATH: "/bot.pem", BOT_APP_PASSWORD: "" }, []],
+    ["an app id with no credential", BOT, [MISSING]],
+    ["an app id with a blank password", { ...BOT, BOT_APP_PASSWORD: "" }, [MISSING]],
+    ["both credentials", { ...BOT, BOT_APP_CERTIFICATE_PATH: "/bot.pem", BOT_APP_PASSWORD: "pw" }, [BOTH]],
+    ["a password with no app id", { ...NONE, BOT_APP_PASSWORD: "pw" }, []],
+    ["a certificate with no app id", { ...NONE, BOT_APP_CERTIFICATE_PATH: "/bot.pem" }, []],
   ] as const)("%s", (_case, fields, issues) => {
     expect(botTransportIssues(fields)).toEqual(issues);
   });

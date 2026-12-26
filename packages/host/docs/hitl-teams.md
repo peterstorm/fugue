@@ -12,8 +12,8 @@ in how the review is delivered and how the decision comes back.
 | **Webhook** (smoke-test) | Incoming Webhook posts an Adaptive Card | Card **deep-links out** to the run's review endpoint; approval is `POST /runs/<id>/approve` | Just a webhook URL |
 | **Bot Framework** (in-Teams) | Bot posts a card proactively | **Approve/Reject buttons inside Teams** | Azure Bot + app manifest |
 
-The Bot Framework transport is selected when `BOT_APP_ID`/`BOT_APP_PASSWORD` are
-set; it takes precedence over `TEAMS_WEBHOOK_URL`.
+The Bot Framework transport is selected when `BOT_APP_ID` and its credential
+(`BOT_APP_CERTIFICATE_PATH` or `BOT_APP_PASSWORD`) are set; it takes precedence over `TEAMS_WEBHOOK_URL`.
 
 ## Run lifecycle
 
@@ -59,6 +59,10 @@ characters of indented JSON, which is longer than its compact form.
 { "decision": "reroute", "targetNodeId": "draft", "reason": "..." }
 ```
 
+The Teams card and the review page offer approve and reject only. To approve an edited
+output or to send the run back to another node, use this endpoint: both need more than a
+button can carry, and an edited output is checked against the node's schema.
+
 Add `"nodeId": "review"` to say which gate the decision is meant for. If the run now
 waits at another gate, the answer is 409 and nothing is decided. Without it, the
 decision goes to the current gate.
@@ -71,7 +75,8 @@ decision goes to the current gate.
 | `HITL_APPROVAL_BASE_URL` | webhook transport | Public host URL for the card's deep-link to the run's review endpoint (`<base>/runs/<id>/review`; a re-authorization notice links to `<base>/runs/<id>`); approval is `POST <base>/runs/<id>/approve` |
 | `REVIEW_PAGE_CLIENT_ID` | optional | The realm client of the [review page](#the-review-page). Requires `REALM_JWT_ISSUER` and `HITL_APPROVAL_BASE_URL`, both https (http only on localhost). Single-tenant hosts only |
 | `BOT_APP_ID` | bot transport | Azure Bot / Entra app (client) id |
-| `BOT_APP_PASSWORD` | bot transport | Bot app client secret |
+| `BOT_APP_CERTIFICATE_PATH` | bot transport, or the password | PEM file with the bot's certificate and its private key (ADR-0127). Read at every sign-in |
+| `BOT_APP_PASSWORD` | bot transport, or the certificate | Bot app client secret |
 | `BOT_TOKEN_URL` | optional | Override the BF token endpoint (single-tenant bots) |
 | `HITL_RUN_TTL_SEC` | optional | TTL for persisted runs/decisions (default 7 days) |
 | `HITL_LOCK_TTL_SEC` | optional | Single-flight lock TTL per execution slice (default 300s) |
@@ -128,9 +133,10 @@ To try all of it against a throwaway Keycloak and a real browser, run
 
 1. **Create an Azure Bot resource** (Azure Portal → *Azure Bot*). Choose a
    *Multi-tenant* (or single-tenant) Microsoft App. Note the **App ID**.
-2. **Create a client secret** for the app (Entra → App registrations → your app
-   → Certificates & secrets). This is `BOT_APP_PASSWORD`; the App ID is
-   `BOT_APP_ID`. For single-tenant, set `BOT_TOKEN_URL` to
+2. **Give the app a certificate** and set `BOT_APP_CERTIFICATE_PATH` to its PEM
+   file; the App ID is `BOT_APP_ID`. The
+   commands are in the repository's `docs/runbooks/azure-bot-hitl-provisioning.md`, §2. A client secret (Entra → App registrations → your app →
+   Certificates & secrets) works too, as `BOT_APP_PASSWORD`. For single-tenant, set `BOT_TOKEN_URL` to
    `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token`.
 3. **Set the messaging endpoint** on the Azure Bot to
    `https://<your-host>/teams/messages`. The host verifies the inbound Bot

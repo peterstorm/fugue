@@ -81,7 +81,14 @@ fi
 if [ -s "$TEAMS_JSON" ] && [ "${E2E_HITL_TRANSPORT:-bot}" != webhook ]; then
   unset TEAMS_WEBHOOK_URL
   BOT_APP_ID="$(jq -r .botAppId "$TEAMS_JSON")"
-  BOT_APP_PASSWORD="$(jq -r .botAppPassword "$TEAMS_JSON")"
+  # E2E_BOT_CERTIFICATE_PATH signs the bot in with a certificate (ADR-0127) in place of its password.
+  if [ -n "${E2E_BOT_CERTIFICATE_PATH:-}" ]; then
+    unset BOT_APP_PASSWORD
+    export BOT_APP_CERTIFICATE_PATH="$E2E_BOT_CERTIFICATE_PATH"
+  else
+    BOT_APP_PASSWORD="$(jq -r .botAppPassword "$TEAMS_JSON")"
+    export BOT_APP_PASSWORD
+  fi
   BOT_TOKEN_URL="$(jq -r .botTokenUrl "$TEAMS_JSON")"
   E2E_TEAM_ID="${E2E_TEAM:-e2e}"
   # The test user; with approver.json (provision-approver.sh), also that approver and the employee of provision-frontend.sh.
@@ -89,7 +96,7 @@ if [ -s "$TEAMS_JSON" ] && [ "${E2E_HITL_TRANSPORT:-bot}" != webhook ]; then
   [ -s "$E2E_STATE/approver.json" ] && APPROVER_OIDS+=" $(jq -r .oid "$E2E_STATE/approver.json") $(jq -r .employee.oid "$E2E_STATE/frontend.json")"
   HITL_APPROVER_TEAMS="${E2E_HITL_APPROVER_TEAMS:-$(jq -nc --arg t "$E2E_TEAM_ID" --arg o "$APPROVER_OIDS" '$o | split(" ") | map({(.): [$t]}) | add')}"
   HITL_TEAM_CHANNELS="$(jq -c --arg t "$E2E_TEAM_ID" 'if .teamId then {(.teamId): $t} else {} end' "$TEAMS_JSON")"
-  export BOT_APP_ID BOT_APP_PASSWORD BOT_TOKEN_URL HITL_APPROVER_TEAMS HITL_TEAM_CHANNELS
+  export BOT_APP_ID BOT_TOKEN_URL HITL_APPROVER_TEAMS HITL_TEAM_CHANNELS
   [ -n "${HOST_PUBLIC_URL:-}" ] && export HITL_APPROVAL_BASE_URL="$HOST_PUBLIC_URL"
 fi
 

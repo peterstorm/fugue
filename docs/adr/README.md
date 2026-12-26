@@ -192,4 +192,6 @@ ADR [0125](0125-bullmq-6-and-cron-parser-5.md) (2026-12-24) moves to BullMQ 6 an
 
 ADR [0126](0126-the-host-stores-no-node-output-that-nothing-reads.md) (2026-12-25) stops the host writing every node output to Redis, where nothing read it. Outputs are proved exact where a run is restored from, and a human-review run renews its spend record with each checkpoint. Amends [0083](0083-spend-durability-lives-in-a-ledger-port.md), [0086](0086-root-owned-mapped-child-execution.md) and [0091](0091-node-checkpoints-proved-exact-by-one-allocation-free-walk.md).
 
+ADR [0127](0127-the-bot-signs-in-with-a-certificate.md) (2026-12-26) lets the Teams bot sign in with a certificate in place of its client secret. The key stays on the host, the file is read at every sign-in, and an unusable one refuses the boot.
+
 A stale `## ADR 0020` heading exists in `docs/plans/2026-05-10-typed-tool-names.md` — that plan is still draft and proposed claiming slot 0020 before slot 0020 was assigned to `0020-ontrace-vs-run-end-ordering.md`. The plan must renumber its proposal when it leaves draft; the ADR itself is unaffected.

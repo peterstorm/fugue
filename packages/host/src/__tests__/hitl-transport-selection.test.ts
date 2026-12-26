@@ -8,10 +8,10 @@
  * composition, `composeRunAuthorityWiring`, is pinned in
  * `broker-selection.test.ts`).
  * Pins:
- *   - the complete `BOT_APP_ID` + `BOT_APP_PASSWORD` pair selects the Bot
+ *   - `BOT_APP_ID` with a password or a certificate selects the Bot
  *     Framework transport — and BEATS the webhook when both are configured;
- *   - a lone `BOT_APP_ID` (password missing) with NO webhook is classified
- *     disabled/bot-password-missing (the shell's single boot warning);
+ *   - a lone `BOT_APP_ID` (no credential) with NO webhook is classified
+ *     disabled/bot-credential-missing (the shell's single boot warning);
  *   - a lone `BOT_APP_ID` with a configured webhook still selects the webhook
  *     (the original chain's order — a complete webhook wins over an
  *     incomplete bot pair; behavior preserved by the extraction);
@@ -35,7 +35,14 @@ describe("selectHitlNotifierTransport (boot wiring, ADR-0060)", () => {
     const selection = selectHitlNotifierTransport(
       base({ BOT_APP_ID: "app-1", BOT_APP_PASSWORD: "pw-1" }),
     );
-    expect(selection).toEqual({ kind: "bot-framework", appId: "app-1", appPassword: "pw-1" });
+    expect(selection).toEqual({ kind: "bot-framework", appId: "app-1", credential: { kind: "secret", secret: "pw-1" } });
+  });
+
+  it("selects the Bot Framework transport from BOT_APP_ID with a certificate, a blank password beside it included (ADR-0127)", () => {
+    const certificate = { BOT_APP_ID: "app-1", BOT_APP_CERTIFICATE_PATH: "/run/secrets/bot.pem" };
+    const expected = { kind: "bot-framework", appId: "app-1", credential: { kind: "certificate", path: "/run/secrets/bot.pem" } } as const;
+    expect(selectHitlNotifierTransport(base(certificate))).toEqual(expected);
+    expect(selectHitlNotifierTransport(base({ ...certificate, BOT_APP_PASSWORD: "" }))).toEqual(expected);
   });
 
   it("carries the optional BOT_TOKEN_URL through the Bot Framework selection", () => {
@@ -45,7 +52,7 @@ describe("selectHitlNotifierTransport (boot wiring, ADR-0060)", () => {
     expect(selection).toEqual({
       kind: "bot-framework",
       appId: "app-1",
-      appPassword: "pw-1",
+      credential: { kind: "secret", secret: "pw-1" },
       tokenUrl: "https://token.example.com",
     });
   });
@@ -61,9 +68,13 @@ describe("selectHitlNotifierTransport (boot wiring, ADR-0060)", () => {
     expect(selection.kind).toBe("bot-framework");
   });
 
-  it("a lone BOT_APP_ID with no webhook is disabled/bot-password-missing (the shell's single boot warning)", () => {
-    const selection = selectHitlNotifierTransport(base({ BOT_APP_ID: "app-1" }));
-    expect(selection).toEqual({ kind: "disabled", reason: "bot-password-missing" });
+  it.each([
+    ["no credential", {}],
+    ["a blank password", { BOT_APP_PASSWORD: "" }],
+    ["two credentials, which the config parse refuses", { BOT_APP_PASSWORD: "pw-1", BOT_APP_CERTIFICATE_PATH: "/run/secrets/bot.pem" }],
+  ])("BOT_APP_ID with %s and no webhook is disabled/bot-credential-missing (the shell's single boot warning)", (_case, credential) => {
+    const selection = selectHitlNotifierTransport(base({ BOT_APP_ID: "app-1", ...credential }));
+    expect(selection).toEqual({ kind: "disabled", reason: "bot-credential-missing" });
   });
 
   it("a lone BOT_APP_ID still falls through to a configured webhook — the original chain's order, preserved", () => {

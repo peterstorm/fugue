@@ -1,16 +1,19 @@
 /**
  * Production BotConnector (ADR-0060): posts a proactive activity to the Bot
  * Framework connector service, or edits one it posted, over `fetch` with an
- * app-only client_credentials token, cached until shortly before expiry. The app password is read from
- * config and never logged.
+ * app-only client_credentials token, cached until shortly before expiry. The
+ * bot's credential (`bot-credential.ts`) is never logged.
  */
 
 import { ok, err, safeErrorMessage } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import { z } from "zod";
+import type { BotCredential } from "../../../domain/bot-credential.js";
 import type { HostError } from "../../../domain/host-error.js";
+import { tokenRefusalOf } from "../../../domain/token-refusal.js";
 import { logWithoutThrowing } from "../../../diagnostic-logging.js";
 import type { LogPort } from "../../../ports.js";
+import { clientProofOf, describeUnusableCertificate } from "./bot-credential.js";
 import { parseTeamsMessageId } from "./ports.js";
 import type { BotConnectorPort, ConversationReference, MessageEditPort, PostedMessage, TeamsMessageId } from "./ports.js";
 import { isJsonObject } from "../../json-object.js";
@@ -18,7 +21,7 @@ import { isTrustedBotServiceUrl } from "./trusted-host.js";
 
 interface BotConnectorConfig {
   readonly appId: string;
-  readonly appPassword: string;
+  readonly credential: BotCredential;
   /**
    * Token endpoint. Default is the multi-tenant Bot Framework login. For a
    * single-tenant bot, pass `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token`.
@@ -47,7 +50,7 @@ type TokenRequest = {
   readonly tokenUrl: string;
   readonly scope: string;
   readonly appId: string;
-  readonly appPassword: string;
+  readonly credential: BotCredential;
 };
 
 /**
@@ -64,11 +67,21 @@ const grantFrom = (response: TokenResponse, nowMs: number): TokenGrant => {
 
 const notificationFailed = (operation: string): HostError => ({ kind: "notification-failed", operation });
 
-const fetchTokenResponse = async (request: TokenRequest): Promise<Result<TokenResponse, HostError>> => {
+/** The refusal's codes, which tell a certificate Entra does not know from an outage; empty when the answer names none. */
+const refusalSuffixOf = async (res: Response): Promise<string> => {
+  const body: unknown = await res.json().catch(() => undefined);
+  const { error, errorCodes } = tokenRefusalOf(body);
+  const codes = [...(error === undefined ? [] : [error]), ...errorCodes.map((code) => `AADSTS${code}`)];
+  return codes.length === 0 ? "" : ` (${codes.join(", ")})`;
+};
+
+const fetchTokenResponse = async (request: TokenRequest, nowMs: number, logger?: LogPort): Promise<Result<TokenResponse, HostError>> => {
+  const proof = await clientProofOf(request.credential, request, nowMs, logger);
+  if (!proof.ok) return err(notificationFailed(`bot token: ${describeUnusableCertificate(proof.error)}`));
   const body = new URLSearchParams({
     grant_type: "client_credentials",
     client_id: request.appId,
-    client_secret: request.appPassword,
+    ...proof.value,
     scope: request.scope,
   });
   let res: Response;
@@ -81,7 +94,7 @@ const fetchTokenResponse = async (request: TokenRequest): Promise<Result<TokenRe
   } catch (e) {
     return err(notificationFailed(`bot token fetch: ${safeErrorMessage(e)}`));
   }
-  if (!res.ok) return err(notificationFailed(`bot token endpoint HTTP ${res.status}`));
+  if (!res.ok) return err(notificationFailed(`bot token endpoint HTTP ${res.status}${await refusalSuffixOf(res)}`));
   let raw: unknown;
   try {
     // A malformed 200 body is `notification-failed`, not an `onHumanReview` hook
@@ -162,7 +175,7 @@ export const createBotConnector = (config: BotConnectorConfig, logger?: LogPort)
     tokenUrl: config.tokenUrl ?? DEFAULT_TOKEN_URL,
     scope: config.scope ?? DEFAULT_SCOPE,
     appId: config.appId,
-    appPassword: config.appPassword,
+    credential: config.credential,
   };
   const now = config.now ?? Date.now;
 
@@ -170,7 +183,7 @@ export const createBotConnector = (config: BotConnectorConfig, logger?: LogPort)
 
   const getToken = async (): Promise<Result<string, HostError>> => {
     if (cached !== null && now() < cached.expiresAtMs) return ok(cached.token);
-    const response = await fetchTokenResponse(request);
+    const response = await fetchTokenResponse(request, now(), logger);
     if (!response.ok) return err(response.error);
     cached = grantFrom(response.value, now());
     return ok(cached.token);
