@@ -1,0 +1,157 @@
+/**
+ * The two host binaries as real processes over a real Redis (REDIS_URL): each
+ * boots, answers its health check, and on SIGTERM drains and exits 0. A binary
+ * that booted its host without owning the process, or through a port that is
+ * not the process's, would die of the signal instead.
+ *
+ * Each is also run with a stdout that refuses every write, as on a full disk:
+ * the audit records it loses must reach `/health` and stderr (ADR-0129). Only
+ * the real binary shows that, because its ordinary log drops such lines in silence.
+ */
+
+import { afterEach, describe, expect, it } from "bun:test";
+import { closeSync, existsSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const redisUrl = process.env.REDIS_URL;
+const BOOT_TIMEOUT_MS = 30_000;
+const ADMIN_TOKEN = "entrypoint-process-test-admin-token";
+/** Linux's device that answers every write with "no space left". */
+const FULL_DEVICE = "/dev/full";
+
+const cleanups: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+const scratch = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), "fugue-entry-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
+
+const freePort = (): number => {
+  const probe = Bun.serve({ port: 0, fetch: () => new Response() });
+  const { port } = probe;
+  probe.stop(true);
+  if (port === undefined) throw new Error("no port");
+  return port;
+};
+
+/** Every line the piped streams print until they close, and the wait for one of them. */
+const linesOf = (child: Bun.Subprocess, streams: readonly ReadableStream<Uint8Array>[]) => {
+  const lines: string[] = [];
+  const drain = async (stream: ReadableStream<Uint8Array>): Promise<void> => {
+    const decoder = new TextDecoder();
+    let rest = "";
+    for await (const chunk of stream) {
+      const parts = (rest + decoder.decode(chunk, { stream: true })).split("\n");
+      rest = parts.pop() ?? "";
+      lines.push(...parts);
+    }
+  };
+  const closed = Promise.all(streams.map(drain));
+  const seen = async (text: string): Promise<void> => {
+    const deadline = Date.now() + BOOT_TIMEOUT_MS;
+    while (!lines.some((line) => line.includes(text))) {
+      if (child.exitCode !== null || Date.now() > deadline) throw new Error(`never printed "${text}":\n${lines.join("\n")}`);
+      await Promise.race([child.exited, Bun.sleep(50)]);
+    }
+  };
+  return { lines, closed, seen };
+};
+
+/** Only what the binary needs, so no setting of the machine running the test reaches it. */
+const baseEnv = (dags: string): Record<string, string> => ({
+  PATH: process.env.PATH ?? "",
+  HOME: dags,
+  REDIS_URL: redisUrl ?? "",
+  ADMIN_TOKEN,
+  LLM_PROVIDER: "anthropic",
+  ANTHROPIC_API_KEY: "sk-ant-placeholder",
+  DAGS_REPO_URL: "local-test",
+  DAGS_LOCAL_PATH: dags,
+});
+
+type Started = { readonly env: Record<string, string>; readonly request: (path: string, init?: RequestInit) => Promise<Response> };
+
+const mainOnAPort = (): Started => {
+  const port = freePort();
+  return { env: { ...baseEnv(scratch()), PORT: String(port) }, request: (path, init) => fetch(`http://127.0.0.1:${port}${path}`, init) };
+};
+
+const workerOnASocket = (): Started => {
+  const dir = scratch();
+  const secrets = join(dir, "secrets.env");
+  writeFileSync(secrets, "ANTHROPIC_API_KEY=sk-ant-placeholder\n", { mode: 0o600 });
+  return {
+    env: { ...baseEnv(dir), TENANT_ID: "entrytest", FUGUE_SECRETS_REF: secrets, WORKER_UDS_DIR: dir },
+    request: (path, init) => fetch(`http://worker${path}`, { ...init, unix: join(dir, "entrytest.sock") }),
+  };
+};
+
+const BINARIES: [string, () => Started][] = [
+  ["main.ts", mainOnAPort],
+  ["worker-main.ts", workerOnASocket],
+];
+
+/** Start `entrypoint`; the after-each hook kills whatever is still running. */
+const spawnBinary = <Out extends "pipe" | number>(entrypoint: string, env: Record<string, string>, stdout: Out) => {
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, "..", "..", entrypoint)], { env, stdin: "ignore", stdout, stderr: "pipe" });
+  cleanups.push(async () => { child.kill("SIGKILL"); await child.exited; });
+  return child;
+};
+
+/** Ask until the binary answers. */
+const answered = async (child: Bun.Subprocess, request: () => Promise<Response>): Promise<Response> => {
+  const deadline = Date.now() + BOOT_TIMEOUT_MS;
+  for (;;) {
+    try {
+      return await request();
+    } catch (refused) {
+      if (child.exitCode !== null || Date.now() > deadline) throw refused;
+      await Bun.sleep(50);
+    }
+  }
+};
+
+describe.skipIf(redisUrl === undefined)("the host binaries as processes", () => {
+  it.each(BINARIES)("%s boots, answers /health, and drains and exits 0 on SIGTERM", async (entrypoint, start) => {
+    const { env, request } = start();
+    const child = spawnBinary(entrypoint, env, "pipe");
+    const { lines, closed, seen } = linesOf(child, [child.stdout, child.stderr]);
+
+    // Printed after the signal handlers are registered.
+    await seen(" is running");
+    expect(await (await request("/health")).json()).toMatchObject({ status: "ok", failedAuditWrites: 0 });
+
+    child.kill("SIGTERM");
+    expect(await child.exited).toBe(0);
+    await closed;
+    const said = lines.join("\n");
+    expect(said).toContain("Received SIGTERM — beginning graceful shutdown");
+    expect(said).toContain("Host stopped");
+    expect(said).toContain("Graceful shutdown complete");
+  }, 60_000);
+
+  it.skipIf(!existsSync(FULL_DEVICE)).each(BINARIES)("%s counts and announces an audit record its full stdout refuses", async (entrypoint, start) => {
+    const { env, request } = start();
+    const full = openSync(FULL_DEVICE, "w");
+    cleanups.push(() => closeSync(full));
+    const child = spawnBinary(entrypoint, { ...env, TEAMS_WEBHOOK_URL: "https://teams.example.test/hook" }, full);
+    const { seen } = linesOf(child, [child.stderr]);
+    expect(await (await answered(child, () => request("/health"))).json()).toMatchObject({ status: "ok", failedAuditWrites: 0 });
+
+    const approval = await request("/runs/no-such-run/approve", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${ADMIN_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ decision: "approve" }),
+    });
+    expect(approval.status).toBe(404);
+    expect(await (await request("/health")).json()).toMatchObject({ status: "degraded", failedAuditWrites: 1 });
+    await seen('"event":"audit-write-failed","record":"hitl-decision"');
+    // The record itself, by its writer's own fallback.
+    await seen("[host diagnostic fallback] info hitl-decision; runId=no-such-run");
+  }, 60_000);
+});

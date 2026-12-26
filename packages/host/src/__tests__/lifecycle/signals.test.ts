@@ -11,8 +11,6 @@
  */
 
 import { describe, it, expect, spyOn } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { err, ok } from "@fuguejs/framework";
 import { realProcessSignalPort } from "../../entrypoint-wiring.js";
 import { bootOwningProcess, registerSignalHandlers } from "../../lifecycle/signals.js";
@@ -304,25 +302,12 @@ describe("bootOwningProcess (the entrypoints' boot step)", () => {
     await expect(booting).rejects.toThrow("boot threw");
     for (const event of EVENTS) expect(proc.listenerCount(event)).toBe(0);
   });
-
-  // Each binary boots its host only through bootOwningProcess over the real
-  // process port: a binary that called createHost directly, or handed the step
-  // another port, would boot a host that ignores SIGTERM and skips the drain.
-  const SRC = join(__dirname, "..", "..");
-  it.each(["main.ts", "worker-main.ts"])("%s boots its host only through bootOwningProcess over realProcessSignalPort", (entrypoint) => {
-    const source = readFileSync(join(SRC, entrypoint), "utf8");
-    const step = source.indexOf("bootOwningProcess(");
-    expect(step).toBeGreaterThan(-1);
-    expect(source.match(/\bcreateHost\(/g)).toHaveLength(1);
-    expect(source.indexOf("createHost(")).toBeGreaterThan(step);
-    expect(source.slice(step)).toMatch(/\{ logger, process: realProcessSignalPort \}/);
-    expect(source).not.toMatch(/\bregisterSignalHandlers\(/);
-  });
 });
 
 // ── The real port (entrypoint-wiring.ts) ─────────────────────────────────────
-// Every other row runs a fake port, so this is the one place the binaries'
-// port is shown to reach the process: each member delegates to the matching
+// Every other row runs a fake port. The binaries as processes are run by
+// integration/entrypoint-process.test.ts; here each member of their port is
+// shown to reach the process: each member delegates to the matching
 // process method with the same arguments, and to no other. The process
 // methods are spied with no-op implementations, so nothing is installed on the
 // shared runner's process and nothing exits it.

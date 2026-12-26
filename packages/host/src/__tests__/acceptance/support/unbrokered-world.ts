@@ -76,7 +76,7 @@ export const buildUnbrokeredWorld = async (scope: WorldScope, options: Unbrokere
   });
   const { config, logger, storage, ledger, fakes, wiring } = identity;
   // The host's live state, as host.ts creates it, made ready over the registered DAGs.
-  const runtime = createHostRuntime(config);
+  const runtime = createHostRuntime(config, logger);
   runtime.hostState.set({ phase: "ready", registry: freeze(options.dags, sha, Date.now()), lastSyncAt: Date.now(), lastSyncSha: sha });
   const webhook = createRecordingWebhookHttp();
   const { sharedInfra, service, close } = composeHitlRunPath({

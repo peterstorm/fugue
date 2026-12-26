@@ -103,8 +103,11 @@ export interface HitlWiringArgs {
   readonly routedTenant: TenantId;
   readonly runAuthority: Pick<RunContinuityWiring, "lifecycle" | "verifyReauthorization" | "delegatedAudience">;
   readonly getHostState: () => HostState;
-  /** Where hitl-decision records go, one per approval attempt (FR-028); defaults to `sharedInfra.logger`. */
-  readonly audit?: LogPort;
+  /**
+   * Where hitl-decision records go, one per approval attempt (FR-028). Required,
+   * so no caller falls back to a log that does not count its refusals (ADR-0129).
+   */
+  readonly audit: LogPort;
 }
 
 /** `getHostState` is read at run time so DAGs resolve against the current registry. */
@@ -166,7 +169,7 @@ export const composeHitlRunService = (
     tenant: routedTenant,
     ...(config.FUGUE_MAX_QUEUED_RUNS !== undefined ? { maxQueuedRuns: config.FUGUE_MAX_QUEUED_RUNS } : {}),
     logger: sharedInfra.logger,
-    audit: args.audit ?? sharedInfra.logger,
+    audit: args.audit,
   });
   return { service, runQueue };
 };

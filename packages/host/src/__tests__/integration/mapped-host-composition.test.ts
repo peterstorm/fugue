@@ -526,7 +526,7 @@ describe("HITL run composition — composeHitlRunService resolves DAGs through t
         lifecycle: UNBROKERED_OWNER,
         delegatedAudience: () => { throw new Error("an unbrokered run has no delegated audience"); },
         verifyReauthorization: async () => { throw new Error("an unbrokered run is never re-authorized"); },
-      }, getHostState },
+      }, getHostState, audit: sharedInfra.logger },
       createInMemoryBackend(),
       { notify: async () => ok(undefined) },
     ).service;

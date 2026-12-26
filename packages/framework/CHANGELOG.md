@@ -9,6 +9,21 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **A lost audit record is counted and can raise an alert** ([ADR-0129](../../docs/adr/0129-a-refused-audit-write-is-counted.md)).
+  When the log refuses an audit write, `/health` answers `degraded` (still `200`) with the
+  number in the new field `failedAuditWrites`, until the process restarts. Each refusal also
+  prints one JSON line to stderr with `"event":"audit-write-failed"`. The supervisor's tenant
+  audit prints the same line, but its `/health` does not show the count. The host programs now
+  write audit records with a log that notices a full disk or a broken pipe; code that calls
+  `createHost` can pass its own as `auditLogger`.
+
+### Fixed
+
+- The stderr line written when the host's log fails now shows nested values as JSON. The
+  approver of a lost approval record was printed as `[object Object]`.
+
 ## [0.12.0] — 2026-12-26
 
 ### Added

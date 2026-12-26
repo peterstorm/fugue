@@ -440,12 +440,19 @@ oc logs -l app=fugue-host --tail=20
 
 # Health
 curl https://$FUGUE_URL/health
-# → {"status":"ok","timestamp":"..."}
+# → {"status":"ok","timestamp":"...","failedAuditWrites":0}
 
 # Readiness
 curl https://$FUGUE_URL/readiness
 # → {"ready":true,"dagCount":2,"phase":"ready"}
 ```
+
+**Alert on a lost audit record.** When the log refuses an audit write, the
+operation it records still stands, `/health` answers `degraded` with
+`failedAuditWrites` above zero until the process restarts, and stderr gets one
+JSON line with `"event":"audit-write-failed"` (ADR-0129). Alert on either. With
+several tenants, use the line: the supervisor's `/health` never shows a refused
+audit write, its own or a worker's.
 
 ---
 

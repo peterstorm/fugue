@@ -74,7 +74,7 @@ import {
 } from "./support/acceptance-world.js";
 import type { AcceptanceSigners, BrokerAuditRecord, EntraIdentityModel as Model } from "./support/acceptance-world.js";
 import { unwrap } from "./support/parse.js";
-import { TIMED_SAMPLES, WARM_UP_ITERATIONS, measureLatency } from "./support/latency-budget.js";
+import { TIMED_SAMPLES, WARM_UP_ITERATIONS, iterationsOf, measureLatency } from "./support/latency-budget.js";
 
 const COLD_BUDGET_MS = 10;
 const HIT_BUDGET_MS = 5;
@@ -302,11 +302,11 @@ for (const model of MODELS) {
           });
           await previous?.close();
           // Every sample was a real cold acquisition: one realm mint and the model's Entra steps.
-          expect(coldAcquisitions).toBe(WARM_UP_ITERATIONS + TIMED_SAMPLES);
+          expect(coldAcquisitions).toBe(iterationsOf(report));
           // Every sample audited its mint as a fresh acquisition: the audit record is on the measured path.
           expect(
             audited.map(({ bracket, from }) => brokerAuditBetween(bracket, from, bracket.audit.records.length).map(mintSummary)),
-          ).toEqual(oneMintRecordPerSample(WARM_UP_ITERATIONS + TIMED_SAMPLES, mode, "minted"));
+          ).toEqual(oneMintRecordPerSample(iterationsOf(report), mode, "minted"));
           expect(report.p95Ms).toBeLessThanOrEqual(COLD_BUDGET_MS);
         },
         180_000,
@@ -345,7 +345,7 @@ for (const model of MODELS) {
               marks.map((from, i) =>
                 brokerAuditBetween(bracket, from, marks[i + 1] ?? bracket.audit.records.length).map(mintSummary),
               ),
-            ).toEqual(oneMintRecordPerSample(WARM_UP_ITERATIONS + TIMED_SAMPLES, mode, "cache-reuse"));
+            ).toEqual(oneMintRecordPerSample(iterationsOf(report), mode, "cache-reuse"));
             expect(report.p95Ms).toBeLessThanOrEqual(HIT_BUDGET_MS);
           } finally {
             await bracket.close();

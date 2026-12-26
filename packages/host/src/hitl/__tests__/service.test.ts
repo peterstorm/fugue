@@ -267,7 +267,9 @@ const RUN_TTL: DurationMs = durationOfSeconds(3_600);
  * run-id source in place of the owner, and the run-authority owner optional
  * (the shared binding one unless a test says otherwise).
  */
-type TestServiceDeps = Omit<HitlRunServiceDeps, "runAuthority" | "runTtl"> & {
+type TestServiceDeps = Omit<HitlRunServiceDeps, "runAuthority" | "runTtl" | "audit"> & {
+  /** Where audit records go; discarded unless a test reads them. */
+  readonly audit?: LogPort;
   readonly newRunId: () => RunId;
   readonly runAuthority?: HitlRunAuthority;
 };
@@ -302,9 +304,12 @@ type TestService = HitlRunService & {
   readonly decide: (runId: RunId, nodeId: NodeId, action: HumanAction, identity?: AuthIdentity) => ReturnType<HitlRunService["recordApproval"]>;
 };
 
-const createTestService = ({ newRunId, runAuthority, ...deps }: TestServiceDeps): TestService => {
+const SILENT_LOG: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
+
+const createTestService = ({ newRunId, runAuthority, audit = SILENT_LOG, ...deps }: TestServiceDeps): TestService => {
   const service = createHitlRunService({
     ...deps,
+    audit,
     runAuthority: runAuthority ?? BINDING_RUN_AUTHORITY,
     runTtl: RUN_TTL,
   });
@@ -1513,16 +1518,6 @@ describe("HITL run service — approval attempts (AS-043)", () => {
 
     expect(world.store.runs.get(runId)!.status.kind).toBe("failed");
     expect(errors).toContain("hitl: rejected decision cleanup failed after the run failed");
-  });
-
-  it("AS-043: the hitl-decision record goes to the logger when no audit channel is given", async () => {
-    const logged: string[] = [];
-    const logger: LogPort = { info: (m) => { logged.push(m); }, warn: () => {}, error: () => {} };
-    const { service } = setup(twoWaveDag(), { logger });
-
-    await service.decide(mkRunId("nope"), "review" as NodeId, { kind: "approve" });
-
-    expect(logged).toContain("hitl-decision");
   });
 
   it("AS-043: a clock failure decides no outcome: an error before any read or write", async () => {

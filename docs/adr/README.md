@@ -196,4 +196,6 @@ ADR [0127](0127-the-bot-signs-in-with-a-certificate.md) (2026-12-26) lets the Te
 
 ADR [0128](0128-entra-groups-decide-who-approves-in-teams.md) (2026-12-26) lets Entra groups decide who may approve in Teams, asked of Microsoft Graph at every click, in place of a list in the configuration. When Graph cannot answer, nothing is decided.
 
+ADR [0129](0129-a-refused-audit-write-is-counted.md) (2026-12-26) counts every audit write the log refuses, degrades `/health` until the process restarts, and prints one line to stderr to alert on.
+
 A stale `## ADR 0020` heading exists in `docs/plans/2026-05-10-typed-tool-names.md` — that plan is still draft and proposed claiming slot 0020 before slot 0020 was assigned to `0020-ontrace-vs-run-end-ordering.md`. The plan must renumber its proposal when it leaves draft; the ADR itself is unaffected.

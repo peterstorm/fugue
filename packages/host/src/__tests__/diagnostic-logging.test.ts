@@ -29,6 +29,22 @@ describe("logWithoutThrowing", () => {
     expect(writes[0]).toContain("loggerError=logger transport failed");
   });
 
+  it("writes nested data as JSON, so a lost record still says who approved, and names what JSON cannot hold", async () => {
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    const { writes } = await withStderrCaptured(() =>
+      logWithoutThrowing(
+        { info() { throw new Error("disk full"); } },
+        "info",
+        "hitl-decision",
+        { approver: { kind: "team", team: "eng" }, teams: ["a", "b"], cause: new Error("why"), none: null, cyclic },
+      ),
+    );
+    expect(writes).toEqual([
+      '[host diagnostic fallback] info hitl-decision; approver={"kind":"team","team":"eng"} teams=["a","b"] cause=why none=null cyclic=[object Object]; loggerError=disk full',
+    ]);
+  });
+
   it("still writes the fallback line when the diagnostic data itself is hostile", async () => {
     // Enumerating this data throws, so the fallback renders the whole value
     // instead of key=value pairs; the line must still reach stderr.

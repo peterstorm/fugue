@@ -451,7 +451,7 @@ describe("composeHitlRunService over HitlWiringArgs.runAuthority", () => {
     const hostState: HostState = { phase: "ready", registry: freeze([registered], gitSha("abc1234"), Date.now()), lastSyncAt: Date.now(), lastSyncSha: gitSha("abc1234") };
     const { backend, drain } = drainableBackend();
     const { service, runQueue } = composeHitlRunService(
-      { config: CONFIG, sharedInfra, routedTenant: ROUTED_TENANT, runAuthority: counted.wiring, getHostState: () => hostState },
+      { config: CONFIG, sharedInfra, routedTenant: ROUTED_TENANT, runAuthority: counted.wiring, getHostState: () => hostState, audit: sharedInfra.logger },
       backend,
       silentNotifier,
     );
@@ -484,12 +484,13 @@ type Recording = ReturnType<typeof collectLogs>;
 
 describe("composeHitlRunService — the hitl-decision audit channel (FR-028)", () => {
   /** One approval attempt on a run no store holds: answered run-unknown (audited not-pending), nothing written, audited once. */
-  const attemptOnUnknownRun = async (args: { readonly audit?: Recording["logger"] }, logger: Recording = collectLogs()) => {
+  const attemptOnUnknownRun = async (audit: Recording) => {
+    const logger = collectLogs();
     const { wiring, memory } = unbrokeredWiring();
     const sharedInfra = { ...sharedInfraOver(memory.port), logger: logger.logger };
     const hostState: HostState = { phase: "ready", registry: freeze([], gitSha("abc1234"), Date.now()), lastSyncAt: Date.now(), lastSyncSha: gitSha("abc1234") };
     const { service } = composeHitlRunService(
-      { config: CONFIG, sharedInfra, routedTenant: ROUTED_TENANT, runAuthority: wiring, getHostState: () => hostState, ...args },
+      { config: CONFIG, sharedInfra, routedTenant: ROUTED_TENANT, runAuthority: wiring, getHostState: () => hostState, audit: audit.logger },
       createInMemoryBackend(),
       silentNotifier,
     );
@@ -507,14 +508,9 @@ describe("composeHitlRunService — the hitl-decision audit channel (FR-028)", (
 
   test("AS-043: every attempt's one hitl-decision record reaches the audit channel the composition was given, not the diagnostic log", async () => {
     const audit = collectLogs();
-    const logger = await attemptOnUnknownRun({ audit: audit.logger });
+    const logger = await attemptOnUnknownRun(audit);
     expect(decisionAudits(audit)).toHaveLength(1);
     expect(decisionAudits(audit)[0]?.data).toMatchObject({ outcome: "not-pending", runId: "composition-unknown-run", channel: "http" });
     expect(decisionAudits(logger)).toHaveLength(0);
-  });
-
-  test("without an audit channel, the record goes to the host's log channel, where its identity audit lives", async () => {
-    const logger = await attemptOnUnknownRun({});
-    expect(decisionAudits(logger)).toHaveLength(1);
   });
 });

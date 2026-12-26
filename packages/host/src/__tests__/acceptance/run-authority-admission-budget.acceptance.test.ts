@@ -16,7 +16,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { TEAM_A, acceptanceDag, createAcceptanceSigners, createAcceptanceWorld, identityDeploymentOf } from "./support/acceptance-world.js";
 import type { AcceptanceSigners, Submission } from "./support/acceptance-world.js";
-import { TIMED_SAMPLES, WARM_UP_ITERATIONS, measureLatency } from "./support/latency-budget.js";
+import { TIMED_SAMPLES, WARM_UP_ITERATIONS, iterationsOf, measureLatency } from "./support/latency-budget.js";
 import { loadRunPathSeams } from "./support/run-path-seams.js";
 
 const BUDGET_MS = 50;
@@ -64,7 +64,7 @@ describe("CT-1 run-start validation budget", () => {
       });
 
       // Every sample was admitted through the real verifier, over one cached signing-key fetch.
-      expect(world.observed.hitlStarts.length).toBe(WARM_UP_ITERATIONS + TIMED_SAMPLES);
+      expect(world.observed.hitlStarts.length).toBe(iterationsOf(report));
       expect(world.fakes.requests.entraJwks).toHaveLength(1);
       expect(world.fakes.onBehalfOfExchanges()).toHaveLength(0);
       expect(report.p95Ms).toBeLessThanOrEqual(BUDGET_MS);
