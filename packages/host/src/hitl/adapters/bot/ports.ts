@@ -1,7 +1,7 @@
 /** Bot Framework ports (ADR-0060): where to post, how to post, and inbound token verification. */
 
 import { err, ok } from "@fuguejs/framework";
-import type { Result } from "@fuguejs/framework";
+import type { NodeId, Result, RunId } from "@fuguejs/framework";
 import type { HostError } from "../../../domain/host-error.js";
 
 /** The serializable subset of a Bot Framework conversation reference a proactive post needs. */
@@ -42,7 +42,8 @@ export interface ConversationStorePort {
 }
 
 export interface BotConnectorPort {
-  sendToConversation(ref: ConversationReference, activity: unknown): Promise<Result<void, HostError>>;
+  /** The message as posted; `ok(undefined)` when it was posted but Teams did not say as what. */
+  sendToConversation(ref: ConversationReference, activity: unknown): Promise<Result<PostedMessage | undefined, HostError>>;
 }
 
 /**
@@ -61,6 +62,16 @@ export const parseTeamsMessageId = (raw: unknown): Result<TeamsMessageId, "teams
   typeof raw === "string" && raw.length > 0 ? ok(raw as TeamsMessageId) : err("teams-message-id-invalid");
 
 export type PostedMessage = Pick<ConversationReference, "serviceUrl" | "conversationId"> & { readonly messageId: TeamsMessageId };
+
+/** The gate a review card is for. */
+export type ReviewGate = { readonly runId: RunId; readonly nodeId: NodeId };
+
+/** The messages showing each gate's open review. */
+export interface ReviewCardStorePort {
+  add(gate: ReviewGate, message: PostedMessage): Promise<Result<void, HostError>>;
+  /** The gate's messages, each given to one taker and no longer kept: a decision is shown once, and a reroute can post the gate's next card meanwhile. */
+  take(gate: ReviewGate): Promise<Result<readonly PostedMessage[], HostError>>;
+}
 
 /** A client fault (bad/expired/foreign token) vs an infra fault (JWKS fetch failed). */
 export type BotAuthError =

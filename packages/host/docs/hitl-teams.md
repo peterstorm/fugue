@@ -185,10 +185,14 @@ A team has one review channel: the first one the bot is added to.
   host.
 - A decision is only ever consumed once, at the gate it targets; a click on an
   already-resolved run records nothing. Only its clicker is told.
-- A decision made in Teams edits the card for the whole channel. If the edit fails, the
-  decision stands, the card looks open to everyone else, and the host logs why.
-- **A decision made outside Teams does not change the card:** it keeps its buttons, and
-  a click on it says that the review is over.
+- With the bot transport, every decision edits the card for the whole channel; a card sent
+  through a webhook does not change. One made in Teams shows the clicker's name, or their
+  Entra object id if the host stopped before the click had changed the card. One made over HTTP or on the review page shows the approver's verified
+  identity, such as `realm user <subject>`, once the run resumes.
+- If the edit fails, the decision stands, the card looks open, and the host logs why. A
+  click on such a card says that the review is over.
+- **After upgrading,** a card the old version posted keeps its buttons when it is decided
+  outside Teams: the host does not know which message it is.
 - A double-click / double-approval cannot double-run side-effecting nodes — a
   single-flight Redis lock serialises processing per run.
 

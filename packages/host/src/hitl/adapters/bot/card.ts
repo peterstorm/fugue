@@ -5,10 +5,12 @@
  * content; this module adds only the bot's controls.
  */
 
-import type { NodeId, RunId } from "@fuguejs/framework";
+import { match } from "ts-pattern";
+import type { HumanAction } from "@fuguejs/framework";
 import type { ReviewNotification } from "../../types.js";
 import { adaptiveCard, openReviewAction, reviewCardBody } from "../notification-content.js";
 import type { ReviewPageLink } from "../notification-content.js";
+import type { ReviewGate } from "./ports.js";
 
 /** Tags our card actions, so the bot endpoint ignores foreign cards. */
 export const REVIEW_VERB = "fugue.review" as const;
@@ -45,10 +47,13 @@ export const buildReviewCard = (n: ReviewNotification, page?: ReviewPageLink): u
     ],
   );
 
-export type ResolvedReview = {
-  readonly runId: RunId;
-  readonly nodeId: NodeId;
-  readonly outcome: string;
+export type ResolvedReview = ReviewGate & { readonly outcome: string };
+
+/** A gate's decision as its card states it. */
+export type ShownDecision = ReviewGate & {
+  readonly action: HumanAction;
+  /** Who decided, as the card names them. */
+  readonly by: string;
 };
 
 /** Replaces the review card, and its buttons, with the outcome. */
@@ -58,3 +63,14 @@ export const buildResolvedCard = (review: ResolvedReview): unknown =>
     { type: "TextBlock", wrap: true, text: review.outcome },
     { type: "TextBlock", isSubtle: true, wrap: true, text: `run \`${review.runId}\` · node \`${review.nodeId}\`` },
   ]);
+
+const outcomeOf = (action: HumanAction, by: string): string =>
+  match(action)
+    .with({ kind: "approve" }, () => `Approved by ${by}.`)
+    .with({ kind: "approve-with-edit" }, () => `Approved with an edited output by ${by}.`)
+    .with({ kind: "reject" }, () => `Rejected by ${by}.`)
+    .with({ kind: "reroute" }, ({ targetNodeId }) => `Sent back to node \`${targetNodeId}\` by ${by}.`)
+    .exhaustive();
+
+export const buildDecidedCard = ({ runId, nodeId, action, by }: ShownDecision): unknown =>
+  buildResolvedCard({ runId, nodeId, outcome: outcomeOf(action, by) });

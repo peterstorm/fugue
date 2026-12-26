@@ -203,6 +203,21 @@ into the existing durable hook-retry path; it never returns `pending` and never
 leaves a permanently deduplicated but unnotified gate. Decision lookup failures
 likewise retry the hook instead of suspending without an actionable marker.
 
+### A decision changes the review card, whichever channel made it (2026-12-26 amendment)
+
+The bot keeps which Teams messages show a gate's open review, for as long as the run is
+kept. When a resumed slice reads the recorded decision, the hook asks the notifier to show
+it, and the bot replaces those cards. The hook does this rather than the approval route: it
+sees every channel's decisions, and it runs under the run's lease, after the slice that
+posted the card. A decision made in Teams is shown at the click instead, by the clicker's
+display name, which the stored decision does not hold. If the host stops before that, the
+resumed slice finds the cards still kept and shows the clicker's object id on them.
+
+Showing a decision is best effort. The run does not wait for it, and a failure is logged. A
+gate's messages are forgotten when they are taken to be edited, not after, because a
+rerouted run posts its next card for the same gate while the edits are still under way. A
+webhook cannot change what it posted, so its cards stay as they are.
+
 ### Immutable run ownership and fail-closed team routing (2026-08-22 amendment)
 
 Durable acceptance captures the registered DAG's owning `Team` on `RunRecord`.

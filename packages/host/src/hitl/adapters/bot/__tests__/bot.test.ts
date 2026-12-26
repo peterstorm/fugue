@@ -7,7 +7,11 @@ import fc from "fast-check";
 import { describe, it, expect } from "bun:test";
 import { nonEmptyString, ok, err } from "@fuguejs/framework";
 import type { DagId, RunId, NodeId, Result } from "@fuguejs/framework";
-import { tryRunTimestampMs } from "../../../types.js";
+import { parseTeamsActivityId, tryRunTimestampMs } from "../../../types.js";
+import type { DecidedGate } from "../../../ports.js";
+import { unwrap } from "../../../__tests__/fixtures/identity-generators.js";
+import { parseEntraObjectId } from "../../../../domain/entra-guid.js";
+import { epochMsOf } from "../../../../domain/duration.js";
 import type { RunMetadata, RunTimestampMs } from "../../../types.js";
 import { approvalServiceOver } from "../../../__tests__/fixtures/approval-service.js";
 import type { ApprovalService } from "../../../__tests__/fixtures/approval-service.js";
@@ -18,8 +22,7 @@ import { buildResolvedCard, buildReviewCard, REVIEW_VERB } from "../card.js";
 import type { ResolvedReview } from "../card.js";
 import { buildReauthorizationMessage, buildReviewMessage, createBotFrameworkNotifier } from "../notifier.js";
 import { createInMemoryConversationStore, createRedisConversationStore } from "../conversation-store.js";
-import { parseTeamsMessageId } from "../ports.js";
-import type { BotConnectorPort, ConversationStorePort, MessageEditPort, PostedMessage, VerifyBotToken } from "../ports.js";
+import type { BotConnectorPort, ConversationStorePort, VerifyBotToken } from "../ports.js";
 import { handleBotActivity } from "../messages-handler.js";
 import type { BotResponse } from "../messages-handler.js";
 import { isTrustedBotServiceUrl } from "../trusted-host.js";
@@ -28,18 +31,11 @@ import { unbrokeredAccessOf } from "../../../../domain/run-access.js";
 import { recordedAs } from "../../../../domain/__tests__/fixtures/admitted-run.js";
 import { createMemoryRedis } from "../../../../adapters/__tests__/fixtures/memory-redis.js";
 import type { HostError } from "../../../../domain/host-error.js";
-import { tenantId } from "../../../../domain/tenant.js";
-import type { TenantId } from "../../../../domain/tenant.js";
+import { postedMessage, recordingEdits, reviewCardsOver, tenantOf, warningLogger } from "./fixtures/review-cards.js";
 import { REAUTHORIZATION_UNTIL, reauthorizationNoticeOf, reviewNotificationOf } from "../../__tests__/fixtures/run-notifications.js";
 
-/** Build a `TenantId` for a test from a known-good literal via the canonical constructor. */
-const mkTenant = (s: string): TenantId => {
-  const r = tenantId(s);
-  if (!r.ok) throw new Error(`test tenant id "${s}" is invalid (kind: ${r.error.kind})`);
-  return r.value;
-};
-const TENANT = mkTenant("tenant-a");
-const OTHER_TENANT = mkTenant("tenant-b");
+const TENANT = tenantOf("tenant-a");
+const OTHER_TENANT = tenantOf("tenant-b");
 
 /** A trusted Teams channel serviceUrl (matches the Bot Framework allowlist). */
 const TRUSTED_SERVICE_URL = "https://smba.trafficmanager.net/amer/";
@@ -124,7 +120,7 @@ describe("bot notifier", () => {
     await conversations.saveDefaultReference({ serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:default" });
     await conversations.claimTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
 
-    const res = await createBotFrameworkNotifier({ connector, conversations }).notify(notification);
+    const res = await createBotFrameworkNotifier({ connector, conversations, cards: reviewCardsOver() }).notify(notification);
 
     expect(res.ok).toBe(true);
     expect(sent).toHaveLength(1);
@@ -139,7 +135,7 @@ describe("bot notifier", () => {
     await conversations.claimTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
     const reviewPage = (runId: string): string => `https://fugue.example.com/review?run=${runId}`;
 
-    expect((await createBotFrameworkNotifier({ connector, conversations, reviewPage }).notify(notification)).ok).toBe(true);
+    expect((await createBotFrameworkNotifier({ connector, conversations, cards: reviewCardsOver(), reviewPage }).notify(notification)).ok).toBe(true);
     expect(sent).toEqual([buildReviewMessage(notification, reviewPage)]);
     expect(JSON.stringify(sent)).toContain('{"type":"Action.OpenUrl","title":"Review","url":"https://fugue.example.com/review?run=run-1"}');
   });
@@ -164,7 +160,7 @@ describe("bot notifier", () => {
     const conversations = createInMemoryConversationStore();
     await conversations.claimTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
 
-    const res = await createBotFrameworkNotifier({ connector, conversations }).notify(notice);
+    const res = await createBotFrameworkNotifier({ connector, conversations, cards: reviewCardsOver() }).notify(notice);
 
     expect(res.ok).toBe(true);
     expect(sent.map((s) => s.ref.conversationId)).toEqual(["19:sales"]);
@@ -190,13 +186,55 @@ describe("bot notifier", () => {
     const conversations = createInMemoryConversationStore();
     await conversations.saveDefaultReference({ serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:other-team" });
 
-    const res = await createBotFrameworkNotifier({ connector, conversations }).notify(notification);
+    const res = await createBotFrameworkNotifier({ connector, conversations, cards: reviewCardsOver() }).notify(notification);
 
     expect(res.ok).toBe(false);
     if (!res.ok && res.error.kind === "notification-failed") {
       expect(res.error.operation).toContain("sales");
     }
     expect(sent).toHaveLength(0);
+  });
+
+  // ── The posted card, once its gate is decided ───────────────────────────────
+  const DECIDED = { runId: notification.runId, nodeId: notification.nodeId, decision: { channel: "http", approver: { kind: "admin" }, action: { kind: "approve" }, decidedAtMs: epochMsOf(1) } } satisfies DecidedGate;
+
+  /** A notifier whose sends come to `sent`, with the edits its cards made. */
+  const notifierPosting = async (sent: Awaited<ReturnType<BotConnectorPort["sendToConversation"]>>) => {
+    const conversations = createInMemoryConversationStore();
+    await conversations.claimTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
+    const { edits, messages } = recordingEdits();
+    const redis = createMemoryRedis();
+    const connector: BotConnectorPort = { sendToConversation: async () => sent };
+    return { notifier: createBotFrameworkNotifier({ connector, conversations, cards: reviewCardsOver(messages, { redis }) }), edits, redis };
+  };
+
+  it("a decision made over HTTP changes the card it posted, naming the approver", async () => {
+    const { notifier, edits } = await notifierPosting(ok(postedMessage("message-1")));
+    expect(await notifier.notify(notification)).toEqual(ok(undefined));
+    await notifier.showDecision?.(DECIDED);
+    expect(edits.map((e) => e.message)).toEqual([postedMessage("message-1")]);
+    expect(JSON.stringify(edits)).toContain("Approved by admin.");
+    expect(JSON.stringify(edits)).not.toContain("Action.");
+  });
+
+  it("finishes a decision made in Teams whose click left the card open, naming the clicker by object id", async () => {
+    const { notifier, edits } = await notifierPosting(ok(postedMessage("message-1")));
+    await notifier.notify(notification);
+    const teamsActivityId = unwrap(parseTeamsActivityId("activity-1"));
+    const aadObjectId = unwrap(parseEntraObjectId(ALICE_OID));
+    await notifier.showDecision?.({ ...DECIDED, decision: { ...DECIDED.decision, channel: "teams", approver: { kind: "teams-user", aadObjectId }, teamsActivityId } });
+    expect(edits.map((e) => e.message)).toEqual([postedMessage("message-1")]);
+    expect(JSON.stringify(edits)).toContain(`Approved by teams user ${ALICE_OID}.`);
+  });
+
+  it("a delivery stands though Teams named no message; a refused one, and a re-authorization notice, keep nothing", async () => {
+    expect(await (await notifierPosting(ok(undefined))).notifier.notify(notification)).toEqual(ok(undefined));
+    const refusal = err<HostError>({ kind: "notification-failed", operation: "bot send HTTP 403" });
+    const refused = await notifierPosting(refusal);
+    expect(await refused.notifier.notify(notification)).toEqual(refusal);
+    const notice = await notifierPosting(ok(postedMessage("message-1")));
+    expect(await notice.notifier.notify(reauthorizationNoticeOf())).toEqual(ok(undefined));
+    expect([...refused.redis.keys(), ...notice.redis.keys()]).toEqual([]);
   });
 });
 
@@ -230,15 +268,6 @@ const hitlHolding = (record: RunMetadata | null = suspendedRecord(), openGates?:
 /** What each attempt came to, in order. */
 const outcomesOf = (hitl: ApprovalService): readonly string[] => hitl.audited.map((a) => a.outcome);
 
-/** A warning the handler logged. */
-type Warning = { readonly message: string; readonly data?: Readonly<Record<string, unknown>> | undefined };
-
-/** A logger that records every warning, and the warnings it recorded, in order. */
-const warningLogger = (): { readonly logger: LogPort; readonly warnings: readonly Warning[] } => {
-  const warnings: Warning[] = [];
-  return { logger: { info: () => {}, warn: (message, data) => { warnings.push({ message, data }); }, error: () => {} }, warnings };
-};
-
 // ── Approver-authz fixtures (FR-041, US5, SC-006) ────────────────────────────
 // The lead-desk DAG (the default suspendedRecord) is owned by team "sales".
 // Alice (aadObjectId ALICE_OID) is a member of "sales" → authorized. Mallory
@@ -252,12 +281,6 @@ const approversOf = (raw: ApproverTeamMap): ApproverTeams => parseApproverTeams(
 const APPROVER_TEAMS = approversOf({ [ALICE_OID]: ["sales"], [MALLORY_OID]: ["marketing"] });
 // The Teams team `aadGroupId` → fugue team map (HITL_TEAM_CHANNELS).
 const TEAM_CHANNELS: Record<string, string> = { "grp-sales": "sales" };
-/** Records every message edit; each comes to `result`. */
-const recordingEdits = (result: Awaited<ReturnType<MessageEditPort["editMessage"]>> = ok(undefined)) => {
-  const edits: { readonly message: PostedMessage; readonly activity: unknown }[] = [];
-  const messages: MessageEditPort = { editMessage: async (message, activity) => { edits.push({ message, activity }); return result; } };
-  return { edits, messages };
-};
 /** Build the bot deps with the FR-041 approver-map authz wiring. */
 const botDeps = (
   hitl: ApprovalService,
@@ -267,7 +290,7 @@ const botDeps = (
   verify: okVerify,
   hitl,
   conversations,
-  messages: recordingEdits().messages,
+  cards: reviewCardsOver(),
   approverTeams: APPROVER_TEAMS,
   teamChannels: TEAM_CHANNELS,
   ...overrides,
@@ -597,14 +620,13 @@ describe("bot messages handler", () => {
     const hitl = hitlHolding();
     // A duplicate is the redelivery of a click already accepted, whose own edit is not this row's.
     if (outcome === "duplicate") await clickInChannel({}, hitl);
-    const res = await clickInChannel({ messages }, hitl);
+    const res = await clickInChannel({ cards: reviewCardsOver(messages) }, hitl);
     expect(outcomesOf(hitl).at(-1)).toBe(outcome);
     const decided = (res.body as { value: unknown }).value;
     expect(JSON.stringify(decided)).toContain("Approved by Alice.");
-    const messageId = parseTeamsMessageId("message-1");
-    if (!messageId.ok) throw new Error(messageId.error);
+    await Bun.sleep(0);
     expect(edits).toEqual([{
-      message: { serviceUrl: TRUSTED_SERVICE_URL, conversationId: GENERAL, messageId: messageId.value },
+      message: postedMessage("message-1", GENERAL),
       activity: { type: "message", attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content: decided }] },
     }]);
   });
@@ -614,28 +636,38 @@ describe("bot messages handler", () => {
     const late = hitlHolding(suspendedRecord({ status: { kind: "completed", output: 1 } }));
     const refused = hitlHolding(suspendedRecord({ ownerTeam: markTeam("marketing") }));
     const unknownRun = hitlHolding(null);
-    for (const hitl of [late, refused, unknownRun]) await clickInChannel({ messages }, hitl);
+    for (const hitl of [late, refused, unknownRun]) await clickInChannel({ cards: reviewCardsOver(messages) }, hitl);
     expect([late, refused, unknownRun].map(outcomesOf)).toEqual([["not-pending"], ["unauthorized"], ["not-pending"]]);
+    await Bun.sleep(0);
     expect(edits).toEqual([]);
   });
 
+  it("a card update that throws is logged with its gate, and the clicker still gets the outcome", async () => {
+    const { logger, warnings } = warningLogger();
+    const res = await clickInChannel({ cards: { showDecision: async () => { throw new Error("boom"); } }, logger });
+    expect(JSON.stringify(res.body)).toContain("Approved by Alice.");
+    await Bun.sleep(0);
+    expect(warnings).toEqual([{ message: "hitl/bot: a click's decision could not be shown on its review cards", data: { runId: "run-1", nodeId: "review", error: expect.stringContaining("boom") } }]);
+  });
+
+  const UNREACHED = "hitl/bot: no review card is known to show the decision on";
   it.each([
-    ["the edit fails", inChannel, expect.stringContaining("bot token endpoint HTTP 401")],
-    ["the click names no message", { ...inChannel, replyToId: undefined }, "the click names no message"],
-    ["the click names an empty message id", { ...inChannel, replyToId: "" }, "the click names no message"],
-    ["the click names no service URL", { ...inChannel, serviceUrl: undefined }, "the click names no message"],
-    ["the click names no conversation", { ...inChannel, conversation: undefined }, "the click names no message"],
-  ])("when %s the clicker still gets the outcome, and a warning says the card looks open to the others", async (_label, activity, cause) => {
+    ["the edit fails", inChannel, "hitl/bot: a decided review's card still looks open in Teams"],
+    ["the click names no message", { ...inChannel, replyToId: undefined }, UNREACHED],
+    ["the click names an empty message id", { ...inChannel, replyToId: "" }, UNREACHED],
+    ["the click names no service URL", { ...inChannel, serviceUrl: undefined }, UNREACHED],
+    ["the click names no conversation", { ...inChannel, conversation: undefined }, UNREACHED],
+  ])("when %s the clicker still gets the outcome, and a warning says the others do not", async (_label, activity, warning) => {
     const { logger, warnings } = warningLogger();
     const { messages } = recordingEdits(err({ kind: "notification-failed", operation: "bot token endpoint HTTP 401" }));
-    const res = await clickInChannel({ messages, logger }, undefined, activity);
+    const res = await clickInChannel({ cards: reviewCardsOver(messages, { logger }) }, undefined, activity);
     expect(JSON.stringify(res.body)).toContain("Approved by Alice.");
-    await Promise.resolve();
-    expect(warnings).toEqual([{ message: "hitl/bot: the review card still looks open to everyone but the approver who decided it", data: { runId: "run-1", cause } }]);
+    await Bun.sleep(0);
+    expect(warnings.map((w) => [w.message, w.data?.runId])).toEqual([[warning, "run-1"]]);
   });
 
   it("the clicker's answer does not wait for the edit", async () => {
-    const res = await clickInChannel({ messages: { editMessage: () => new Promise(() => {}) } });
+    const res = await clickInChannel({ cards: reviewCardsOver({ editMessage: () => new Promise(() => {}) }) });
     expect(res.status).toBe(200);
   });
 

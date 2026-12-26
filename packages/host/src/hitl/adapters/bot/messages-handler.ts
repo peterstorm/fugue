@@ -31,11 +31,12 @@
 
 import { match } from "ts-pattern";
 import type { HumanAction, NodeId, Result, RunId } from "@fuguejs/framework";
-import { ok, err, tryRunId, tryNodeId } from "@fuguejs/framework";
+import { ok, err, safeErrorMessage, tryRunId, tryNodeId } from "@fuguejs/framework";
 import type { ApprovalAnswer } from "../../run-service-contract.js";
 import type { HitlRunService } from "../../service.js";
 import { parseTeamsActivityId } from "../../types.js";
 import type { ApprovalRequest, RunView, TeamsActivityId, TeamsClicker } from "../../types.js";
+import { logWithoutThrowing } from "../../../diagnostic-logging.js";
 import type { LogPort } from "../../../ports.js";
 import { parseEntraObjectId } from "../../../domain/entra-guid.js";
 import type { EntraObjectId } from "../../../domain/run-authority-contract.js";
@@ -46,22 +47,21 @@ import type {
   BotRemoval,
   ConversationReference,
   ConversationStorePort,
-  MessageEditPort,
   PostedMessage,
   TeamsMessageId,
   VerifyBotToken,
 } from "./ports.js";
-import { cardMessage } from "../notification-content.js";
-import { REVIEW_VERB, buildResolvedCard } from "./card.js";
+import { REVIEW_VERB, buildDecidedCard } from "./card.js";
+import type { ShownDecision } from "./card.js";
+import type { ReviewCards } from "./review-cards.js";
 import { isTrustedBotServiceUrl } from "./trusted-host.js";
-import { formatHostError } from "../../../domain/host-error.js";
 import { isJsonObject } from "../../json-object.js";
 
 interface BotMessagesDeps {
   readonly verify: VerifyBotToken;
   readonly hitl: Pick<HitlRunService, "recordApproval">;
   readonly conversations: ConversationStorePort;
-  readonly messages: MessageEditPort;
+  readonly cards: Pick<ReviewCards, "showDecision">;
   /** `HITL_APPROVER_TEAMS` (FR-041), parsed once at boot. An unknown id fails closed (SC-006). */
   readonly approverTeams: ApproverTeams;
   /** `HITL_TEAM_CHANNELS` (FR-041): `aadGroupId → fugue team`. Own-property lookup only. */
@@ -299,7 +299,7 @@ interface ReviewClick {
   readonly runId: RunId;
   readonly nodeId: NodeId;
   readonly teamsActivityId: TeamsActivityId;
-  /** The message its card is in; absent when the click does not say, and then only the clicker sees the outcome. */
+  /** The message its card is in; absent when the click does not say. */
   readonly message: PostedMessage | undefined;
   readonly clickerId: ClickerObjectId;
   /** Who the resolved card says decided: the clicker's display name, else their object id. */
@@ -421,9 +421,8 @@ const notPendingReply = ({ nodeId }: ReviewClick, view: RunView): BotResponse =>
   return messageInvokeResponse(`This review is already ${status.kind}.`);
 };
 
-/** The card that replaces a review once this click has decided it. */
-const decidedCardOf = ({ runId, nodeId, action, displayName }: ReviewClick): unknown =>
-  buildResolvedCard({ runId, nodeId, outcome: `${action.kind === "approve" ? "Approved" : "Rejected"} by ${displayName}.` });
+/** The decision this click made, as its card states it. */
+const decisionShownBy = ({ runId, nodeId, action, displayName }: ReviewClick): ShownDecision => ({ runId, nodeId, action, by: displayName });
 
 /**
  * Always 200. A redelivery answers the same resolved card. A refused click and
@@ -433,7 +432,7 @@ const decidedCardOf = ({ runId, nodeId, action, displayName }: ReviewClick): unk
 const replyOf = (click: ReviewClick, answer: ApprovalAnswer): BotResponse =>
   match(answer)
     .returnType<BotResponse>()
-    .with({ outcome: "accepted" }, { outcome: "duplicate" }, () => cardInvokeResponse(decidedCardOf(click)))
+    .with({ outcome: "accepted" }, { outcome: "duplicate" }, () => cardInvokeResponse(buildDecidedCard(decisionShownBy(click))))
     .with({ outcome: "not-pending" }, ({ view }) => notPendingReply(click, view))
     .with({ outcome: "unauthorized" }, { outcome: "run-unknown" }, () => messageInvokeResponse(NOT_AUTHORIZED))
     .exhaustive();
@@ -454,26 +453,25 @@ const warnRefused = (deps: BotMessagesDeps, click: ReviewClick, clicker: TeamsCl
     .with({ outcome: "accepted" }, { outcome: "duplicate" }, { outcome: "not-pending" }, () => undefined)
     .exhaustive();
 
-/**
- * The answer to a click changes the card for its clicker alone, so the message
- * is edited too: every other approver would go on seeing an open review. A
- * failure changes nothing decided; a redelivered click edits again.
- */
-const showDecisionToChannel = async (deps: BotMessagesDeps, click: ReviewClick): Promise<void> => {
-  const warnStillOpen = (cause: string): void => {
-    deps.logger?.warn?.("hitl/bot: the review card still looks open to everyone but the approver who decided it", { runId: click.runId, cause });
-  };
-  if (click.message === undefined) return warnStillOpen("the click names no message");
-  const edited = await deps.messages.editMessage(click.message, cardMessage(decidedCardOf(click)));
-  if (!edited.ok) warnStillOpen(formatHostError(edited.error));
-};
-
 /** Whether the click's gate now stands decided as this click says. */
 const decidedByClick = ({ outcome }: ApprovalAnswer): boolean =>
   match(outcome)
     .with("accepted", "duplicate", () => true)
     .with("not-pending", "unauthorized", "run-unknown", () => false)
     .exhaustive();
+
+/** Never rejects: nothing awaits it. */
+const showClick = async ({ cards, logger }: BotMessagesDeps, click: ReviewClick): Promise<void> => {
+  try {
+    await cards.showDecision(decisionShownBy(click), click.message);
+  } catch (e) {
+    logWithoutThrowing(logger, "warn", "hitl/bot: a click's decision could not be shown on its review cards", {
+      runId: click.runId,
+      nodeId: click.nodeId,
+      error: safeErrorMessage(e),
+    });
+  }
+};
 
 const attemptReviewClick = async (deps: BotMessagesDeps, click: ReviewClick): Promise<BotResponse> => {
   const clicker = clickerOf(deps.approverTeams, click.clickerId);
@@ -483,7 +481,8 @@ const attemptReviewClick = async (deps: BotMessagesDeps, click: ReviewClick): Pr
     return messageInvokeResponse("Failed to record the decision; please retry.");
   }
   warnRefused(deps, click, clicker, recorded.value);
+  // The answer changes the card for its clicker alone; this changes it for everyone, again on a redelivery.
   // Not awaited: the decision stands, and Teams reports an error to a clicker it answers late.
-  if (decidedByClick(recorded.value)) void showDecisionToChannel(deps, click);
+  if (decidedByClick(recorded.value)) void showClick(deps, click);
   return replyOf(click, recorded.value);
 };
