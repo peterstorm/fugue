@@ -13,6 +13,8 @@ import { match } from "ts-pattern";
 import { ok, err, mapErr, fanConcurrencyCap } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import { parseApproverGroups } from "./approver-groups.js";
+import { approverSourceOf } from "./approver-source.js";
+import type { ApproverSource } from "./approver-source.js";
 import { botCredentialOf } from "./bot-credential.js";
 import type { HostError } from "./host-error.js";
 import type { TenantId } from "./tenant.js";
@@ -460,8 +462,8 @@ const HostConfigFieldsSchema = z.object({
   /**
    * `aadObjectId → ["<team>", …]` for the Bot Framework button path (FR-041
    * (keycloak-entra-wiring), US5, SC-006): a card click carries only the clicker's
-   * `aadObjectId`, so membership comes from config. An unmapped approver
-   * authorizes nothing; unset → every click is refused.
+   * `aadObjectId`. The hand-kept alternative to HITL_APPROVER_GROUPS: an unmapped
+   * approver authorizes nothing, and with neither set every click is refused.
    */
   HITL_APPROVER_TEAMS: jsonObjectEnv(
     z.record(z.string(), z.array(z.string())),
@@ -471,7 +473,7 @@ const HostConfigFieldsSchema = z.object({
   /**
    * `<Entra group id> → ["<team>", …]`, in place of HITL_APPROVER_TEAMS (ADR-0128):
    * a group's members approve for its teams, asked of Microsoft Graph at each
-   * click. Needs the bot's tenant token endpoint (`approverSourceIssues`).
+   * click. Needs the bot's tenant token endpoint (`approverSourceOf`).
    */
   HITL_APPROVER_GROUPS: presentJsonEnv(
     z.record(z.string(), z.array(z.string())),
@@ -858,28 +860,10 @@ export const botTransportIssues = (
     : issueWhen(c.BOT_APP_ID !== undefined, "BOT_APP_PASSWORD", "BOT_APP_CERTIFICATE_PATH or BOT_APP_PASSWORD is required when BOT_APP_ID is set");
 };
 
-/** The shared Bot Framework sign-in, which `BOT_TOKEN_URL` defaults to, issues no token for a tenant's directory. */
-const signsInAtOwnTenant = (tokenUrl: string | undefined): boolean =>
-  tokenUrl !== undefined && !["botframework.com", "common", "organizations"].includes(new URL(tokenUrl).pathname.split("/")[1] ?? "");
-
-/** One source of approvers: with both, a person who left the group could keep the right through the list. */
-export const approverSourceIssues = (
-  c: Pick<HostConfigFields, "HITL_APPROVER_GROUPS" | "HITL_APPROVER_TEAMS" | "BOT_APP_ID" | "BOT_TOKEN_URL">,
-): readonly ConfigIssue[] =>
-  c.HITL_APPROVER_GROUPS === undefined
-    ? []
-    : [
-        ...issueWhen(
-          Object.keys(c.HITL_APPROVER_TEAMS).length > 0,
-          "HITL_APPROVER_GROUPS",
-          "Must not be set together with HITL_APPROVER_TEAMS: a person taken out of a group would keep the right the list gives",
-        ),
-        ...issueWhen(
-          c.BOT_APP_ID !== undefined && !signsInAtOwnTenant(c.BOT_TOKEN_URL),
-          "BOT_TOKEN_URL",
-          "must be the tenant's own token endpoint (https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token) when HITL_APPROVER_GROUPS is set: the groups are read as the bot's app in that tenant",
-        ),
-      ];
+const approverSourceIssues = (c: HostConfigFields): readonly ConfigIssue[] => {
+  const source = approverSourceOf(c);
+  return source.ok ? [] : source.error;
+};
 
 /**
  * NFR-014: with KEYCLOAK_TOKEN_URL unset the token URL derives from the issuer,
@@ -913,6 +897,7 @@ export const realmIssuerIssues = (
  * paths are appended to it, so it holds no query or fragment.
  */
 const isPageAddress = (raw: string): boolean => {
+  if (!URL.canParse(raw)) return false;
   const { protocol, hostname } = new URL(raw);
   const secure = protocol === "https:" || (protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname));
   return secure && !/[?#]/.test(raw);
@@ -1026,8 +1011,8 @@ type HostLlmConfig =
       readonly AZURE_OPENAI_MODEL: string;
     };
 
-/** Parsed host config with the provider's LLM credentials proven present and its Observability Plan decided. */
-export type HostConfig = ParsedHostConfig & HostLlmConfig & Readonly<{ observability: ObservabilityPlan }>;
+/** Parsed host config with the provider's LLM credentials proven present, its Observability Plan decided and the source of its Teams approvers chosen. */
+export type HostConfig = ParsedHostConfig & HostLlmConfig & Readonly<{ observability: ObservabilityPlan; approvers: ApproverSource }>;
 
 const isSupplied = (value: string | undefined): value is string =>
   value !== undefined && value.length > 0;
@@ -1097,11 +1082,12 @@ export const parseHostConfig = (env: Record<string, string | undefined>): Result
       message: "LLM provider configuration did not satisfy its parsed postcondition",
     });
   }
-  // `observabilityIssues` already refused an unplannable selection; this keeps the parse total.
+  // The cross-field checks already refused what these two refuse; this keeps the parse total.
   const plan = observabilityPlanOf(config);
-  return plan.ok
-    ? ok({ ...config, observability: plan.value })
-    : err({ kind: "config-invalid", message: keyedMessage(plan.error.map((i) => ({ key: i.field, message: i.message }))) });
+  const approvers = approverSourceOf(config);
+  return plan.ok && approvers.ok
+    ? ok({ ...config, observability: plan.value, approvers: approvers.value })
+    : refusedFor([...(plan.ok ? [] : plan.error), ...(approvers.ok ? [] : approvers.error)]);
 };
 
 /** The multi-tenant supervisor's config: the host's, without what only a single-tenant host can serve. */
@@ -1115,6 +1101,9 @@ export const parseSupervisorConfig = (env: Record<string, string | undefined>): 
 /** The one rendering every config refusal uses. No issue echoes a value. */
 const keyedMessage = (issues: readonly { readonly key: string; readonly message: string }[]): string =>
   issues.map((i) => `${i.key}: ${i.message}`).join("; ");
+
+const refusedFor = (issues: readonly ConfigIssue[]): Result<never, HostError> =>
+  err({ kind: "config-invalid", message: keyedMessage(issues.map((i) => ({ key: i.field, message: i.message }))) });
 
 const issuesMessage = (error: z.ZodError): string =>
   keyedMessage(error.issues.map((i) => ({ key: i.path.join("."), message: i.message })));

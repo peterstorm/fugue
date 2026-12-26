@@ -61,6 +61,7 @@ import type { QueueBackend, WorkerHandle } from "@fuguejs/framework";
 import { logWithoutThrowing } from "./diagnostic-logging.js";
 import type { HitlRunService } from "./hitl/service.js";
 import { createWebhookNotifier, fetchWebhookHttp } from "./hitl/adapters/webhook-notifier.js";
+import type { ApproverSource } from "./domain/approver-source.js";
 import type { FindTeamsApprover, HumanReviewNotifierPort } from "./hitl/ports.js";
 import { createBotFrameworkNotifier } from "./hitl/adapters/bot/notifier.js";
 import { createBotConnector } from "./hitl/adapters/bot/connector.js";
@@ -429,14 +430,14 @@ const startDurableRunEngine = async (
   return { service, worker, reconciliation };
 };
 
-/** Who approves in Teams: the members of `HITL_APPROVER_GROUPS` when set, else `HITL_APPROVER_TEAMS`, each parsed once. */
+/** Who approves in Teams, from the one source the config names; an unusable key of the list is logged at boot. */
 export const approversOf = (
   signIn: Extract<HitlNotifierSelection, { readonly kind: "bot-framework" }>,
-  config: Pick<HostConfig, "HITL_APPROVER_GROUPS" | "HITL_APPROVER_TEAMS">,
+  source: ApproverSource,
   logger: LogPort,
 ): FindTeamsApprover => {
-  if (config.HITL_APPROVER_GROUPS !== undefined) return createGroupApprovers(config.HITL_APPROVER_GROUPS, signIn, logger);
-  const { approvers, rejected } = parseApproverTeams(config.HITL_APPROVER_TEAMS);
+  if (source.kind === "groups") return createGroupApprovers(source, signIn, logger);
+  const { approvers, rejected } = parseApproverTeams(source.teams);
   for (const key of rejected) logger.warn(describeRejectedApproverKey(key));
   return listedApprovers(approvers);
 };
@@ -451,7 +452,7 @@ const connectInboundTransport = (
   const { config, sharedInfra, logger } = args;
   if (selection.kind === "bot-framework" && bot !== undefined) {
     const verify = createBotTokenVerifier({ appId: selection.appId });
-    const findApprover = approversOf(selection, config, logger);
+    const findApprover = approversOf(selection, config.approvers, logger);
     logger.info("HITL durable run engine enabled (Bot Framework in-Teams transport)");
     return (input) =>
       handleBotActivity(

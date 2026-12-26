@@ -87,7 +87,7 @@ const postedMessageOf = async ({ serviceUrl, conversationId }: Conversation, res
 };
 
 export const createBotConnector = (config: BotConnectorConfig, logger?: LogPort): BotConnectorPort & MessageEditPort => {
-  const getToken = createBotTokenSource({ ...config, scope: CONNECTOR_SCOPE }, logger);
+  const tokens = createBotTokenSource({ ...config, scope: CONNECTOR_SCOPE }, logger);
 
   const authorizedWrite = async (conversation: Conversation, write: ActivityWrite, activity: unknown): Promise<Result<Response, HostError>> => {
     // The only check of a click's or a kept card's serviceUrl; for a send, defence-in-depth behind the capture path's.
@@ -95,7 +95,7 @@ export const createBotConnector = (config: BotConnectorConfig, logger?: LogPort)
       logger?.error?.(LABELS[write.kind].refused, { serviceUrl: conversation.serviceUrl });
       return err(notificationFailed(`bot ${write.kind}: untrusted serviceUrl '${conversation.serviceUrl}'`));
     }
-    const tokenRes = await getToken();
+    const tokenRes = await tokens.read();
     if (!tokenRes.ok) return err(notificationFailed(tokenRes.error.reason));
     return writeActivity(conversation, write, activity, tokenRes.value, logger);
   };

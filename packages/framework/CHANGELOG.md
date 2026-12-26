@@ -29,6 +29,13 @@ pre-1.0, so a minor bump may carry breaking changes.
 - The refusal of a `BOT_APP_ID` without a credential now names both settings.
 - When Microsoft refuses the bot's sign-in, the failure names its error codes, not only the
   HTTP status.
+- In `HITL_APPROVER_TEAMS`, a person mapped to no team is logged as unmapped. They were
+  refused before too.
+
+### Fixed
+
+- A `REALM_JWT_ISSUER` or `HITL_APPROVAL_BASE_URL` that is not a URL is refused by name when
+  the review page is on. It made the host crash at start with "Invalid URL".
 
 ## [0.11.0] — 2026-12-26
 

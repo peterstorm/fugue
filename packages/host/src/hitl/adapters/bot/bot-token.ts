@@ -7,9 +7,11 @@
 import { ok, err, safeErrorMessage } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import { z } from "zod";
+import { thrownNameOf } from "../../../adapters/token-endpoint-call.js";
 import type { BotCredential } from "../../../domain/bot-credential.js";
 import { tokenRefusalOf } from "../../../domain/token-refusal.js";
 import type { LogPort } from "../../../ports.js";
+import type { BotTokenUnavailable } from "../../ports.js";
 import { clientProofOf, describeUnusableCertificate } from "./bot-credential.js";
 
 /** The bot's app, and where it signs in. */
@@ -32,10 +34,11 @@ interface BotTokenConfig extends BotSignIn {
   readonly now?: () => number;
 }
 
-/** `reason` holds no credential and none of the endpoint's text. */
-export type BotTokenUnavailable = { readonly kind: "bot-token-unavailable"; readonly reason: string };
-
-export type BotTokenSource = () => Promise<Result<string, BotTokenUnavailable>>;
+export interface BotTokenSource {
+  readonly read: () => Promise<Result<string, BotTokenUnavailable>>;
+  /** The resource refused `token`: the next read signs in again, unless another read already has. */
+  readonly drop: (token: string) => void;
+}
 
 const DEFAULT_TOKEN_URL = "https://login.microsoftonline.com/botframework.com/oauth2/v2.0/token";
 
@@ -94,7 +97,7 @@ const fetchTokenResponse = async (config: BotTokenConfig, nowMs: number, logger?
     // would burn the hook retry budget).
     raw = await res.json();
   } catch (e) {
-    return unavailable(`bot token response not valid JSON: ${safeErrorMessage(e)}`);
+    return unavailable(`bot token response not valid JSON (${thrownNameOf(e)})`);
   }
   const parsed = tokenResponseSchema.safeParse(raw);
   return parsed.success ? ok(parsed.data) : unavailable("bot token response missing access_token/expires_in");
@@ -103,11 +106,16 @@ const fetchTokenResponse = async (config: BotTokenConfig, nowMs: number, logger?
 export const createBotTokenSource = (config: BotTokenConfig, logger?: LogPort): BotTokenSource => {
   const now = config.now ?? Date.now;
   let cached: TokenGrant | null = null;
-  return async () => {
-    if (cached !== null && now() < cached.expiresAtMs) return ok(cached.token);
-    const response = await fetchTokenResponse(config, now(), logger);
-    if (!response.ok) return response;
-    cached = grantFrom(response.value, now());
-    return ok(cached.token);
+  return {
+    read: async () => {
+      if (cached !== null && now() < cached.expiresAtMs) return ok(cached.token);
+      const response = await fetchTokenResponse(config, now(), logger);
+      if (!response.ok) return response;
+      cached = grantFrom(response.value, now());
+      return ok(cached.token);
+    },
+    drop: (token) => {
+      if (cached?.token === token) cached = null;
+    },
   };
 };

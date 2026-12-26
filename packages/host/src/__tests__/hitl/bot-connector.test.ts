@@ -83,6 +83,7 @@ describe("createBotConnector token parsing (wire boundary)", () => {
     if (!result.ok) {
       expect(result.error.kind).toBe("notification-failed");
       expect(JSON.stringify(result.error)).toContain("bot token response not valid JSON");
+      expect(JSON.stringify(result.error)).not.toMatch(/html|proxy/);
     }
   });
 });

@@ -41,7 +41,8 @@ against `main` at authoring time):
 > (Entra group → team ids) or `HITL_APPROVER_TEAMS`
 > (config map: `aadObjectId → team ids`) to an approver identity — **fail-closed on
 > an unknown id** — and gated on the same `canAccessDag` check the HTTP path uses
-> (`messages-handler.ts`; `parseApproverTeams` and `teamsApproverIn` in `packages/host/src/hitl/identity.ts`). A
+> (`messages-handler.ts`; `createGroupApprovers` in `packages/host/src/hitl/adapters/bot/group-approvers.ts`,
+> or `parseApproverTeams` and `teamsApproverIn` in `packages/host/src/hitl/identity.ts`). A
 > non-member's or unmapped user's click is **refused without recording** (SC-006).
 > Per-team conversation routing (`HITL_TEAM_CHANNELS`) additionally delivers each
 > team's cards to its own channel.

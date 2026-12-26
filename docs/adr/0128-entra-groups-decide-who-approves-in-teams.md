@@ -17,9 +17,9 @@ Two sources of truth could replace the list:
 - **`HITL_APPROVER_GROUPS` maps an Entra group to the teams its members approve for.** It replaces `HITL_APPROVER_TEAMS`; setting both refuses the boot, because the list would keep a right that leaving the group takes away. The list keeps working for hosts that cannot use groups.
 - **Each click asks Graph which of these groups the clicker is in**, nested groups included (`checkMemberGroups`). The issue proposed a short cache. There is none: clicks are rare, the call takes about a tenth of a second, and a cache would only keep a removed person's right longer.
 - **The bot's own app asks**, with the credential it already has. It needs the application permissions `GroupMember.Read.All` and `User.ReadBasic.All`, the least Microsoft documents for this call, with an administrator's consent.
-- **The bot must sign in at its own tenant.** The shared Bot Framework sign-in gives no token for a tenant's directory, so without a tenant's `BOT_TOKEN_URL` the host refuses to boot.
-- **When Graph cannot answer, nothing is decided.** The clicker is asked to try again, and the log names the reason. This is neither a refusal nor an approval, so it leaves no approval attempt in the audit.
-- **A wrong map refuses the boot:** a key that is not a group's object id, a group without a team, or an empty map. A mistake in the list only logged a warning.
+- **The bot must sign in at its own tenant.** The shared Bot Framework sign-in gives no token for a tenant's directory, so without a `BOT_TOKEN_URL` that names one tenant, by id or domain name, the host refuses to boot.
+- **When Graph cannot answer, nothing is decided.** The clicker is asked to try again, and to tell whoever runs the service if it keeps happening; the log names the reason. A token that Graph refuses is not used again. This is neither a refusal nor an approval, so it leaves no approval attempt in the audit.
+- **A wrong map refuses the boot:** a key that is not a group's object id, a group without a team, or an empty map. In the list, a key that names nobody only logs a warning.
 - What follows is unchanged: the same `canAccessDag` check against the run's team, and the same refusal for everyone else.
 
 ## Consequences

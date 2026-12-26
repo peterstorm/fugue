@@ -13,6 +13,13 @@ declare const brand: unique symbol;
 export type Brand<T, B extends string> = T & { readonly [brand]: B };
 
 export type NonEmptyArray<T> = readonly [T, ...T[]];
+
+/** `undefined` when there is no element. */
+export const nonEmpty = <T>(xs: readonly T[]): NonEmptyArray<T> | undefined => {
+  const [first, ...rest] = xs;
+  return first === undefined ? undefined : [first, ...rest];
+};
+
 /** size ≥ 1; branded only by the builder of the type that holds it. */
 export type NonEmptyReadonlySet<T> = Brand<ReadonlySet<T>, "NonEmptySet">;
 /** size ≥ 1; branded only inside RunAccess's builders (accessOf, parseRunAccess). */

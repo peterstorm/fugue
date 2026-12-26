@@ -388,7 +388,7 @@ const answerUnchecked = (deps: BotMessagesDeps, { runId }: ReviewClick, unchecke
     runId,
     error: describeApproverUnchecked(unchecked),
   });
-  return messageInvokeResponse("Whether you may act on this review could not be checked, so nothing was recorded; please try again in a moment.");
+  return messageInvokeResponse("Whether you may act on this review could not be checked, so nothing was recorded. Please try again in a moment, and tell whoever runs this service if it keeps happening.");
 };
 
 /** Why a clicker was refused, as its warning names it; never the id itself. */

@@ -79,25 +79,17 @@ export const describeRejectedApproverKey = (rejected: RejectedApproverKey): stri
 /**
  * The `TeamsApprover` a card click authorizes as, at parity with the HTTP path:
  * `canAccessDag` delegates to its `canRunDag` exactly as for a realm user
- * (FR-041). No realm subject or tenant is fabricated.
+ * (FR-041). No realm subject or tenant is fabricated. A person with no team is
+ * no approver.
  */
-export const teamsApproverFor = (aadObjectId: EntraObjectId, teams: readonly Team[]): TeamsApprover => ({
-  kind: "teams-approver",
-  aadObjectId,
-  canRunDag: (dagTeam: Team) => teams.includes(dagTeam),
-});
+export const teamsApproverFor = (aadObjectId: EntraObjectId, teams: readonly Team[]): TeamsApprover | undefined =>
+  teams.length === 0 ? undefined : { kind: "teams-approver", aadObjectId, canRunDag: (dagTeam: Team) => teams.includes(dagTeam) };
 
-/**
- * Fail closed (SC-006): an unmapped `aadObjectId` is `undefined`, and the
- * caller refuses the click; an empty team set authorizes no team.
- */
+/** Fail closed (SC-006): an unmapped `aadObjectId` is `undefined`, and the caller refuses the click. */
 export const teamsApproverIn = (
   approvers: ApproverTeams,
   aadObjectId: EntraObjectId,
-): TeamsApprover | undefined => {
-  const teams = approvers.get(aadObjectId);
-  return teams === undefined ? undefined : teamsApproverFor(aadObjectId, teams);
-};
+): TeamsApprover | undefined => teamsApproverFor(aadObjectId, approvers.get(aadObjectId) ?? []);
 
 /** Approvers from the configured list, which always answers. */
 export const listedApprovers = (approvers: ApproverTeams): FindTeamsApprover =>

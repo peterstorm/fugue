@@ -7,15 +7,16 @@ import { canAccessDag, markTeam } from "../../../../domain/auth.js";
 import { parseApproverGroups } from "../../../../domain/approver-groups.js";
 import { oidOf, unwrap } from "../../../__tests__/fixtures/identity-generators.js";
 import { describeApproverUnchecked } from "../../../identity.js";
+import { parseTenantTokenUrl } from "../../../../domain/tenant-token-url.js";
 import { createGroupApprovers } from "../group-approvers.js";
 
-const TOKEN_URL = "https://login.example/tenant/oauth2/v2.0/token";
+const TOKEN_URL = "https://login.example/tenant.example/oauth2/v2.0/token";
 const ALICE = oidOf("aaaaaaaa-0000-4000-8000-00000000000a");
 const SALES = "11111111-0000-4000-8000-000000000001";
 const OPS = "22222222-0000-4000-8000-000000000002";
 
 interface Call { readonly url: string; readonly init: RequestInit | undefined }
-type Answer = (groupIds: readonly string[]) => Response | Promise<Response>;
+type Answer = (groupIds: readonly string[], init?: RequestInit) => Response | Promise<Response>;
 
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
@@ -24,19 +25,20 @@ const token = (): Response => Response.json({ access_token: "graph-token", expir
 const groupIdsOf = (init: RequestInit | undefined): readonly string[] => (JSON.parse(String(init?.body)) as { groupIds: string[] }).groupIds;
 
 /** The lookup over `groups`, Graph answering with `answer`; every call recorded. */
-const approversOver = (answer: Answer, groups: Readonly<Record<string, readonly string[]>> = { [SALES]: ["sales"], [OPS]: ["ops"] }, signIn: () => Response = token) => {
+const approversOver = (answer: Answer, groups: Readonly<Record<string, readonly string[]>> = { [SALES]: ["sales"], [OPS]: ["ops"] }, signIn: (init: RequestInit | undefined) => Response | Promise<Response> = token) => {
   const tokenCalls: Call[] = [];
   const graphCalls: Call[] = [];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     if (url === TOKEN_URL) {
       tokenCalls.push({ url, init });
-      return signIn();
+      return signIn(init);
     }
     graphCalls.push({ url, init });
-    return answer(groupIdsOf(init));
+    return answer(groupIdsOf(init), init);
   }) as typeof fetch;
-  const find = createGroupApprovers(unwrap(parseApproverGroups(groups)), { appId: "bot-app", credential: { kind: "secret", secret: "pw" }, tokenUrl: TOKEN_URL });
+  const source = { kind: "groups", groups: unwrap(parseApproverGroups(groups)), tokenUrl: unwrap(parseTenantTokenUrl(TOKEN_URL)) } as const;
+  const find = createGroupApprovers(source, { appId: "bot-app", credential: { kind: "secret", secret: "pw" } });
   return { find, tokenCalls, graphCalls };
 };
 
@@ -113,9 +115,45 @@ describe("createGroupApprovers", () => {
     ["the answer names no groups", () => Response.json({}), "Microsoft Graph's answer could not be read"],
     ["Graph is out of time", () => Promise.reject(new DOMException("slow", "TimeoutError")), "Microsoft Graph did not answer in time"],
     ["Graph cannot be reached", () => Promise.reject(new TypeError("connect to 10.0.0.1 failed")), "Microsoft Graph could not be reached (TypeError)"],
+    ["Graph's name does not resolve", () => Promise.reject(Object.assign(new TypeError("graph.microsoft.com"), { code: "ENOTFOUND" })), "Microsoft Graph could not be reached (TypeError ENOTFOUND)"],
   ])("nobody may decide when %s", async (_case, answer, log) => {
     const found = await approversOver(answer).find(ALICE);
     expect(found.ok ? undefined : describeApproverUnchecked(found.error)).toBe(log);
+  });
+
+  it.each([[401, 2], [403, 2], [429, 1], [503, 1]])("after a %i from Graph the next click has signed in %i time(s): only a refused token is dropped", async (status, signIns) => {
+    const { find, tokenCalls } = approversOver(refusal(status, "Some_Code"));
+    await find(ALICE);
+    await find(ALICE);
+    expect(tokenCalls).toHaveLength(signIns);
+  });
+
+  describe("with a service that never answers", () => {
+    const realTimeout = AbortSignal.timeout;
+    afterEach(() => { AbortSignal.timeout = realTimeout; });
+
+    /** Settles only when the request's own signal gives up, a few milliseconds after it was sent. */
+    const never = (init: RequestInit | undefined): Promise<Response> => new Promise((_, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+    });
+    const hurried = (): readonly number[] => {
+      const limits: number[] = [];
+      AbortSignal.timeout = (ms) => { limits.push(ms); return realTimeout(5); };
+      return limits;
+    };
+
+    it("gives up on Graph after four seconds", async () => {
+      const limits = hurried();
+      expect(await approversOver((_, init) => never(init)).find(ALICE)).toEqual({ ok: false, error: { kind: "directory-timeout" } });
+      expect(limits).toEqual([4_000, 4_000]);
+    });
+
+    it("gives up on the sign-in after four seconds", async () => {
+      const limits = hurried();
+      const found = await approversOver(memberOf(SALES), undefined, never).find(ALICE);
+      expect(found.ok ? undefined : found.error.kind).toBe("bot-token-unavailable");
+      expect(limits).toEqual([4_000]);
+    });
   });
 
   it("nobody may decide when the bot cannot sign in, and Graph is not asked", async () => {

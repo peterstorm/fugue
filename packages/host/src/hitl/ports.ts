@@ -186,9 +186,12 @@ export interface RunQueuePort {
   enqueue(runId: RunId): Promise<Result<void, HostError>>;
 }
 
+/** The bot's app got no token; `reason` holds no credential and none of the endpoint's text. */
+export type BotTokenUnavailable = { readonly kind: "bot-token-unavailable"; readonly reason: string };
+
 /** Why nobody could say whether a clicker is an approver; none carries a token or the directory's text. */
 export type ApproverUnchecked =
-  | { readonly kind: "bot-token-unavailable"; readonly reason: string }
+  | BotTokenUnavailable
   | { readonly kind: "directory-timeout" }
   | { readonly kind: "directory-unreachable"; readonly cause: string }
   | { readonly kind: "directory-refused"; readonly status: number; readonly code?: string }

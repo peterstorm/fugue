@@ -48,6 +48,7 @@ import {
 } from "../domain/onboard-agent-command.js";
 import type { DirectoryFault, EntraOnboardingDirectory } from "../domain/port/entra-onboarding-directory.js";
 import type { EntraPermissionId, EntraTenantId } from "../domain/run-authority-contract.js";
+import { nonEmpty } from "../domain/primitives.js";
 import type { NonEmptyArray } from "../domain/primitives.js";
 
 export type OnboardingDeps = {
@@ -58,11 +59,6 @@ export type OnboardingDeps = {
   readonly settle: (attempt: number) => Promise<void>;
   /** How many settled reads (and the writes each plans) before giving up. */
   readonly settleAttempts: number;
-};
-
-const nonEmpty = <T>(xs: readonly T[]): NonEmptyArray<T> | undefined => {
-  const [first, ...rest] = xs;
-  return first === undefined ? undefined : [first, ...rest];
 };
 
 type PlanFault = { readonly kind: "faulted"; readonly faults: NonEmptyArray<OnboardingFault> } | { readonly kind: "failed"; readonly fault: DirectoryFault };

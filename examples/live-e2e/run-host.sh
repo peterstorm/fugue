@@ -75,8 +75,8 @@ fi
 [ -n "${E2E_CAPABILITY_AUTHORITY:-}" ] && export CAPABILITY_AUTHORITY="$E2E_CAPABILITY_AUTHORITY"
 
 # The in-Teams transport (provision-teams-bot.sh): Approve/Reject buttons in
-# the e2e team's channel. HITL_APPROVER_TEAMS says who may approve the e2e
-# team's runs, and the team's channel receives its cards
+# the e2e team's channel. HITL_APPROVER_TEAMS, or HITL_APPROVER_GROUPS from
+# E2E_HITL_APPROVER_GROUPS, says who may approve the e2e team's runs, and the team's channel receives its cards
 # (HITL_TEAM_CHANNELS). E2E_HITL_TRANSPORT=webhook keeps the webhook instead.
 if [ -s "$TEAMS_JSON" ] && [ "${E2E_HITL_TRANSPORT:-bot}" != webhook ]; then
   unset TEAMS_WEBHOOK_URL

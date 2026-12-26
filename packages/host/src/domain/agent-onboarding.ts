@@ -47,6 +47,7 @@ import { parseAgentClientId, type AgentClientId } from "./auth.js";
 import { delegatedAudienceFor, planEntraDirectory } from "./authority-legs.js";
 import { delegableOf, grantOf, resourceOf, type CapabilityName } from "./capability-catalog.js";
 import type { OnboardingConfig } from "./config.js";
+import { nonEmpty } from "./primitives.js";
 import type { Brand, NonEmptyArray } from "./primitives.js";
 import type {
   CapabilityCatalog,
@@ -132,11 +133,6 @@ export type OnboardingRefusal =
   | { readonly kind: "no-agent-selected" }
   /** `--all --offboard` against a configuration delegating nothing for any agent: most likely CAPABILITY_AUTHORITY is missing, not a decision to offboard everyone. */
   | { readonly kind: "nothing-delegated" };
-
-const nonEmpty = <T>(xs: readonly T[]): NonEmptyArray<T> | undefined => {
-  const [first, ...rest] = xs;
-  return first === undefined ? undefined : [first, ...rest];
-};
 
 /** `f` over every element: every value, or every error. */
 const traverse = <A, B, E>([first, ...rest]: NonEmptyArray<A>, f: (a: A) => Result<B, E>): Result<NonEmptyArray<B>, NonEmptyArray<E>> => {

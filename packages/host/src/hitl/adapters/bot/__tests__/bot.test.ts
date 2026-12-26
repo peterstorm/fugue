@@ -853,7 +853,7 @@ describe("bot messages handler — approver authorization (FR-041, SC-006)", () 
       body: {
         statusCode: 200,
         type: "application/vnd.microsoft.activity.message",
-        value: "Whether you may act on this review could not be checked, so nothing was recorded; please try again in a moment.",
+        value: "Whether you may act on this review could not be checked, so nothing was recorded. Please try again in a moment, and tell whoever runs this service if it keeps happening.",
       },
     });
     expect(hitl.requests).toEqual([]);
