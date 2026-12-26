@@ -22,6 +22,13 @@ export const postedMessage = (messageId: string, conversationId = "19:sales"): P
   messageId: unwrap(parseTeamsMessageId(messageId)),
 });
 
+/** A logger that keeps every warning, in order. */
+export const warningLogger = () => {
+  const warnings: { readonly message: string; readonly data?: Readonly<Record<string, unknown>> | undefined }[] = [];
+  const logger: LogPort = { info: () => {}, warn: (message, data) => { warnings.push({ message, data }); }, error: () => {} };
+  return { logger, warnings };
+};
+
 /** Records every message edit; each comes to `result`. */
 export const recordingEdits = (result: Awaited<ReturnType<MessageEditPort["editMessage"]>> = ok(undefined)) => {
   const edits: { readonly message: PostedMessage; readonly activity: unknown }[] = [];

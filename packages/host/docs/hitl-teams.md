@@ -185,8 +185,9 @@ A team has one review channel: the first one the bot is added to.
   host.
 - A decision is only ever consumed once, at the gate it targets; a click on an
   already-resolved run records nothing. Only its clicker is told.
-- Every decision edits the card for the whole channel. One made in Teams shows the
-  clicker's name. One made over HTTP or on the review page shows the approver's verified
+- With the bot transport, every decision edits the card for the whole channel; a card sent
+  through a webhook does not change. One made in Teams shows the clicker's name, or their
+  Entra object id if the host stopped before the click had changed the card. One made over HTTP or on the review page shows the approver's verified
   identity, such as `realm user <subject>`, once the run resumes.
 - If the edit fails, the decision stands, the card looks open, and the host logs why. A
   click on such a card says that the review is over.

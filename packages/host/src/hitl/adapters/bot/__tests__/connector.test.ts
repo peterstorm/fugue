@@ -6,6 +6,7 @@ import { describe, it, expect, afterEach } from "bun:test";
 import { createBotConnector } from "../connector.js";
 import { parseTeamsMessageId } from "../ports.js";
 import type { ConversationReference, TeamsMessageId } from "../ports.js";
+import { warningLogger } from "./fixtures/review-cards.js";
 
 const TOKEN_URL = "https://login.example/token";
 const ref: ConversationReference = { serviceUrl: "https://smba.trafficmanager.net/amer/", conversationId: "19:abc" };
@@ -158,14 +159,16 @@ describe("createBotConnector", () => {
   });
 
   it.each([
-    ["names no id", async () => ({})],
-    ["names an empty id", async () => ({ id: "" })],
-    ["is not an object", async () => null],
-    ["is not JSON", async () => { throw new SyntaxError("Unexpected end of JSON input"); }],
-  ])("a send whose answer %s is still sent: the message is in the channel", async (_label, json) => {
+    ["names no id", async () => ({}), []],
+    ["names an empty id", async () => ({ id: "" }), []],
+    ["is not an object", async () => null, []],
+    ["is not JSON", async () => { throw new SyntaxError("Unexpected end of JSON input"); }, ["Unexpected end of JSON input"]],
+  ])("a send whose answer %s is still sent: the message is in the channel, and an unreadable answer is logged", async (_label, json, causes) => {
+    const { logger, warnings } = warningLogger();
     installFetch((url) => (url === TOKEN_URL ? resp(200, tokenBody(3600)) : { ok: true, status: 201, json }));
-    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
+    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 }, logger);
     expect(await connector.sendToConversation(ref, {})).toEqual({ ok: true, value: undefined });
+    expect(warnings.map((w) => w.data)).toEqual(causes.map((cause) => ({ conversationId: ref.conversationId, error: expect.stringContaining(cause) })));
   });
 
   it("maps an edit non-2xx to notification-failed, and never sends its token to an untrusted serviceUrl", async () => {

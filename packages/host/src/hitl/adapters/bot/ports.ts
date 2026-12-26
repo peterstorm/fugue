@@ -69,7 +69,7 @@ export type ReviewGate = { readonly runId: RunId; readonly nodeId: NodeId };
 /** The messages showing each gate's open review. */
 export interface ReviewCardStorePort {
   add(gate: ReviewGate, message: PostedMessage): Promise<Result<void, HostError>>;
-  /** The gate's messages, no longer kept: a decision is shown once, and a reroute can post the gate's next card meanwhile. */
+  /** The gate's messages, each given to one taker and no longer kept: a decision is shown once, and a reroute can post the gate's next card meanwhile. */
   take(gate: ReviewGate): Promise<Result<readonly PostedMessage[], HostError>>;
 }
 

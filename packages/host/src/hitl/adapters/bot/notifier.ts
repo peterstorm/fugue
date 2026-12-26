@@ -10,7 +10,8 @@
  * run fails when the node's retries run out (ADR-0060, durable-delivery amendment).
  *
  * A decision made in Teams is shown by the click's own handler, which knows the
- * clicker's name; this notifier shows the others.
+ * clicker's name; this notifier shows the others, and finishes a click the host
+ * stopped in the middle of.
  */
 
 import { err, ok, safeErrorMessage } from "@fuguejs/framework";
@@ -72,7 +73,7 @@ export const createBotFrameworkNotifier = (deps: {
     return ok(undefined);
   },
   async showDecision({ runId, nodeId, decision }) {
-    if (decision.channel === "teams") return;
-    await deps.cards.showDecision({ runId, nodeId, action: decision.action, by: approverDisplayOf(decision.approver) });
+    const shown = { runId, nodeId, action: decision.action, by: approverDisplayOf(decision.approver) };
+    await (decision.channel === "teams" ? deps.cards.finishClick(shown) : deps.cards.showDecision(shown));
   },
 });

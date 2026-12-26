@@ -31,7 +31,7 @@ import { unbrokeredAccessOf } from "../../../../domain/run-access.js";
 import { recordedAs } from "../../../../domain/__tests__/fixtures/admitted-run.js";
 import { createMemoryRedis } from "../../../../adapters/__tests__/fixtures/memory-redis.js";
 import type { HostError } from "../../../../domain/host-error.js";
-import { postedMessage, recordingEdits, reviewCardsOver, tenantOf } from "./fixtures/review-cards.js";
+import { postedMessage, recordingEdits, reviewCardsOver, tenantOf, warningLogger } from "./fixtures/review-cards.js";
 import { REAUTHORIZATION_UNTIL, reauthorizationNoticeOf, reviewNotificationOf } from "../../__tests__/fixtures/run-notifications.js";
 
 const TENANT = tenantOf("tenant-a");
@@ -217,13 +217,14 @@ describe("bot notifier", () => {
     expect(JSON.stringify(edits)).not.toContain("Action.");
   });
 
-  it("leaves a decision made in Teams to the click's own handler, which knows the clicker's name", async () => {
+  it("finishes a decision made in Teams whose click left the card open, naming the clicker by object id", async () => {
     const { notifier, edits } = await notifierPosting(ok(postedMessage("message-1")));
     await notifier.notify(notification);
     const teamsActivityId = unwrap(parseTeamsActivityId("activity-1"));
     const aadObjectId = unwrap(parseEntraObjectId(ALICE_OID));
     await notifier.showDecision?.({ ...DECIDED, decision: { ...DECIDED.decision, channel: "teams", approver: { kind: "teams-user", aadObjectId }, teamsActivityId } });
-    expect(edits).toEqual([]);
+    expect(edits.map((e) => e.message)).toEqual([postedMessage("message-1")]);
+    expect(JSON.stringify(edits)).toContain(`Approved by teams user ${ALICE_OID}.`);
   });
 
   it("a delivery stands though Teams named no message; a refused one, and a re-authorization notice, keep nothing", async () => {
@@ -266,15 +267,6 @@ const hitlHolding = (record: RunMetadata | null = suspendedRecord(), openGates?:
 
 /** What each attempt came to, in order. */
 const outcomesOf = (hitl: ApprovalService): readonly string[] => hitl.audited.map((a) => a.outcome);
-
-/** A warning the handler logged. */
-type Warning = { readonly message: string; readonly data?: Readonly<Record<string, unknown>> | undefined };
-
-/** A logger that records every warning, and the warnings it recorded, in order. */
-const warningLogger = (): { readonly logger: LogPort; readonly warnings: readonly Warning[] } => {
-  const warnings: Warning[] = [];
-  return { logger: { info: () => {}, warn: (message, data) => { warnings.push({ message, data }); }, error: () => {} }, warnings };
-};
 
 // ── Approver-authz fixtures (FR-041, US5, SC-006) ────────────────────────────
 // The lead-desk DAG (the default suspendedRecord) is owned by team "sales".
@@ -632,6 +624,7 @@ describe("bot messages handler", () => {
     expect(outcomesOf(hitl).at(-1)).toBe(outcome);
     const decided = (res.body as { value: unknown }).value;
     expect(JSON.stringify(decided)).toContain("Approved by Alice.");
+    await Bun.sleep(0);
     expect(edits).toEqual([{
       message: postedMessage("message-1", GENERAL),
       activity: { type: "message", attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content: decided }] },
@@ -645,7 +638,16 @@ describe("bot messages handler", () => {
     const unknownRun = hitlHolding(null);
     for (const hitl of [late, refused, unknownRun]) await clickInChannel({ cards: reviewCardsOver(messages) }, hitl);
     expect([late, refused, unknownRun].map(outcomesOf)).toEqual([["not-pending"], ["unauthorized"], ["not-pending"]]);
+    await Bun.sleep(0);
     expect(edits).toEqual([]);
+  });
+
+  it("a card update that throws is logged with its gate, and the clicker still gets the outcome", async () => {
+    const { logger, warnings } = warningLogger();
+    const res = await clickInChannel({ cards: { showDecision: async () => { throw new Error("boom"); } }, logger });
+    expect(JSON.stringify(res.body)).toContain("Approved by Alice.");
+    await Bun.sleep(0);
+    expect(warnings).toEqual([{ message: "hitl/bot: a click's decision could not be shown on its review cards", data: { runId: "run-1", nodeId: "review", error: expect.stringContaining("boom") } }]);
   });
 
   const UNREACHED = "hitl/bot: no review card is known to show the decision on";

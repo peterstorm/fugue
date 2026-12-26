@@ -5,25 +5,24 @@
  * decision, and every failure is logged.
  */
 
-import type { HumanAction } from "@fuguejs/framework";
 import { formatHostError } from "../../../domain/host-error.js";
+import { logWithoutThrowing } from "../../../diagnostic-logging.js";
 import type { LogPort } from "../../../ports.js";
 import { cardMessage } from "../notification-content.js";
 import { buildDecidedCard } from "./card.js";
+import type { ShownDecision } from "./card.js";
 import type { MessageEditPort, PostedMessage, ReviewCardStorePort, ReviewGate } from "./ports.js";
-
-/** A gate's decision as its card states it. */
-export type ShownDecision = ReviewGate & {
-  readonly action: HumanAction;
-  /** Who decided, as the card names them. */
-  readonly by: string;
-};
 
 export interface ReviewCards {
   /** Keeps the message a gate's card was posted as; `undefined` when Teams named none. */
   readonly keep: (gate: ReviewGate, message: PostedMessage | undefined) => Promise<void>;
   /** Shows the decision on every card kept for its gate, and on `clicked`, the one it was made on. */
   readonly showDecision: (decision: ShownDecision, clicked?: PostedMessage) => Promise<void>;
+  /**
+   * Shows a click's decision on the cards its own handler left: normally none,
+   * all of them when the host stopped in between.
+   */
+  readonly finishClick: (decision: ShownDecision) => Promise<void>;
 }
 
 /** A clicked card is usually a kept one too; the click also names the thread, so it is the one edited. */
@@ -37,11 +36,17 @@ export const createReviewCards = (deps: {
 }): ReviewCards => {
   const { store, messages, logger } = deps;
   const warn = (message: string, { runId, nodeId }: ReviewGate, cause?: string): void => {
-    logger?.warn?.(message, { runId, nodeId, ...(cause === undefined ? {} : { cause }) });
+    logWithoutThrowing(logger, "warn", message, { runId, nodeId, ...(cause === undefined ? {} : { cause }) });
   };
   const warnStillOpen = (gate: ReviewGate, cause: string): void => warn("hitl/bot: a decided review's card still looks open in Teams", gate, cause);
   const warnNotKept = (gate: ReviewGate, cause: string): void =>
     warn("hitl/bot: the review card was posted, but only a click on it will update it", gate, cause);
+
+  const editAll = async (decision: ShownDecision, targets: readonly PostedMessage[]): Promise<void> => {
+    const card = cardMessage(buildDecidedCard(decision));
+    const edits = await Promise.all(targets.map((message) => messages.editMessage(message, card)));
+    for (const edited of edits) if (!edited.ok) warnStillOpen(decision, formatHostError(edited.error));
+  };
 
   return {
     keep: async (gate, message) => {
@@ -54,10 +59,12 @@ export const createReviewCards = (deps: {
       if (!taken.ok) warnStillOpen(decision, formatHostError(taken.error));
       const targets = targetsOf(taken.ok ? taken.value : [], clicked);
       if (taken.ok && targets.length === 0) return warn("hitl/bot: no review card is known to show the decision on", decision);
-
-      const card = cardMessage(buildDecidedCard(decision));
-      const edits = await Promise.all(targets.map((message) => messages.editMessage(message, card)));
-      for (const edited of edits) if (!edited.ok) warnStillOpen(decision, formatHostError(edited.error));
+      await editAll(decision, targets);
+    },
+    finishClick: async (decision) => {
+      const left = await store.take(decision);
+      if (!left.ok) return warnStillOpen(decision, formatHostError(left.error));
+      await editAll(decision, left.value);
     },
   };
 };

@@ -31,11 +31,12 @@
 
 import { match } from "ts-pattern";
 import type { HumanAction, NodeId, Result, RunId } from "@fuguejs/framework";
-import { ok, err, tryRunId, tryNodeId } from "@fuguejs/framework";
+import { ok, err, safeErrorMessage, tryRunId, tryNodeId } from "@fuguejs/framework";
 import type { ApprovalAnswer } from "../../run-service-contract.js";
 import type { HitlRunService } from "../../service.js";
 import { parseTeamsActivityId } from "../../types.js";
 import type { ApprovalRequest, RunView, TeamsActivityId, TeamsClicker } from "../../types.js";
+import { logWithoutThrowing } from "../../../diagnostic-logging.js";
 import type { LogPort } from "../../../ports.js";
 import { parseEntraObjectId } from "../../../domain/entra-guid.js";
 import type { EntraObjectId } from "../../../domain/run-authority-contract.js";
@@ -51,7 +52,8 @@ import type {
   VerifyBotToken,
 } from "./ports.js";
 import { REVIEW_VERB, buildDecidedCard } from "./card.js";
-import type { ReviewCards, ShownDecision } from "./review-cards.js";
+import type { ShownDecision } from "./card.js";
+import type { ReviewCards } from "./review-cards.js";
 import { isTrustedBotServiceUrl } from "./trusted-host.js";
 import { isJsonObject } from "../../json-object.js";
 
@@ -458,6 +460,19 @@ const decidedByClick = ({ outcome }: ApprovalAnswer): boolean =>
     .with("not-pending", "unauthorized", "run-unknown", () => false)
     .exhaustive();
 
+/** Never rejects: nothing awaits it. */
+const showClick = async ({ cards, logger }: BotMessagesDeps, click: ReviewClick): Promise<void> => {
+  try {
+    await cards.showDecision(decisionShownBy(click), click.message);
+  } catch (e) {
+    logWithoutThrowing(logger, "warn", "hitl/bot: a click's decision could not be shown on its review cards", {
+      runId: click.runId,
+      nodeId: click.nodeId,
+      error: safeErrorMessage(e),
+    });
+  }
+};
+
 const attemptReviewClick = async (deps: BotMessagesDeps, click: ReviewClick): Promise<BotResponse> => {
   const clicker = clickerOf(deps.approverTeams, click.clickerId);
   const recorded = await deps.hitl.recordApproval(click.runId, requestOf(clicker, click));
@@ -468,6 +483,6 @@ const attemptReviewClick = async (deps: BotMessagesDeps, click: ReviewClick): Pr
   warnRefused(deps, click, clicker, recorded.value);
   // The answer changes the card for its clicker alone; this changes it for everyone, again on a redelivery.
   // Not awaited: the decision stands, and Teams reports an error to a clicker it answers late.
-  if (decidedByClick(recorded.value)) void deps.cards.showDecision(decisionShownBy(click), click.message);
+  if (decidedByClick(recorded.value)) void showClick(deps, click);
   return replyOf(click, recorded.value);
 };

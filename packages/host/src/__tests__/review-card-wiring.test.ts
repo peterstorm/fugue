@@ -18,13 +18,13 @@ const CHANNEL = "https://smba.trafficmanager.net/emea/v3/conversations/19%3Asale
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
 
-it("the bot transport changes the card it posted once the review is decided over HTTP", async () => {
+it.each(["the notifier", "the inbound handler"] as const)("the bot transport changes the card it posted once %s has the decision", async (shower) => {
   const requests: string[] = [];
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
     requests.push(`${init?.method} ${String(url)}`);
     return Response.json(String(url) === TOKEN_URL ? { access_token: "t", expires_in: 3600 } : { id: "message-1" });
   }) as typeof fetch;
-  const redis = createMemoryRedis();
+  const redis = createMemoryRedis({ now: () => 0 });
   const config = makeConfig({ HITL_RUN_TTL_SEC: "900" });
   const { notifier, bot } = buildHitlNotifier(
     { kind: "bot-framework", appId: "app", appPassword: "secret", tokenUrl: TOKEN_URL },
@@ -35,7 +35,10 @@ it("the bot transport changes the card it posted once the review is decided over
   const review = reviewNotificationOf();
   expect(await notifier?.notify(review)).toEqual(ok(undefined));
   expect(redis.ttlSecOf("fugue:acme:hitl:bot:cards:run-1\x1freview")).toBe(900);
-  await notifier?.showDecision?.({ runId: review.runId, nodeId: review.nodeId, decision: { channel: "http", approver: { kind: "admin" }, action: { kind: "approve" }, decidedAtMs: epochMsOf(1) } });
+  const gate = { runId: review.runId, nodeId: review.nodeId };
+  await (shower === "the notifier"
+    ? notifier?.showDecision?.({ ...gate, decision: { channel: "http", approver: { kind: "admin" }, action: { kind: "approve" }, decidedAtMs: epochMsOf(1) } })
+    : bot?.cards.showDecision({ ...gate, action: { kind: "approve" }, by: "Alice" }));
 
   expect(requests).toEqual([`POST ${TOKEN_URL}`, `POST ${CHANNEL}`, `PUT ${CHANNEL}/message-1`]);
 });

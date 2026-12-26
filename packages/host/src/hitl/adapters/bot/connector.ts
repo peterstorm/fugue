@@ -9,6 +9,7 @@ import { ok, err, safeErrorMessage } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import { z } from "zod";
 import type { HostError } from "../../../domain/host-error.js";
+import { logWithoutThrowing } from "../../../diagnostic-logging.js";
 import type { LogPort } from "../../../ports.js";
 import { parseTeamsMessageId } from "./ports.js";
 import type { BotConnectorPort, ConversationReference, MessageEditPort, PostedMessage, TeamsMessageId } from "./ports.js";
@@ -144,11 +145,12 @@ const writeActivity = async (
 };
 
 /** The message a send came to. Total: the message is posted whatever the answer says, so an unreadable one is no failure. */
-const postedMessageOf = async ({ serviceUrl, conversationId }: Conversation, res: Response): Promise<PostedMessage | undefined> => {
+const postedMessageOf = async ({ serviceUrl, conversationId }: Conversation, res: Response, logger?: LogPort): Promise<PostedMessage | undefined> => {
   let answer: unknown;
   try {
     answer = await res.json();
-  } catch {
+  } catch (e) {
+    logWithoutThrowing(logger, "warn", "hitl/bot: the message was posted, but Teams' answer could not be read", { conversationId, error: safeErrorMessage(e) });
     return undefined;
   }
   const messageId = parseTeamsMessageId(isJsonObject(answer) ? answer.id : undefined);
@@ -188,7 +190,7 @@ export const createBotConnector = (config: BotConnectorConfig, logger?: LogPort)
   return {
     sendToConversation: async (ref, activity) => {
       const sent = await authorizedWrite(ref, { kind: "send" }, activity);
-      return sent.ok ? ok(await postedMessageOf(ref, sent.value)) : sent;
+      return sent.ok ? ok(await postedMessageOf(ref, sent.value, logger)) : sent;
     },
     editMessage: async ({ messageId, ...conversation }, activity) => {
       const edited = await authorizedWrite(conversation, { kind: "edit", messageId }, activity);

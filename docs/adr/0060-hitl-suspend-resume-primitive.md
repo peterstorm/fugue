@@ -210,7 +210,8 @@ kept. When a resumed slice reads the recorded decision, the hook asks the notifi
 it, and the bot replaces those cards. The hook does this rather than the approval route: it
 sees every channel's decisions, and it runs under the run's lease, after the slice that
 posted the card. A decision made in Teams is shown at the click instead, by the clicker's
-display name, which the stored decision does not hold.
+display name, which the stored decision does not hold. If the host stops before that, the
+resumed slice finds the cards still kept and shows the clicker's object id on them.
 
 Showing a decision is best effort. The run does not wait for it, and a failure is logged. A
 gate's messages are forgotten when they are taken to be edited, not after, because a
