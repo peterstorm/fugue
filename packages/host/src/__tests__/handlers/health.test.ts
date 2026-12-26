@@ -57,6 +57,12 @@ const stoppedState = (): HostState => ({
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 describe("createHealthHandler", () => {
+  it("is degraded, still 200, while the host is, with no audit write refused", async () => {
+    const res = await makeApp({ ...readyState(), phase: "degraded", reason: "redis-disconnected", since: 1 } as HostState).request("/health");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ status: "degraded", failedAuditWrites: 0 });
+  });
+
   it("is degraded, still 200, once an audit write was refused, and says how many (ADR-0129)", async () => {
     const res = await makeApp(readyState(), 2).request("/health");
     expect(res.status).toBe(200);

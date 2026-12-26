@@ -137,6 +137,11 @@ export interface HostDeps {
   readonly sharedInfra: SharedInfra;
   readonly logger: SyncLogger;
   /**
+   * Where audit records go. It must throw when it cannot write one: that is what
+   * is counted and shown on `/health` (ADR-0129). Unset → `sharedInfra.logger`.
+   */
+  readonly auditLogger?: LogPort;
+  /**
    * For the durable HITL engine (ADR-0060). HITL needs this and a notifier
    * transport; absent either, a `humanReview` DAG is refused with 501.
    */
@@ -1186,7 +1191,7 @@ const bootReviewSettings = async (config: HostConfig, logger: LogPort): ReturnTy
 export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, HostError>> => {
   const { config, git, loader, redis, sharedInfra, logger } = deps;
   const routedTenant: TenantId = deps.tenant ?? DEFAULT_TENANT_ID;
-  const runtime = createHostRuntime(config, sharedInfra.logger);
+  const runtime = createHostRuntime(config, deps.auditLogger ?? sharedInfra.logger);
   const resources = createHostResources();
 
   const page = await bootReviewSettings(config, logger);

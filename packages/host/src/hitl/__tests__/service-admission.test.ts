@@ -163,6 +163,7 @@ describe("createHitlRunService — admission I/O", () => {
       // A decided plan is bound and persisted as it stands, as the lifecycle does.
       runAuthority: BINDING_RUN_AUTHORITY,
       runTtl: durationOfSeconds(3_600),
+      audit: { info: () => {}, warn: () => {}, error: () => {} },
       tenant: TENANT,
       ...limits,
     });

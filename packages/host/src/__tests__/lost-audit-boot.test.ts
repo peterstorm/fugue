@@ -14,15 +14,14 @@ import {
 const harness = bootHarness("fugue-lost-audit");
 afterEach(harness.teardown);
 
-/** Refuses the two audit records this test causes, and takes every other line. */
-const auditRefusingLogger = (): LogPort => {
-  const log = (message: string): void => {
-    if (message === "hitl-decision" || message === "capability broker refused authority") throw new Error("disk full");
-  };
-  return { info: log, warn: log, error: log };
+/** Refuses the approval and the broker's first attempt at its record; takes the broker's second, so each counts once. */
+const fullDisk: LogPort = {
+  info: () => { throw new Error("disk full"); },
+  warn: () => { throw new Error("disk full"); },
+  error: () => {},
 };
 
-it("answers as before, and /health is degraded by one per record lost, from the first", async () => {
+it("answers as before, and /health is degraded by one per refused write, from the first", async () => {
   const booted = await harness.boot({
     // A brokered host that grants nothing: its one DAG's scope is refused, and audited, without a network call.
     env: {
@@ -36,7 +35,7 @@ it("answers as before, and /health is degraded by one per record lost, from the 
     },
     loader: mailDagLoader().loader,
     queueBackend: createInMemoryBackend(),
-    auditLogger: auditRefusingLogger(),
+    auditLogger: fullDisk,
   });
   hostOf(booted);
   const health = async (): Promise<unknown> => (await getAsAdmin(booted, "/health")).json();

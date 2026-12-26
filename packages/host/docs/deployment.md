@@ -451,8 +451,8 @@ curl https://$FUGUE_URL/readiness
 operation it records still stands, `/health` answers `degraded` with
 `failedAuditWrites` above zero until the process restarts, and stderr gets one
 JSON line with `"event":"audit-write-failed"` (ADR-0129). Alert on either. With
-several tenants, use the line: the supervisor's `/health` does not cover its
-workers.
+several tenants, use the line: the supervisor's `/health` never shows a refused
+audit write, its own or a worker's.
 
 ---
 

@@ -10,10 +10,8 @@ import { canServeRequests, getRegistry } from "../../domain/host-state.js";
  * restart. A refused audit write (ADR-0129) degrades until the process restarts:
  * a record stays missing however well the log works afterwards.
  */
-export const createHealthHandler = (failedAuditWrites: () => number) => (c: Context<HostEnv>): Response => {
-  const failed = failedAuditWrites();
-  return healthResponse(c, c.get("hostState").phase === "degraded" || failed > 0 ? "degraded" : "ok", failed);
-};
+export const createHealthHandler = (failedAuditWrites: () => number) => (c: Context<HostEnv>): Response =>
+  healthResponse(c, c.get("hostState").phase === "degraded", failedAuditWrites());
 
 export const readinessHandler = (c: Context<HostEnv>): Response => {
   const hostState = c.get("hostState");

@@ -134,9 +134,10 @@ export const dagListResponse = (c: Context, dags: readonly DagListItem[]): Respo
 
 export const healthResponse = (
   c: Context,
-  status: HealthResponse["status"],
+  hostDegraded: boolean,
   failedAuditWrites: number,
 ): Response => {
+  const status = hostDegraded || failedAuditWrites > 0 ? "degraded" : "ok";
   const body: HealthResponse = { status, timestamp: new Date().toISOString(), failedAuditWrites };
   return c.json(body, 200);
 };

@@ -39,7 +39,7 @@ export interface HitlRunContext {
   readonly runTtl: DurationMs;
   readonly admission: QueuedRunAdmission;
   readonly logger: LogPort | undefined;
-  readonly audit: LogPort | undefined;
+  readonly audit: LogPort;
 }
 
 type WakeupCtx = Pick<HitlRunContext, "runQueue" | "logger">;

@@ -46,13 +46,8 @@ import {
 } from "./supervisor/lifecycle/grace-window-purge.js";
 import type { GracePurgeDeps } from "./supervisor/lifecycle/grace-window-purge.js";
 import { apply as applyAclUser, revoke as revokeAclUser } from "./supervisor/secrets/redis-acl-provisioner.js";
-import { createAuditChannel } from "./audit-channel.js";
-import {
-  createLogAuditSink,
-  createRedisStreamAuditSink,
-  createCompoundAuditSink,
-} from "./supervisor/audit/audit-sink-log-redis.js";
-import type { AuditPort } from "./supervisor/audit/audit-port.js";
+import { createJsonAuditLog } from "./audit-channel.js";
+import { createTenantAudit } from "./supervisor/audit/audit-sink-log-redis.js";
 import { openSupervisorTokenStores, type SupervisorTokenStores } from "./supervisor/token-stores.js";
 import { createRedisBundle } from "./adapters/redis-bundle.js";
 import { runBootstrap } from "./supervisor/bootstrap/run-bootstrap.js";
@@ -393,10 +388,7 @@ const buildAdminTenantsDeps = (
   auditStream: RedisBundleValue["auditStream"],
   logger: LogPort,
 ): AdminTenantsDeps => {
-  const audit: AuditPort = createCompoundAuditSink(
-    [createLogAuditSink(createAuditChannel(logger).log), createRedisStreamAuditSink(auditStream, logger)],
-    logger,
-  );
+  const audit = createTenantAudit(createJsonAuditLog(), auditStream, logger);
   return { auth, registry, lifecycle, tokenStore, audit, now: () => Date.now(), logger };
 };
 

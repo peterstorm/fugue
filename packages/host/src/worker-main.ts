@@ -14,6 +14,7 @@
  * @satisfies FR-035 — reuses `createHost`; does not replace the single-tenant path.
  */
 
+import { createJsonAuditLog } from "./audit-channel.js";
 import { buildRuntimeDeps } from "./adapters/runtime-capabilities.js";
 import { parseHostConfig } from "./domain/config.js";
 import { workerSocketPath } from "./domain/config.js";
@@ -210,6 +211,7 @@ const serveWorkerHost = async (
         redis: redis.port,
         sharedInfra,
         logger,
+        auditLogger: createJsonAuditLog(),
         queueBackend,
         tenant,
         bind: { unix: socketPath },

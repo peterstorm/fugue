@@ -115,6 +115,7 @@ export const hitlServiceOf = ({ runAuthority = {}, ...rig }: HitlServiceRig): Hi
     decisions: unreachedPort("decisions"),
     notifier: unreachedPort("notifier"),
     executor: unreachedPort("executor"),
+    audit: { info: () => {}, warn: () => {}, error: () => {} },
     ...rig,
     runAuthority: {
       lifecycle: unreachedPort("runAuthority.lifecycle"),

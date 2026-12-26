@@ -5,6 +5,7 @@
  * @satisfies NFR-020 — Host MUST log startup/shutdown lifecycle events
  */
 
+import { createJsonAuditLog } from "./audit-channel.js";
 import { buildRuntimeDeps } from "./adapters/runtime-capabilities.js";
 import { parseHostConfig, type HostConfig } from "./domain/config.js";
 import { formatHostError } from "./domain/host-error.js";
@@ -74,6 +75,7 @@ const serveHost = async (
         redis: redis.port,
         sharedInfra,
         logger,
+        auditLogger: createJsonAuditLog(),
         queueBackend,
         onShutdown: () => closeInfrastructure({ queueBackend, observability, redis }, logger),
       }),

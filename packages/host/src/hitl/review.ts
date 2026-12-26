@@ -50,7 +50,7 @@ export interface ReviewReader {
   readonly runStore: Pick<RunStorePort, "get">;
   readonly viewRun: (runId: RunId, nowMs: EpochMs) => Promise<Result<RunView | null, HostError>>;
   readonly logger: LogPort | undefined;
-  readonly audit: LogPort | undefined;
+  readonly audit: LogPort;
 }
 
 const suspendedAt = (view: RunView): { readonly nodeId: NodeId; readonly prompt: NonEmptyString } | undefined =>

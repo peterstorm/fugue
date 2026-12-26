@@ -1,7 +1,7 @@
 /** A refused audit write is counted, announced on a channel of its own, and still reaches the writer's fallback (ADR-0129). */
 
 import { describe, expect, it } from "bun:test";
-import { createAuditChannel } from "../audit-channel.js";
+import { createAuditChannel, createJsonAuditLog, writeWholeLine } from "../audit-channel.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 import type { LogPort } from "../ports.js";
 import { testLogger } from "./fixtures/host-boot-fakes.js";
@@ -54,5 +54,62 @@ describe("createAuditChannel", () => {
     const audit = createAuditChannel(BROKEN, () => {});
     expect(() => logWithoutThrowing(audit.log, "info", "hitl-decision", {})).not.toThrow();
     expect(audit.failedWrites()).toBe(1);
+  });
+});
+
+const errorWithCode = (code: string): Error => Object.assign(new Error(code), { code });
+
+describe("writeWholeLine", () => {
+  it("goes on until every byte is written", () => {
+    const written: number[] = [];
+    writeWholeLine((bytes) => { const n = Math.min(3, bytes.length); written.push(...bytes.subarray(0, n)); return n; }, "blåbær");
+    expect(new TextDecoder().decode(new Uint8Array(written))).toBe("blåbær\n");
+  });
+
+  it("waits for a slow reader and then writes on", () => {
+    const waits: number[] = [];
+    let calls = 0;
+    writeWholeLine((bytes) => { calls += 1; if (calls < 3) throw errorWithCode("EAGAIN"); return bytes.length; }, "x", (ms) => waits.push(ms));
+    expect(waits).toEqual([5, 5]);
+  });
+
+  it("gives up on a reader that never reads, after about a second", () => {
+    let waited = 0;
+    expect(() => writeWholeLine(() => { throw errorWithCode("EAGAIN"); }, "x", (ms) => { waited += ms; })).toThrow("EAGAIN");
+    expect(waited).toBe(995);
+  });
+
+  it("throws any other failure at once", () => {
+    const waits: number[] = [];
+    expect(() => writeWholeLine(() => { throw errorWithCode("ENOSPC"); }, "x", (ms) => waits.push(ms))).toThrow("ENOSPC");
+    expect(waits).toEqual([]);
+  });
+});
+
+describe("createJsonAuditLog", () => {
+  const recording = () => {
+    const lines: string[] = [];
+    const to = (stream: string) => (bytes: Uint8Array): number => { lines.push(`${stream}:${new TextDecoder().decode(bytes)}`); return bytes.length; };
+    return { lines, log: createJsonAuditLog({ stdout: to("stdout"), stderr: to("stderr") }, () => new Date("2026-08-20T05:00:00.000Z")) };
+  };
+
+  it("writes the ordinary log's line, on the stream the console uses for that level", () => {
+    const { lines, log } = recording();
+    log.info("hitl-decision", { runId: "run-1" });
+    log.warn("refused");
+    log.error("failed");
+    expect(lines).toEqual([
+      'stdout:{"level":"info","msg":"hitl-decision","runId":"run-1","ts":"2026-08-20T05:00:00.000Z"}\n',
+      'stderr:{"level":"warn","msg":"refused","ts":"2026-08-20T05:00:00.000Z"}\n',
+      'stderr:{"level":"error","msg":"failed","ts":"2026-08-20T05:00:00.000Z"}\n',
+    ]);
+  });
+
+  it("throws, and writes nothing, when the record cannot be put into JSON", () => {
+    const { lines, log } = recording();
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    expect(() => log.info("hitl-decision", cyclic)).toThrow();
+    expect(lines).toEqual([]);
   });
 });

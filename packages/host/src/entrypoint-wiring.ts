@@ -10,6 +10,7 @@ import { match } from "ts-pattern";
 import type { HostConfig } from "./domain/config.js";
 import type { HostError } from "./domain/host-error.js";
 import { redisCredentialWarning } from "./domain/redis-credential-posture.js";
+import { jsonLogLine } from "./json-log-line.js";
 import type { LogPort } from "./ports.js";
 import type { ProcessSignalPort } from "./lifecycle/signals.js";
 import type { TenantId } from "./domain/tenant.js";
@@ -36,7 +37,7 @@ const renderLogLine = (
   now: () => Date,
 ): string => {
   try {
-    return JSON.stringify({ level, msg: message, ...data, ts: now().toISOString() });
+    return jsonLogLine(level, message, data, now);
   } catch {
     return JSON.stringify({
       level,

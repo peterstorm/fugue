@@ -9,7 +9,7 @@
  * keyspace, written over its own connection, so no worker can reach it.
  */
 
-import { AUDIT_WRITE_FAILED } from "../../audit-channel.js";
+import { AUDIT_WRITE_FAILED, createAuditChannel } from "../../audit-channel.js";
 import type { LogPort } from "../../ports.js";
 import { safeErrorMessage } from "@fuguejs/framework";
 import { match } from "ts-pattern";
@@ -135,6 +135,14 @@ export const createCompoundAuditSink = (
     });
   },
 });
+
+/**
+ * The supervisor's tenant audit: each record on `auditLog` and on the stream. A
+ * write `auditLog` refuses is announced on stderr, a stream failure on `logger`,
+ * both with the event an operator alerts on (ADR-0129).
+ */
+export const createTenantAudit = (auditLog: LogPort, stream: AuditStreamPort, logger: LogPort): AuditPort =>
+  createCompoundAuditSink([createLogAuditSink(createAuditChannel(auditLog).log), createRedisStreamAuditSink(stream, logger)], logger);
 
 /** In-memory sink capturing every record in order. */
 export interface FakeAuditSink extends AuditPort {

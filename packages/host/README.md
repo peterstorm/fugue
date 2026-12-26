@@ -520,7 +520,7 @@ For the full auth guide (token anatomy, security internals, rotation workflow, o
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/health` | Liveness probe — always `200`; `degraded` while a sync is failing or once an audit write was refused (`failedAuditWrites`, ADR-0129) |
+| `GET` | `/health` | Liveness probe — always `200`; `degraded` while syncs fail or Redis is lost, or once an audit write was refused (`failedAuditWrites`, ADR-0129) |
 | `GET` | `/readiness` | Readiness — `200` when serving, `503` during boot/drain |
 
 ### Admin (requires `ADMIN_TOKEN`)

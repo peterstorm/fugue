@@ -3,7 +3,7 @@
  * NFR-002, NFR-003) are measured with.
  */
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, spyOn } from "bun:test";
 import { TIMED_SAMPLES, WARM_UP_ITERATIONS, iterationsOf, measureLatency, nearestRankPercentile, parseLatencyMeasurement } from "./latency-budget.js";
 import { unwrap } from "./parse.js";
 
@@ -119,6 +119,19 @@ describe("measureLatency", () => {
   test("measures again while over budget, and reports the first attempt within it", async () => {
     expect(await attemptsCosting(10, 1)).toEqual({ attempts: 1, p95Ms: 10, ran: 2, iterations: 2 });
     expect(await attemptsCosting(90, 4, 1)).toEqual({ attempts: 2, p95Ms: 4, ran: 4, iterations: 4 });
+  });
+
+  test("prints the figures of every attempt, the discarded ones too", async () => {
+    const print = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await attemptsCosting(90, 4);
+      expect(print.mock.calls.map(([line]) => String(line))).toEqual([
+        expect.stringMatching(/p95 90\.000 ms .*attempt 1$/),
+        expect.stringMatching(/p95 4\.000 ms .*attempt 2$/),
+      ]);
+    } finally {
+      print.mockRestore();
+    }
   });
 
   test("code that is slow every time is reported over budget after three attempts", async () => {

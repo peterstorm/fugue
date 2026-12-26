@@ -18,6 +18,7 @@ import {
   createLogAuditSink,
   createRedisStreamAuditSink,
   createCompoundAuditSink,
+  createTenantAudit,
   createFakeAuditSink,
   createFakeAuditStream,
   auditRecordToFields,
@@ -25,6 +26,7 @@ import {
 } from "../../../supervisor/audit/audit-sink-log-redis.js";
 import type { LogPort } from "../../../ports.js";
 import { tid } from "../../fixtures/tenant-id.js";
+import { throwingLogger, withStderrCaptured } from "../../fixtures/stderr-capture.js";
 
 const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
 
@@ -304,5 +306,14 @@ describe("compound sink", () => {
 
     await expect(sink.record(rec())).resolves.toBeUndefined();
     expect(good.records).toHaveLength(1);
+  });
+});
+
+describe("createTenantAudit", () => {
+  it("announces a record its log refuses as an event to alert on, and still writes the stream", async () => {
+    const stream = createFakeAuditStream();
+    const { writes } = await withStderrCaptured(() => createTenantAudit(throwingLogger, stream, silentLog).record(rec()));
+    expect(stream.entries).toHaveLength(1);
+    expect(JSON.parse(writes[0] ?? "")).toMatchObject({ event: "audit-write-failed", error: "logger info down", failedWrites: 1 });
   });
 });

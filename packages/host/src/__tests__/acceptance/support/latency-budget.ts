@@ -10,8 +10,9 @@
  *
  * A measurement over its budget is taken again, up to MAX_ATTEMPTS in all, and
  * the last one is the report. A busy machine only ever adds time, so one
- * attempt within the budget shows that the host's own share is; code that got
- * slower is over it every time.
+ * attempt within the budget shows that the host's own share is. Code whose own
+ * cost is over the budget fails every attempt; a p95 close to the budget can
+ * pass on a later one, so each attempt prints its figures.
  *
  * A measurement is parsed before anything runs: a count that is not a positive
  * integer, or a budget that is not a finite positive number of milliseconds,
@@ -145,6 +146,10 @@ const timeAttempt = async <P>(measurement: LatencyMeasurement<P>, attempt: numbe
 
 const timeMeasurement = async <P>(measurement: LatencyMeasurement<P>, attempt = 1): Promise<LatencyReport> => {
   const report = await timeAttempt(measurement, attempt);
+  console.log(
+    `[latency-budget] ${report.label}: p95 ${report.p95Ms.toFixed(3)} ms (budget ${report.budgetMs} ms), ` +
+      `p50 ${report.p50Ms.toFixed(3)} ms, max ${report.maxMs.toFixed(3)} ms over ${report.samples} samples after ${report.warmUps} warm-ups, attempt ${report.attempts}`,
+  );
   return report.p95Ms <= measurement.budgetMs || attempt === MAX_ATTEMPTS ? report : timeMeasurement(measurement, attempt + 1);
 };
 
@@ -152,10 +157,5 @@ const timeMeasurement = async <P>(measurement: LatencyMeasurement<P>, attempt = 
 export const measureLatency = async <P>(spec: LatencyMeasurementSpec<P>): Promise<LatencyReport> => {
   const measurement = parseLatencyMeasurement(spec);
   if (!measurement.ok) throw new RangeError(describeLatencyMeasurementError(spec.label, measurement.error));
-  const report = await timeMeasurement(measurement.value);
-  console.log(
-    `[latency-budget] ${report.label}: p95 ${report.p95Ms.toFixed(3)} ms (budget ${report.budgetMs} ms), ` +
-      `p50 ${report.p50Ms.toFixed(3)} ms, max ${report.maxMs.toFixed(3)} ms over ${report.samples} samples after ${report.warmUps} warm-ups, attempt ${report.attempts}`,
-  );
-  return report;
+  return timeMeasurement(measurement.value);
 };

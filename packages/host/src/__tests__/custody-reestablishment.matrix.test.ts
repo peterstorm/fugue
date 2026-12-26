@@ -483,6 +483,7 @@ describe("INV-7 sibling rows (LC-2): no status write, wake or runs route re-esta
         verifyReauthorization: async () => ok(presented("second-token")),
         delegatedAudience: (who) => (who === agent ? AGENT_AUDIENCE : { kind: "agent-unmapped", agentClientId: who }),
       },
+      audit: { info: () => {}, warn: () => {}, error: () => {} },
       runTtl: durationOfSeconds(RUN_WINDOW_SEC),
       tenant,
     });

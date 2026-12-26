@@ -60,8 +60,8 @@ interface HitlRunServiceDeps {
   /** Retry-After (seconds) on the `tenant-over-quota` refusal; default `DEFAULT_QUEUED_RUN_RETRY_AFTER_SECONDS`. */
   readonly retryAfterSeconds?: number;
   readonly logger?: LogPort;
-  /** The audit channel for hitl-decision records (FR-028); defaults to `logger`. */
-  readonly audit?: LogPort;
+  /** The audit channel (FR-028). Required: falling back to `logger` would leave a refused write uncounted (ADR-0129). */
+  readonly audit: LogPort;
 }
 
 export interface HitlRunService {
@@ -111,7 +111,7 @@ const resolveContext = (deps: HitlRunServiceDeps): HitlRunContext => ({
   runTtl: deps.runTtl,
   admission: queuedRunAdmission(deps),
   logger: deps.logger,
-  audit: deps.audit ?? deps.logger,
+  audit: deps.audit,
 });
 
 export const createHitlRunService = (deps: HitlRunServiceDeps): HitlRunService => {

@@ -15,7 +15,9 @@ pre-1.0, so a minor bump may carry breaking changes.
   When the log refuses an audit write, `/health` answers `degraded` (still `200`) with the
   number in the new field `failedAuditWrites`, until the process restarts. Each refusal also
   prints one JSON line to stderr with `"event":"audit-write-failed"`. The supervisor's tenant
-  audit uses the same `event`.
+  audit prints the same line, but its `/health` does not show the count. The host programs now
+  write audit records with a log that notices a full disk or a broken pipe; code that calls
+  `createHost` can pass its own as `auditLogger`.
 
 ### Fixed
 
