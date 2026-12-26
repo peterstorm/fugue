@@ -94,7 +94,7 @@ const baseRunDagDeps = (overrides?: Partial<RunDagDeps>): RunDagDeps => {
     circuitConfig: { threshold: 5, windowMs: 60_000 },
     admitRunAuthority: admitUnbrokered,
     runAuthority: lifecycleFake(),
-    createContext: async (_registered, id, _signal, authority) => ({ ctx: { runId: id } as unknown as NodeContext, authority, meterMintedLlm: UNMETERED }),
+    createContext: async (_registered, id, _signal) => ({ ctx: { runId: id } as unknown as NodeContext, meterMintedLlm: UNMETERED }),
     executeDag: (async () => ok({ result: "inline" })) as RunDagDeps["executeDag"],
     clock: () => Date.now(),
     ...overrides,

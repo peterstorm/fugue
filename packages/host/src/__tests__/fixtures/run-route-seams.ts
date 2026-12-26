@@ -26,7 +26,6 @@ import type {
   AuthorizedRun,
   DelegatedHeader,
   EstablishmentRefusal,
-  RunAuthority,
   RunAuthorityIdentity,
   RunAuthorityPlan,
   SyncRunEnding,
@@ -55,7 +54,7 @@ export type Observed = {
   readonly brackets: BracketCall[];
   readonly endings: (SyncRunEnding | "rejected")[];
   readonly hitlStarts: { readonly admitted: AdmittedRun; readonly input: unknown }[];
-  readonly contexts: RunAuthority[];
+  readonly contexts: RunId[];
   readonly executions: AuthorizedRun[];
   readonly logs: { readonly level: string; readonly msg: string; readonly data: unknown }[];
   /** Every circuit state the route wrote for the DAG, in order. */
@@ -178,11 +177,11 @@ const storesOf = (options: RouteOptions, clock: RouteClock, observed: Observed) 
 const hopsOf = (options: RouteOptions, observed: Observed): Pick<RunDagDeps, "createContext" | "executeDag"> => {
   const signals: AbortSignal[] = [];
   return {
-    createContext: async (_registered, id, signal, authority) => {
+    createContext: async (_registered, id, signal) => {
       observed.order.push("context");
-      observed.contexts.push(authority);
+      observed.contexts.push(id);
       signals.push(signal);
-      return { ctx: { runId: id } as unknown as NodeContext, authority, meterMintedLlm: UNMETERED };
+      return { ctx: { runId: id } as unknown as NodeContext, meterMintedLlm: UNMETERED };
     },
     executeDag: (async (_dag: unknown, _input: unknown, ctx: NodeContext, run: AuthorizedRun) => {
       observed.order.push("execute");

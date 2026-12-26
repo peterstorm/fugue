@@ -61,9 +61,8 @@ grant shape the tenant may not support.
 **The `EntraAgentAuthority` port has two adapters, one per identity model. The adapter is chosen by the `EntraDirectory` variant that `ENTRA_IDENTITY_MODEL` declares, and there is no default.**
 
 - **Port.** `EntraAgentAuthority { acquireApp, establishDelegation, redeemDelegation }`
-  is declared once in `packages/host/src/domain/capability-authority-contract.ts`
-  and named by `packages/host/src/domain/port/entra-agent-authority.ts`. Each
-  operation takes the agent's `EntraIdentityRef` and its realm assertion
+  is declared once in `packages/host/src/domain/capability-authority-contract.ts`,
+  where its adapters import it from. Each operation takes the agent's `EntraIdentityRef` and its realm assertion
   (ADR 0098). No implementation answers a failed delegation with app authority.
 - **Agent ID adapter.** `createAgentIdAuthority`
   (`packages/host/src/adapters/entra-agent-id-authority.ts`) makes every grant in

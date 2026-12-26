@@ -67,11 +67,18 @@ export const createRedisDelegatedCustodyStore = (redis: CustodyRedis, tenant: Te
 });
 
 export const createReauthorizationCommit: CreateReauthorizationCommitFn = (redis, tenant) => async (record, reestablished, nowMs) => {
-  const decided = decideReauthorizationCommit(tenant, record, reestablished, nowMs);
+  const decided = decideReauthorizationCommit(record, reestablished, nowMs);
   if (!decided.ok) return decided;
-  const { runId } = record.version;
+  const { replaces, record: recordBytes, custody } = decided.value;
+  const { runId } = replaces;
   const written = await redis
-    .setAllIfValues(decided.value.guards, decided.value.writes)
+    .setAllIfValues(
+      [{ key: replaces.key, expectedValue: replaces.raw }],
+      [
+        { key: replaces.key, value: recordBytes.value, opts: { expiresInSec: recordBytes.expiresInSec } },
+        { key: custodyKeyOf(tenant, runId), value: custody.value, opts: { expiresInSec: custody.expiresInSec } },
+      ],
+    )
     .catch((rejection: unknown) => err(internalInvariantViolated("the re-authorization commit's Redis call rejected", { runId, error: safeErrorMessage(rejection) })));
   if (!written.ok) return err({ kind: "store-failed", error: written.error });
   return ok(written.value ? "committed" : "not-current");

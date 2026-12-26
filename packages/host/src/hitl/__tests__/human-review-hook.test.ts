@@ -11,18 +11,14 @@
 
 import { describe, it, expect } from "bun:test";
 import { nonEmptyString, ok, err } from "@fuguejs/framework";
-import type { DagId, NodeId, RunId } from "@fuguejs/framework";
+import type { DagId, HumanReviewOutcome, NodeId, RunId } from "@fuguejs/framework";
 import type { DecisionStorePort, HumanReviewNotifierPort } from "../ports.js";
 import { markTeam } from "../../domain/auth.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import { epochMsOf } from "../../domain/duration.js";
-import { parseEntraPrincipal } from "../../domain/entra-guid.js";
-import { parseRealmSubject } from "../../domain/jwt-validation.js";
-import { parseTeamsActivityId } from "../types.js";
-import type { ActingPrincipal, ApprovalChannel, DecidedAction, HitlDecision, ReviewNotification } from "../types.js";
+import type { ActingPrincipal, HitlDecision, ReviewNotification } from "../types.js";
 import { makeOnHumanReview, makeOnDecisionConsumed } from "../human-review-hook.js";
-import { createDeliveredDecisions } from "../run-store-job.js";
-import { oidOf, unwrap } from "./fixtures/identity-generators.js";
+import type { RunStoreJob } from "../run-store-job.js";
 
 const RUN = "run-1" as RunId;
 const NODE = "review" as NodeId;
@@ -32,32 +28,8 @@ const req = { nodeId: NODE, output: { x: 1 }, prompt: nonEmptyString("ok?") };
 const EXECUTES_AS: ActingPrincipal = { kind: "unbrokered" };
 
 const DECIDED_AT = epochMsOf(1_700_000_000_000);
-const ALICE_SUB = unwrap(parseRealmSubject("realm-alice"));
-const ALICE_ENTRA = unwrap(parseEntraPrincipal({ oid: "11111111-2222-4333-8444-555555555555", tid: "99999999-8888-4777-8666-555555555555" }));
-const CLICKER_OID = oidOf("aaaaaaaa-0000-4000-8000-00000000000a");
-const ACTIVITY = unwrap(parseTeamsActivityId("f:activity-1"));
-
-/**
- * Every approver kind a decision can name, with the exact actor text the gate
- * resolves with: the framework records it as who decided.
- */
-const APPROVERS: readonly { readonly channel: ApprovalChannel; readonly actor: string }[] = [
-  { channel: { channel: "http", approver: { kind: "realm-user", realmSub: ALICE_SUB, entra: ALICE_ENTRA } }, actor: "realm user realm-alice" },
-  { channel: { channel: "http", approver: { kind: "team", team: markTeam("sales") } }, actor: "team sales" },
-  { channel: { channel: "http", approver: { kind: "admin" } }, actor: "admin" },
-  {
-    channel: { channel: "teams", approver: { kind: "teams-user", aadObjectId: CLICKER_OID }, teamsActivityId: ACTIVITY },
-    actor: "teams user aaaaaaaa-0000-4000-8000-00000000000a",
-  },
-];
-
-/** Every action kind, each carrying every field its kind can carry. */
-const ACTIONS: readonly DecidedAction[] = [
-  { kind: "approve" },
-  { kind: "approve-with-edit", newOutput: { edited: true, recipients: ["ops"] } },
-  { kind: "reject", reason: "wrong recipients" },
-  { kind: "reroute", targetNodeId: "draft" as NodeId, reason: "redo the draft" },
-];
+/** The one decision these tests resolve a gate with; decision-outcome.test.ts covers every approver and action. */
+const DECISION: HitlDecision = { channel: "http", approver: { kind: "admin" }, action: { kind: "approve" }, decidedAtMs: DECIDED_AT };
 
 const notifierSpy = () => {
   const sent: ReviewNotification[] = [];
@@ -70,6 +42,19 @@ const notifierSpy = () => {
     },
   };
   return { port, sent };
+};
+
+/** A job that keeps each decision it takes delivery of and answers every one with `answer`. */
+const takingDelivery = () => {
+  const delivered: { readonly nodeId: NodeId; readonly decision: HitlDecision }[] = [];
+  const answer: HumanReviewOutcome = { kind: "approve", actor: "the job's answer" };
+  const job: Pick<RunStoreJob, "deliver"> = {
+    deliver: (nodeId, decision) => {
+      delivered.push({ nodeId, decision });
+      return answer;
+    },
+  };
+  return { job, delivered, answer };
 };
 
 /** A decision store whose operations are individually overridable for the branch under test. */
@@ -85,8 +70,8 @@ const decisionStore = (overrides: Partial<DecisionStorePort> = {}): DecisionStor
 /**
  * The review hook of run RUN, each test stating only what it varies. By
  * default: a decision store with nothing decided, a notifier whose sends no
- * test reads, the unbrokered acting principal, and a fresh delivered-decision
- * store, so no test sees a decision another one delivered.
+ * test reads, the unbrokered acting principal, and a job of its own, so no
+ * test sees a decision another one delivered.
  */
 const hookWith = (overrides: Partial<Parameters<typeof makeOnHumanReview>[0]> = {}) =>
   makeOnHumanReview({
@@ -96,7 +81,7 @@ const hookWith = (overrides: Partial<Parameters<typeof makeOnHumanReview>[0]> = 
     dagId: DAG,
     ownerTeam: OWNER_TEAM,
     executesAs: EXECUTES_AS,
-    delivered: createDeliveredDecisions(),
+    job: takingDelivery().job,
     ...overrides,
   });
 
@@ -113,30 +98,21 @@ describe("makeOnHumanReview", () => {
     expect(notifier.sent).toHaveLength(0);
   });
 
-  for (const { channel, actor } of APPROVERS) {
-    for (const action of ACTIONS) {
-      it(`AS-043: a ${action.kind} by the ${channel.approver.kind} approver resolves the gate with the whole action, its actor '${actor}', WITHOUT consuming it (read-only — clear is deferred)`, async () => {
-        const decision: HitlDecision = { ...channel, action, decidedAtMs: DECIDED_AT };
-        let clearCalls = 0;
-        const decisions = decisionStore({
-          async getDecision() { return ok(decision); },
-          async clear() { clearCalls += 1; return ok(undefined); },
-        });
-        const delivered = createDeliveredDecisions();
-        const hook = hookWith({ decisions, delivered });
+  it("AS-043: a recorded decision resolves the gate with the job's own answer to its delivery, WITHOUT consuming it (read-only — clear is deferred)", async () => {
+    let clearCalls = 0;
+    const decisions = decisionStore({
+      async getDecision() { return ok(DECISION); },
+      async clear() { clearCalls += 1; return ok(undefined); },
+    });
+    const { job, delivered, answer } = takingDelivery();
+    const hook = hookWith({ decisions, job });
 
-        const outcome = await hook(req);
-
-        // Every field of the action passes through (newOutput, reason, targetNodeId), plus the approver as actor.
-        expect(outcome).toEqual({ ...action, actor });
-        // The job records exactly the decision the gate resolved with.
-        expect(delivered.deliveredAt(NODE)).toEqual(decision);
-        // The hook must NOT clear here — consumption is deferred to onDecisionConsumed
-        // so a crash before the durable post-gate checkpoint re-reads the decision.
-        expect(clearCalls).toBe(0);
-      });
-    }
-  }
+    expect(await hook(req)).toBe(answer);
+    expect(delivered).toEqual([{ nodeId: NODE, decision: DECISION }]);
+    // The hook must NOT clear here — consumption is deferred to onDecisionConsumed
+    // so a crash before the durable post-gate checkpoint re-reads the decision.
+    expect(clearCalls).toBe(0);
+  });
 
   it("AS-043: the review notification states the principal the gated step acts as", async () => {
     const notifier = notifierSpy();
@@ -149,11 +125,11 @@ describe("makeOnHumanReview", () => {
   });
 
   it("delivers no decision when there is none to resolve the gate with", async () => {
-    const delivered = createDeliveredDecisions();
-    const hook = hookWith({ delivered });
+    const { job, delivered } = takingDelivery();
+    const hook = hookWith({ job });
 
     expect(await hook(req)).toEqual({ kind: "pending" });
-    expect(delivered.deliveredAt(NODE)).toBeUndefined();
+    expect(delivered).toEqual([]);
   });
 
   it("parks and notifies on the FIRST park, then re-parks without re-notifying", async () => {

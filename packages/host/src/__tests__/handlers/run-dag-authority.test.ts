@@ -9,9 +9,8 @@
  *   - a HITL DAG forks with the AdmittedRun itself (`startRun(admitted,
  *     input)`), never through the sync bracket.
  *   - a sync run makes exactly one `withEstablishedAuthority(admitted,
- *     durationOfMs(timeout), body)` call; the body hands createContext the
- *     bracket's authority and executeDag the bracket's AuthorizedRun, and its
- *     ending is the run's (completed, failed, aborted).
+ *     durationOfMs(timeout), body)` call; the body builds one
+ *     context and hands executeDag the bracket's AuthorizedRun, and its ending is the run's (completed, failed, aborted).
  *   - the route's timer runs to the bracket's deadline (IN-3), not to the
  *     registered timeout from request arrival.
  *   - an establishment refusal answers its refusal, after the slot was taken,
@@ -46,6 +45,7 @@ import type {
   AdmissionRefusal,
   DelegationNotEstablishedReason,
   EstablishmentRefusal,
+  RunAuthority,
   RunAuthorityPlan,
 } from "../../domain/run-authority-contract.js";
 import type { RunDagDeps } from "../../http/handlers/run-dag.js";
@@ -267,7 +267,7 @@ describe("run-dag: a HITL DAG forks with the admitted run", () => {
 // ── The sync bracket ─────────────────────────────────────────────────────────
 
 describe("run-dag: one sync bracket per run", () => {
-  test("AS-039: one withEstablishedAuthority over the admitted run and the registered timeout; createContext gets the bracket's authority, executeDag its run", async () => {
+  test("AS-039: one withEstablishedAuthority over the admitted run and the registered timeout; one context is built for the run, and executeDag gets the bracket's run", async () => {
     const { deps, observed } = routeOf();
     const res = await submit(appOf(deps, [SYNC]), SYNC, { query: "q" });
 
@@ -277,7 +277,8 @@ describe("run-dag: one sync bracket per run", () => {
     expect(observed.brackets[0]?.admitted).toEqual(admittedOf(SYNC, observed.admits[0]?.runId as RunId));
     expect(observed.brackets[0]?.window).toBe(SYNC.config.timeout);
     const [run] = observed.executions;
-    expect(observed.contexts[0]).toBe(run?.authority);
+    expect(observed.contexts).toEqual([observed.admits[0]?.runId as RunId]);
+    expect(run?.authority).toEqual(observed.brackets[0]?.admitted.plan as RunAuthority);
     expect(observed.endings).toEqual([{ outcome: "completed" }]);
   });
 

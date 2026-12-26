@@ -143,7 +143,11 @@ by one lifecycle owner at every run ending.**
   as its proof; its pure decision, `decideReauthorizationCommit`
   (`packages/host/src/domain/port/delegated-custody-store.ts`), takes only
   what it reads of it, the bound's run id and the held custody (amended
-  2026-12-08, #73; see the amendment below).
+  2026-12-08, #73; see the amendment below). It answers in domain terms: the
+  record version replaced, the record's bytes and the custody's, each with its
+  lifetime. The Redis commit names the keys and writes them in one
+  transaction; the in-memory run store applies the same decision to its maps
+  (amended 2026-12-26, #75).
 
 ## Consequences
 

@@ -19,10 +19,6 @@ import {
 } from "../../adapters/node-context-factory.js";
 import { buildCacheKey, buildCheckpointNodesKey, cacheKeyPrefix, checkpointKeyPrefix } from "../../domain/cache-keys.js";
 import type { RedisPort, LogPort } from "../../ports.js";
-// The isolation tests are authority-agnostic: the context hands the run's
-// authority through untouched, so every context here is the admin's run on an
-// unbrokered host.
-import { UNBROKERED_AUTHORITY } from "../fixtures/run-authority-fakes.js";
 import { markTeam } from "../../domain/auth.js";
 
 // All key-builder calls are now tenant-scoped. These per-DAG isolation tests run
@@ -210,8 +206,8 @@ describe("createNodeContextForDag isolation", () => {
     const dagA = makeRegisteredDag("dag-alpha");
     const dagB = makeRegisteredDag("dag-beta");
 
-    const { ctx: ctxA } = await createNodeContextForDag(shared, dagA, "run-1" as unknown as RunId, signal, UNBROKERED_AUTHORITY);
-    const { ctx: ctxB } = await createNodeContextForDag(shared, dagB, "run-1" as unknown as RunId, signal, UNBROKERED_AUTHORITY);
+    const { ctx: ctxA } = await createNodeContextForDag(shared, dagA, "run-1" as unknown as RunId, signal);
+    const { ctx: ctxB } = await createNodeContextForDag(shared, dagB, "run-1" as unknown as RunId, signal);
 
     // Both contexts are created without error
     expect(ctxA).toBeDefined();
@@ -228,8 +224,8 @@ describe("createNodeContextForDag isolation", () => {
 
     const dag = makeRegisteredDag("dag-alpha");
 
-    const { ctx: ctx1 } = await createNodeContextForDag(shared, dag, "run-1" as unknown as RunId, signal, UNBROKERED_AUTHORITY);
-    const { ctx: ctx2 } = await createNodeContextForDag(shared, dag, "run-2" as unknown as RunId, signal, UNBROKERED_AUTHORITY);
+    const { ctx: ctx1 } = await createNodeContextForDag(shared, dag, "run-1" as unknown as RunId, signal);
+    const { ctx: ctx2 } = await createNodeContextForDag(shared, dag, "run-2" as unknown as RunId, signal);
 
     expect(ctx1).not.toBe(ctx2);
   });

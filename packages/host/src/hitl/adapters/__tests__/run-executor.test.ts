@@ -43,6 +43,7 @@ import {
 } from "@fuguejs/framework";
 import { compileDagToMachine, persistDagContext } from "@fuguejs/framework/advanced";
 import type {
+  NodeId,
   DagDef,
   DagId,
   NodeContext,
@@ -62,7 +63,7 @@ import type { RegisteredDag } from "../../../domain/registry.js";
 import { DEFAULT_HOST_TIMEOUT_DEFAULTS } from "../../../domain/dag-factory.js";
 import { tryRunTimestampMs } from "../../types.js";
 import { CA_CLAIMS } from "../../../domain/__tests__/fixtures/claims-challenge.js";
-import type { HitlDecision, QueuedRunRecord, RunTimestampMs } from "../../types.js";
+import type { QueuedRunRecord, RunTimestampMs } from "../../types.js";
 import type {
   BoundAuthority,
   BrokeringNow,
@@ -85,6 +86,7 @@ import { originOf } from "../../../domain/run-authority-views.js";
 import { createRunAuthorityLifecycle } from "../../../adapters/run-authority-lifecycle.js";
 import type { RunExecutionJob } from "../../ports.js";
 import { makeRunStoreJobLike } from "../../run-store-job.js";
+import type { RunStoreJob } from "../../run-store-job.js";
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../run-store.js";
 import { createRunExecutor, isReauthorizationRequired, toSettledOutcome, UNMAPPED_AGENT_CLIENT, type ReauthorizationRequiredError } from "../run-executor.js";
 
@@ -273,14 +275,9 @@ const timestamp = (value: number): RunTimestampMs => {
   return parsed.value;
 };
 
-/**
- * These tests resolve a gate with their own `onHumanReview` stub instead of
- * the service's hook, so no decision is ever delivered: the job records every
- * consumed gate as this one admin approval.
- */
-const HOOK_BYPASSED = {
-  deliveredAt: (): HitlDecision => ({ channel: "http", approver: { kind: "admin" }, action: { kind: "approve" }, decidedAtMs: epochMsOf(1) }),
-};
+/** The admin's approval of a gate, delivered to the run's job as the service's review hook delivers one. */
+const approveThrough = (job: Pick<RunStoreJob, "deliver">) => async ({ nodeId: gate }: { readonly nodeId: NodeId }) =>
+  job.deliver(gate, { channel: "http", approver: { kind: "admin" }, action: { kind: "approve" }, decidedAtMs: epochMsOf(1) });
 
 /** Seed a real checkpoint for `dag`+`input` and wrap it in a run-store-backed jobLike. */
 const seedJobLike = async (
@@ -323,7 +320,7 @@ const seedJobLike = async (
           },
         }
       : store;
-  const jl = makeRunStoreJobLike(runStore, lease, { checkpoint, approvals: [] }, HOOK_BYPASSED);
+  const jl = makeRunStoreJobLike(runStore, lease, { checkpoint, approvals: [] });
   if (!jl.ok) throw new Error("jobLike build failed");
   return {
     ...jl.value,
@@ -433,7 +430,7 @@ describe("createRunExecutor — channel split (err vs failed)", () => {
       updatedAtMs: timestamp(1),
     };
     await store.create(record);
-    const job = makeRunStoreJobLike(store, leases.acquire(record.runId), { checkpoint: seeded.value, approvals: [] }, HOOK_BYPASSED);
+    const job = makeRunStoreJobLike(store, leases.acquire(record.runId), { checkpoint: seeded.value, approvals: [] });
     if (!job.ok) throw new Error("job build failed");
     live = registered(v2);
 
@@ -1174,7 +1171,7 @@ describe("createRunExecutor — broker LLM metering survives HITL resume", () =>
     const resumed = await exec.run({
       ...runReq(dag, job, null),
       authority,
-      onHumanReview: async () => ({ kind: "approve" }),
+      onHumanReview: approveThrough(job),
     });
     expect(resumed.ok && resumed.value.kind).toBe("failed");
     if (resumed.ok && resumed.value.kind === "failed") {
@@ -1384,7 +1381,7 @@ describe("createRunExecutor — slice timeout (AbortController wiring)", () => {
     let consumed = 0;
     const resumed = exec.run({
       ...runReq(dag, job, null),
-      onHumanReview: async () => ({ kind: "approve" }),
+      onHumanReview: approveThrough(job),
       onDecisionConsumed: async () => { consumed += 1; },
     });
     await writeStarted;

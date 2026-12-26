@@ -39,7 +39,7 @@ import { unwrap } from "./fixtures/capability-authority-kit.js";
 import { custodyBindingFrom, custodyBoundFrom, heldOf, HITL_RUN_TTL_SEC, tenantOf } from "./fixtures/custody-binding.js";
 import { custodyKeyringOf } from "./fixtures/custody-keyring.js";
 import { createMemoryRedis, type MemoryRedis } from "./fixtures/memory-redis.js";
-import type { CustodyBinding, DelegatedCustodyStore, HeldFor, HeldRead, ReauthorizedRecord, Reestablished } from "../../domain/delegated-custody-contract.js";
+import type { CustodyBinding, DelegatedCustodyStore, HeldFor, HeldRead, ReauthorizedRecord, RecordVersion, Reestablished } from "../../domain/delegated-custody-contract.js";
 import { custodyBindingOf, custodyTtlSecOf, parseReestablished } from "../../domain/delegated-custody.js";
 import { epochMsOf } from "../../domain/duration.js";
 import type { HostError } from "../../domain/host-error.js";
@@ -546,7 +546,7 @@ describe("decideReauthorizationCommit: the commit's three refusals and its one w
         runsArb,
         async (remainingMs, recordTtlSec, runs) => {
           const reestablished = await reestablishedAt(runs.held, runs.bound, START + remainingMs);
-          const decided = decideReauthorizationCommit(tenant, recordFor(tenant, "mine", "awaiting", recordTtlSec), reestablished, NOW);
+          const decided = decideReauthorizationCommit(recordFor(tenant, "mine", "awaiting", recordTtlSec), reestablished, NOW);
 
           if (runs.held !== "mine" || runs.bound !== "mine") {
             expect(decided).toEqual(err({ kind: "invariant-violated", check: "run-mismatch" }));
@@ -561,17 +561,14 @@ describe("decideReauthorizationCommit: the commit's three refusals and its one w
             expect(remainingMs).toBeGreaterThan(recordTtlSec * 1_000);
             return;
           }
-          const [recordWrite, custodyWrite] = decided.value.writes;
-          expect(decided.value.guards).toEqual([{ key: runRecordKeyOf(tenant, "mine"), expectedValue: "awaiting" }]);
-          expect(recordWrite).toEqual({ key: runRecordKeyOf(tenant, "mine"), value: "awaiting+reauthorized", opts: { expiresInSec: recordTtlSec } });
-          expect(custodyWrite?.key).toBe(custodyKeyOf(tenant, runId("mine")));
-          expect(custodyWrite?.value).toBe(encodeCustody(reestablished.held));
+          const { replaces, record, custody } = decided.value;
+          expect(replaces).toEqual({ runId: runId("mine"), key: runRecordKeyOf(tenant, "mine"), raw: "awaiting" } as unknown as RecordVersion);
+          expect(record).toEqual({ value: "awaiting+reauthorized", expiresInSec: recordTtlSec });
+          expect(custody.value).toBe(encodeCustody(reestablished.held));
           // Custody is idle-evicted by its binding expiry and never outlives the record it was committed with.
-          const custodyTtl = custodyWrite?.opts.expiresInSec ?? 0;
-          expect(custodyTtl).toBeGreaterThanOrEqual(1);
-          expect(custodyTtl).toBeLessThanOrEqual(recordTtlSec);
-          expect(custodyTtl * 1_000).toBeLessThanOrEqual(remainingMs);
-          expect(decided.value.writes).toHaveLength(2);
+          expect(custody.expiresInSec).toBeGreaterThanOrEqual(1);
+          expect(custody.expiresInSec).toBeLessThanOrEqual(recordTtlSec);
+          expect(custody.expiresInSec * 1_000).toBeLessThanOrEqual(remainingMs);
         },
       ),
       { numRuns: 120 },
@@ -583,7 +580,7 @@ describe("decideReauthorizationCommit: the commit's three refusals and its one w
     const custody: ReestablishedCustody = { bound: { runId: runId("mine") }, held: reestablished.held };
     const record = recordFor(tenant, "mine", "awaiting");
     // A Reestablished is a ReestablishedCustody as it stands: the commit hands its proof to the decision unchanged.
-    expect(decideReauthorizationCommit(tenant, record, reestablished, NOW)).toEqual(decideReauthorizationCommit(tenant, record, custody, NOW));
+    expect(decideReauthorizationCommit(record, reestablished, NOW)).toEqual(decideReauthorizationCommit(record, custody, NOW));
     const commit = createReauthorizationCommit(createMemoryRedis({ now: () => NOW }).port, tenant);
     // @ts-expect-error — the commit writes custody only with the proof that it is sealed under the re-established authority's own binding.
     const unproven: Promise<unknown> = commit(record, custody, NOW);

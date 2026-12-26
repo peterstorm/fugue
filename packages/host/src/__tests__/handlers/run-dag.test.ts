@@ -27,6 +27,7 @@ import type { AuthIdentity } from "../../domain/auth.js";
 import type {
   BrokeringNow,
   EntraPrincipal,
+  AuthorizedRun,
   RunAuthority,
   RunAuthorityIdentity,
 } from "../../domain/run-authority-contract.js";
@@ -137,9 +138,8 @@ const defaultDeps = (overrides?: Partial<RunDagDeps>): RunDagDeps => {
     circuitConfig: { threshold: 5, windowMs: 60_000 },
     admitRunAuthority: unbrokeredAdmission,
     runAuthority: UNBROKERED_OWNER,
-    createContext: async (_registered, requestedRunId, _signal, authority) => ({
+    createContext: async (_registered, requestedRunId, _signal) => ({
       ctx: { runId: requestedRunId } as unknown as NodeContext,
-      authority,
       meterMintedLlm: UNMETERED,
     }),
     executeDag: successExecuteDag,
@@ -535,48 +535,48 @@ describe("run-dag handler", () => {
 
   describe("identity threading into the run (FR-307, AS-039)", () => {
     // The caller's identity reaches admission, which decides the run's
-    // authority; the context is built under the bracket's authority itself,
-    // handed through by identity, never re-derived from the caller.
+    // authority; execution runs under the bracket's authority itself, never one
+    // re-derived from the caller.
     const runWith = async (identity: AuthIdentity) => {
       const admitted: RunAuthorityIdentity[] = [];
-      const contexts: RunAuthority[] = [];
+      const executedUnder: RunAuthority[] = [];
       const deps = defaultDeps({
         admitRunAuthority: async (who, registered, header, id) => {
           admitted.push(who);
           return unbrokeredAdmission(who, registered, header, id);
         },
-        createContext: async (_reg, id, _sig, authority) => {
-          contexts.push(authority);
-          return { ctx: { runId: id } as unknown as NodeContext, authority, meterMintedLlm: UNMETERED };
-        },
+        executeDag: (async (_dag: unknown, _input: unknown, _ctx: unknown, run: AuthorizedRun) => {
+          executedUnder.push(run.authority);
+          return ok({ result: "success" });
+        }) as RunDagDeps["executeDag"],
       });
       const app = runRouteApp(deps, readyState, identity);
       const res = await post(app, "test-dag", { query: "hi" });
-      return { res, admitted, contexts };
+      return { res, admitted, executedUnder };
     };
 
-    it("admits a user-initiated run under its identity, and builds the context under the authority naming that initiator", async () => {
+    it("admits a user-initiated run under its identity, and executes it under the authority naming that initiator", async () => {
       const identity = userIdentityOf({ realmSub: realmSubjectOf("user-abc"), entra: USER_ENTRA }, { azp: "fugue-frontend" });
-      const { res, admitted, contexts } = await runWith(identity);
+      const { res, admitted, executedUnder } = await runWith(identity);
       expect(res.status).toBe(200);
       expect(admitted).toEqual([identity]);
-      expect(contexts).toEqual([unbrokeredPlanFor(identity)]);
+      expect(executedUnder).toEqual([unbrokeredPlanFor(identity)]);
     });
 
-    it("admits the admin's run under its identity, its context under an agent-principal authority", async () => {
+    it("admits the admin's run under its identity, and executes it under an agent-principal authority", async () => {
       const identity: AuthIdentity = { kind: "admin" };
-      const { res, admitted, contexts } = await runWith(identity);
+      const { res, admitted, executedUnder } = await runWith(identity);
       expect(res.status).toBe(200);
       expect(admitted).toEqual([{ kind: "admin" }]);
-      expect(contexts).toEqual([unbrokeredPlanFor(identity)]);
+      expect(executedUnder).toEqual([unbrokeredPlanFor(identity)]);
     });
 
     it("admits a team's run under its identity unchanged", async () => {
       const identity: AuthIdentity = { kind: "team", team: markTeam("test-team"), label: "Test" };
-      const { res, admitted, contexts } = await runWith(identity);
+      const { res, admitted, executedUnder } = await runWith(identity);
       expect(res.status).toBe(200);
       expect(admitted).toEqual([identity]);
-      expect(contexts).toEqual([unbrokeredPlanFor(identity)]);
+      expect(executedUnder).toEqual([unbrokeredPlanFor(identity)]);
     });
   });
 
@@ -1028,9 +1028,8 @@ describe("run-dag handler", () => {
       admitRunAuthority: async (_identity, admittedDag, _header, id) =>
         ok(admittedOf(admittedDag, id, { kind: "agent", agentClientId: agentOf("minting-dag"), access: NO_APP_ACCESS })),
       runAuthority: ownerOver(brokering, refusingBroker),
-      createContext: async (_registered, id, _signal, authority) => ({
+      createContext: async (_registered, id, _signal) => ({
         ctx: makeNodeContext({ runId: id, dagId: "minting-dag" }),
-        authority,
         meterMintedLlm: UNMETERED,
       }),
       // host.ts's executeDag itself: the real runDag minting through the bracket's handle.
@@ -1122,9 +1121,8 @@ describe("run-dag handler", () => {
     const { logger, logged } = awaitableLogger();
     // Frozen clocks: the pipeline always starts and only the route's deadline aborts it.
     const app = runRouteApp(frozenClockDeps({
-      createContext: async (_registered, id, signal, authority) => ({
+      createContext: async (_registered, id, signal) => ({
         ctx: { runId: id, signal } as unknown as NodeContext,
-        authority,
         meterMintedLlm: UNMETERED,
       }),
       executeDag: abortSurfacingExecute,

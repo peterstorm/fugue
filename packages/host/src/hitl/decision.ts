@@ -7,7 +7,7 @@
 
 import { match } from "ts-pattern";
 import { ok, err } from "@fuguejs/framework";
-import type { HumanAction, NodeId, Result, RunId } from "@fuguejs/framework";
+import type { HumanAction, HumanReviewOutcome, NodeId, Result, RunId } from "@fuguejs/framework";
 import { canAccessDag } from "../domain/auth.js";
 import type { AuthIdentity, Team, TeamsApprover } from "../domain/auth.js";
 import type { EpochMs } from "../domain/primitives.js";
@@ -34,6 +34,7 @@ import type {
   UnknownApprover,
   UnknownRunAttempt,
 } from "./types.js";
+import { approverDisplayOf } from "./approval-display.js";
 import { httpApproverOf } from "./identity.js";
 
 // ── Authorization ────────────────────────────────────────────────────────────
@@ -118,6 +119,9 @@ export const approvalRecordOf = (nodeId: NodeId, decision: HitlDecision): Approv
   action: decision.action.kind,
   decidedAtMs: decision.decidedAtMs,
 });
+
+/** The outcome the kernel's gate resolves with: the decision's whole action, and its approver as who decided. */
+export const outcomeOf = (decision: HitlDecision): HumanReviewOutcome => ({ ...decision.action, actor: approverDisplayOf(decision.approver) });
 
 const isObject = (v: unknown): v is Readonly<Record<string, unknown>> => typeof v === "object" && v !== null;
 

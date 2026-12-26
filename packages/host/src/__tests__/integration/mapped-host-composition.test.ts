@@ -38,7 +38,7 @@ import { createHost, type HostDeps } from "../../host.js";
 import { CAPABILITY_CATALOG, loadCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { booting, type HostState } from "../../domain/host-state.js";
 import { mappedTestTenant, mappedHostInfra, registeredMapDag, RUN_RETENTION_SEC, CHECKPOINT_TTL_SEC } from "../fixtures/mapped-host.js";
-import { admittedOf, lifecycleFake, UNBROKERED_AUTHORITY as UNBROKERED } from "../fixtures/run-authority-fakes.js";
+import { admittedOf, lifecycleFake } from "../fixtures/run-authority-fakes.js";
 
 interface MappedReader { readonly read: (n: number) => Promise<number> }
 interface MappedLlm extends LlmClient { readonly critique: LlmClient["sendStructured"] }
@@ -59,7 +59,7 @@ const fanOf = (child: DagDef) => createMapNode({
 const outerOf = (child: DagDef) => defineDag({
   id: "mapped-root", nodes: { fan: fanOf(child) }, edges: [{ from: DAG_INPUT, to: "fan" }], outputNodeId: "fan",
 });
-// ── The run's authority: the lifecycle decides it, the context hands it through ──
+// ── The run's authority: the lifecycle decides it, the minting handle carries it ──
 
 const ROOT_AGENT = "host-root-agent" as AgentClientId;
 const APP_ACCESS = (() => {
@@ -146,7 +146,7 @@ describe.skipIf(!redisUrl)("mapped child composition — actual host factory + r
         for (const shape of ["direct", "mapped"] as const) {
           const dag = shape === "direct" ? child : outer;
           const id = runId(`${shape}-${crypto.randomUUID()}`);
-          const built = await createNodeContextForDag(shared, registeredMapDag(dag, tenant), id, new AbortController().signal, authority, {
+          const built = await createNodeContextForDag(shared, registeredMapDag(dag, tenant), id, new AbortController().signal, {
             routedTenant: tenant,
           });
           if (policy === "deliver") expect(Object.hasOwn(built.ctx, "mapped:read")).toBe(false);
@@ -187,7 +187,7 @@ describe.skipIf(!redisUrl)("mapped child composition — actual host factory + r
     const scope = createFetchNode({ id: "scope", inputSchema: items, outputSchema: items, fetch: async (input) => { predecessorCalls++; return ok(input); } });
     const dag = defineDag({ id: "missing-root", nodes: { scope, fan: fanOf(child) }, edges: [{ from: DAG_INPUT, to: "scope" }, { from: "scope", to: "fan" }], outputNodeId: "fan" });
     for (const input of [{ items: [] }, { items: [1] }]) {
-      const built = await createNodeContextForDag(infra, registeredMapDag(dag, tenant), runId(crypto.randomUUID()), new AbortController().signal, UNBROKERED);
+      const built = await createNodeContextForDag(infra, registeredMapDag(dag, tenant), runId(crypto.randomUUID()), new AbortController().signal);
       expect(await runDag(dag, input, built.ctx)).toMatchObject({ ok: false, error: { kind: "missing-capability" } });
       expect(predecessorCalls).toBe(0);
     }
@@ -228,14 +228,14 @@ describe.skipIf(!redisUrl)("mapped child composition — actual host factory + r
       } : {}),
     };
     const options = { routedTenant: tenant, resumableRunTtlSec: RUN_RETENTION_SEC };
-    const built = await createNodeContextForDag(shared, budgeted, id, new AbortController().signal, AGENT_RUN, options);
+    const built = await createNodeContextForDag(shared, budgeted, id, new AbortController().signal, options);
     expect(Object.hasOwn(built.ctx, "mapped:llm")).toBe(false);
     expect(await runDag(dag, {}, built.ctx, { minting: mintingFor(AGENT_RUN, built, broker) })).toMatchObject({ ok: true, value: [7, 7] });
     expect(egress).toEqual(["main", "critique", "critique"]);
     expect(budgets).toHaveLength(3);
     for (const budget of budgets) expect(budget).toBe(built.ctx.budget);
     expect(built.ctx.budget?.spent()).toMatchObject({ calls: 3, tokens: 45 });
-    const hydrated = await createNodeContextForDag(shared, budgeted, id, new AbortController().signal, AGENT_RUN, options);
+    const hydrated = await createNodeContextForDag(shared, budgeted, id, new AbortController().signal, options);
     expect(hydrated.ctx.budget).not.toBe(built.ctx.budget);
     expect(hydrated.ctx.budget?.spent()).toEqual(built.ctx.budget?.spent());
     expect(await runDag(child, 1, hydrated.ctx, { minting: mintingFor(AGENT_RUN, hydrated, broker) })).toMatchObject({ ok: false, error: { kind: "llm-budget-exceeded" } });
@@ -260,7 +260,7 @@ describe.skipIf(!redisUrl)("mapped child composition — actual host factory + r
     const dag = defineDag({ id: "resource-root", nodes: { step, a, b }, edges: [{ from: DAG_INPUT, to: "step" }, { from: "step", to: "a" }, { from: "a", to: "b" }], outputNodeId: "b" });
     const registered = registeredMapDag(dag, tenant);
     const id = runId(crypto.randomUUID());
-    const built = await createNodeContextForDag({ ...infra, capabilities: [{ name: "clock", client: clock }] }, registered, id, signal, UNBROKERED);
+    const built = await createNodeContextForDag({ ...infra, capabilities: [{ name: "clock", client: clock }] }, registered, id, signal);
     const events: ObserverEvent[] = [];
     const observer = { observe: (event: ObserverEvent) => { events.push(event); } };
     expect(await runDag(dag, { items: [1, 2] }, { ...built.ctx, observer }, { now: () => 4321 })).toMatchObject({ ok: true, value: [4, 8] });
@@ -306,7 +306,7 @@ describe.skipIf(!redisUrl)("mapped child composition — actual host factory + r
       },
     }) }, edges: [{ from: DAG_INPUT, to: "step" }], outputNodeId: "step" });
     const dag = outerOf(child);
-    const built = await createNodeContextForDag(infra, registeredMapDag(dag, tenant), runId(crypto.randomUUID()), abort.signal, UNBROKERED);
+    const built = await createNodeContextForDag(infra, registeredMapDag(dag, tenant), runId(crypto.randomUUID()), abort.signal);
     const running = runDag(dag, { items: [1, 2] }, built.ctx);
     await Promise.race([entered.promise, running.then((result) => { throw new Error(`Run ended before child abort barrier: ${JSON.stringify(result)}`); })]);
     abort.abort();
@@ -683,7 +683,7 @@ describe.skipIf(!redisUrl)("fan scheduling through the host factory + Redis chec
     const { dag, stats } = occupancyFan({ childConcurrency: 12 });
     const registered = registeredMapDag(dag, tenant);
     const id = runId(crypto.randomUUID());
-    const built = await createNodeContextForDag(infra, registered, id, new AbortController().signal, UNBROKERED);
+    const built = await createNodeContextForDag(infra, registered, id, new AbortController().signal);
     const run = watched(built.ctx);
     expect(await runDag(dag, width(16), run.ctx, syncRunOptions(operatorCap(), undefined))).toEqual(ok(doubled(16)));
     expect(stats.maxInFlight).toBe(8);
@@ -708,7 +708,7 @@ describe.skipIf(!redisUrl)("fan scheduling through the host factory + Redis chec
     const options = { routedTenant: tenant, resumableRunTtlSec: RUN_RETENTION_SEC };
 
     // Slice 1: the probe (index 0) spends 1 of 2 calls; 3 × 1 > 1 left ⇒ refused.
-    const first = await createNodeContextForDag(counting(infra), registered, id, new AbortController().signal, UNBROKERED, options);
+    const first = await createNodeContextForDag(counting(infra), registered, id, new AbortController().signal, options);
     const refusal = refusalOf(await runDag(v1, input, first.ctx, syncRunOptions(operatorCap(), undefined)));
     expect(refusal).toMatchObject({ axis: "calls", ceiling: { kind: "calls", limit: 2 }, completed: 1, remaining: 3, effectiveConcurrency: 1 });
     expect(egress).toHaveLength(1);
@@ -724,7 +724,7 @@ describe.skipIf(!redisUrl)("fan scheduling through the host factory + Redis chec
     if (!reconnected.ok) throw new Error(JSON.stringify(reconnected.error));
     try {
       const restarted = counting(mappedHostInfra(reconnected.value.redis));
-      const second = await createNodeContextForDag(restarted, registered, id, new AbortController().signal, UNBROKERED, options);
+      const second = await createNodeContextForDag(restarted, registered, id, new AbortController().signal, options);
       const again = refusalOf(await runDag(v1, input, second.ctx, syncRunOptions(operatorCap(), undefined)));
       expect(again).toEqual(refusal);
       expect(egress).toHaveLength(1);
@@ -732,7 +732,7 @@ describe.skipIf(!redisUrl)("fan scheduling through the host factory + Redis chec
       // The redeploy: a retuned fan AND a larger budget. Every saved index is reused.
       const v2 = meteredFan(2);
       const redeployed = withCallBudget(registeredMapDag(v2, tenant), 10);
-      const third = await createNodeContextForDag(restarted, redeployed, id, new AbortController().signal, UNBROKERED, options);
+      const third = await createNodeContextForDag(restarted, redeployed, id, new AbortController().signal, options);
       expect(await runDag(v2, input, third.ctx, syncRunOptions(operatorCap(), undefined))).toEqual(ok([7, 7, 7, 7]));
       expect(egress).toHaveLength(4);
       expect(Object.keys(await redis.hgetall(nodesKey)).filter((k) => k.startsWith("dag@fan@")).sort())
@@ -746,12 +746,12 @@ describe.skipIf(!redisUrl)("fan scheduling through the host factory + Redis chec
     const v1 = meteredFan();
     const registered = withCallBudget(registeredMapDag(v1, tenant), 2);
     const id = runId(crypto.randomUUID());
-    const first = await createNodeContextForDag(infra, registered, id, new AbortController().signal, UNBROKERED);
+    const first = await createNodeContextForDag(infra, registered, id, new AbortController().signal);
     refusalOf(await runDag(v1, width(4), first.ctx, syncRunOptions(operatorCap(), undefined)));
     await redis.hset(buildCheckpointNodesKey(tenant, registered.id, id), "fan-seed@fan@0@0", "{ not a node state");
 
     const raised = withCallBudget(registered, 100);
-    const resumed = await createNodeContextForDag(infra, raised, id, new AbortController().signal, UNBROKERED);
+    const resumed = await createNodeContextForDag(infra, raised, id, new AbortController().signal);
     const run = watched(resumed.ctx);
     const result = await runDag(v1, width(4), run.ctx, syncRunOptions(operatorCap(), undefined));
     // The kernel reports the fan's refusal through its retry envelope; the root cause is the corruption.

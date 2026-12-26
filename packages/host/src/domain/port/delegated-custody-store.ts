@@ -20,12 +20,12 @@ import type {
   HeldRead,
   ReauthorizationCommitFault,
   ReauthorizedRecord,
+  RecordVersion,
   Reestablished,
 } from "../delegated-custody-contract.js";
 import { internalInvariantViolated, type HostError } from "../host-error.js";
 import type { Brand, EpochMs } from "../primitives.js";
 import type { TenantId } from "../tenant-id.js";
-import type { RedisGuardedWrite, RedisValueGuard } from "../../ports.js";
 
 export const custodyKeyOf = (tenant: TenantId, runId: RunId): string => `fugue:${tenant}:authority:custody:${runId}`;
 
@@ -122,10 +122,18 @@ export const revocationOf = (tenant: TenantId, read: HeldRead, nowMs: EpochMs): 
     : err("not-current");
 };
 
-/** The commit's one guarded write, as setAllIfValues takes it. */
-export type ReauthorizationCommitWrite = {
-  readonly guards: readonly [RedisValueGuard, ...RedisValueGuard[]];
-  readonly writes: readonly [RedisGuardedWrite, ...RedisGuardedWrite[]];
+/** Bytes at rest and how long the store keeps them. */
+export type ExpiringBytes = { readonly value: string; readonly expiresInSec: number };
+
+/**
+ * The commit's one write, all or nothing: the record in place of exactly the
+ * bytes `replaces` read, and the run's custody beside it. Each store names its
+ * own keys and performs it atomically.
+ */
+export type ReauthorizationCommit = {
+  readonly replaces: RecordVersion;
+  readonly record: ExpiringBytes;
+  readonly custody: ExpiringBytes;
 };
 
 /** Why the commit writes nothing before asking the store anything. */
@@ -143,22 +151,19 @@ export type ReestablishedCustody = {
  * custody left is window-closed (IN-13).
  */
 export const decideReauthorizationCommit = (
-  tenant: TenantId,
   record: ReauthorizedRecord,
   { bound, held }: ReestablishedCustody,
   nowMs: EpochMs,
-): Result<ReauthorizationCommitWrite, ReauthorizationCommitRefusal> => {
-  const { runId, key, raw } = record.version;
+): Result<ReauthorizationCommit, ReauthorizationCommitRefusal> => {
+  const { runId } = record.version;
   const { binding } = held.sealed;
   if (bound.runId !== runId || binding.runId !== runId) return err({ kind: "invariant-violated", check: "run-mismatch" });
   const custodyTtlSec = custodyTtlSecOf(binding.expiresAtMs, nowMs);
   if (custodyTtlSec < 1) return err({ kind: "window-closed" });
   if (custodyTtlSec > record.ttlSec) return err({ kind: "invariant-violated", check: "custody-outlives-record" });
   return ok({
-    guards: [{ key, expectedValue: raw }],
-    writes: [
-      { key, value: record.value, opts: { expiresInSec: record.ttlSec } },
-      { key: custodyKeyOf(tenant, runId), value: encodeCustody(held), opts: { expiresInSec: custodyTtlSec } },
-    ],
+    replaces: record.version,
+    record: { value: record.value, expiresInSec: record.ttlSec },
+    custody: { value: encodeCustody(held), expiresInSec: custodyTtlSec },
   });
 };

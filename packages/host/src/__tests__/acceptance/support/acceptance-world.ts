@@ -65,7 +65,6 @@ import type {
   DelegatedAuthorizationHeaderName,
   DelegatedTokenInvalidReason,
   Initiator,
-  RunAuthority,
   RunAuthorityIdentity,
   RunStartWiring,
   SyncRunBracket,
@@ -361,7 +360,7 @@ export type AcceptanceWorldOptions<D extends string, T extends string> = {
 
 /** What the recording observation points saw past admission. */
 export type Observed = {
-  readonly contexts: readonly RunAuthority[];
+  readonly contexts: readonly RunId[];
   readonly executions: readonly AuthorizedRun[];
   readonly hitlStarts: readonly HitlStart[];
   readonly concurrencyWrites: number;
@@ -468,13 +467,13 @@ export const circuitStore = (): RunDagDeps["circuit"] => {
   };
 };
 
-type Recordings = { readonly contexts: RunAuthority[]; readonly executions: AuthorizedRun[]; readonly hitlStarts: HitlStart[] };
+type Recordings = { readonly contexts: RunId[]; readonly executions: AuthorizedRun[]; readonly hitlStarts: HitlStart[] };
 
 type ObservationPoints = Pick<RunDagDeps, "hitl" | "createContext" | "executeDag">;
 
 /**
  * The recording observation points past admission, each typed by what
- * admission hands it (an AdmittedRun, a RunAuthority, an AuthorizedRun). They
+ * admission hands it (an AdmittedRun, the run id, an AuthorizedRun). They
  * answer with the least the route needs to finish (a context holding only the
  * run id, a canned result), never a full NodeContextForDag, HitlRunService or
  * executor result: the world's one cast, narrowed to exactly these three fields.
@@ -487,9 +486,9 @@ const recordingObservationPoints = (recordings: Recordings): ObservationPoints =
         return ok({ runId: admitted.runId });
       },
     },
-    createContext: async (_registered: RegisteredDag, requestedRunId: RunId, _signal: AbortSignal, authority: RunAuthority) => {
-      recordings.contexts.push(authority);
-      return { ctx: { runId: requestedRunId }, authority, meterMintedLlm: (meter: unknown) => meter };
+    createContext: async (_registered: RegisteredDag, requestedRunId: RunId, _signal: AbortSignal) => {
+      recordings.contexts.push(requestedRunId);
+      return { ctx: { runId: requestedRunId }, meterMintedLlm: (meter: unknown) => meter };
     },
     executeDag: async (_dag: unknown, _input: unknown, _ctx: unknown, run: AuthorizedRun) => {
       recordings.executions.push(run);

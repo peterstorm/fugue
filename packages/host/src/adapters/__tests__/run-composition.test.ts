@@ -2,8 +2,8 @@
  * adapters/run-composition.ts: the per-run factories host.ts wires into its
  * two run paths, composed over the run-authority wiring.
  *
- *   - createRunContextFactory(sharedInfra, routedTenant) hands the
- *     bracket's authority through by identity and builds no origin.
+ *   - createRunContextFactory(sharedInfra, routedTenant) takes no authority:
+ *     its context is the base context, the meter and the spend renewal.
  *   - createDagExecutor(config) mints only through mintingAuthorityOf(the
  *     bracket's AuthorizedRun): every node of a brokered run through its one
  *     handle, as its origin; an unbrokered run mints nothing.
@@ -53,7 +53,7 @@ import type { HitlRunEnding, RunAuthorityLifecycleDeps } from "../../domain/dele
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import type { HostState } from "../../domain/host-state.js";
 import { freeze, type RegisteredDag } from "../../domain/registry.js";
-import { accessOf, unbrokeredAccessOf } from "../../domain/run-access.js";
+import { accessOf } from "../../domain/run-access.js";
 import { originOf } from "../../domain/run-authority-views.js";
 import type {
   AdmittedRun,
@@ -262,28 +262,26 @@ const WINDOW = durationOfSeconds(60);
 // ── The sync path ────────────────────────────────────────────────────────────
 
 describe("createRunContextFactory(sharedInfra, routedTenant)", () => {
-  test("AS-039: hands the bracket's authority through by identity and builds no origin", async () => {
+  test("AS-039: the context carries the run id and its meter, and neither the bracket's authority nor an origin", async () => {
     const { wiring, sharedInfra } = unbrokeredWiring();
     const registered = registeredMapDag(chainDag(1, "composition-context"), TEAM);
     const createContext = createRunContextFactory(sharedInfra, ROUTED_TENANT);
     const admitted = await admitUnbrokered(wiring, registered, "composition-context-run");
 
-    const answered = await wiring.lifecycle.withEstablishedAuthority(admitted, WINDOW, async (run) => {
-      const built = await createContext(registered, admitted.runId, new AbortController().signal, run.authority);
-      expect(built.authority).toBe(run.authority);
-      expect(Object.keys(built).sort()).toEqual(["authority", "ctx", "meterMintedLlm", "retainSpend"]);
+    const answered = await wiring.lifecycle.withEstablishedAuthority(admitted, WINDOW, async () => {
+      const built = await createContext(registered, admitted.runId, new AbortController().signal);
+      expect(Object.keys(built).sort()).toEqual(["ctx", "meterMintedLlm", "retainSpend"]);
       expect(built.ctx.runId).toBe(admitted.runId);
-      return { ending: { outcome: "completed" }, value: built.authority };
+      return { ending: { outcome: "completed" }, value: built.ctx.dagId };
     });
-    expect(answered).toEqual(ok(admitted.plan as RunAuthority));
+    expect(answered).toEqual(ok(registered.id));
   });
 
   test("an unmapped DAG builds its context: nothing at context build fails closed on the agent client map", async () => {
     const { sharedInfra } = unbrokeredWiring();
     const registered = registeredMapDag(chainDag(1, "composition-unmapped"), TEAM);
-    const authority: RunAuthority = { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) };
-    const built = await createRunContextFactory(sharedInfra, ROUTED_TENANT)(registered, runId("composition-unmapped-run"), new AbortController().signal, authority);
-    expect(built.authority).toBe(authority);
+    const built = await createRunContextFactory(sharedInfra, ROUTED_TENANT)(registered, runId("composition-unmapped-run"), new AbortController().signal);
+    expect(built.ctx.dagId).toBe(registered.id);
   });
 });
 
@@ -296,7 +294,7 @@ describe("createDagExecutor(config): mints only through the bracket's handle", (
 
     const answered = await wiring.lifecycle.withEstablishedAuthority(admitted, WINDOW, async (run: AuthorizedRun) => {
       expect(run.kind).toBe("unbrokered");
-      const built = await createRunContextFactory(sharedInfra, ROUTED_TENANT)(registered, admitted.runId, new AbortController().signal, run.authority);
+      const built = await createRunContextFactory(sharedInfra, ROUTED_TENANT)(registered, admitted.runId, new AbortController().signal);
       return { ending: { outcome: "completed" }, value: await createDagExecutor(CONFIG)<number, number>(dag, 0, built.ctx, run, built.meterMintedLlm) };
     });
     expect(answered).toEqual(ok(ok(3)));
@@ -312,7 +310,7 @@ describe("createDagExecutor(config): mints only through the bracket's handle", (
         const sharedInfra = sharedInfraOver(createMemoryRedis().port);
 
         const answered = await lifecycle.withEstablishedAuthority(admittedBrokered(kind, id, dag.id), WINDOW, async (run) => {
-          const built = await createRunContextFactory(sharedInfra, ROUTED_TENANT)(registered, id, new AbortController().signal, run.authority);
+          const built = await createRunContextFactory(sharedInfra, ROUTED_TENANT)(registered, id, new AbortController().signal);
           return { ending: { outcome: "completed" }, value: await createDagExecutor(CONFIG)<number, number>(dag, 0, built.ctx, run, meter) };
         });
 
@@ -379,7 +377,7 @@ describe("createRunContextFactory + createDagExecutor: the run's spend meter rea
     const id = runId("composition-meter-run");
 
     const answered = await lifecycle.withEstablishedAuthority(admittedBrokered("agent", id, dag.id), WINDOW, async (run) => {
-      const built = await createRunContextFactory(sharedInfra, ROUTED_TENANT)(registered, id, new AbortController().signal, run.authority);
+      const built = await createRunContextFactory(sharedInfra, ROUTED_TENANT)(registered, id, new AbortController().signal);
       return { ending: { outcome: "failed" }, value: await createDagExecutor(CONFIG)<number, number>(dag, 0, built.ctx, run, built.meterMintedLlm) };
     });
 

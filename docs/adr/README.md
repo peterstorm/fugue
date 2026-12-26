@@ -121,7 +121,7 @@ Start with these to understand the runtime as it stands today:
 | [0101](0101-extend-the-capability-failure-taxonomy-with-authority-unavailable.md) | Capability failure taxonomy extended with `authority-unavailable` | Accepted (amends [0059](0059-capability-failure-taxonomy.md)) |
 | [0102](0102-approval-is-recorded-with-its-decision-in-one-write-and-lends-no-authority.md) | Approval is recorded with its decision in one write and lends no authority | Accepted |
 | [0103](0103-doc-truth-is-checked-not-promised.md) | Doc truth is checked, not promised | Accepted |
-| [0104](0104-new-ports-live-in-domain-port-flagged-convention-conflict.md) | New ports live in `packages/host/src/domain/port/` (flagged convention conflict) | Accepted |
+| [0104](0104-new-ports-live-in-domain-port-flagged-convention-conflict.md) | New identity ports are owned by `packages/host/src/domain/` (flagged convention conflict) | Accepted |
 | [0105](0105-a-resume-slice-fails-closed-when-the-admitted-authority-drifted-from-the-boot-catalog.md) | A resume slice fails closed when the admitted authority drifted from the boot catalog | Accepted |
 | [0106](0106-a-delegated-capability-requests-exactly-the-permissions-its-catalog-entry-names.md) | A delegated capability requests exactly the permissions its catalog entry names | Accepted |
 | [0107](0107-unattended-runs-act-under-app-authority-and-delegation-is-never-standing.md) | Unattended runs act under app authority; delegation is never standing | Accepted |

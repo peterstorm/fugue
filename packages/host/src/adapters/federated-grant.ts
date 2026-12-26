@@ -7,8 +7,7 @@
 
 import type { Result } from "@fuguejs/framework";
 import type { AgentClientId } from "../domain/auth.js";
-import type { AppAcquisitionFault, FederatedAssertion, GatedCapability, ResourceAudience } from "../domain/capability-authority-contract.js";
-import type { RealmAssertionMint } from "../domain/port/realm-assertion-mint.js";
+import type { AppAcquisitionFault, FederatedAssertion, GatedCapability, RealmAssertionMint, ResourceAudience } from "../domain/capability-authority-contract.js";
 
 /**
  * For acquisitions no caller may abort: they are single flights shared by every

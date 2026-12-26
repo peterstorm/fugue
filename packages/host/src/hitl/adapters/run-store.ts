@@ -38,13 +38,15 @@ import type { HostError } from "../../domain/host-error.js";
 import { internalInvariantViolated } from "../../domain/host-error.js";
 import { createReauthorizationCommit } from "../../adapters/delegated-custody-store-redis.js";
 import type {
+  CommitReauthorization,
   ReauthorizationCommitFault,
   ReauthorizedRecord,
   RecordVersion,
   Reestablished,
 } from "../../domain/delegated-custody-contract.js";
-import { custodyTtlSecOf, parseRecordTtlSeconds, planReauthorizedRecord } from "../../domain/delegated-custody.js";
-import { encodeCustody } from "../../domain/port/delegated-custody-store.js";
+import { parseRecordTtlSeconds, planReauthorizedRecord } from "../../domain/delegated-custody.js";
+import { decideReauthorizationCommit } from "../../domain/port/delegated-custody-store.js";
+import type { ExpiringBytes } from "../../domain/port/delegated-custody-store.js";
 import type { ReauthorizedRecordRefusal } from "../../domain/delegated-custody.js";
 import { match } from "ts-pattern";
 import type { TenantId } from "../../domain/tenant.js";
@@ -220,9 +222,6 @@ export const createInMemoryRunLeaseAuthority = (
   };
 };
 
-/** A custody the in-memory store committed: the at-rest bytes and TTL the Redis commit would write. */
-export type InMemoryCommittedCustody = { readonly value: string; readonly expiresInSec: number };
-
 /**
  * The record TTL the in-memory store plans a re-authorization against: the
  * host's default `HITL_RUN_TTL_SEC`, so it refuses what the Redis store would.
@@ -239,12 +238,13 @@ export const createInMemoryRunStore = (
 ): RunStorePort & {
   readonly _runs: ReadonlyMap<string, RunRecord>;
   readonly _active: ReadonlySet<string>;
-  readonly _custody: ReadonlyMap<string, InMemoryCommittedCustody>;
+  /** The at-rest bytes and TTL each re-authorization committed, as the Redis commit would write them. */
+  readonly _custody: ReadonlyMap<string, ExpiringBytes>;
 } => {
   const state: InMemoryRunStoreState = {
     runs: new Map<string, RunRecord>(),
     active: new Set<string>(),
-    custody: new Map<string, InMemoryCommittedCustody>(),
+    custody: new Map<string, ExpiringBytes>(),
     leases,
     now,
     executionFences: createRunExecutionFenceAuthority(),
@@ -256,9 +256,7 @@ export const createInMemoryRunStore = (
     _active: active,
     _custody: custody,
     async create(record) {
-      if (runs.has(record.runId)) {
-        return runAlreadyExists(record.runId);
-      }
+      if (runs.has(record.runId)) return runAlreadyExists(record.runId);
       // The Redis store's encoding (its refusals first), then its read of the metadata bytes.
       const encoded = encodeRunCreation(record);
       if (!encoded.ok) return encoded;
@@ -285,7 +283,12 @@ export const createInMemoryRunStore = (
       return ok(inspectInMemoryActiveIndex(state));
     },
     getRunVersioned: async (runId) => readInMemoryRunVersioned(state, runId),
-    markReauthorized: async (version, reestablished) => markInMemoryReauthorized(state, version, reestablished),
+    markReauthorized: (version, reestablished) =>
+      markReauthorized(
+        { keyOf: inMemoryKey, ttlSec: IN_MEMORY_RECORD_TTL_SEC, now, logger: undefined, commit: inMemoryReauthorizationCommit(state) },
+        version,
+        reestablished,
+      ),
   };
 };
 
@@ -312,44 +315,41 @@ const readInMemoryRunVersioned = (
 };
 
 /**
- * markReauthorized in memory: the Redis store's plan, then its commit in one
- * synchronous step guarded on the version's bytes, so nothing interleaves.
+ * The metadata `next` reads back as, when `stored` still encodes to `expected`.
+ * Every record held was written through the encoding, so it encodes again; were
+ * one not to, that is an Err, never folded into a lost race.
  */
-const markInMemoryReauthorized = async (
-  { runs, custody, now }: InMemoryRunStoreState,
-  version: RecordVersion,
-  reestablished: Reestablished,
-): Promise<Result<ReauthorizationMark, HostError>> => {
-  const { runId } = version;
-  if (version.key !== inMemoryKey(runId)) {
-    return err(internalInvariantViolated("a re-authorization version names another key than the run's", { runId }));
-  }
-  const current = readStoredMeta(runId, version.raw, undefined);
-  if (!current.ok) return current;
-  const at = readRunTimestamp(now);
-  if (!at.ok) return at;
-  const planned = planMarkReauthorized(version, current.value, reestablished, at.value, IN_MEMORY_RECORD_TTL_SEC);
-  if (!planned.ok) return planned;
-  if (planned.value.kind === "answered") return ok(planned.value.answer);
-  const stored = runs.get(runId);
-  if (stored === undefined) return ok("not-current");
-  // Every record held was written through the encoding, so it encodes again;
-  // were one not to, that is a defect, an Err, never folded into a lost race.
-  const storedBytes = inMemoryBytesOf(stored);
-  if (!storedBytes.ok) return storedBytes;
-  if (storedBytes.value !== version.raw) return ok("not-current");
-  const marked = withStoredMetadata(stored, planned.value.metadata);
-  if (!marked.ok) return marked;
-  const { held } = reestablished;
-  runs.set(runId, marked.value);
-  custody.set(runId, { value: encodeCustody(held), expiresInSec: custodyTtlSecOf(held.sealed.binding.expiresAtMs, epochMsOf(at.value)) });
-  return ok("marked");
+const replaceInMemoryBytes = (stored: RunRecord, expected: string, next: string): Result<RunMetadata | "not-current", HostError> => {
+  const held = inMemoryBytesOf(stored);
+  if (!held.ok) return held;
+  return held.value === expected ? readStoredMeta(stored.runId, next, undefined) : ok("not-current");
 };
+
+/**
+ * The re-authorization commit in memory: what the Redis commit decides, then
+ * compared and written with nothing awaited between, so nothing interleaves.
+ */
+export const inMemoryReauthorizationCommit =
+  ({ runs, custody }: Pick<InMemoryRunStoreState, "runs" | "custody">): CommitReauthorization =>
+  async (record, reestablished, nowMs) => {
+    const decided = decideReauthorizationCommit(record, reestablished, nowMs);
+    if (!decided.ok) return decided;
+    const { replaces, record: recordBytes, custody: custodyBytes } = decided.value;
+    const { runId } = replaces;
+    const stored = runs.get(runId);
+    if (stored === undefined) return ok("not-current");
+    const marked = replaceInMemoryBytes(stored, replaces.raw, recordBytes.value);
+    if (!marked.ok) return err({ kind: "store-failed", error: marked.error });
+    if (marked.value === "not-current") return ok("not-current");
+    runs.set(runId, { ...stored, ...marked.value });
+    custody.set(runId, custodyBytes);
+    return ok("committed");
+  };
 
 interface InMemoryRunStoreState {
   readonly runs: Map<string, RunRecord>;
   readonly active: Set<string>;
-  readonly custody: Map<string, InMemoryCommittedCustody>;
+  readonly custody: Map<string, ExpiringBytes>;
   readonly leases: Pick<InMemoryRunLeaseAuthority, "owns">;
   readonly now: () => number;
   readonly executionFences: RunExecutionFenceAuthority;
@@ -569,7 +569,18 @@ export const createRedisRunStore = (
     },
 
     getRunVersioned: (runId) => getRedisRunVersioned(deps, runId),
-    markReauthorized: (version, reestablished) => markRedisReauthorized(deps, version, reestablished),
+    markReauthorized: (version, reestablished) =>
+      markReauthorized(
+        {
+          keyOf: (runId) => runKey(tenant, runId),
+          ttlSec: deps.expiry.expiresInSec,
+          now: deps.now,
+          logger,
+          commit: createReauthorizationCommit(redis, tenant),
+        },
+        version,
+        reestablished,
+      ),
   };
 };
 
@@ -976,33 +987,44 @@ const getRedisRunVersioned = async (
   return record.ok ? ok({ record: record.value, version: recordVersionOf(runId, key, raw.value) }) : record;
 };
 
+/** What a run store brings to the one markReauthorized: its record key and TTL, its clock and its atomic commit. */
+type ReauthorizationStore = {
+  readonly keyOf: (runId: RunId) => string;
+  readonly ttlSec: number;
+  readonly now: () => number;
+  readonly logger: LogPort | undefined;
+  readonly commit: CommitReauthorization;
+};
+
 /**
- * markReauthorized over Redis (IN-23): parse the version's own bytes, read the
- * clock once (IN-12), plan the re-authorized record, then hand it to the one
- * commit that writes record and custody together, guarded on those bytes.
+ * markReauthorized over either store (IN-23): parse the version's own bytes,
+ * read the clock once (IN-12), plan the re-authorized record, then hand it to
+ * the store's one commit, which writes record and custody together, guarded on
+ * those bytes.
  */
-const markRedisReauthorized = async (
-  deps: RedisRunStoreDeps,
+const markReauthorized = async (
+  store: ReauthorizationStore,
   version: RecordVersion,
   reestablished: Reestablished,
 ): Promise<Result<ReauthorizationMark, HostError>> => {
-  if (version.key !== runKey(deps.tenant, version.runId)) {
-    return err(internalInvariantViolated("a re-authorization version names another key than the run's", { runId: version.runId }));
+  const { runId } = version;
+  if (version.key !== store.keyOf(runId)) {
+    return err(internalInvariantViolated("a re-authorization version names another key than the run's", { runId }));
   }
-  const current = readStoredMeta(version.runId, version.raw, deps.logger);
+  const current = readStoredMeta(runId, version.raw, store.logger);
   if (!current.ok) return current;
-  const at = readRunTimestamp(deps.now);
+  const at = readRunTimestamp(store.now);
   if (!at.ok) return at;
-  const planned = planMarkReauthorized(version, current.value, reestablished, at.value, deps.expiry.expiresInSec);
+  const planned = planMarkReauthorized(version, current.value, reestablished, at.value, store.ttlSec);
   if (!planned.ok) return planned;
   if (planned.value.kind === "answered") return ok(planned.value.answer);
-  const committed = await createReauthorizationCommit(deps.redis, deps.tenant)(planned.value.record, reestablished, epochMsOf(at.value));
-  if (!committed.ok) return commitFaultAnswer(version.runId, committed.error);
+  const committed = await store.commit(planned.value.record, reestablished, epochMsOf(at.value));
+  if (!committed.ok) return commitFaultAnswer(runId, committed.error);
   return ok(committed.value === "committed" ? "marked" : "not-current");
 };
 
 type PlannedMark =
-  | { readonly kind: "commit"; readonly record: ReauthorizedRecord; readonly metadata: RunMetadata }
+  | { readonly kind: "commit"; readonly record: ReauthorizedRecord }
   | { readonly kind: "answered"; readonly answer: Exclude<ReauthorizationMark, "marked"> };
 
 /**
@@ -1036,7 +1058,7 @@ const planMarkReauthorized = (
     reestablished,
     epochMsOf(updatedAtMs),
   );
-  if (planned.ok) return ok({ kind: "commit", record: planned.value, metadata });
+  if (planned.ok) return ok({ kind: "commit", record: planned.value });
   const answer = commitFaultAnswer(runId, planned.error);
   return answer.ok ? ok({ kind: "answered", answer: answer.value }) : answer;
 };

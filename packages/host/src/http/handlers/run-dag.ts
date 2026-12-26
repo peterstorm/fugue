@@ -51,7 +51,6 @@ import type {
   AdmitRunAuthorityFn,
   AdmittedRun,
   AuthorizedRun,
-  RunAuthority,
   RunAuthorityRefusal,
   SyncRunBracket,
   SyncRunEnding,
@@ -77,7 +76,6 @@ export interface RunDagDeps {
     registered: RegisteredDag,
     runId: RunId,
     signal: AbortSignal,
-    authority: RunAuthority,
   ) => Promise<NodeContextForDag>;
   /** Mints each node's declared scopes at dispatch through the run's one handle; nothing for an unbrokered run. */
   readonly executeDag: <I, O>(
@@ -460,7 +458,7 @@ const runUnderAuthority = async (run: SyncRun, authorized: AuthorizedRun, deadli
 
   try {
     const pipeline = (async (): Promise<PipelineSettlement> => {
-      const built = await deps.createContext(registered, admitted.runId, controller.signal, authorized.authority);
+      const built = await deps.createContext(registered, admitted.runId, controller.signal);
       const result = await deps.executeDag(registered.dag, input, built.ctx, authorized, built.meterMintedLlm);
       return { built, result };
     })();

@@ -23,8 +23,7 @@ import type { DecisionStorePort, HumanReviewNotifierPort } from "./ports.js";
 import type { Team } from "../domain/auth.js";
 import type { LogPort } from "../ports.js";
 import type { ActingPrincipal } from "./types.js";
-import type { DeliveredDecisions } from "./run-store-job.js";
-import { approverDisplayOf } from "./approval-display.js";
+import type { RunStoreJob } from "./run-store-job.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 
 interface OnHumanReviewDeps {
@@ -35,8 +34,8 @@ interface OnHumanReviewDeps {
   readonly ownerTeam: Team;
   /** Stated on every review notification (FR-028). */
   readonly executesAs: ActingPrincipal;
-  /** The job records a delivered decision as the run's `ApprovalRecord`. */
-  readonly delivered: Pick<DeliveredDecisions, "deliver">;
+  /** Takes delivery of a decision, to record it as the run's `ApprovalRecord`, and answers the gate's outcome. */
+  readonly job: Pick<RunStoreJob, "deliver">;
   readonly logger?: LogPort | undefined;
 }
 
@@ -114,7 +113,7 @@ const deliverAndCommitNotification = async (
 /** The per-run hook; it returns a recorded decision without consuming it. */
 export const makeOnHumanReview = (deps: OnHumanReviewDeps) =>
   async (req: HumanReviewRequest): Promise<HumanReviewOutcome> => {
-    const { decisions, runId, delivered, logger } = deps;
+    const { decisions, runId, job, logger } = deps;
 
     const decision = await decisions.getDecision(runId, req.nodeId);
     if (!decision.ok) {
@@ -127,10 +126,7 @@ export const makeOnHumanReview = (deps: OnHumanReviewDeps) =>
       );
     }
 
-    if (decision.value !== null) {
-      delivered.deliver(req.nodeId, decision.value);
-      return { ...decision.value.action, actor: approverDisplayOf(decision.value.approver) };
-    }
+    if (decision.value !== null) return job.deliver(req.nodeId, decision.value);
 
     const pending = await decisions.preparePending(runId, req.nodeId);
     if (!pending.ok) {

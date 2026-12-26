@@ -30,7 +30,7 @@ import type { HostState } from "../domain/host-state.js";
 import { getRegistry } from "../domain/host-state.js";
 import type { RegisteredDag } from "../domain/registry.js";
 import { lookupDag } from "../domain/registry.js";
-import type { AuthorizedRun, RunAuthority } from "../domain/run-authority-contract.js";
+import type { AuthorizedRun } from "../domain/run-authority-contract.js";
 import type { NodeContextForDag } from "../domain/run-context.js";
 import type { TenantId } from "../domain/tenant.js";
 import { createRedisDecisionStore } from "../hitl/adapters/decision-store.js";
@@ -54,7 +54,6 @@ type CreateRunContext = (
   registered: RegisteredDag,
   runId: RunId,
   signal: AbortSignal,
-  authority: RunAuthority,
 ) => Promise<NodeContextForDag>;
 
 /** The route's `executeDag` dependency, structurally `RunDagDeps["executeDag"]` (see `CreateRunContext`). */
@@ -80,8 +79,8 @@ export const syncRunOptions = (
 
 /** Every Redis key the context produces is under `fugue:<routedTenant>:` (FR-013). */
 export const createRunContextFactory = (sharedInfra: SharedInfra, routedTenant: TenantId): CreateRunContext =>
-  (registered: RegisteredDag, rid: RunId, signal: AbortSignal, authority: RunAuthority): Promise<NodeContextForDag> =>
-    createNodeContextForDag(sharedInfra, registered, rid, signal, authority, { routedTenant });
+  (registered: RegisteredDag, rid: RunId, signal: AbortSignal): Promise<NodeContextForDag> =>
+    createNodeContextForDag(sharedInfra, registered, rid, signal, { routedTenant });
 
 /** The kernel mints each node's declared scopes per node at dispatch through the bracket's handle. */
 export const createDagExecutor = (config: HostConfig): ExecuteDag =>
