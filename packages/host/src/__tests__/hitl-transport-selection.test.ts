@@ -20,8 +20,15 @@
  *   - neither transport configured → disabled/unconfigured (HITL stays off).
  */
 
-import { describe, it, expect } from "bun:test";
-import { selectHitlNotifierTransport } from "../host.js";
+import { afterEach, describe, it, expect } from "bun:test";
+import { approversOf, selectHitlNotifierTransport } from "../host.js";
+import { parseApproverGroups } from "../domain/approver-groups.js";
+import { approverSourceOf } from "../domain/approver-source.js";
+import type { ApproverSettings } from "../domain/approver-source.js";
+import { markTeam } from "../domain/auth.js";
+import { parseEntraObjectId } from "../domain/entra-guid.js";
+import { describeRejectedApproverKey } from "../hitl/identity.js";
+import { testLogger } from "./fixtures/host-boot-fakes.js";
 
 type SelectionConfig = Parameters<typeof selectHitlNotifierTransport>[0];
 
@@ -121,5 +128,52 @@ describe("selectHitlNotifierTransport (boot wiring, ADR-0060)", () => {
   it("neither transport configured → disabled/unconfigured (HITL stays off)", () => {
     const selection = selectHitlNotifierTransport(base({}));
     expect(selection).toEqual({ kind: "disabled", reason: "unconfigured" });
+  });
+});
+
+describe("approversOf (ADR-0128)", () => {
+  const BOT = { kind: "bot-framework", appId: "app-1", credential: { kind: "secret", secret: "pw-1" } } as const;
+  const TOKEN_URL = "https://login.example/tenant.example/oauth2/v2.0/token";
+  const GROUP = "aaaaaaaa-0000-4000-8000-00000000000a";
+  const ALICE = "bbbbbbbb-0000-4000-8000-00000000000b";
+  const realFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = realFetch; });
+
+  /** Alice as the settings' source finds her, every address asked, and what boot logged. */
+  const findAlice = async (settings: ApproverSettings) => {
+    const urls: string[] = [];
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      urls.push(String(url));
+      return Response.json(String(url) === TOKEN_URL ? { access_token: "t", expires_in: 3600 } : { value: [GROUP] });
+    }) as typeof fetch;
+    const alice = parseEntraObjectId(ALICE);
+    if (!alice.ok) throw new Error(alice.error);
+    const source = approverSourceOf(settings);
+    if (!source.ok) throw new Error(JSON.stringify(source.error));
+    const logger = testLogger();
+    const found = await approversOf(BOT, source.value, logger)(alice.value);
+    return { found: found.ok ? found.value?.canRunDag(markTeam("sales")) : found.error, urls, logs: logger.logs.map(({ level, msg }) => ({ level, msg })) };
+  };
+
+  it("asks Entra, signed in at the tenant's own endpoint, when groups are set", async () => {
+    const groups = parseApproverGroups({ [GROUP]: ["sales"] });
+    if (!groups.ok) throw new Error(groups.error);
+    expect(await findAlice({ HITL_APPROVER_GROUPS: groups.value, HITL_APPROVER_TEAMS: {}, BOT_TOKEN_URL: TOKEN_URL })).toEqual({
+      found: true,
+      urls: [TOKEN_URL, `https://graph.microsoft.com/v1.0/users/${ALICE}/checkMemberGroups`],
+      logs: [],
+    });
+  });
+
+  it("reads the list, asking nobody, when they are not", async () => {
+    expect(await findAlice({ HITL_APPROVER_TEAMS: { [ALICE]: ["sales"] } })).toEqual({ found: true, urls: [], logs: [] });
+  });
+
+  it("warns at boot of a list key that names nobody", async () => {
+    expect(await findAlice({ HITL_APPROVER_TEAMS: { "aad-alice": ["sales"] } })).toEqual({
+      found: undefined,
+      urls: [],
+      logs: [{ level: "warn", msg: describeRejectedApproverKey({ kind: "not-an-entra-object-id", key: "aad-alice" }) }],
+    });
   });
 });

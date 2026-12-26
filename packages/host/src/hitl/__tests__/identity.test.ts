@@ -62,11 +62,8 @@ describe("teamsApproverIn(parseApproverTeams(map)) — HITL approver resolution 
     expect(approverIn({ "aad-alice": ["sales"], toString: ["sales"] }, ALICE)).toBeUndefined();
   });
 
-  it("a mapped approver with an EMPTY team set authorizes no team (fail-closed)", () => {
-    const empty = approverIn(MAP, EMPTY);
-    if (empty === undefined) throw new Error("expected an approver");
-    expect(canAccessDag(empty, markTeam("sales"))).toBe(false);
-    expect(canAccessDag(empty, markTeam(""))).toBe(false);
+  it("a person mapped to no team is no approver (fail-closed)", () => {
+    expect(approverIn(MAP, EMPTY)).toBeUndefined();
   });
 
   it("does NOT resolve inherited Object.prototype keys to a membership (fail-closed)", () => {
@@ -81,7 +78,7 @@ describe("teamsApproverIn(parseApproverTeams(map)) — HITL approver resolution 
   it("∀ approver, dagTeam ∉ teams ⇒ canAccessDag(resolved, dagTeam) === false (SC-006 parity property)", () => {
     fc.assert(
       fc.property(
-        fc.array(fc.string()),
+        fc.array(fc.string(), { minLength: 1 }),
         fc.string().map(markTeam),
         (teams, dagTeam) => {
           fc.pre(!teams.includes(dagTeam));

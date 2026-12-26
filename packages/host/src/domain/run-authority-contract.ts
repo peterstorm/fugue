@@ -60,6 +60,8 @@ import type {
 /** An Entra object id (a GUID); parsed only by entra-guid.ts's parseEntraObjectId, which every claim validator calls. */
 export type EntraObjectId = Brand<string, "EntraObjectId">;
 export type EntraTenantId = Brand<string, "EntraTenantId">;
+/** An Entra group's object id (a GUID), never a user's; parsed only by entra-guid.ts. */
+export type EntraGroupId = Brand<string, "EntraGroupId">;
 /** An Entra application (client) id (a GUID): a blueprint, an agent identity or a delegated-token client. */
 export type EntraClientId = Brand<string, "EntraClientId">;
 /** An application's directory object id (a GUID), never its client id; parsed only by entra-guid.ts. */

@@ -53,13 +53,13 @@ describe("httpApproverOf — every AuthIdentity variant names its HTTP approver"
 });
 
 describe("parseApproverTeams / teamsApproverIn — the approver-team map, parsed once", () => {
-  test("AS-043: a mapped Teams user is an approver for exactly its mapped teams, keyed by its parsed object id", () => {
+  test("AS-043: a mapped Teams user is an approver for exactly its mapped teams, keyed by its parsed object id; mapped to none, it is no approver", () => {
     fc.assert(fc.property(oidArb, fc.uniqueArray(teamArb), teamArb, (aadObjectId, teams, probe) => {
       const { approvers, rejected } = parseApproverTeams({ [aadObjectId]: teams });
       const approver: TeamsApprover | undefined = teamsApproverIn(approvers, aadObjectId);
       expect(rejected).toEqual([]);
-      expect(approver?.aadObjectId).toBe(aadObjectId);
-      expect(approver?.canRunDag(probe)).toBe(teams.includes(probe));
+      expect(approver?.aadObjectId).toBe(teams.length === 0 ? undefined : aadObjectId);
+      expect(approver?.canRunDag(probe) ?? false).toBe(teams.includes(probe));
     }));
   });
 

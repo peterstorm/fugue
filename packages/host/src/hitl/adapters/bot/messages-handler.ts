@@ -9,11 +9,13 @@
  * (FR-041, US5, SC-006):
  *
  *  (a) Authorization (the action-prevention control): the clicker's
- *      `from.aadObjectId` is resolved through the approver-team map, and the
- *      service's `recordApproval` authorizes it against the run's persisted
- *      `ownerTeam` with the same `canAccessDag` predicate as the HTTP approve
- *      path. A non-member's or unknown user's click is audited and writes no
- *      decision, even if a card reached the wrong channel.
+ *      `from.aadObjectId` is resolved to the teams they approve for (a
+ *      configured list or Entra groups, ADR-0128), and the service's
+ *      `recordApproval` authorizes it against the run's persisted `ownerTeam`
+ *      with the same `canAccessDag` predicate as the HTTP approve path. A non-member's or unknown user's click is audited and writes no
+ *      decision, even if a card reached the wrong channel. When the groups
+ *      cannot be read, the click decides nothing and its clicker is asked to
+ *      try again.
  *
  *  (b) Per-team channel routing (confidentiality, not an action gate): when
  *      the bot is added, `channelData.team.aadGroupId` is resolved through
@@ -40,8 +42,8 @@ import { logWithoutThrowing } from "../../../diagnostic-logging.js";
 import type { LogPort } from "../../../ports.js";
 import { parseEntraObjectId } from "../../../domain/entra-guid.js";
 import type { EntraObjectId } from "../../../domain/run-authority-contract.js";
-import { teamsApproverIn } from "../../identity.js";
-import type { ApproverTeams } from "../../identity.js";
+import { describeApproverUnchecked } from "../../identity.js";
+import type { ApproverUnchecked, FindTeamsApprover } from "../../ports.js";
 import { parseTeamsMessageId } from "./ports.js";
 import type {
   BotRemoval,
@@ -62,8 +64,8 @@ interface BotMessagesDeps {
   readonly hitl: Pick<HitlRunService, "recordApproval">;
   readonly conversations: ConversationStorePort;
   readonly cards: Pick<ReviewCards, "showDecision">;
-  /** `HITL_APPROVER_TEAMS` (FR-041), parsed once at boot. An unknown id fails closed (SC-006). */
-  readonly approverTeams: ApproverTeams;
+  /** Who approves for which teams (FR-041). An unknown id fails closed (SC-006). */
+  readonly findApprover: FindTeamsApprover;
   /** `HITL_TEAM_CHANNELS` (FR-041): `aadGroupId → fugue team`. Own-property lookup only. */
   readonly teamChannels: Readonly<Record<string, string>>;
   readonly logger?: LogPort;
@@ -373,10 +375,20 @@ const NOT_AUTHORIZED = "You are not authorized to act on this review.";
  * token proves only that the request came from Bot Framework, not that this
  * clicker may act on this run's team.
  */
-const clickerOf = (approvers: ApproverTeams, clickerId: ClickerObjectId): TeamsClicker => {
-  if (clickerId.kind !== "present") return { kind: "unknown" };
+const clickerOf = async (findApprover: FindTeamsApprover, clickerId: ClickerObjectId): Promise<Result<TeamsClicker, ApproverUnchecked>> => {
+  if (clickerId.kind !== "present") return ok({ kind: "unknown" });
   const { aadObjectId } = clickerId;
-  return teamsApproverIn(approvers, aadObjectId) ?? { kind: "unmapped", aadObjectId };
+  const found = await findApprover(aadObjectId);
+  return found.ok ? ok(found.value ?? { kind: "unmapped", aadObjectId }) : found;
+};
+
+/** Says nothing of the run: nobody has established that the clicker may know of it. */
+const answerUnchecked = (deps: BotMessagesDeps, { runId }: ReviewClick, unchecked: ApproverUnchecked): BotResponse => {
+  deps.logger?.error?.("hitl/bot: decision not taken — whether the clicker may approve could not be checked", {
+    runId,
+    error: describeApproverUnchecked(unchecked),
+  });
+  return messageInvokeResponse("Whether you may act on this review could not be checked, so nothing was recorded. Please try again in a moment, and tell whoever runs this service if it keeps happening.");
 };
 
 /** Why a clicker was refused, as its warning names it; never the id itself. */
@@ -474,7 +486,9 @@ const showClick = async ({ cards, logger }: BotMessagesDeps, click: ReviewClick)
 };
 
 const attemptReviewClick = async (deps: BotMessagesDeps, click: ReviewClick): Promise<BotResponse> => {
-  const clicker = clickerOf(deps.approverTeams, click.clickerId);
+  const found = await clickerOf(deps.findApprover, click.clickerId);
+  if (!found.ok) return answerUnchecked(deps, click, found.error);
+  const clicker = found.value;
   const recorded = await deps.hitl.recordApproval(click.runId, requestOf(clicker, click));
   if (!recorded.ok) {
     deps.logger?.error?.("hitl/bot: recordApproval failed", { runId: click.runId, error: recorded.error.kind });

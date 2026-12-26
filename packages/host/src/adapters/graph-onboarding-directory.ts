@@ -48,6 +48,7 @@ import {
 import type { GraphAdminToken } from "../domain/onboard-agent-command.js";
 import type { DirectoryFault, DirectoryRequest, EntraOnboardingDirectory } from "../domain/port/entra-onboarding-directory.js";
 import type { CapabilityResource, EntraApplicationObjectId, EntraServicePrincipalId } from "../domain/run-authority-contract.js";
+import { jsonOf } from "./json-text.js";
 
 export type AdminFetch = (
   url: string,
@@ -156,17 +157,6 @@ const GraphErrorWire = z.object({ error: z.object({ code: z.string().nullish(), 
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 const requestOf = (method: Method): DirectoryRequest => (method === "GET" ? "read" : "write");
-
-/** A body as JSON, `undefined` when empty or not JSON. */
-const jsonOf = (text: string): unknown => {
-  if (text.trim() === "") return undefined;
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return parsed;
-  } catch {
-    return undefined; // not JSON: a 2xx read fails its schema (unreadable); an error status keeps no code
-  }
-};
 
 const graphOf = (deps: GraphOnboardingDeps): Graph => {
   const origin = deps.graphOrigin ?? "https://graph.microsoft.com";

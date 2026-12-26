@@ -75,8 +75,8 @@ fi
 [ -n "${E2E_CAPABILITY_AUTHORITY:-}" ] && export CAPABILITY_AUTHORITY="$E2E_CAPABILITY_AUTHORITY"
 
 # The in-Teams transport (provision-teams-bot.sh): Approve/Reject buttons in
-# the e2e team's channel. HITL_APPROVER_TEAMS says who may approve the e2e
-# team's runs, and the team's channel receives its cards
+# the e2e team's channel. HITL_APPROVER_TEAMS, or HITL_APPROVER_GROUPS from
+# E2E_HITL_APPROVER_GROUPS, says who may approve the e2e team's runs, and the team's channel receives its cards
 # (HITL_TEAM_CHANNELS). E2E_HITL_TRANSPORT=webhook keeps the webhook instead.
 if [ -s "$TEAMS_JSON" ] && [ "${E2E_HITL_TRANSPORT:-bot}" != webhook ]; then
   unset TEAMS_WEBHOOK_URL
@@ -96,7 +96,13 @@ if [ -s "$TEAMS_JSON" ] && [ "${E2E_HITL_TRANSPORT:-bot}" != webhook ]; then
   [ -s "$E2E_STATE/approver.json" ] && APPROVER_OIDS+=" $(jq -r .oid "$E2E_STATE/approver.json") $(jq -r .employee.oid "$E2E_STATE/frontend.json")"
   HITL_APPROVER_TEAMS="${E2E_HITL_APPROVER_TEAMS:-$(jq -nc --arg t "$E2E_TEAM_ID" --arg o "$APPROVER_OIDS" '$o | split(" ") | map({(.): [$t]}) | add')}"
   HITL_TEAM_CHANNELS="$(jq -c --arg t "$E2E_TEAM_ID" 'if .teamId then {(.teamId): $t} else {} end' "$TEAMS_JSON")"
-  export BOT_APP_ID BOT_TOKEN_URL HITL_APPROVER_TEAMS HITL_TEAM_CHANNELS
+  export BOT_APP_ID BOT_TOKEN_URL HITL_TEAM_CHANNELS
+  # E2E_HITL_APPROVER_GROUPS lets Entra groups decide instead (ADR-0128); the host refuses both.
+  if [ -n "${E2E_HITL_APPROVER_GROUPS:-}" ]; then
+    export HITL_APPROVER_GROUPS="$E2E_HITL_APPROVER_GROUPS"
+  else
+    export HITL_APPROVER_TEAMS
+  fi
   [ -n "${HOST_PUBLIC_URL:-}" ] && export HITL_APPROVAL_BASE_URL="$HOST_PUBLIC_URL"
 fi
 

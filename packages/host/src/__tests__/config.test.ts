@@ -4,6 +4,7 @@ import { DEFAULT_FAN_CONCURRENCY_CAP, fanConcurrencyCap } from "@fuguejs/framewo
 import type { FanConcurrencyCap } from "@fuguejs/framework";
 import { parseHostConfig, parseFugueYaml } from "../domain/config.js";
 import { MAX_DRAIN_TIMEOUT_MS } from "../domain/drain-budget.js";
+import { markTeam } from "../domain/auth.js";
 import type { AgentClientId } from "../domain/auth.js";
 import { hostErrorMessage } from "./fixtures/host-error-message.js";
 
@@ -754,6 +755,47 @@ describe("HostConfigSchema", () => {
   it("REJECTS at boot a malformed HITL_APPROVER_TEAMS (not aadObjectId → string[])", () => {
     const result = parseHostConfig({ ...validEnv, HITL_APPROVER_TEAMS: JSON.stringify({ "aad-alice": "sales" }) });
     expect(result.ok).toBe(false);
+  });
+
+  // ── HITL_APPROVER_GROUPS validation (ADR-0128) ─────────────────────────────
+  const APPROVER_GROUP = "aaaaaaaa-0000-4000-8000-00000000000a";
+
+  const TENANT_TOKEN_URL = "https://login.microsoftonline.com/3f2504e0-4f89-41d3-9a0c-0305e82c3301/oauth2/v2.0/token";
+
+  it("takes the Teams approvers from HITL_APPROVER_GROUPS when set, else from the list", () => {
+    const set = parseHostConfig({ ...validEnv, BOT_TOKEN_URL: TENANT_TOKEN_URL, HITL_APPROVER_GROUPS: JSON.stringify({ [APPROVER_GROUP]: ["Sales", "ops"] }) });
+    const unset = parseHostConfig(validEnv);
+    if (!set.ok || !unset.ok) throw new Error("expected both to parse");
+    if (set.value.approvers.kind !== "groups") throw new Error("expected groups");
+    expect(String(set.value.approvers.tokenUrl)).toBe(TENANT_TOKEN_URL);
+    expect(Object.fromEntries(set.value.approvers.groups)).toEqual({ [APPROVER_GROUP]: [markTeam("sales"), markTeam("ops")] });
+    expect(unset.value.approvers).toEqual({ kind: "list", teams: {} });
+  });
+
+  it.each([
+    ["a BOT_TOKEN_URL with no scheme, beside groups", { HITL_APPROVER_GROUPS: JSON.stringify({ [APPROVER_GROUP]: ["sales"] }), BOT_TOKEN_URL: "login.microsoftonline.com/x/oauth2/v2.0/token" }, "BOT_TOKEN_URL: "],
+    ["a page address with no scheme", { REVIEW_PAGE_CLIENT_ID: "page", REALM_JWT_ISSUER: "https://kc.example/realms/r", HITL_APPROVAL_BASE_URL: "fugue.example" }, "HITL_APPROVAL_BASE_URL: "],
+  ])("REFUSES %s by name instead of throwing", (_case, env, named) => {
+    const result = parseHostConfig({ ...validEnv, ...env });
+    expect(result.ok ? undefined : result.error).toMatchObject({ kind: "config-invalid", message: expect.stringContaining(named) });
+  });
+
+  it.each([
+    ["blank", "", "HITL_APPROVER_GROUPS: HITL_APPROVER_GROUPS must be valid JSON"],
+    ["a team that is no list", JSON.stringify({ [APPROVER_GROUP]: "sales" }), "HITL_APPROVER_GROUPS: HITL_APPROVER_GROUPS must be a JSON object of Entra group id → string[] (team ids)"],
+    ["a group's name", JSON.stringify({ approvers: ["sales"] }), "HITL_APPROVER_GROUPS: 'approvers' is not an Entra group's object id (a GUID)"],
+  ])("REJECTS at boot a HITL_APPROVER_GROUPS that is %s", (_case, raw, message) => {
+    expect(parseHostConfig({ ...validEnv, HITL_APPROVER_GROUPS: raw })).toEqual({ ok: false, error: { kind: "config-invalid", message } });
+  });
+
+  it("REJECTS at boot groups beside the list", () => {
+    const result = parseHostConfig({
+      ...validEnv,
+      BOT_TOKEN_URL: TENANT_TOKEN_URL,
+      HITL_APPROVER_GROUPS: JSON.stringify({ [APPROVER_GROUP]: ["sales"] }),
+      HITL_APPROVER_TEAMS: JSON.stringify({ "aad-alice": ["sales"] }),
+    });
+    expect(result.ok ? undefined : result.error).toMatchObject({ message: expect.stringContaining("HITL_APPROVER_GROUPS: Must not be set together") });
   });
 
   // ── HITL_TEAM_CHANNELS validation (FR-041, confidentiality routing) ─────────

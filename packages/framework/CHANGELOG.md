@@ -16,12 +16,26 @@ pre-1.0, so a minor bump may carry breaking changes.
   place of `BOT_APP_PASSWORD`. The key is never sent. A replaced file is used at the next
   sign-in, and the host warns from 30 days before the certificate expires. The host refuses
   to start with an unusable certificate, or with both settings. The password still works.
+- **Entra groups can decide who approves in Teams** ([ADR-0128](../../docs/adr/0128-entra-groups-decide-who-approves-in-teams.md)).
+  Set `HITL_APPROVER_GROUPS` to a map from Entra group to teams, in place of
+  `HITL_APPROVER_TEAMS`. Every click asks Microsoft Graph, so a person taken out of the group
+  loses the right within seconds, without a restart. The bot's app needs the application permissions
+  `GroupMember.Read.All` and `User.ReadBasic.All`, and `BOT_TOKEN_URL` must be the tenant's.
+  When Graph cannot answer, nothing is decided and the clicker is asked to try again. The
+  list still works, but not together with groups.
 
 ### Changed
 
 - The refusal of a `BOT_APP_ID` without a credential now names both settings.
 - When Microsoft refuses the bot's sign-in, the failure names its error codes, not only the
   HTTP status.
+- In `HITL_APPROVER_TEAMS`, a person mapped to no team is logged as unmapped. They were
+  refused before too.
+
+### Fixed
+
+- A `REALM_JWT_ISSUER` or `HITL_APPROVAL_BASE_URL` that is not a URL is refused by name when
+  the review page is on. It made the host crash at start with "Invalid URL".
 
 ## [0.11.0] — 2026-12-26
 
