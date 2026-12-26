@@ -17,6 +17,7 @@
 import { match } from "ts-pattern";
 import { logWithoutThrowing } from "../../diagnostic-logging.js";
 import type { LogPort } from "../../ports.js";
+import { supervisorExitLog } from "./supervisor-exit.js";
 
 export interface RestartBudget {
   readonly restartsInWindow: number;
@@ -129,18 +130,18 @@ export const runThinInit = async (
 
     const stop = match(decision)
       .with({ action: "restart" }, (d) => {
-        logger?.warn("[thin-init] supervisor exited; restarting (workers preserved)", {
+        logger?.warn("[thin-init] supervisor exited; restarting (workers preserved)", supervisorExitLog("supervisor-restarting", {
           exitCode: code,
           restartsInWindow: d.budget.restartsInWindow,
-        });
+        }));
         return false;
       })
       .with({ action: "give-up" }, () => {
-        logger?.error("[thin-init] supervisor crash-loop budget exhausted; exiting pod", {
+        logger?.error("[thin-init] supervisor crash-loop budget exhausted; exiting pod", supervisorExitLog("supervisor-crash-loop", {
           exitCode: code,
           maxRestartsPerWindow: config.maxRestartsPerWindow,
           windowMs: config.windowMs,
-        });
+        }));
         return true;
       })
       .exhaustive();

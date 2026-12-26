@@ -14,11 +14,10 @@
  * proxyToWorker → tenant-checked worker → createAuthMiddleware →
  * createRunDagHandler, createGetRunHandler, createApproveRunHandler; the
  * production notifiers faked only at their transports). An unbrokered host
- * (no REALM_JWT_ISSUER) has no realm user, so the shared world cannot submit
- * to it; this file boots one on the production createRouter over the same
- * production seams (proxyToWorker → tenant-checked worker → createRouter, its
- * deps assembled by host.ts's own buildRouterDeps), its requests
- * authenticated by the admin token as on a real unbrokered host.
+ * (no REALM_JWT_ISSUER) has no realm user, so it is a world of its own
+ * (support/unbrokered-world.ts: proxyToWorker → tenant-checked worker →
+ * createRouter, its deps assembled by host.ts's own buildRouterDeps), its
+ * requests authenticated by the admin token as on a real unbrokered host.
  * Only transports, Redis, the queue backend and the clock are fakes: no plan,
  * authority, run record or catalog value is hand-built. Each brokered host
  * parses its own test catalog with the production parseCapabilityCatalog; an
@@ -79,60 +78,29 @@
  * - GET /runs/:runId of that run: `data.status: "failed"`, `data.error.kind:
  *   "authority-unavailable"`, and a message naming every change as
  *   `<capability> (<change>)` (formatFrameworkError).
- *
- * The wiring and composition modules load per host, so a failure to load
- * either fails that testcase alone, never collection.
  */
 
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { DAG_INPUT, createTransformNode, defineDag, ok, withHumanReview } from "@fuguejs/framework";
-import { proxyToWorker } from "../../supervisor/uds-proxy.js";
-import { createRouter } from "../../http/router.js";
-import type { RouterDeps } from "../../http/router.js";
-import { createWebhookNotifier } from "../../hitl/adapters/webhook-notifier.js";
-import { freeze } from "../../domain/registry.js";
 import type { RegisteredDag } from "../../domain/registry.js";
-import type { HostState } from "../../domain/host-state.js";
-import { parseHostConfig } from "../../domain/config.js";
-import { markTenant } from "../../domain/tenant.js";
-import { epochMsOf } from "../../domain/duration.js";
-import type { AuthorityChange, CapabilityCatalog } from "../../domain/run-authority-contract.js";
+import type { AuthorityChange } from "../../domain/run-authority-contract.js";
 import { delegableOf } from "../../domain/capability-catalog.js";
 import type { CapabilityDefinitionInput } from "../../domain/capability-catalog.js";
-import { bootCapabilityCatalog, buildRouterDeps, createHostRuntime } from "../../host.js";
-import { createCapturingAuditSink, createCapturingLogger, createCapturingTracer } from "./support/capturing-sinks.js";
-import { createIdentityTransports } from "./support/identity-transports.js";
-import { createInMemoryRedis } from "./support/in-memory-redis.js";
-import { createInProcessUdsTransport } from "./support/in-process-uds.js";
-import { createRecordingWebhookHttp } from "./support/notifier-fakes.js";
-import { createSharedInfra } from "./support/shared-infra.js";
-import { identityDeploymentEnv } from "./support/identity-deployment.js";
-import type { CapturedFormPost, IssuedTokens } from "./support/entra-token-endpoint.js";
+import { createCapturingAuditSink } from "./support/capturing-sinks.js";
+import type { IdentityRequests } from "./support/identity-transports.js";
+import type { IssuedTokens } from "./support/entra-token-endpoint.js";
 import type { InMemoryRedis } from "./support/in-memory-redis.js";
-import { createCredentialLedger } from "./support/credential-sentinel.js";
 import type { CredentialLedger } from "./support/credential-sentinel.js";
 import { custodyKindsOf } from "./support/custody-records.js";
-import {
-  ADMIN_TOKEN,
-  AGENT_CLIENT,
-  ENTRA_TENANT,
-  SOCKET_PATH,
-  SUPERVISOR_HMAC_KEY,
-  TEAM_A,
-  TENANT_ID,
-  identityDeploymentOf,
-  tenantCheckedWorker,
-  MAIL_SEND,
-  SITES_READ,
-} from "./support/acceptance-world.js";
-import { APPROVER, hitlSigners, startedRunId } from "./support/hitl-fixtures.js";
+import { AGENT_CLIENT, identityDeploymentOf, MAIL_SEND, SITES_READ } from "./support/acceptance-world.js";
+import { APPROVER, startedRunId } from "./support/hitl-fixtures.js";
 import { TEAM_A_GROUP, buildHitlWorld } from "./support/hitl-world.js";
-import { eventually, awaitReview, awaitStatus, mentionsRun, statusOf } from "./support/hitl-waits.js";
+import { buildUnbrokeredWorld } from "./support/unbrokered-world.js";
+import { eventually, awaitReview, awaitStatus, statusOf } from "./support/hitl-waits.js";
 import { custodyAtRest, storedRunRecord } from "./support/hitl-records.js";
 import { capabilityNode, createNodeObservation, registeredDag } from "./support/hitl-dags.js";
-import { createHeldQueue } from "./support/hitl-edges.js";
-import { parseOrFail, unwrap } from "./support/parse.js";
+import { parseOrFail } from "./support/parse.js";
 import { useWorldScope } from "./support/world-scope.js";
 import type { Exchange } from "./support/hitl-fixtures.js";
 import type { NodeObservation } from "./support/hitl-dags.js";
@@ -178,9 +146,6 @@ const hostEnv = (catalog: RawCatalog): Readonly<Record<string, string>> => ({
   AGENT_CLIENT_SCOPES: JSON.stringify({ [AGENT_CLIENT]: Object.keys(catalog) }),
 });
 
-const BASE_URL = "https://fugue.acceptance.test";
-const WEBHOOK_URL = "https://hooks.acceptance.test/workflows/review";
-
 // ── Wire shapes, parsed (never cast) ─────────────────────────────────────────
 
 /**
@@ -216,7 +181,6 @@ const failedViewSchema = z.object({
     })
     .passthrough(),
 });
-const jsonObjectSchema = z.record(z.string(), z.unknown());
 
 /** The framework error the run record's failed status carries, as the production decoder stored it. */
 const failureOf = (host: Host, runId: string): Readonly<Record<string, unknown>> =>
@@ -273,14 +237,6 @@ const driftDag = (observe: NodeObservation, shape: DagShape, handled: ReadonlySe
 
 const scope = useWorldScope();
 
-/** Every request a host's identity and resource transports received. */
-type Egress = {
-  readonly realm: readonly CapturedFormPost[];
-  readonly entra: readonly CapturedFormPost[];
-  readonly jwks: readonly string[];
-  readonly graph: readonly { readonly method: string; readonly url: string }[];
-};
-
 /** What a host redeployed over this one carries: its Redis, its credential ledger and its custody keyring. */
 type Carried = {
   readonly storage: InMemoryRedis;
@@ -292,7 +248,8 @@ type Carried = {
 type Host = {
   readonly storage: InMemoryRedis;
   readonly observe: NodeObservation;
-  readonly egress: Egress;
+  /** Every request the host's identity and resource transports received. */
+  readonly egress: IdentityRequests;
   readonly carried: Carried;
   /** POST /dags/ct6-drift/run; `delegated` presents the initiator's Entra user token. Resolves to the run id after the 202. */
   readonly start: (presentation?: "delegated") => Promise<string>;
@@ -327,7 +284,7 @@ const bootBrokeredHost = async (spec: BrokeredHostSpec, over: Carried | undefine
   return {
     storage: world.storage,
     observe,
-    egress: { realm: world.fakes.requests.realmToken, entra: world.calls.entra, jwks: world.fakes.requests.entraJwks, graph: world.graph },
+    egress: world.fakes.requests,
     carried: { storage: world.storage, ledger: world.ledger, issued: world.issued, custodyKeys: world.env.DELEGATED_CUSTODY_KEYS },
     start: async (presentation) =>
       startedRunId(await world.startRun(DRIFT_DAG, presentation === "delegated" ? `Bearer ${await world.entraToken("entra-user-token")}` : undefined)),
@@ -338,117 +295,29 @@ const bootBrokeredHost = async (spec: BrokeredHostSpec, over: Carried | undefine
   };
 };
 
-/** The production wiring and HITL composition, loaded per host: a failure to load either fails that testcase alone, not collection. */
-const compositionSeams = async () => {
-  const { composeRunAuthorityWiring } = await import("../../adapters/run-authority-wiring.js");
-  const { composeHitlRunService } = await import("../../adapters/run-composition.js");
-  return { composeRunAuthorityWiring, composeHitlRunService };
-};
-
-/**
- * The production router's deps for the unbrokered host: host.ts's own
- * buildRouterDeps over the run path's one wiring, HITL run service, host
- * runtime and shared infrastructure, so this host serves the production router
- * composition, never a copy of it. No capability is connected on it.
- */
-const unbrokeredRouterDeps = (run: Pick<UnbrokeredRunPath, "config" | "sharedInfra" | "logger" | "runtime" | "wiring" | "service">): RouterDeps =>
-  buildRouterDeps(
-    { config: run.config, sharedInfra: run.sharedInfra, logger: run.logger },
-    run.runtime,
-    () => [],
-    { wiring: run.wiring, routedTenant: TENANT_ID },
-    { hitl: run.service },
-  );
-
-/** Requests through proxyToWorker into host.ts's fail-closed tenant-header check in front of `app`, as the admin. */
-const adminForwarder = (app: { readonly fetch: (req: Request) => Response | Promise<Response> }) => {
-  const uds = createInProcessUdsTransport(tenantCheckedWorker(app));
-  const proxyLogger = createCapturingLogger();
-  const tenant = markTenant(TENANT_ID, TEAM_A);
-  return async (method: "GET" | "POST", path: string, body?: string): Promise<Exchange> => {
-    const headers = { Authorization: `Bearer ${ADMIN_TOKEN}`, "Content-Type": "application/json" };
-    const inbound = new Request(`${BASE_URL}${path}`, { method, headers, ...(body === undefined ? {} : { body }) });
-    const proxied = await proxyToWorker({ hmacKey: SUPERVISOR_HMAC_KEY, transport: uds.transport, logger: proxyLogger }, inbound, tenant, SOCKET_PATH);
-    if (!proxied.ok) throw new Error(`proxyToWorker failed: ${JSON.stringify(proxied.error)}`);
-    const text = await proxied.value.text();
-    const raw: unknown = text.length > 0 ? JSON.parse(text) : {};
-    return { status: proxied.value.status, text, json: parseOrFail(jsonObjectSchema, raw, "an HTTP response body") };
-  };
-};
-
-/**
- * The unbrokered host's run path as host.ts composes it: the boot catalog
- * host.ts parses when none is handed, one composeRunAuthorityWiring over the
- * identity fakes (an unbrokered config, so its boot BrokeringNow is
- * unbrokered) and one composeHitlRunService, the HITL queue worker started,
- * the review card rendered by the production webhook notifier faked only at
- * WebhookHttp.
- */
-const composeUnbrokeredRunPath = async (spec: UnbrokeredHostSpec, over: Carried | undefined) => {
-  const { composeRunAuthorityWiring, composeHitlRunService } = await compositionSeams();
-  const signers = await hitlSigners();
-  const config = unwrap(parseHostConfig(identityDeploymentEnv(identityDeploymentOf({ brokered: false, mappedDags: [] }))), "host config");
-  const catalog: CapabilityCatalog = unwrap(bootCapabilityCatalog({}), "the boot catalog");
-  const ledger = over?.ledger ?? createCredentialLedger();
-  const storage = over?.storage ?? createInMemoryRedis();
-  const fakes = createIdentityTransports({ ledger, realm: { issuer: "", signer: signers.realm }, entra: { tenants: [ENTRA_TENANT], signer: signers.entra } });
-  const logger = createCapturingLogger();
-  const tracer = createCapturingTracer();
-  const audit = createCapturingAuditSink().sink;
-  const now = () => epochMsOf(Date.now());
-  const wiring = unwrap(
-    composeRunAuthorityWiring({ config, catalog, redis: storage.redis, routedTenant: TENANT_ID, transports: fakes.transports, logger, tracer, audit, now }),
-    "composeRunAuthorityWiring",
-  );
-  const observe = createNodeObservation();
-  const registered = driftDag(observe, spec.dag, NOTHING_HANDLED);
-  // The host's live state, as host.ts creates it, made ready over the one registered DAG.
-  const runtime = createHostRuntime(config);
-  const ready: HostState = { phase: "ready", registry: freeze([registered], registered.sha, Date.now()), lastSyncAt: Date.now(), lastSyncSha: registered.sha };
-  runtime.hostState.set(ready);
-  const queue = createHeldQueue();
-  const webhook = createRecordingWebhookHttp();
-  const sharedInfra = createSharedInfra({ redis: storage.redis, logger, tracer });
-  const { service, runQueue } = composeHitlRunService(
-    { config, sharedInfra, routedTenant: TENANT_ID, runAuthority: wiring, getHostState: runtime.hostState.get, audit },
-    queue.backend,
-    createWebhookNotifier({ webhookUrl: WEBHOOK_URL, approvalBaseUrl: BASE_URL }, webhook),
-  );
-  const worker = runQueue.startWorker(service.processRun, { concurrency: 2 });
-  return { config, ledger, storage, fakes, logger, sharedInfra, wiring, observe, runtime, queue, webhook, service, worker };
-};
-type UnbrokeredRunPath = Awaited<ReturnType<typeof composeUnbrokeredRunPath>>;
-
-/** An unbrokered host (no REALM_JWT_ISSUER: no realm user, no capability brokering): the production router; every request is the admin's. */
+/** An unbrokered host: every requirement passed through, the admin starts and approves. */
 const bootUnbrokeredHost = async (spec: UnbrokeredHostSpec, over: Carried | undefined): Promise<Host> => {
-  const run = await composeUnbrokeredRunPath(spec, over);
-  const { storage, queue, worker, webhook, fakes } = run;
-  const forward = adminForwarder(createRouter(unbrokeredRouterDeps(run)));
-  let closed = false;
-  const host: Host = {
-    storage,
-    observe: run.observe,
-    egress: { realm: fakes.requests.realmToken, entra: fakes.requests.entraToken, jwks: fakes.requests.entraJwks, graph: fakes.requests.graph },
-    carried: { storage, ledger: run.ledger },
+  const observe = createNodeObservation();
+  const world = await buildUnbrokeredWorld(scope, {
+    dags: [driftDag(observe, spec.dag, NOTHING_HANDLED)],
+    audit: createCapturingAuditSink().sink,
+    storage: over?.storage,
+    ledger: over?.ledger,
+  });
+  return {
+    storage: world.storage,
+    observe,
+    egress: world.fakes.requests,
+    carried: { storage: world.storage, ledger: world.ledger },
     start: async (presentation) => {
       if (presentation === "delegated") throw new Error("an unbrokered host admits no delegated run");
-      return startedRunId(await forward("POST", `/dags/${DRIFT_DAG}/run`, JSON.stringify({ query: "acceptance" })));
+      return startedRunId(await world.startRun(DRIFT_DAG));
     },
-    awaitGate: (runId) =>
-      eventually(`run ${runId} is suspended and its review card is delivered`, async () =>
-        (await statusOf(host, runId)) === "suspended" && webhook.posted.some((p) => mentionsRun(p.body, runId)),
-      ),
-    approve: (runId) => forward("POST", `/runs/${runId}/approve`, JSON.stringify({ decision: "approve" })),
-    getRun: (runId) => forward("GET", `/runs/${runId}`),
-    close: async () => {
-      if (closed) return;
-      closed = true;
-      await queue.release();
-      await worker.close();
-      await queue.backend.close();
-    },
+    awaitGate: (runId) => awaitReview(world, runId),
+    approve: world.approve,
+    getRun: world.getRun,
+    close: world.close,
   };
-  return scope.track(host);
 };
 
 const bootHost = (spec: HostSpec, over: Carried | undefined, runIdPrefix: string): Promise<Host> =>
@@ -482,11 +351,8 @@ const suspendThenRedeploy = async ({ first, second }: Redeployment): Promise<Red
   return { runId, first: firstHost, second: secondHost, custodyAtSuspension };
 };
 
-const expectNoEgress = (egress: Egress): void => {
-  expect(egress.realm).toEqual([]);
-  expect(egress.entra).toEqual([]);
-  expect(egress.jwks).toEqual([]);
-  expect(egress.graph).toEqual([]);
+const expectNoEgress = (egress: IdentityRequests): void => {
+  expect(egress).toEqual({ realmToken: [], entraToken: [], entraJwks: [], graph: [] });
 };
 
 /** The slice failed authority-changed naming exactly `changes`, before any node ran, with no egress and custody released. */
@@ -660,7 +526,7 @@ describe("CT-6 unchanged host", () => {
       });
       expect(releasedBeforeCompletion).toEqual([]);
       expect(Object.fromEntries(second.observe.nodeRuns)).toEqual({ send: 1, read: 1 });
-      expect(second.egress.entra.filter((r) => r.form.grant_type === "refresh_token")).toHaveLength(1);
+      expect(second.egress.entraToken.filter((r) => r.form.grant_type === "refresh_token")).toHaveLength(1);
       expect(second.egress.graph.filter((g) => g.method === "GET" && g.url.includes("/sites/"))).toHaveLength(1);
       await eventually(`run ${runId}'s custody is released`, () => custodyAtRest(second, runId).length === 0);
     },
@@ -703,7 +569,7 @@ describe("CT-6 widening at a resume slice", () => {
       expect((await failureViewOf(second, runId)).message).toContain(SITES_READ);
       expect(second.observe.nodeRuns.get("read")).toBeUndefined();
       expect(second.egress.graph.filter((g) => g.method === "GET" && g.url.includes("/sites/"))).toEqual([]);
-      expect(JSON.stringify([...second.egress.realm, ...second.egress.entra])).not.toContain(SITES_READ);
+      expect(JSON.stringify([...second.egress.realmToken, ...second.egress.entraToken])).not.toContain(SITES_READ);
     },
     TEST_TIMEOUT_MS,
   );

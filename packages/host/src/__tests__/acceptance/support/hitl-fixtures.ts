@@ -15,6 +15,11 @@ import type { AcceptanceSigners, HttpExchange, RealmUserClaims } from "./accepta
 let signerSet: Promise<AcceptanceSigners> | undefined;
 export const hitlSigners = (): Promise<AcceptanceSigners> => (signerSet ??= createAcceptanceSigners());
 
+/** The host's public address, which every request and approval link names. */
+export const BASE_URL = "https://fugue.acceptance.test";
+/** The workflow webhook the review cards are posted to. */
+export const WEBHOOK_URL = "https://hooks.acceptance.test/workflows/review";
+
 // ── People ───────────────────────────────────────────────────────────────────
 
 export type RealmUser = RealmUserClaims;

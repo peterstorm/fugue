@@ -27,8 +27,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { dagId as makeDagId, invocationFor, nodeId as makeNodeId, runId as makeRunId } from "@fuguejs/framework";
 import type { Invocation, RunId } from "@fuguejs/framework";
-import { durationOfMs, epochMsOf } from "../../domain/duration.js";
-import { parseHostConfig } from "../../domain/config.js";
+import { durationOfMs } from "../../domain/duration.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
 import type {
   AuthorizedRun,
@@ -42,10 +41,8 @@ import type {
   RunMintingAuthority,
   RunStartWiring,
 } from "../../domain/run-authority-contract.js";
-import type { HostConfig } from "../../domain/config.js";
-import { ENTRA_EXCHANGE_AUDIENCE, createIdentityTransports } from "./support/identity-transports.js";
-import { createCapturingAuditSink, createCapturingLogger, createCapturingTracer } from "./support/capturing-sinks.js";
-import { createInMemoryRedis } from "./support/in-memory-redis.js";
+import { ENTRA_EXCHANGE_AUDIENCE } from "./support/identity-transports.js";
+import { createCapturingAuditSink } from "./support/capturing-sinks.js";
 import { identityDeploymentEnv } from "./support/identity-deployment.js";
 import type { CapturingAuditSink } from "./support/capturing-sinks.js";
 import type { IdentityDeployment } from "./support/identity-deployment.js";
@@ -64,11 +61,11 @@ import {
   SITES_READ,
   TEAM_A,
   TEAM_IDENTITY,
-  TENANT_ID,
   USER_OID,
   USER_SUB,
   acceptanceDag,
   brokerAuditRecordsOf,
+  composeIdentityWiring,
   createAcceptanceSigners,
   delegatedAudienceOf,
   identityDeploymentOf,
@@ -123,11 +120,11 @@ beforeAll(async () => {
   signers = await createAcceptanceSigners();
 });
 
-/** Everything a fresh wiring is built from, signed and parsed before any sample. */
+/** Everything a fresh wiring is built from, prepared before any sample. */
 type BootInputs = {
   readonly model: Model;
   readonly compose: ComposeRunAuthorityWiringFn;
-  readonly config: HostConfig;
+  readonly env: Readonly<Record<string, string>>;
   readonly catalog: CapabilityCatalog;
   /** The realm's answer per requested scope: an assertion signed ahead, so the realm transport costs nothing. */
   readonly assertions: ReadonlyMap<string, string>;
@@ -138,13 +135,10 @@ type BootInputs = {
 const bootInputsFor = async (model: Model): Promise<BootInputs> => {
   const { composeRunAuthorityWiring } = await import("../../adapters/run-authority-wiring.js");
   const { parseCapabilityCatalog } = await import("../../domain/capability-catalog.js");
-  const config = unwrap(
-    parseHostConfig({
-      ...identityDeploymentEnv(deploymentFor(model)),
-      AGENT_CLIENT_SCOPES: JSON.stringify({ [AGENT_CLIENT]: [MAIL_SEND, SITES_READ] }),
-    }),
-    "host config",
-  );
+  const env = {
+    ...identityDeploymentEnv(deploymentFor(model)),
+    AGENT_CLIENT_SCOPES: JSON.stringify({ [AGENT_CLIENT]: [MAIL_SEND, SITES_READ] }),
+  };
   const catalog = unwrap(parseCapabilityCatalog(GRAPH_CATALOG), "test catalog");
   const assertions = new Map<string, string>();
   for (const capability of [MAIL_SEND, SITES_READ]) {
@@ -170,17 +164,20 @@ const bootInputsFor = async (model: Model): Promise<BootInputs> => {
     delegatedScope: DELEGATED_SCOPE,
     audience: delegatedAudienceOf(model, AGENT_ENTRA_ID),
   });
-  return { model, compose: composeRunAuthorityWiring, config, catalog, assertions, userToken };
+  return { model, compose: composeRunAuthorityWiring, env, catalog, assertions, userToken };
 };
 
 type Booted = { readonly wiring: RunStartWiring; readonly fakes: IdentityTransportFakes; readonly audit: CapturingAuditSink };
 
-/** One fresh wiring over zero-latency fakes: the realm answers each mint with its pre-signed assertion. */
+/** One fresh wiring over zero-latency fakes, built outside every timed region: the realm answers each mint with its pre-signed assertion. */
 const boot = (inputs: BootInputs): Booted => {
-  const fakes = createIdentityTransports({
-    ledger: createCredentialLedger(),
-    realm: { issuer: REALM_ISSUER, signer: signers.realm },
-    entra: { tenants: [ENTRA_TENANT], signer: signers.entra },
+  const audit = createCapturingAuditSink();
+  const { wiring, fakes } = composeIdentityWiring({
+    compose: inputs.compose,
+    env: inputs.env,
+    catalog: inputs.catalog,
+    signers,
+    audit: audit.sink,
     script: {
       realmToken: (request) => {
         const assertion = inputs.assertions.get(request.form.scope ?? "");
@@ -190,21 +187,6 @@ const boot = (inputs: BootInputs): Booted => {
       },
     },
   });
-  const audit = createCapturingAuditSink();
-  const wiring = unwrap(
-    inputs.compose({
-      config: inputs.config,
-      catalog: inputs.catalog,
-      redis: createInMemoryRedis().redis,
-      routedTenant: TENANT_ID,
-      transports: fakes.transports,
-      logger: createCapturingLogger(),
-      tracer: createCapturingTracer(),
-      audit: audit.sink,
-      now: () => epochMsOf(Date.now()),
-    }),
-    "composeRunAuthorityWiring",
-  );
   return { wiring, fakes, audit };
 };
 

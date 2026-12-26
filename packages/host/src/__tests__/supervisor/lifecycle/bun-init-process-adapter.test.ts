@@ -970,7 +970,7 @@ describe("settleSupervisorExit (never rejects; recovers a reaper-collected statu
       {
         level: "info",
         msg: "[thin-init] supervisor exit collected by the PID-1 reaper; status recovered from its reap record",
-        data: { pid: 42, exitCode: 7, termination: { kind: "exited", code: 7 } },
+        data: { event: "supervisor-exit-reaped", pid: 42, exitCode: 7, termination: { kind: "exited", code: 7 } },
       },
     ]);
     expect(owned.claim(42).kind).toBe("claimed"); // the claim was released on settle, so the pid is free again
@@ -1051,7 +1051,7 @@ describe("settleSupervisorExit (never rejects; recovers a reaper-collected statu
     expect(owned.claim(48).kind).toBe("claimed"); // released before the log, so a throwing log strands nothing
     expect(writes).toHaveLength(2);
     expect(writes[0]).toStartWith(
-      "[host diagnostic fallback] info [thin-init] supervisor exit collected by the PID-1 reaper; status recovered from its reap record; pid=48 exitCode=7 ",
+      "[host diagnostic fallback] info [thin-init] supervisor exit collected by the PID-1 reaper; status recovered from its reap record; event=supervisor-exit-reaped pid=48 exitCode=7 ",
     );
     expect(writes[0]).toEndWith("; loggerError=logger info down");
     expect(writes[1]).toStartWith(

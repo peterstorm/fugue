@@ -18,16 +18,17 @@ export const mentionsRun = (value: unknown, runId: string): boolean => JSON.stri
 export const awaitStatus = async (world: RunReader, runId: string, status: string, onEach?: () => Promise<unknown>): Promise<void> =>
   eventually(`run ${runId} is ${status}`, async () => (await statusOf(world, runId)) === status, onEach);
 
+/** A world's review transports: an unbrokered one has no Teams channel. */
 type ReviewReader = RunReader & {
-  readonly bot: RecordingBotConnector;
+  readonly bot?: RecordingBotConnector;
   readonly webhook: RecordingWebhookHttp;
 };
 
-/** Parked at its gate, with the review card delivered on both transports. */
+/** Parked at its gate, with the review card delivered on every transport the world has. */
 export const awaitReview = async (world: ReviewReader, runId: string): Promise<void> =>
-  eventually(`run ${runId} is suspended and its review card is delivered on both transports`, async () =>
+  eventually(`run ${runId} is suspended and its review card is delivered on every transport`, async () =>
     (await statusOf(world, runId)) === "suspended" &&
-    world.bot.sent.some((s) => mentionsRun(s.activity, runId)) &&
+    (world.bot === undefined || world.bot.sent.some((s) => mentionsRun(s.activity, runId))) &&
     world.webhook.posted.some((p) => mentionsRun(p.body, runId)),
   );
 

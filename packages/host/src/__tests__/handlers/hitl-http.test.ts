@@ -1,11 +1,12 @@
 // hitl-http.test.ts — HTTP surface for durable HITL runs (ADR-0060):
 // the run-dag async fork (202 vs inline 200 vs 501) and the /runs status +
-// approval endpoints. Uses a fake HitlRunService over the shared run-route mount.
+// approval endpoints, over the shared run-route mount and the production run
+// service holding one stored run.
 
 import { describe, it, expect, mock } from "bun:test";
 import type { Hono } from "hono";
 import { dagId, err, frameworkError, gitSha, nonEmptyString, ok, runId as mkRunId, tryFromJson } from "@fuguejs/framework";
-import type { FrameworkError, NodeId, NodeContext, RunId } from "@fuguejs/framework";
+import type { FrameworkError, NodeId, NodeContext } from "@fuguejs/framework";
 import { z } from "zod";
 import type { HostEnv } from "../../http/env.js";
 import type { RunDagDeps } from "../../http/handlers/run-dag.js";
@@ -21,17 +22,15 @@ import type { ReauthorizationPresenter } from "../../hitl/run-view.js";
 import { describeActingPrincipal } from "../../hitl/approval-display.js";
 import { decisionAnswerOf, decisionBodyOf, rejectionOf, reviewOf } from "../../review-page/answers.js";
 import type { HostAnswer } from "../../review-page/answers.js";
-import type { ApprovalAnswer } from "../../hitl/run-service-contract.js";
 import type { HitlRunService } from "../../hitl/service.js";
 import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { openDelegationWindow } from "../../domain/delegated-custody.js";
 import { parseCustodySeconds } from "../../domain/__tests__/fixtures/custody-seconds.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
-import { attemptAtRunOf } from "../../hitl/__tests__/fixtures/identity-generators.js";
+import { approvalServiceOver } from "../../hitl/__tests__/fixtures/approval-service.js";
+import type { ApprovalService } from "../../hitl/__tests__/fixtures/approval-service.js";
 import type {
   ActingPrincipal,
-  ApprovalAttempt,
-  ApprovalRequest,
   DecidedAction,
   RunMetadata,
   RunTimestampMs,
@@ -169,40 +168,15 @@ const DELEGATED_OPEN: RunAuthority = {
   delegation: openDelegationWindow(epochMsOf(1), durationOfSeconds(3_600), required(parseCustodySeconds(3_600, 3_600), "custody seconds")),
 };
 
-/** A fake service, carrying every attempt it classified the handler's requests as, in order (a spread copy carries the same array). */
-type FakeHitl = HitlRunService & { readonly attempts: readonly ApprovalAttempt[] };
-
 /**
- * A fake service over one run (`null`: unknown). Its recordApproval
- * authorizes each request exactly as the service does (the real
- * `approvalAttemptOf` against the run's owning team, `unknownRunAttemptOf`
- * for an unknown run, through `attemptAtRunOf`), answers run-unknown for an
- * unknown run, an unauthorized attempt as such, and a decide attempt with
- * `answer` (accepted by default).
+ * The run service holding `run` (`null`: none), the gate it is suspended at
+ * awaiting a decision. Only its startRun is a fake: the fork's rows ask that it
+ * was handed the admitted run, not that one executes.
  */
-const fakeHitl = (
-  run: RunMetadata | null = record(),
-  answer: (view: RunView) => ApprovalAnswer = (view) => ({ outcome: "accepted", view }),
-): FakeHitl => {
-  const view = run === null ? undefined : viewOf(run);
-  const attempts: ApprovalAttempt[] = [];
-  return {
-    attempts,
-    startRun: mock(async () => ok({ runId: mkRunId("run-1") })),
-    processRun: async () => ok(undefined),
-    recordApproval: mock(async (_runId: RunId, request: ApprovalRequest) => {
-      const attempt = attemptAtRunOf(request, run?.ownerTeam);
-      attempts.push(attempt);
-      if (view === undefined) return ok({ outcome: "run-unknown" as const });
-      return ok(attempt.kind === "unauthorized" ? { outcome: "unauthorized" as const, view } : answer(view));
-    }),
-    // No route here posts a re-authorization (POST /runs/:runId/delegation is the matrices' and CT-3's).
-    reauthorizeRun: async () => { throw new Error("no route here re-authorizes a run"); },
-    reconcileActiveRuns: async () => ok([]),
-    getRun: mock(async () => ok(view ?? null)),
-    readReview: async () => { throw new Error("only the review route reads a review"); },
-  };
-};
+const hitlHolding = (run: RunMetadata | null = record()): ApprovalService => ({
+  ...approvalServiceOver(run, { delegatedAudience: PRESENTER.audienceOf }),
+  startRun: mock(async () => ok({ runId: mkRunId("run-1") })),
+});
 
 /** The run route mounted beside the runs routes (GET /runs/:runId, POST /runs/:runId/approve), over one deps. */
 const app = (deps: RunDagDeps, state: HostState, identity: AuthIdentity = { kind: "admin" }): Hono<HostEnv> =>
@@ -219,7 +193,7 @@ const postJson = (a: Hono<HostEnv>, path: string, body: unknown) =>
 
 describe("POST /dags/:id/run — HITL fork (ADR-0060)", () => {
   it("a HITL DAG with the engine wired enqueues and returns 202 + runId", async () => {
-    const hitl = fakeHitl();
+    const hitl = hitlHolding();
     const state = readyState([makeRegisteredDag("hitl-dag", true)]);
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/dags/hitl-dag/run", {});
     expect(res.status).toBe(202);
@@ -242,7 +216,7 @@ describe("POST /dags/:id/run — HITL fork (ADR-0060)", () => {
   });
 
   it("a non-HITL DAG still runs inline (200), even with the engine wired", async () => {
-    const hitl = fakeHitl();
+    const hitl = hitlHolding();
     const state = readyState([makeRegisteredDag("plain", false)]);
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/dags/plain/run", {});
     expect(res.status).toBe(200);
@@ -256,7 +230,7 @@ describe("GET /runs/:runId", () => {
   const state = readyState([makeRegisteredDag("hitl-dag", true)]);
 
   it("AS-043: returns the suspended status view with the review gate and the principal the gated step acts as", async () => {
-    const res = await app(baseRunDagDeps({ hitl: fakeHitl() }), state).request("/runs/run-1");
+    const res = await app(baseRunDagDeps({ hitl: hitlHolding() }), state).request("/runs/run-1");
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.data.status).toBe("suspended");
@@ -268,7 +242,7 @@ describe("GET /runs/:runId", () => {
     // the deadline, naming nothing to present.
     const run = record({ authority: DELEGATED_OPEN, status: AWAITING_REAUTHORIZATION });
     const closed = viewOf(run, { ...PRESENTER, nowMs: epochMsOf(RUN_DEADLINE_MS) });
-    const hitl: HitlRunService = { ...fakeHitl(run), getRun: async () => ok(closed) };
+    const hitl: HitlRunService = { ...hitlHolding(run), getRun: async () => ok(closed) };
     const res = await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1");
     expect(res.status).toBe(200);
     const body = await res.json();
@@ -281,7 +255,7 @@ describe("GET /runs/:runId", () => {
   });
 
   it("AS-034: a delegated run awaiting re-authorization with its window open prints what to present and until when", async () => {
-    const hitl = fakeHitl(record({ authority: DELEGATED_OPEN, status: AWAITING_REAUTHORIZATION }));
+    const hitl = hitlHolding(record({ authority: DELEGATED_OPEN, status: AWAITING_REAUTHORIZATION }));
     const res = await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1");
     expect(res.status).toBe(200);
     const body = await res.json();
@@ -305,7 +279,7 @@ describe("GET /runs/:runId", () => {
   });
 
   it("an open window names the delegating leg's tenant and scope beside the audience GUID: everything a browser client needs to request the token", async () => {
-    const hitl = fakeHitl(record({ authority: DELEGATED_OPEN, status: AWAITING_REAUTHORIZATION }));
+    const hitl = hitlHolding(record({ authority: DELEGATED_OPEN, status: AWAITING_REAUTHORIZATION }));
     const body = await (await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1")).json();
     const { audience, tenant, scope } = body.data.reauthorization;
     expect({ audience, tenant, scope }).toEqual({ audience: "7a7a7a7a-0000-4000-8000-00000000007a", tenant: "7c7c7c7c-0000-4000-8000-00000000007c", scope: "access_agent" });
@@ -314,7 +288,7 @@ describe("GET /runs/:runId", () => {
   it("AS-034: an open window whose agent the directory no longer maps prints the gap as the audience, naming no tenant or scope", async () => {
     const run = record({ authority: DELEGATED_OPEN, status: AWAITING_REAUTHORIZATION });
     const unmapped = viewOf(run, { ...PRESENTER, audienceOf: (agent) => ({ kind: "agent-unmapped", agentClientId: agent }) });
-    const hitl: HitlRunService = { ...fakeHitl(run), getRun: async () => ok(unmapped) };
+    const hitl: HitlRunService = { ...hitlHolding(run), getRun: async () => ok(unmapped) };
     const res = await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1");
     const body = await res.json();
     expect(body.data.reauthorization).toEqual({
@@ -332,7 +306,7 @@ describe("GET /runs/:runId", () => {
   it("an open window on a host whose delegation leg is dark prints the delegation-unconfigured gap, naming no tenant or scope", async () => {
     const run = record({ authority: DELEGATED_OPEN, status: AWAITING_REAUTHORIZATION });
     const dark = viewOf(run, { ...PRESENTER, audienceOf: () => ({ kind: "delegation-unconfigured" }) });
-    const hitl: HitlRunService = { ...fakeHitl(run), getRun: async () => ok(dark) };
+    const hitl: HitlRunService = { ...hitlHolding(run), getRun: async () => ok(dark) };
     const body = await (await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1")).json();
     expect(body.data.reauthorization.audience).toEqual({ kind: "delegation-unconfigured" });
     expect(body.data.reauthorization).not.toHaveProperty("tenant");
@@ -342,13 +316,13 @@ describe("GET /runs/:runId", () => {
   it("a closed window names no audience, tenant or scope, even when the owner could name them", async () => {
     const run = record({ authority: DELEGATED_OPEN, status: AWAITING_REAUTHORIZATION });
     const closed = viewOf(run, { ...PRESENTER, nowMs: epochMsOf(RUN_DEADLINE_MS) });
-    const hitl: HitlRunService = { ...fakeHitl(run), getRun: async () => ok(closed) };
+    const hitl: HitlRunService = { ...hitlHolding(run), getRun: async () => ok(closed) };
     const body = await (await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1")).json();
     for (const field of ["audience", "tenant", "scope", "header", "endpoint"]) expect(body.data.reauthorization).not.toHaveProperty(field);
   });
 
   it("ADR-0111: an open window on a run Entra refused under a claims challenge names the challenge beside the audience", async () => {
-    const hitl = fakeHitl(record({ authority: DELEGATED_OPEN, status: { ...AWAITING_REAUTHORIZATION, reason: "refused", claims: CA_CLAIMS } }));
+    const hitl = hitlHolding(record({ authority: DELEGATED_OPEN, status: { ...AWAITING_REAUTHORIZATION, reason: "refused", claims: CA_CLAIMS } }));
     const body = await (await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1")).json();
     expect(body.data.reauthorization).toEqual({
       nodeId: "read-sites",
@@ -368,7 +342,7 @@ describe("GET /runs/:runId", () => {
   it("ADR-0111: a closed window names no claims challenge, even for a run parked under one", async () => {
     const run = record({ authority: DELEGATED_OPEN, status: { ...AWAITING_REAUTHORIZATION, reason: "refused", claims: CA_CLAIMS } });
     const closed = viewOf(run, { ...PRESENTER, nowMs: epochMsOf(RUN_DEADLINE_MS) });
-    const hitl: HitlRunService = { ...fakeHitl(run), getRun: async () => ok(closed) };
+    const hitl: HitlRunService = { ...hitlHolding(run), getRun: async () => ok(closed) };
     const body = await (await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1")).json();
     expect(body.data.reauthorization).toEqual({
       nodeId: "read-sites",
@@ -381,7 +355,7 @@ describe("GET /runs/:runId", () => {
 
   it("ADR-0111: an open window on a refusal that named no challenge, or on a custody reason, names no claims", async () => {
     for (const status of [{ ...AWAITING_REAUTHORIZATION, reason: "refused" } as const, AWAITING_REAUTHORIZATION]) {
-      const hitl = fakeHitl(record({ authority: DELEGATED_OPEN, status }));
+      const hitl = hitlHolding(record({ authority: DELEGATED_OPEN, status }));
       const body = await (await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1")).json();
       expect(body.data.reauthorization.window).toBe("open");
       expect(body.data.reauthorization).not.toHaveProperty("claims");
@@ -389,7 +363,7 @@ describe("GET /runs/:runId", () => {
   });
 
   it("LC-2: a reauthorized run prints its state and the node it resumes at", async () => {
-    const hitl = fakeHitl(record({ status: { kind: "reauthorized", nodeId: "read-sites" as NodeId } }));
+    const hitl = hitlHolding(record({ status: { kind: "reauthorized", nodeId: "read-sites" as NodeId } }));
     const res = await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1");
     expect(res.status).toBe(200);
     const body = await res.json();
@@ -407,7 +381,7 @@ describe("GET /runs/:runId", () => {
 
   /** GET /runs/run-1 of a run settled failed with `error`: the status, the body text and the parsed view. */
   const pollFailed = async (error: FrameworkError) => {
-    const res = await app(baseRunDagDeps({ hitl: fakeHitl(record({ status: { kind: "failed", error } })) }), state).request("/runs/run-1");
+    const res = await app(baseRunDagDeps({ hitl: hitlHolding(record({ status: { kind: "failed", error } })) }), state).request("/runs/run-1");
     const text = await res.text();
     return { status: res.status, text, data: JSON.parse(text).data };
   };
@@ -430,13 +404,13 @@ describe("GET /runs/:runId", () => {
   });
 
   it("404 for an unknown run", async () => {
-    const hitl = fakeHitl(null);
+    const hitl = hitlHolding(null);
     const res = await app(baseRunDagDeps({ hitl }), state).request("/runs/ghost");
     expect(res.status).toBe(404);
   });
 
   it("a getRun failure is answered with the store's error, never a view, its internal text never disclosed", async () => {
-    const hitl: HitlRunService = { ...fakeHitl(), getRun: async () => err({ kind: "redis-unavailable", operation: "GET" }) };
+    const hitl: HitlRunService = { ...hitlHolding(), getRun: async () => err({ kind: "redis-unavailable", operation: "GET" }) };
     const res = await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1");
     expect(res.status).toBe(503);
     const body = await res.json();
@@ -446,7 +420,7 @@ describe("GET /runs/:runId", () => {
 
   it("a getRun internal invariant breach answers 500 with the generic message, never the breach's internal text", async () => {
     const breach = internalInvariantViolated("a run awaiting re-authorization holds no delegated authority", { runId: "run-1" });
-    const hitl: HitlRunService = { ...fakeHitl(), getRun: async () => err(breach) };
+    const hitl: HitlRunService = { ...hitlHolding(), getRun: async () => err(breach) };
     const res = await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1");
     expect(res.status).toBe(500);
     const text = await res.text();
@@ -455,14 +429,14 @@ describe("GET /runs/:runId", () => {
   });
 
   it("403 when the caller cannot access the run's immutable owner team", async () => {
-    const hitl = fakeHitl();
+    const hitl = hitlHolding();
     const teamState = readyState([makeRegisteredDag("hitl-dag", true, "other-team")]);
     const res = await app(baseRunDagDeps({ hitl }), teamState, { kind: "team", team: markTeam("mine"), label: "Mine" }).request("/runs/run-1");
     expect(res.status).toBe(403);
   });
 
   it("keeps historical access with the persisted owner after the live DAG is reassigned", async () => {
-    const hitl = fakeHitl();
+    const hitl = hitlHolding();
     const reassigned = readyState([makeRegisteredDag("hitl-dag", true, "replacement-team")]);
 
     const originalOwner = await app(
@@ -482,7 +456,7 @@ describe("GET /runs/:runId", () => {
 
   it("keeps historical access when the live DAG is removed", async () => {
     const res = await app(
-      baseRunDagDeps({ hitl: fakeHitl() }),
+      baseRunDagDeps({ hitl: hitlHolding() }),
       readyState([]),
       { kind: "team", team: markTeam("test-team"), label: "Original" },
     ).request("/runs/run-1");
@@ -495,7 +469,7 @@ describe("GET /runs/:runId", () => {
 describe("GET /runs/:runId/review (ADR-0123)", () => {
   const state = readyState([makeRegisteredDag("hitl-dag", true)]);
   const read = (answer: Awaited<ReturnType<HitlRunService["readReview"]>>, path = "/runs/run-1/review") =>
-    app(baseRunDagDeps({ hitl: { ...fakeHitl(), readReview: async () => answer } }), state).request(path);
+    app(baseRunDagDeps({ hitl: { ...hitlHolding(), readReview: async () => answer } }), state).request(path);
 
   it("answers the whole output, however long, with a Map or Date tagged instead of dropped", async () => {
     const long = "x".repeat(50_000);
@@ -535,27 +509,28 @@ describe("the review page against the real routes (ADR-0124)", () => {
   const answered = async (res: Response): Promise<HostAnswer> => ({ kind: "answered", status: res.status, body: await res.json() });
 
   it("reads what the review route answers, and decides at the gate it read", async () => {
-    const hitl = fakeHitl();
-    const routes = app(baseRunDagDeps({ hitl: { ...hitl, readReview: async () => ok({
-      outcome: "shown",
-      review: { runId: mkRunId("run-1"), dagId: dagId("hitl-dag"), nodeId: "review" as NodeId, prompt: nonEmptyString("ok?"), executesAs: EXECUTES_AS, output: { a: 1 } },
-    }) } }), state);
-
-    const read = reviewOf(await answered(await routes.request("/runs/run-1/review")));
-    if (read.kind !== "shown") throw new Error(`the page read ${read.kind}`);
-    expect(read.review).toEqual({ runId: "run-1", dagId: "hitl-dag", nodeId: "review", prompt: "ok?", actsAs: describeActingPrincipal(EXECUTES_AS), output: { a: 1 } });
-
     for (const decision of [{ kind: "approve" } as const, rejectionOf("no")!]) {
+      // One gate takes one decision, so each is made on a run of its own.
+      const hitl = hitlHolding();
+      const routes = app(baseRunDagDeps({ hitl: { ...hitl, readReview: async () => ok({
+        outcome: "shown",
+        review: { runId: mkRunId("run-1"), dagId: dagId("hitl-dag"), nodeId: "review" as NodeId, prompt: nonEmptyString("ok?"), executesAs: EXECUTES_AS, output: { a: 1 } },
+      }) } }), state);
+
+      const read = reviewOf(await answered(await routes.request("/runs/run-1/review")));
+      if (read.kind !== "shown") throw new Error(`the page read ${read.kind}`);
+      expect(read.review).toEqual({ runId: "run-1", dagId: "hitl-dag", nodeId: "review", prompt: "ok?", actsAs: describeActingPrincipal(EXECUTES_AS), output: { a: 1 } });
+
       const res = await postJson(routes, "/runs/run-1/approve", decisionBodyOf(read.review, decision));
       expect(decisionAnswerOf(await answered(res))).toEqual({ kind: "recorded" });
+      expect(hitl.requests.map((r) => r.gate)).toEqual([{ kind: "named", nodeId: "review" as NodeId }]);
+      expect((await hitl.decisionAt("review"))?.action).toEqual(decision);
     }
-    const gate = { kind: "named", nodeId: "review" };
-    expect(hitl.attempts).toMatchObject([{ gate, action: { kind: "approve" } }, { gate, action: { kind: "reject", reason: "no" } }]);
   });
 
   it("tells a refused caller, an unknown run and a decided one apart", async () => {
     const reading = async (answer: Awaited<ReturnType<HitlRunService["readReview"]>>) =>
-      reviewOf(await answered(await app(baseRunDagDeps({ hitl: { ...fakeHitl(), readReview: async () => answer } }), state).request("/runs/run-1/review"))).kind;
+      reviewOf(await answered(await app(baseRunDagDeps({ hitl: { ...hitlHolding(), readReview: async () => answer } }), state).request("/runs/run-1/review"))).kind;
     expect(await reading(ok({ outcome: "unauthorized", view: viewOf(record()) }))).toBe("not-allowed");
     expect(await reading(ok({ outcome: "run-unknown" }))).toBe("run-unknown");
     expect(await reading(ok({ outcome: "not-pending", view: viewOf(record({ status: { kind: "running" } })) }))).toBe("not-pending");
@@ -570,38 +545,39 @@ describe("POST /runs/:runId/approve", () => {
 
   const state = readyState([makeRegisteredDag("hitl-dag", true)]);
 
-  it("AS-043: an approve is one decide attempt at the current gate by the authenticated approver; accepted answers 200 with the outcome and the acting principal", async () => {
-    const hitl = fakeHitl();
+  it("AS-043: an approve decides the current gate as the authenticated approver; accepted answers 200 with the outcome and the acting principal", async () => {
+    const hitl = hitlHolding();
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve" });
     expect(res.status).toBe(200);
     expect((await res.json()).data).toEqual({ runId: "run-1", status: "resuming", outcome: "accepted", executesAs: EXECUTES_AS });
-    expect<unknown>(hitl.attempts).toEqual([
-      { kind: "decide", gate: { kind: "current" }, action: { kind: "approve" }, channel: "http", approver: { kind: "admin" } },
-    ]);
+    expect<unknown>(await hitl.decisionAt("review")).toEqual({ action: { kind: "approve" }, channel: "http", approver: { kind: "admin" }, decidedAtMs: 1 });
   });
 
   it("ADR-0124: a decision naming the gate it was read at is an attempt at that gate, never the current one", async () => {
-    const hitl = fakeHitl();
-    await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve", nodeId: "first" });
-    expect(hitl.attempts.map((a) => a.kind === "decide" && a.gate)).toEqual([{ kind: "named", nodeId: "first" as NodeId }]);
+    const hitl = hitlHolding();
+    const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve", nodeId: "first" });
+    expect(res.status).toBe(409);
+    expect<unknown>(hitl.audited).toMatchObject([{ outcome: "not-pending", nodeId: "first" }]);
+    expect(await hitl.decisionAt("review")).toBeNull();
   });
 
   it.each([7, "", "not a node", null])("a gate that is no node id (%j) is refused 400, attempting nothing", async (nodeId) => {
-    const hitl = fakeHitl();
+    const hitl = hitlHolding();
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve", nodeId });
     expect(res.status).toBe(400);
-    expect(hitl.attempts).toEqual([]);
+    expect(hitl.requests).toEqual([]);
   });
 
   it("AS-043: a duplicate (the same approver's retried request) answers 200 with outcome duplicate", async () => {
-    const hitl = fakeHitl(record(), (view) => ({ outcome: "duplicate", view }));
+    const hitl = hitlHolding();
+    await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve" });
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve" });
     expect(res.status).toBe(200);
     expect((await res.json()).data.outcome).toBe("duplicate");
   });
 
   it("SC-006 / AS-043: a cross-team approval is handed to the service, which refuses it: an unauthorized attempt naming the caller, 403 naming the caller's team and the run's owner", async () => {
-    const hitl = fakeHitl();
+    const hitl = hitlHolding();
     const res = await postJson(
       app(baseRunDagDeps({ hitl }), state, OTHER_TEAM),
       "/runs/run-1/approve",
@@ -612,32 +588,33 @@ describe("POST /runs/:runId/approve", () => {
     const body = await res.json();
     expect(body.error).toBe("forbidden");
     expect(body.message).toBe("Token for 'other-team' cannot access run 'run-1' (run owned by 'test-team')");
-    expect(hitl.attempts).toEqual([{ kind: "unauthorized", channel: "http", approver: { kind: "team", team: markTeam("other-team") } }]);
+    expect<unknown>(hitl.audited).toEqual([{ runId: "run-1", atMs: 1, outcome: "unauthorized", channel: "http", approver: { kind: "team", team: markTeam("other-team") } }]);
+    expect(await hitl.decisionAt("review")).toBeNull();
   });
 
   it("AS-043: the approve route reads no run itself: authorization is the service's, against the run it loads", async () => {
-    const hitl: HitlRunService = { ...fakeHitl(), getRun: async () => { throw new Error("the approve route must not read the run"); } };
+    const hitl: ApprovalService = { ...hitlHolding(), getRun: async () => { throw new Error("the approve route must not read the run"); } };
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve" });
     expect(res.status).toBe(200);
-    expect((hitl.recordApproval as ReturnType<typeof mock>).mock.calls.map((call) => call[1])).toEqual([
+    expect(hitl.requests).toEqual([
       { channel: "http", identity: { kind: "admin" }, gate: { kind: "current" }, action: { kind: "approve" } },
     ]);
   });
 
   it("a cross-team caller's malformed body is refused 400 like anyone's, attempting nothing", async () => {
-    const hitl = fakeHitl();
+    const hitl = hitlHolding();
     const res = await postJson(
       app(baseRunDagDeps({ hitl }), state, OTHER_TEAM),
       "/runs/run-1/approve",
       { decision: "maybe" },
     );
     expect(res.status).toBe(400);
-    expect(hitl.attempts).toEqual([]);
+    expect(hitl.requests).toEqual([]);
   });
 
   it("AS-043: an unauthorized attempt the service cannot record answers the service's error", async () => {
     const hitl: HitlRunService = {
-      ...fakeHitl(),
+      ...hitlHolding(),
       recordApproval: async () => err({ kind: "redis-unavailable", operation: "audit" }),
     };
     const res = await postJson(
@@ -649,9 +626,9 @@ describe("POST /runs/:runId/approve", () => {
   });
 
   it("maps reject body to a reject HumanAction", async () => {
-    const hitl = fakeHitl();
+    const hitl = hitlHolding();
     await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "reject", reason: "no" });
-    expect(hitl.attempts.map((a) => a.kind === "decide" && a.action)).toEqual([{ kind: "reject", reason: "no" }]);
+    expect((await hitl.decisionAt("review"))?.action).toEqual({ kind: "reject", reason: "no" });
   });
 
   const ACTION_BODIES: readonly (readonly [unknown, DecidedAction])[] = [
@@ -661,25 +638,23 @@ describe("POST /runs/:runId/approve", () => {
   ];
 
   it.each(ACTION_BODIES)("maps %j to its HumanAction", async (body, action) => {
-    const hitl = fakeHitl();
+    const hitl = hitlHolding();
     await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", body);
-    expect(hitl.attempts.map((a) => a.kind === "decide" && a.action)).toEqual([action]);
+    expect((await hitl.decisionAt("review"))?.action).toEqual(action);
   });
 
   it("AS-043: ignores a client-forged actor: the approver is the authenticated principal, and the action carries no actor", async () => {
-    const hitl = fakeHitl();
+    const hitl = hitlHolding();
     await postJson(
       app(baseRunDagDeps({ hitl }), state, { kind: "team", team: markTeam("test-team"), label: "Trusted label" }),
       "/runs/run-1/approve",
       { decision: "approve", actor: "forged-admin" },
     );
-    expect<unknown>(hitl.attempts).toEqual([
-      { kind: "decide", gate: { kind: "current" }, action: { kind: "approve" }, channel: "http", approver: { kind: "team", team: markTeam("test-team") } },
-    ]);
+    expect<unknown>(await hitl.decisionAt("review")).toEqual({ action: { kind: "approve" }, channel: "http", approver: { kind: "team", team: markTeam("test-team") }, decidedAtMs: 1 });
   });
 
   it("AS-043: not-pending for a known run is 409 naming its status", async () => {
-    const hitl = fakeHitl(record({ status: { kind: "running" } }), (view) => ({ outcome: "not-pending", view }));
+    const hitl = hitlHolding(record({ status: { kind: "running" } }));
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve" });
     expect(res.status).toBe(409);
     const body = await res.json();
@@ -688,14 +663,14 @@ describe("POST /runs/:runId/approve", () => {
   });
 
   it("AS-043: an approval for an unknown run is attempted, answered run-unknown, and refused 404", async () => {
-    const hitl = fakeHitl(null);
+    const hitl = hitlHolding(null);
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/ghost/approve", { decision: "approve" });
     expect(res.status).toBe(404);
-    expect(hitl.attempts.map((a) => a.kind)).toEqual(["unknown-run"]);
+    expect<unknown>(hitl.audited).toEqual([{ runId: "ghost", atMs: 1, outcome: "not-pending", channel: "http", approver: { kind: "admin" } }]);
   });
 
   it("a decide attempt the service cannot record answers the service's error, its internal text never disclosed", async () => {
-    const hitl: HitlRunService = { ...fakeHitl(), recordApproval: async () => err({ kind: "redis-unavailable", operation: "SET NX" }) };
+    const hitl: HitlRunService = { ...hitlHolding(), recordApproval: async () => err({ kind: "redis-unavailable", operation: "SET NX" }) };
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve" });
     expect(res.status).toBe(503);
     const body = await res.json();
@@ -704,7 +679,7 @@ describe("POST /runs/:runId/approve", () => {
   });
 
   it("LC-2: a run awaiting re-authorization is not awaiting review — 409 naming its status", async () => {
-    const hitl = fakeHitl(record({ authority: DELEGATED_OPEN, status: AWAITING_REAUTHORIZATION }), (view) => ({ outcome: "not-pending", view }));
+    const hitl = hitlHolding(record({ authority: DELEGATED_OPEN, status: AWAITING_REAUTHORIZATION }));
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve" });
     expect(res.status).toBe(409);
     const body = await res.json();
@@ -713,7 +688,7 @@ describe("POST /runs/:runId/approve", () => {
   });
 
   it("400 on a body that is not JSON, attempting nothing", async () => {
-    const hitl = fakeHitl();
+    const hitl = hitlHolding();
     const res = await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1/approve", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -721,47 +696,46 @@ describe("POST /runs/:runId/approve", () => {
     });
     expect(res.status).toBe(400);
     expect((await res.json()).error).toBe("body-parse-failed");
-    expect(hitl.attempts).toEqual([]);
+    expect(hitl.requests).toEqual([]);
   });
 
   it("AS-043: 400 on a JSON array body (parsed as a JSON object, never cast), attempting nothing", async () => {
-    const hitl = fakeHitl();
+    const hitl = hitlHolding();
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", [{ decision: "approve" }]);
     expect(res.status).toBe(400);
     const body = await res.json();
     expect(body.error).toBe("invalid-decision");
     expect(body.message).toBe("body must be a JSON object");
-    expect(hitl.attempts).toEqual([]);
+    expect(hitl.requests).toEqual([]);
   });
 
   it("400 on an invalid decision", async () => {
-    const hitl = fakeHitl();
+    const hitl = hitlHolding();
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "maybe" });
     expect(res.status).toBe(400);
-    expect(hitl.attempts).toEqual([]);
+    expect(hitl.requests).toEqual([]);
   });
 
   it("400 when reject is missing a reason", async () => {
-    const hitl = fakeHitl();
+    const hitl = hitlHolding();
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "reject" });
     expect(res.status).toBe(400);
   });
 
   it("400 when reroute carries a malformed targetNodeId (parsed, not cast)", async () => {
-    const hitl = fakeHitl();
+    const hitl = hitlHolding();
     // "../evil" has '/' and '.', neither permitted by the id grammar.
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "reroute", targetNodeId: "../evil" });
     expect(res.status).toBe(400);
-    expect(hitl.attempts).toEqual([]);
+    expect(hitl.requests).toEqual([]);
   });
 
-  it("404 on a malformed runId in the path without touching the store", async () => {
-    const hitl = fakeHitl();
+  it("404 on a malformed runId in the path, attempting nothing", async () => {
+    const hitl = hitlHolding();
     // "bad.id" routes (period is path-safe) but is not a valid runId.
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/bad.id/approve", { decision: "approve" });
     expect(res.status).toBe(404);
-    expect(hitl.getRun).toHaveBeenCalledTimes(0);
-    expect(hitl.attempts).toEqual([]);
+    expect(hitl.requests).toEqual([]);
   });
 });
 

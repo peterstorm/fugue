@@ -8,6 +8,7 @@
  */
 
 import { describe, test, expect } from "bun:test";
+import { supervisorExitObserver } from "./supervisor-exit-observer.js";
 import {
   decideSupervisorRestart,
   initialRestartBudget,
@@ -141,6 +142,20 @@ describe("runThinInit (faked process seams)", () => {
     const logger = { info: () => {}, warn: (msg: string, data?: unknown) => { warnings.push([msg, data]); }, error: () => {} };
     expect(await runThinInit(proc, { maxRestartsPerWindow: 5, windowMs: 60_000 }, () => 0, logger)).toEqual({ stoppedReason: "shutdown" });
     expect(warnings).toEqual([["[thin-init] supervisor exited abnormally during pod shutdown", { exitCode: code }]]);
+  });
+
+  test("each restart and the give-up are logged as their supervisor-exit event, with the exit code the loop saw", async () => {
+    const codes = [7, null, 143];
+    const observer = supervisorExitObserver();
+    const proc: InitProcessPort = {
+      spawnSupervisor: () => ({ exited: Promise.resolve(codes.shift() ?? null) }),
+      reapZombies: () => "none-left",
+      isTerminating: () => false,
+      onSigchld: () => () => {},
+    };
+    expect(await runThinInit(proc, { maxRestartsPerWindow: 2, windowMs: 60_000 }, () => 0, observer.logger)).toEqual({ stoppedReason: "crash-loop" });
+    expect(observer.loopExitCodes()).toEqual([7, null, 143]);
+    expect(observer.unexpectedLines()).toBe(0);
   });
 
   test("a shutdown that began before the loop never spawns a supervisor", async () => {
