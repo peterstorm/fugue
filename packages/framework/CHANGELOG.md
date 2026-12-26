@@ -31,6 +31,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 - The refusal of a `BOT_APP_ID` without a credential now names both settings.
 - When Microsoft refuses the bot's sign-in, the failure names its error codes, not only the
   HTTP status.
+- The exported `HostConfig` type has a new required field, `approvers`. `parseHostConfig` fills
+  it in; code that builds a `HostConfig` by hand must add it.
 - In `HITL_APPROVER_TEAMS`, a person mapped to no team is logged as unmapped. They were
   refused before too.
 
