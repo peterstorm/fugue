@@ -87,6 +87,6 @@ bun run test:redis        # Redis-backed HITL stores + engine
 
 ## Going to real Teams (later)
 
-Set `BOT_APP_ID` / `BOT_APP_PASSWORD`, point the bot's messaging endpoint at
+Set `BOT_APP_ID` with `BOT_APP_CERTIFICATE_PATH` or `BOT_APP_PASSWORD`, point the bot's messaging endpoint at
 `https://<host>/teams/messages`, and install it in a channel. Same engine — only
 the transport changes. That step needs an Azure Bot registration (company tenant).

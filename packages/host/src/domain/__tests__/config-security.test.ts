@@ -749,7 +749,7 @@ describe("HostConfig — the superRefine composes the cross-field checks in orde
       kind: "config-invalid",
       message:
         "ORACLE_POOL_MIN: ORACLE_POOL_MIN must not exceed ORACLE_POOL_MAX; " +
-        "BOT_APP_PASSWORD: Required when BOT_APP_ID is set; " +
+        "BOT_APP_PASSWORD: BOT_APP_CERTIFICATE_PATH or BOT_APP_PASSWORD is required when BOT_APP_ID is set; " +
         "FUGUE_SECRETS_REF: TENANT_ID and FUGUE_SECRETS_REF must be set together (worker mode requires both: the bound tenant and where to resolve its secrets)",
     });
   });

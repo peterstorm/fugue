@@ -412,7 +412,8 @@ Only needed when a DAG uses human-review gates or identity-scoped capabilities. 
 | `HITL_WORKER_CONCURRENCY` | `4` | HITL resume-worker concurrency |
 | `TEAMS_WEBHOOK_URL` | — | Incoming webhook for deep-link-out Teams approvals |
 | `BOT_APP_ID` | — | Bot Framework app id (enables in-Teams button approvals; takes precedence over the webhook) |
-| `BOT_APP_PASSWORD` | — | Bot Framework app secret |
+| `BOT_APP_CERTIFICATE_PATH` | — | PEM file with the bot's certificate and private key (ADR-0127). Set this or `BOT_APP_PASSWORD`, not both |
+| `BOT_APP_PASSWORD` | — | Bot Framework app secret, in place of the certificate |
 | `BOT_TOKEN_URL` | — | Bot Framework token endpoint override |
 | `REALM_JWT_ISSUER` | — | OIDC issuer for end-user (realm) JWT validation; setting it also makes the host *brokered* (ADR 0097) |
 | `REALM_JWT_AUDIENCE` | `fugue-host` | Expected audience for realm JWTs |

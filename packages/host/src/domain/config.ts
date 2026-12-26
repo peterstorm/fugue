@@ -414,7 +414,7 @@ const HostConfigFieldsSchema = z.object({
   // ── Human-in-the-loop (ADR-0060) ──
   /**
    * Teams Incoming Webhook URL; one of two HITL notifier transports (the other is
-   * BOT_APP_ID/BOT_APP_PASSWORD). HITL also needs a wired queue backend
+   * BOT_APP_ID with its credential). HITL also needs a wired queue backend
    * (`wireHitlRunEngine`); without both, a `humanReview` DAG is refused with 501.
    */
   TEAMS_WEBHOOK_URL: z.string().url().optional(),
@@ -441,11 +441,17 @@ const HostConfigFieldsSchema = z.object({
   /** Active-run wakeup reconciliation cadence; runs once at worker start, then on this interval. */
   HITL_RECONCILE_INTERVAL_MS: z.coerce.number().int().min(1000).default(30_000),
   /**
-   * Bot Framework app id. With BOT_APP_PASSWORD, selects the in-Teams transport
-   * (interactive cards, `POST /teams/messages`); wins over TEAMS_WEBHOOK_URL. See
-   * ../../../../docs/runbooks/azure-bot-hitl-provisioning.md.
+   * Bot Framework app id. With BOT_APP_CERTIFICATE_PATH or BOT_APP_PASSWORD, selects
+   * the in-Teams transport (interactive cards, `POST /teams/messages`); wins over
+   * TEAMS_WEBHOOK_URL. See ../../../../docs/runbooks/azure-bot-hitl-provisioning.md.
    */
   BOT_APP_ID: z.string().optional(),
+  /**
+   * A PEM file with the bot's certificate and private key, in place of
+   * BOT_APP_PASSWORD (ADR-0127). Read again at every sign-in.
+   */
+  BOT_APP_CERTIFICATE_PATH: z.string().min(1).optional(),
+  /** Sensitive: never logged. */
   BOT_APP_PASSWORD: z.string().optional(),
   /** Bot Framework token endpoint override (single-tenant bots). Must be https. */
   BOT_TOKEN_URL: z.string().url().optional(),
@@ -756,7 +762,7 @@ const SECRET_BEARING_ENDPOINTS = [
   ["CDRATOR_AUTH_URL", "must be an https:// URL (the operator password is POSTed to this endpoint)"],
   ["CDRATOR_URL", "must be an https:// URL (the minted bearer token is sent here on every request)"],
   ["TEAMS_WEBHOOK_URL", "must be an https:// URL (HITL review content must not be sent over cleartext http)"],
-  ["BOT_TOKEN_URL", "must be an https:// URL (the bot app password is sent to this endpoint)"],
+  ["BOT_TOKEN_URL", "must be an https:// URL (the bot's credential is sent to this endpoint)"],
   ["KEYCLOAK_TOKEN_URL", "must be an https:// URL (the agent client secret is sent to this endpoint)"],
 ] as const satisfies readonly (readonly [ConfigField, string])[];
 
@@ -828,8 +834,24 @@ export const cdratorBasicClientIssues = (
     "CDRATOR_CLIENT_ID and CDRATOR_CLIENT_SECRET must be set together (HTTP Basic on the token request needs both)",
   );
 
-export const botTransportIssues = (c: Pick<HostConfigFields, "BOT_APP_ID" | "BOT_APP_PASSWORD">): readonly ConfigIssue[] =>
-  issueWhen(c.BOT_APP_ID !== undefined && !c.BOT_APP_PASSWORD, "BOT_APP_PASSWORD", "Required when BOT_APP_ID is set");
+/** A bot has exactly one credential; a blank password is none. */
+export const botTransportIssues = (
+  c: Pick<HostConfigFields, "BOT_APP_ID" | "BOT_APP_CERTIFICATE_PATH" | "BOT_APP_PASSWORD">,
+): readonly ConfigIssue[] => {
+  const hasCertificate = c.BOT_APP_CERTIFICATE_PATH !== undefined;
+  return [
+    ...issueWhen(
+      c.BOT_APP_ID !== undefined && !hasCertificate && !c.BOT_APP_PASSWORD,
+      "BOT_APP_PASSWORD",
+      "BOT_APP_CERTIFICATE_PATH or BOT_APP_PASSWORD is required when BOT_APP_ID is set",
+    ),
+    ...issueWhen(
+      hasCertificate && Boolean(c.BOT_APP_PASSWORD),
+      "BOT_APP_CERTIFICATE_PATH",
+      "Must not be set together with BOT_APP_PASSWORD: the bot has one credential",
+    ),
+  ];
+};
 
 /**
  * NFR-014: with KEYCLOAK_TOKEN_URL unset the token URL derives from the issuer,

@@ -25,7 +25,7 @@ const jsonResponse = (body: unknown): Response =>
   new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
 
 const connector = (now: () => number = () => 0) =>
-  createBotConnector({ appId: "app", appPassword: "secret", now });
+  createBotConnector({ appId: "app", credential: { kind: "secret", secret: "secret" }, now });
 
 beforeEach(() => {
   calls = [];

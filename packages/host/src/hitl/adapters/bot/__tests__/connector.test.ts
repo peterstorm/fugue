@@ -3,12 +3,14 @@
 // guard. Drives the real connector over a fake `fetch` + injected clock.
 
 import { describe, it, expect, afterEach } from "bun:test";
+import type { BotCredential } from "../bot-credential.js";
 import { createBotConnector } from "../connector.js";
 import { parseTeamsMessageId } from "../ports.js";
 import type { ConversationReference, TeamsMessageId } from "../ports.js";
 import { warningLogger } from "./fixtures/review-cards.js";
 
 const TOKEN_URL = "https://login.example/token";
+const SECRET: BotCredential = { kind: "secret", secret: "p" };
 const ref: ConversationReference = { serviceUrl: "https://smba.trafficmanager.net/amer/", conversationId: "19:abc" };
 
 const messageId = (raw: string): TeamsMessageId => {
@@ -44,7 +46,7 @@ describe("createBotConnector", () => {
       if (url === TOKEN_URL) { tokenFetches++; return resp(200, tokenBody(3600)); }
       return resp(200, {}); // send
     });
-    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => nowMs });
+    const connector = createBotConnector({ appId: "a", credential: SECRET, tokenUrl: TOKEN_URL, now: () => nowMs });
 
     expect((await connector.sendToConversation(ref, {})).ok).toBe(true);
     expect((await connector.sendToConversation(ref, {})).ok).toBe(true);
@@ -60,7 +62,7 @@ describe("createBotConnector", () => {
 
   it("maps a token-endpoint non-2xx to notification-failed", async () => {
     installFetch((url) => (url === TOKEN_URL ? resp(401, {}) : resp(200, {})));
-    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
+    const connector = createBotConnector({ appId: "a", credential: SECRET, tokenUrl: TOKEN_URL, now: () => 1 });
     const res = await connector.sendToConversation(ref, {});
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.error.kind).toBe("notification-failed");
@@ -69,7 +71,7 @@ describe("createBotConnector", () => {
   it("keeps a hostile token-fetch throw inside the notification-failed Result", async () => {
     const hostile = Object.create(null) as unknown;
     installFetch(() => { throw hostile; });
-    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
+    const connector = createBotConnector({ appId: "a", credential: SECRET, tokenUrl: TOKEN_URL, now: () => 1 });
 
     const res = await connector.sendToConversation(ref, {});
 
@@ -81,7 +83,7 @@ describe("createBotConnector", () => {
 
   it("maps a malformed token response (missing expires_in) to notification-failed", async () => {
     installFetch((url) => (url === TOKEN_URL ? resp(200, { access_token: "t" }) : resp(200, {})));
-    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
+    const connector = createBotConnector({ appId: "a", credential: SECRET, tokenUrl: TOKEN_URL, now: () => 1 });
     const res = await connector.sendToConversation(ref, {});
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.error.kind).toBe("notification-failed");
@@ -93,7 +95,7 @@ describe("createBotConnector", () => {
   for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY, 1.5]) {
     it(`rejects an out-of-grammar expires_in (${String(bad)}) as notification-failed`, async () => {
       installFetch((url) => (url === TOKEN_URL ? resp(200, tokenBody(bad)) : resp(200, {})));
-      const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
+      const connector = createBotConnector({ appId: "a", credential: SECRET, tokenUrl: TOKEN_URL, now: () => 1 });
       const res = await connector.sendToConversation(ref, {});
       expect(res.ok).toBe(false);
       if (!res.ok) expect(res.error.kind).toBe("notification-failed");
@@ -105,7 +107,7 @@ describe("createBotConnector", () => {
     installFetch((url) => url === TOKEN_URL
       ? { ok: true, status: 200, json: async () => { throw hostile; } }
       : resp(200, {}));
-    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
+    const connector = createBotConnector({ appId: "a", credential: SECRET, tokenUrl: TOKEN_URL, now: () => 1 });
 
     const res = await connector.sendToConversation(ref, {});
 
@@ -117,7 +119,7 @@ describe("createBotConnector", () => {
 
   it("maps a send non-2xx to notification-failed", async () => {
     installFetch((url) => (url === TOKEN_URL ? resp(200, tokenBody(3600)) : resp(502, {})));
-    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
+    const connector = createBotConnector({ appId: "a", credential: SECRET, tokenUrl: TOKEN_URL, now: () => 1 });
     const res = await connector.sendToConversation(ref, {});
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.error.kind).toBe("notification-failed");
@@ -129,7 +131,7 @@ describe("createBotConnector", () => {
       if (url === TOKEN_URL) return resp(200, tokenBody(3600));
       throw hostile;
     });
-    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
+    const connector = createBotConnector({ appId: "a", credential: SECRET, tokenUrl: TOKEN_URL, now: () => 1 });
 
     const res = await connector.sendToConversation(ref, {});
 
@@ -141,7 +143,7 @@ describe("createBotConnector", () => {
 
   it("edits a posted message with a PUT to it, under the same token as a send", async () => {
     const calls = installFetch((url) => (url === TOKEN_URL ? resp(200, tokenBody(3600)) : resp(200, {})));
-    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
+    const connector = createBotConnector({ appId: "a", credential: SECRET, tokenUrl: TOKEN_URL, now: () => 1 });
     expect(await connector.editMessage({ ...ref, messageId: messageId("17/29") }, { type: "message" })).toEqual({ ok: true, value: undefined });
     expect(calls).toHaveLength(2);
     expect(calls[1]?.url).toBe("https://smba.trafficmanager.net/amer/v3/conversations/19%3Aabc/activities/17%2F29");
@@ -154,7 +156,7 @@ describe("createBotConnector", () => {
 
   it("a send answers the message it posted, as an edit needs it: without the reference's other fields", async () => {
     installFetch((url) => (url === TOKEN_URL ? resp(200, tokenBody(3600)) : resp(201, { id: "1759", other: 1 })));
-    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
+    const connector = createBotConnector({ appId: "a", credential: SECRET, tokenUrl: TOKEN_URL, now: () => 1 });
     expect(await connector.sendToConversation({ ...ref, botId: "28:bot" }, {})).toEqual({ ok: true, value: { ...ref, messageId: messageId("1759") } });
   });
 
@@ -166,14 +168,14 @@ describe("createBotConnector", () => {
   ])("a send whose answer %s is still sent: the message is in the channel, and an unreadable answer is logged", async (_label, json, causes) => {
     const { logger, warnings } = warningLogger();
     installFetch((url) => (url === TOKEN_URL ? resp(200, tokenBody(3600)) : { ok: true, status: 201, json }));
-    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 }, logger);
+    const connector = createBotConnector({ appId: "a", credential: SECRET, tokenUrl: TOKEN_URL, now: () => 1 }, logger);
     expect(await connector.sendToConversation(ref, {})).toEqual({ ok: true, value: undefined });
     expect(warnings.map((w) => w.data)).toEqual(causes.map((cause) => ({ conversationId: ref.conversationId, error: expect.stringContaining(cause) })));
   });
 
   it("maps an edit non-2xx to notification-failed, and never sends its token to an untrusted serviceUrl", async () => {
     const calls = installFetch((url) => (url === TOKEN_URL ? resp(200, tokenBody(3600)) : resp(404, {})));
-    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
+    const connector = createBotConnector({ appId: "a", credential: SECRET, tokenUrl: TOKEN_URL, now: () => 1 });
     const untrusted = await connector.editMessage({ serviceUrl: "https://attacker.example.com/", conversationId: "19:x", messageId: messageId("1") }, {});
     expect(untrusted.ok).toBe(false);
     expect(calls).toHaveLength(0);
@@ -182,7 +184,7 @@ describe("createBotConnector", () => {
 
   it("an id that no URL can carry is a notification-failed Result, never a throw", async () => {
     const calls = installFetch(() => resp(200, tokenBody(3600)));
-    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
+    const connector = createBotConnector({ appId: "a", credential: SECRET, tokenUrl: TOKEN_URL, now: () => 1 });
     const results = [
       await connector.editMessage({ ...ref, messageId: messageId("\ud800") }, {}),
       await connector.sendToConversation({ ...ref, conversationId: "\ud800" }, {}),
@@ -194,7 +196,7 @@ describe("createBotConnector", () => {
   it("refuses to send to an untrusted serviceUrl WITHOUT acquiring a token", async () => {
     let tokenFetches = 0;
     installFetch((url) => { if (url === TOKEN_URL) tokenFetches++; return resp(200, tokenBody(3600)); });
-    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
+    const connector = createBotConnector({ appId: "a", credential: SECRET, tokenUrl: TOKEN_URL, now: () => 1 });
     const res = await connector.sendToConversation({ serviceUrl: "https://attacker.example.com/", conversationId: "19:x" }, {});
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.error.kind).toBe("notification-failed");

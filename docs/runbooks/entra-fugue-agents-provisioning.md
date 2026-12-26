@@ -6,7 +6,7 @@
 **Evidence:** every live result goes into the evidence template, [`identity-live-verification-evidence.md`](identity-live-verification-evidence.md). Nothing in this file is a record of a live result.
 
 > **What this runbook is not.** It is not the Azure Bot and HITL Teams approval
-> runbook. The bot has its own Entra app and app password:
+> runbook. The bot has its own Entra app and certificate:
 > [`azure-bot-hitl-provisioning.md`](azure-bot-hitl-provisioning.md). The bot
 > approves gated steps and never starts runs (OOS-009). Do not confuse the bot's app
 > with any agent identity below.

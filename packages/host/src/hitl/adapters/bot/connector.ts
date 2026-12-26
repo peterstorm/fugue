@@ -1,8 +1,8 @@
 /**
  * Production BotConnector (ADR-0060): posts a proactive activity to the Bot
  * Framework connector service, or edits one it posted, over `fetch` with an
- * app-only client_credentials token, cached until shortly before expiry. The app password is read from
- * config and never logged.
+ * app-only client_credentials token, cached until shortly before expiry. The
+ * bot's credential (`bot-credential.ts`) is never logged.
  */
 
 import { ok, err, safeErrorMessage } from "@fuguejs/framework";
@@ -11,6 +11,8 @@ import { z } from "zod";
 import type { HostError } from "../../../domain/host-error.js";
 import { logWithoutThrowing } from "../../../diagnostic-logging.js";
 import type { LogPort } from "../../../ports.js";
+import { clientProofOf } from "./bot-credential.js";
+import type { BotCredential } from "./bot-credential.js";
 import { parseTeamsMessageId } from "./ports.js";
 import type { BotConnectorPort, ConversationReference, MessageEditPort, PostedMessage, TeamsMessageId } from "./ports.js";
 import { isJsonObject } from "../../json-object.js";
@@ -18,7 +20,7 @@ import { isTrustedBotServiceUrl } from "./trusted-host.js";
 
 interface BotConnectorConfig {
   readonly appId: string;
-  readonly appPassword: string;
+  readonly credential: BotCredential;
   /**
    * Token endpoint. Default is the multi-tenant Bot Framework login. For a
    * single-tenant bot, pass `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token`.
@@ -47,7 +49,7 @@ type TokenRequest = {
   readonly tokenUrl: string;
   readonly scope: string;
   readonly appId: string;
-  readonly appPassword: string;
+  readonly credential: BotCredential;
 };
 
 /**
@@ -64,11 +66,13 @@ const grantFrom = (response: TokenResponse, nowMs: number): TokenGrant => {
 
 const notificationFailed = (operation: string): HostError => ({ kind: "notification-failed", operation });
 
-const fetchTokenResponse = async (request: TokenRequest): Promise<Result<TokenResponse, HostError>> => {
+const fetchTokenResponse = async (request: TokenRequest, nowMs: number, logger?: LogPort): Promise<Result<TokenResponse, HostError>> => {
+  const proof = await clientProofOf(request.credential, request, nowMs, logger);
+  if (!proof.ok) return err(notificationFailed(`bot token: ${proof.error}`));
   const body = new URLSearchParams({
     grant_type: "client_credentials",
     client_id: request.appId,
-    client_secret: request.appPassword,
+    ...proof.value,
     scope: request.scope,
   });
   let res: Response;
@@ -162,7 +166,7 @@ export const createBotConnector = (config: BotConnectorConfig, logger?: LogPort)
     tokenUrl: config.tokenUrl ?? DEFAULT_TOKEN_URL,
     scope: config.scope ?? DEFAULT_SCOPE,
     appId: config.appId,
-    appPassword: config.appPassword,
+    credential: config.credential,
   };
   const now = config.now ?? Date.now;
 
@@ -170,7 +174,7 @@ export const createBotConnector = (config: BotConnectorConfig, logger?: LogPort)
 
   const getToken = async (): Promise<Result<string, HostError>> => {
     if (cached !== null && now() < cached.expiresAtMs) return ok(cached.token);
-    const response = await fetchTokenResponse(request);
+    const response = await fetchTokenResponse(request, now(), logger);
     if (!response.ok) return err(response.error);
     cached = grantFrom(response.value, now());
     return ok(cached.token);

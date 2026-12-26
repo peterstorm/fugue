@@ -9,6 +9,18 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **The Teams bot can sign in with a certificate** ([ADR-0127](../../docs/adr/0127-the-bot-signs-in-with-a-certificate.md)).
+  Set `BOT_APP_CERTIFICATE_PATH` to a PEM file with the certificate and its private key, in
+  place of `BOT_APP_PASSWORD`. The key is never sent. A replaced file is used at the next
+  sign-in, and the host warns from 30 days before the certificate expires. The host refuses
+  to start with an unusable certificate, or with both settings. The password still works.
+
+### Changed
+
+- The refusal of a `BOT_APP_ID` without a credential now names both settings.
+
 ## [0.11.0] — 2026-12-26
 
 ### Fixed

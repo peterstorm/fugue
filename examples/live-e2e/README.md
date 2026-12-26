@@ -69,7 +69,7 @@ HOST_PUBLIC_URL=… ./provision-teams-bot.sh                  # again, with the 
 E2E_KEEP_REDIS=1 E2E_DELEGATION=off … ./restart-host.sh      # later restarts keep the captured channel
 ```
 
-`run-host.sh` with `teams.json` sets `BOT_APP_ID`, `BOT_APP_PASSWORD`, `BOT_TOKEN_URL` (new Azure Bots are single tenant), `HITL_APPROVER_TEAMS` (the test user may approve team `e2e`; with `approver.json`, so may that account and the employee) and `HITL_TEAM_CHANNELS` (the team's channel gets team `e2e`'s cards); `E2E_HITL_TRANSPORT=webhook` keeps the webhook instead. What the 2026-12-06 run showed, on a Business Basic trial:
+`run-host.sh` with `teams.json` sets `BOT_APP_ID`, `BOT_APP_PASSWORD` (or `BOT_APP_CERTIFICATE_PATH`, from `E2E_BOT_CERTIFICATE_PATH`), `BOT_TOKEN_URL` (new Azure Bots are single tenant), `HITL_APPROVER_TEAMS` (the test user may approve team `e2e`; with `approver.json`, so may that account and the employee) and `HITL_TEAM_CHANNELS` (the team's channel gets team `e2e`'s cards); `E2E_HITL_TRANSPORT=webhook` keeps the webhook instead. What the 2026-12-06 run showed, on a Business Basic trial:
 
 | Case | Result |
 |---|---|
