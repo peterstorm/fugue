@@ -34,9 +34,8 @@
 
 import { expect } from "bun:test";
 import { runId as makeRunId } from "@fuguejs/framework";
-import type { WorkerHandle } from "@fuguejs/framework";
 import { composeRunAuthorityWiring } from "../../../adapters/run-authority-wiring.js";
-import { composeHitlRunService, createDagExecutor, createRunContextFactory } from "../../../adapters/run-composition.js";
+import { createDagExecutor, createRunContextFactory } from "../../../adapters/run-composition.js";
 import { proxyToWorker } from "../../../supervisor/uds-proxy.js";
 import { createAuthMiddleware } from "../../../http/middleware/auth.js";
 import { createRunDagHandler } from "../../../http/handlers/run-dag.js";
@@ -56,54 +55,45 @@ import { freeze } from "../../../domain/registry.js";
 import type { HostState } from "../../../domain/host-state.js";
 import { initConcurrency } from "../../../domain/concurrency.js";
 import type { ConcurrencyState } from "../../../domain/concurrency.js";
-import { parseHostConfig } from "../../../domain/config.js";
 import type { HostConfig } from "../../../domain/config.js";
 import { createRedisTokenStore, tokenStoreRedisOf } from "../../../adapters/token-store.js";
 import { KEYED_TOKEN_POSTURE } from "../../fixtures/team-token.js";
-import { epochMsOf } from "../../../domain/duration.js";
-import type { HitlRedisPort, LogPort, RedisPort, SharedInfra } from "../../../ports.js";
-import type { CapabilityCatalog, IdentityTransports } from "../../../domain/run-authority-contract.js";
+import type { HitlRedisPort, LogPort, RedisPort } from "../../../ports.js";
 import type { RunContinuityWiring } from "../../../domain/delegated-custody-contract.js";
-import { createCapturingLogger, createCapturingTracer } from "./capturing-sinks.js";
+import { createCapturingLogger } from "./capturing-sinks.js";
 import type { CapturingLogger, CapturingTracer } from "./capturing-sinks.js";
 import { createFakeVerifyBotToken, createRecordingBotConnector, createRecordingWebhookHttp } from "./notifier-fakes.js";
 import type { RecordingBotConnector, RecordingWebhookHttp } from "./notifier-fakes.js";
-import { createIdentityTransports } from "./identity-transports.js";
 import type { CapturedFormPost, IssuedTokens } from "./entra-token-endpoint.js";
 import type { IdentityTransportFakes, TokenEndpointScript } from "./identity-transports.js";
-import { createInMemoryRedis } from "./in-memory-redis.js";
 import type { InMemoryRedis } from "./in-memory-redis.js";
-import { createIssuedTokens } from "./entra-token-endpoint.js";
-import { createSharedInfra } from "./shared-infra.js";
 import { identityDeploymentEnv } from "./identity-deployment.js";
 import type { IdentityDeployment } from "./identity-deployment.js";
 import type { JwtClaims, JwtSigner } from "./jwt-signer.js";
-import { createCredentialLedger } from "./credential-sentinel.js";
 import type { CredentialLedger } from "./credential-sentinel.js";
 import { unwrap } from "./parse.js";
 import {
   circuitStore,
+  composeIdentityWiring,
   createForwarder,
   DELEGATED_HEADER,
-  ENTRA_TENANT,
   realmJwtDeps,
   signEntraUserToken,
   signRealmUserToken,
   TENANT_ID,
   workerHarness,
 } from "./acceptance-world.js";
-import type { AcceptanceSigners, EntraUserTokenKind, RealmUserTokenKind } from "./acceptance-world.js";
+import type { AcceptanceSigners, EntraUserTokenKind, IdentityWiring, RealmUserTokenKind } from "./acceptance-world.js";
 import type { DisarmPark } from "./park-causes.js";
 import type { GraphCall, HeldQueue } from "./hitl-edges.js";
-import { createHeldQueue, fanOutNotifier, syncPathUnreached, siteAndMailAnswer } from "./hitl-edges.js";
-import { hitlSigners, INITIATOR, sha } from "./hitl-fixtures.js";
+import { fanOutNotifier, syncPathUnreached, siteAndMailAnswer } from "./hitl-edges.js";
+import { BASE_URL, hitlSigners, INITIATOR, sha, WEBHOOK_URL } from "./hitl-fixtures.js";
+import { composeHitlRunPath } from "./hitl-run-path.js";
 import type { BotReply, Exchange, RealmUser, TeamsUser } from "./hitl-fixtures.js";
 import type { WorldScope } from "./world-scope.js";
 import type { RegisteredDag } from "../../../domain/registry.js";
 
 // ── The deployment's edges ───────────────────────────────────────────────────
-
-const BASE_URL = "https://fugue.acceptance.test";
 
 const BOT_TOKEN = "bot-framework-acceptance-token";
 const BOT_ID = "28:fugue-review-bot";
@@ -111,7 +101,6 @@ const TEAMS_SERVICE_URL = "https://smba.trafficmanager.net/emea/";
 const TEAMS_CONVERSATION = "19:team-a-review-channel@thread.tacv2";
 /** The Teams team (aadGroupId) whose channel HITL_TEAM_CHANNELS routes team-a's cards to. */
 export const TEAM_A_GROUP = "6a7b8c9d-0e1f-4a2b-9c3d-5e6f7a8b9c0d";
-const WEBHOOK_URL = "https://hooks.acceptance.test/workflows/review";
 
 // ── Tokens ───────────────────────────────────────────────────────────────────
 
@@ -222,11 +211,8 @@ export type HitlWorld = {
   readonly close: () => Promise<void>;
 };
 
-/** The fakes and capturing edges one world is assembled over. */
-type WorldEdges = Pick<HitlWorld, "config" | "env" | "ledger" | "issued" | "fakes" | "storage" | "logger" | "tracer" | "calls" | "scriptEntra" | "graph"> & {
-  readonly transports: IdentityTransports;
-  readonly redis: RedisPort & HitlRedisPort;
-};
+/** The identity wiring one world is assembled over, and its scriptable Entra endpoint. */
+type WorldEdges = IdentityWiring<RunContinuityWiring> & Pick<HitlWorld, "env" | "scriptEntra">;
 
 /** The testcase's Entra script: the responder armed last, or none (the endpoint's own answer). */
 const entraScript = (): { readonly answer: TokenEndpointScript; readonly arm: HitlWorld["scriptEntra"] } => {
@@ -246,33 +232,22 @@ const entraScript = (): { readonly answer: TokenEndpointScript; readonly arm: Hi
 
 const worldEdges = (options: HitlWorldOptions, signers: AcceptanceSigners): WorldEdges => {
   const env = { ...identityDeploymentEnv(options.deployment), ...options.env };
-  const ledger = options.ledger ?? createCredentialLedger();
   const script = entraScript();
-  const fakes = createIdentityTransports({
-    ledger,
-    realm: { issuer: options.deployment.realm?.issuer ?? "", signer: signers.realm },
-    entra: { tenants: [ENTRA_TENANT], signer: signers.entra },
-    issued: options.issued ?? createIssuedTokens(),
+  const identity = composeIdentityWiring({
+    compose: composeRunAuthorityWiring,
+    env,
+    catalog: unwrap(parseCapabilityCatalog(options.catalog), "test catalog"),
+    signers,
+    audit: options.audit,
+    ledger: options.ledger,
+    storage: options.storage,
+    redis: options.redis,
+    issued: options.issued,
     graphAnswer: siteAndMailAnswer,
     // The testcase's script, read on every request; undefined takes the endpoint's own answer.
     script: { entraToken: script.answer },
   });
-  const storage = options.storage ?? createInMemoryRedis();
-  return {
-    config: unwrap(parseHostConfig(env), "host config"),
-    env,
-    ledger,
-    issued: fakes.issued,
-    fakes,
-    calls: { entra: fakes.requests.entraToken },
-    scriptEntra: script.arm,
-    graph: fakes.requests.graph,
-    transports: fakes.transports,
-    storage,
-    redis: options.redis ?? storage.redis,
-    logger: createCapturingLogger(),
-    tracer: createCapturingTracer(),
-  };
+  return { ...identity, env, scriptEntra: script.arm };
 };
 
 /** The production notifiers, faked only at their transports, behind one fan-out notifier. */
@@ -291,33 +266,14 @@ const productionNotifiers = (edges: WorldEdges) => {
   return { conversations, bot, webhook, notifications, notifier };
 };
 
-type ComposedRunPath = ReturnType<typeof productionNotifiers> & {
-  readonly wiring: RunContinuityWiring;
-  readonly hostState: HostState;
-  readonly sharedInfra: SharedInfra;
-  readonly queue: HeldQueue;
-  readonly service: HitlRunService;
-  readonly worker: WorkerHandle;
-};
+type ComposedRunPath = ReturnType<typeof productionNotifiers> & ReturnType<typeof composeHitlRunPath> & { readonly hostState: HostState };
 
-/** One composeRunAuthorityWiring and one composeHitlRunService over the edges, as host.ts composes them, its queue worker started. */
+/** The registry and the production notifiers over the edges, and the HITL run path on them. */
 const composeRunPath = (options: HitlWorldOptions, edges: WorldEdges): ComposedRunPath => {
-  const catalog: CapabilityCatalog = unwrap(parseCapabilityCatalog(options.catalog), "test catalog");
-  const { config, redis, logger, tracer } = edges;
-  const wiring = unwrap(
-    composeRunAuthorityWiring({ config, catalog, redis, routedTenant: TENANT_ID, transports: edges.transports, logger, tracer, audit: options.audit, now: () => epochMsOf(Date.now()) }),
-    "composeRunAuthorityWiring",
-  );
   const hostState: HostState = { phase: "ready", registry: freeze(options.dags, sha, Date.now()), lastSyncAt: Date.now(), lastSyncSha: sha };
   const notifiers = productionNotifiers(edges);
-  const queue = createHeldQueue();
-  const sharedInfra = createSharedInfra({ redis, logger, tracer });
-  const { service, runQueue } = composeHitlRunService(
-    { config, sharedInfra, routedTenant: TENANT_ID, runAuthority: wiring, getHostState: () => hostState, audit: options.audit },
-    queue.backend,
-    notifiers.notifier,
-  );
-  return { ...notifiers, wiring, hostState, sharedInfra, queue, service, worker: runQueue.startWorker(service.processRun, { concurrency: 2 }) };
+  const path = composeHitlRunPath({ identity: edges, getHostState: () => hostState, notifier: notifiers.notifier, audit: options.audit });
+  return { ...notifiers, ...path, hostState };
 };
 
 /** The run route's deps: admission and the bracket from the wiring, the HITL service, and the sync path. */
@@ -326,8 +282,8 @@ const routeDepsOf = (options: HitlWorldOptions, edges: WorldEdges, run: Composed
   let runCounter = 0;
   return {
     hitl: run.service,
-    admitRunAuthority: run.wiring.admitRunAuthority,
-    runAuthority: run.wiring.lifecycle,
+    admitRunAuthority: edges.wiring.admitRunAuthority,
+    runAuthority: edges.wiring.lifecycle,
     ...(options.syncPath === "composed"
       ? { createContext: createRunContextFactory(run.sharedInfra, TENANT_ID), executeDag: createDagExecutor(edges.config) }
       : syncPathUnreached()),
@@ -438,28 +394,26 @@ export const buildHitlWorld = async (scope: WorldScope, options: HitlWorldOption
   const { deployment } = options;
   const realmToken = realmUserTokens(deployment, edges.ledger, signers.realm);
   const clickInTeams = await teamsChannel(edges, run);
-  const { queue, worker } = run;
-  let closed = false;
-  const { config, env, ledger, issued, fakes, storage, logger, tracer, calls, scriptEntra, graph } = edges;
+  const { config, env, ledger, fakes, storage, logger, tracer, scriptEntra } = edges;
   return scope.track({
     config,
     env,
     ledger,
-    issued,
+    issued: fakes.issued,
     fakes,
     storage,
     logger,
     proxyLogger,
     tracer,
-    calls,
+    calls: { entra: fakes.requests.entraToken },
     scriptEntra,
-    graph,
+    graph: fakes.requests.graph,
     deployment,
     signers,
     bot: run.bot,
     webhook: run.webhook,
     notifications: run.notifications,
-    queue,
+    queue: run.queue,
     service: run.service,
     responses,
     errors,
@@ -467,13 +421,7 @@ export const buildHitlWorld = async (scope: WorldScope, options: HitlWorldOption
     entraToken: (kind, claims, signer = signers.entra) => signEntraUserToken({ signer, ledger, kind, claims, delegatedScope: deployment.delegation?.scope }),
     ...routeRequests(forward, realmToken),
     clickInTeams,
-    close: async () => {
-      if (closed) return;
-      closed = true;
-      await queue.release();
-      await worker.close();
-      await queue.backend.close();
-    },
+    close: run.close,
   });
 };
 

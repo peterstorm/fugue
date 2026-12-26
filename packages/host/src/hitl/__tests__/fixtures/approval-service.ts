@@ -1,0 +1,113 @@
+/**
+ * The HITL run service over one stored run, for the suites of the channels an
+ * approval arrives through (the runs routes, the Teams bot).
+ *
+ * The service is the production one (createHitlRunService) over the production
+ * decision store on in-memory Redis, so an attempt is authorized, decided,
+ * audited and answered by the code that does it in production, never by a copy
+ * of its rules: a suite that wants `duplicate` sends the same attempt twice.
+ * What a suite reads back is what the attempt left behind: the request the
+ * channel handed over, the audit record, and the decision stored at the gate.
+ */
+
+import { ok } from "@fuguejs/framework";
+import type { NodeId } from "@fuguejs/framework";
+import { createRedisDecisionStore } from "../../adapters/decision-store.js";
+import { createInMemoryHitlRedis } from "../../adapters/__tests__/fixtures/in-memory-hitl-redis.js";
+import type { HitlDecisionAuditRecord } from "../../decision.js";
+import { createHitlRunService } from "../../service.js";
+import type { HitlRunService } from "../../service.js";
+import type { DecisionStorePort, RunStorePort } from "../../ports.js";
+import type { ApprovalRequest, HitlDecision, RunMetadata } from "../../types.js";
+import { durationOfSeconds } from "../../../domain/duration.js";
+import { tenantId } from "../../../domain/tenant.js";
+import { BINDING_RUN_AUTHORITY } from "./run-authority-owner.js";
+import type { HitlRunAuthority } from "./run-authority-owner.js";
+import { unwrap } from "./identity-generators.js";
+
+const TENANT = unwrap(tenantId("tenant-a"));
+
+type ApprovalServiceOptions = {
+  /** The gates awaiting a decision; the one the run is suspended at unless given. */
+  readonly openGates?: readonly NodeId[] | undefined;
+  /** What a parked run's view names as its audience; an unconfigured delegation leg unless given. */
+  readonly delegatedAudience?: HitlRunAuthority["delegatedAudience"];
+};
+
+export type ApprovalService = HitlRunService & {
+  /** Every request the channel handed the service, in order. */
+  readonly requests: readonly ApprovalRequest[];
+  /** Every attempt's audit record, in order. */
+  readonly audited: readonly HitlDecisionAuditRecord[];
+  /** The decision stored at `nodeId`'s gate, or null. */
+  readonly decisionAt: (nodeId: string) => Promise<HitlDecision | null>;
+};
+
+const unreached = (port: string) => async (): Promise<never> => {
+  throw new Error(`an approval never reaches ${port}`);
+};
+
+/** A run store holding `record` alone. */
+const storeOf = (record: RunMetadata | null): RunStorePort => ({
+  getMetadata: async (runId) => ok(record?.runId === runId ? record : null),
+  create: unreached("create"),
+  get: unreached("get"),
+  beginExecution: unreached("beginExecution"),
+  saveCheckpoint: unreached("saveCheckpoint"),
+  setStatus: unreached("setStatus"),
+  countActiveRuns: unreached("countActiveRuns"),
+  listActiveRunIds: unreached("listActiveRunIds"),
+  getRunVersioned: unreached("getRunVersioned"),
+  markReauthorized: unreached("markReauthorized"),
+});
+
+const gatesOf = (record: RunMetadata | null): readonly NodeId[] => (record?.status.kind === "suspended" ? [record.status.nodeId] : []);
+
+/** `store`, each of `gates` marked pending for `record`'s run before anything else reaches it. */
+const withOpenGates = (store: DecisionStorePort, record: RunMetadata | null, gates: readonly NodeId[]): DecisionStorePort => {
+  const opened = Promise.all(record === null ? [] : gates.map(async (gate) => unwrap(await store.preparePending(record.runId, gate))));
+  return {
+    ...store,
+    resolvePending: async (runId, nodeId, decision) => {
+      await opened;
+      return store.resolvePending(runId, nodeId, decision);
+    },
+  };
+};
+
+/** The service holding `record` (`null`: no run), its clock at 1 ms, the instant the suites' records were last updated. */
+export const approvalServiceOver = (record: RunMetadata | null, options: ApprovalServiceOptions = {}): ApprovalService => {
+  const requests: ApprovalRequest[] = [];
+  const audited: HitlDecisionAuditRecord[] = [];
+  const decisions = createRedisDecisionStore(createInMemoryHitlRedis().redis, TENANT, { ttlSec: 3_600 });
+  const silent = () => {};
+  const service = createHitlRunService({
+    runStore: storeOf(record),
+    runQueue: { enqueue: async () => ok(undefined) },
+    decisions: withOpenGates(decisions, record, options.openGates ?? gatesOf(record)),
+    notifier: { notify: unreached("the notifier") },
+    executor: { seedCheckpoint: unreached("the executor"), run: unreached("the executor") },
+    clock: () => 1,
+    runAuthority: { ...BINDING_RUN_AUTHORITY, delegatedAudience: options.delegatedAudience ?? BINDING_RUN_AUTHORITY.delegatedAudience },
+    runTtl: durationOfSeconds(3_600),
+    tenant: TENANT,
+    audit: {
+      info: (message, data) => {
+        // approve-run.ts writes its approvalAuditOf record, and nothing else, under this message.
+        if (message === "hitl-decision") audited.push(data as unknown as HitlDecisionAuditRecord);
+      },
+      warn: silent,
+      error: silent,
+    },
+  });
+  return {
+    ...service,
+    requests,
+    audited,
+    recordApproval: (runId, request) => {
+      requests.push(request);
+      return service.recordApproval(runId, request);
+    },
+    decisionAt: async (nodeId) => (record === null ? null : unwrap(await decisions.getDecision(record.runId, nodeId as NodeId))),
+  };
+};

@@ -1,5 +1,5 @@
 /**
- * The PURE half of the reaper/owner race fix (supervisor-exit.ts): decoding a
+ * The log fields of a supervisor-exit line, and the PURE half of the reaper/owner race fix (supervisor-exit.ts): decoding a
  * raw wait status, classifying the owner's rejected wait, and attributing the
  * supervisor's exit to whichever waiter collected it. No processes, no fakes.
  */
@@ -13,6 +13,7 @@ import {
   exitCodeOf,
   resolveSupervisorExit,
   supervisorExitCode,
+  supervisorExitLog,
   type ChildTermination,
   type OwnerWaitOutcome,
 } from "../../../supervisor/lifecycle/supervisor-exit.js";
@@ -91,6 +92,18 @@ describe("classifyOwnerWaitRejection (pure)", () => {
   test("any other errno — or none at all — is a genuine wait failure carrying its diagnostic", () => {
     expect(classifyOwnerWaitRejection("EINTR", "interrupted")).toEqual({ kind: "wait-failed", diagnostic: "interrupted" });
     expect(classifyOwnerWaitRejection(undefined, "boom")).toEqual({ kind: "wait-failed", diagnostic: "boom" });
+  });
+});
+
+describe("supervisorExitLog (pure)", () => {
+  test("a line's fields are its event, then the data beside it", () => {
+    expect(supervisorExitLog("supervisor-restarting", { exitCode: 7 })).toEqual({ event: "supervisor-restarting", exitCode: 7 });
+  });
+
+  test("data with an event of its own does not compile: an alert reads the event the line was logged as", () => {
+    // @ts-expect-error — `event` is the line's own, not the data's
+    const relabelled = () => supervisorExitLog("supervisor-restarting", { event: "supervisor-crash-loop", exitCode: 7 });
+    expect(relabelled).toBeFunction();
   });
 });
 

@@ -81,7 +81,6 @@ import type { NodeContextForDag } from "../../domain/run-context.js";
 import { createRedisTokenStore, tokenStoreRedisOf } from "../../adapters/token-store.js";
 import { KEYED_TOKEN_POSTURE } from "../fixtures/team-token.js";
 import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
-import { parseHostConfig } from "../../domain/config.js";
 import type { HostConfig } from "../../domain/config.js";
 import { freeze } from "../../domain/registry.js";
 import type { RegisteredDag } from "../../domain/registry.js";
@@ -89,20 +88,16 @@ import type { HostState } from "../../domain/host-state.js";
 import { initConcurrency } from "../../domain/concurrency.js";
 import type { ConcurrencyState } from "../../domain/concurrency.js";
 import type { MailSendHandle, SitesReadHandle } from "../../domain/capability-scope.js";
-import { epochMsOf } from "../../domain/duration.js";
 import type { SharedInfra } from "../../ports.js";
 import type { GraphRequest, GraphResponse } from "../../adapters/graph-capability.js";
 import type {
   AuthorizedRun,
-  CapabilityCatalog,
   OriginOfFn,
   RunAuthority,
   RunMintingAuthority,
   RunStartWiring,
 } from "../../domain/run-authority-contract.js";
-import { createCapturingAuditSink, createCapturingLogger, createCapturingTracer } from "./support/capturing-sinks.js";
-import { createIdentityTransports } from "./support/identity-transports.js";
-import { createInMemoryRedis } from "./support/in-memory-redis.js";
+import { createCapturingAuditSink, createCapturingLogger } from "./support/capturing-sinks.js";
 import { createSharedInfra } from "./support/shared-infra.js";
 import { identityDeploymentEnv } from "./support/identity-deployment.js";
 import type { CapturingAuditSink, CapturingLogger, CapturingTracer } from "./support/capturing-sinks.js";
@@ -113,7 +108,6 @@ import type { InProcessUdsTransport } from "./support/in-process-uds.js";
 import {
   assertNoCredentialMaterial,
   capturedSurfaces,
-  createCredentialLedger,
   findCredentialMaterial,
 } from "./support/credential-sentinel.js";
 import type { CredentialLeak, CredentialLedger, Needle } from "./support/credential-sentinel.js";
@@ -133,6 +127,7 @@ import {
   USER_OID,
   USER_SUB,
   circuitStore,
+  composeIdentityWiring,
   createAcceptanceSigners,
   createSubmitter,
   identityDeploymentOf,
@@ -430,33 +425,15 @@ const buildWorld = async (model: Model): Promise<World> => {
   const deployment = deploymentFor(model);
   const realm = deployment.realm;
   if (realm === undefined) throw new Error("the CT-4 deployment is brokered");
-  const config = unwrap(parseHostConfig(envFor(model)), "host config");
-  const catalog: CapabilityCatalog = unwrap(parseCapabilityCatalog(TEST_CATALOG), "test catalog");
-  const ledger = createCredentialLedger();
-  const fakes = createIdentityTransports({
-    ledger,
-    realm: { issuer: realm.issuer, signer: signers.realm },
-    entra: { tenants: [ENTRA_TENANT], signer: signers.entra },
+  const audit = createCapturingAuditSink();
+  const { wiring, config, ledger, fakes, storage, logger: workerLogger, tracer } = composeIdentityWiring({
+    compose: seams.composeRunAuthorityWiring,
+    env: envFor(model),
+    catalog: unwrap(parseCapabilityCatalog(TEST_CATALOG), "test catalog"),
+    signers,
+    audit: audit.sink,
     graphAnswer: siteAnswer,
   });
-  const storage = createInMemoryRedis();
-  const workerLogger = createCapturingLogger();
-  const tracer = createCapturingTracer();
-  const audit = createCapturingAuditSink();
-  const wiring = unwrap(
-    seams.composeRunAuthorityWiring({
-      config,
-      catalog,
-      redis: storage.redis,
-      routedTenant: TENANT_ID,
-      transports: fakes.transports,
-      logger: workerLogger,
-      tracer,
-      audit: audit.sink,
-      now: () => epochMsOf(Date.now()),
-    }),
-    "composeRunAuthorityWiring",
-  );
 
   const sharedInfra = createSharedInfra({ redis: storage.redis, logger: workerLogger, tracer });
   const observed: Observed = { contexts: [], executions: [], invocations: [], handles: [] };

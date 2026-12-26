@@ -35,6 +35,7 @@ import {
   decodeWaitStatus,
   resolveSupervisorExit,
   supervisorExitCode,
+  supervisorExitLog,
   type ChildTermination,
   type OwnerWaitOutcome,
   type SupervisorExit,
@@ -271,18 +272,18 @@ const reportSupervisorExit = (exit: SupervisorExit, pid: number | undefined, rel
       const recovered = { pid, exitCode: supervisorExitCode(exit), termination };
       return match(ownerWait)
         .with({ kind: "already-reaped" }, () =>
-          logWithoutThrowing(logger, "info", "[thin-init] supervisor exit collected by the PID-1 reaper; status recovered from its reap record", recovered),
+          logWithoutThrowing(logger, "info", "[thin-init] supervisor exit collected by the PID-1 reaper; status recovered from its reap record", supervisorExitLog("supervisor-exit-reaped", recovered)),
         )
         .with({ kind: "wait-failed" }, ({ diagnostic }) =>
-          logWithoutThrowing(logger, "error", "[thin-init] supervisor wait failed (not ECHILD); the PID-1 reaper's recorded status stands", {
+          logWithoutThrowing(logger, "error", "[thin-init] supervisor wait failed (not ECHILD); the PID-1 reaper's recorded status stands", supervisorExitLog("supervisor-wait-failed", {
             ...recovered,
             waitError: diagnostic,
-          }),
+          })),
         )
         .exhaustive();
     })
     .with({ kind: "unaccounted" }, ({ cause }) =>
-      logWithoutThrowing(logger, "error", "[thin-init] supervisor exit status unaccounted; counting it as an abnormal exit", { pid, cause, claim: released.kind }),
+      logWithoutThrowing(logger, "error", "[thin-init] supervisor exit status unaccounted; counting it as an abnormal exit", supervisorExitLog("supervisor-exit-unaccounted", { pid, cause, claim: released.kind })),
     )
     .exhaustive();
 
@@ -383,6 +384,83 @@ const reportSupervisorSignalFailure = (logger: LogPort | undefined, data: Record
   }
 };
 
+type KillFn = NonNullable<BunInitAdapterConfig["kill"]>;
+
+/** Signal the supervisor. Never throws: a failure is reported, and shutdown goes on. */
+const signalSupervisor = (kill: KillFn, pid: number, sig: "SIGTERM" | "SIGINT", logger?: LogPort): void => {
+  try {
+    kill(pid, sig);
+  } catch (error) {
+    const code = probeErrorCode(error);
+    // Only ESRCH proves the child is already gone.
+    if (code.kind === "code" && code.code === "ESRCH") return;
+    reportSupervisorSignalFailure(logger, {
+      pid,
+      sig,
+      code: code.kind === "code" ? code.code : undefined,
+      error: safeErrorMessage(error),
+    });
+  }
+};
+
+/** Spawn the supervisor, or `undefined` (logged) when it could not be forked. */
+const trySpawnSupervisor = (cfg: BunInitAdapterConfig, logger?: LogPort): SpawnedSupervisorProcess | undefined => {
+  const spawn: SpawnSupervisorFn = cfg.spawn ?? ((command, options) => Bun.spawn([...command], options));
+  try {
+    // No custom process group: workers inherit PID 1's group and re-parent to
+    // PID 1 (this process) on supervisor exit — they are NOT killed (AD-2).
+    return spawn(["bun", "run", cfg.supervisorEntry], {
+      env: cleanEnvRecord(cfg.env ?? process.env),
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+  } catch (e) {
+    // A synchronous fork failure (EAGAIN/ENOMEM/EMFILE/ENOENT) is a non-start,
+    // charged to the crash-loop budget like a crash. Throwing would exit PID 1
+    // and kill every live worker without a drain (AD-2, multi-tenant spec
+    // FR-019/FR-021), under exactly the memory pressure where the failure is
+    // most likely transient.
+    logWithoutThrowing(logger, "error", "[thin-init] supervisor spawn failed; treating as a crash for the restart budget", {
+      supervisorEntry: cfg.supervisorEntry,
+      error: safeErrorMessage(e),
+    });
+    return undefined;
+  }
+};
+
+/**
+ * Claim a spawned supervisor's pid and settle its exit. Nothing here may throw: a
+ * throw would strand the claim and misread a running supervisor as a non-start.
+ */
+const superviseExit = (
+  proc: SpawnedSupervisorProcess,
+  pid: number | undefined,
+  ownedExits: OwnedChildExits,
+  logger?: LogPort,
+): Promise<number | null> => {
+  // Claim before yielding: the reaper runs only from a later task.
+  const claim = pid === undefined ? undefined : ownedExits.claim(pid);
+  if (claim?.kind === "already-claimed") {
+    // Unreachable while each wait settles before the next spawn.
+    logWithoutThrowing(logger, "error", "[thin-init] supervisor pid still claimed by an earlier owner; its exit cannot be recovered from the reap record", { pid });
+  }
+  logWithoutThrowing(logger, "info", "[thin-init] supervisor spawned", { pid });
+  return settleSupervisorExit(proc.exited, claim, ownedExits, logger);
+};
+
+/** Run `handler` on every SIGCHLD and every `intervalMs`; the answer unsubscribes both. */
+const subscribeSigchld = (handler: () => void, intervalMs: number): (() => void) => {
+  const onChld = (): void => handler();
+  process.on("SIGCHLD", onChld);
+  // SIGCHLD can be coalesced under bursts; the timer bounds a dropped one.
+  const timer = setInterval(handler, intervalMs);
+  if (typeof timer.unref === "function") timer.unref();
+  return () => {
+    process.off("SIGCHLD", onChld);
+    clearInterval(timer);
+  };
+};
+
 /** Resolves the reaper eagerly so a libc failure surfaces at startup, not on the first orphan. */
 export const createBunInitProcessAdapter = (
   cfg: BunInitAdapterConfig,
@@ -393,89 +471,30 @@ export const createBunInitProcessAdapter = (
   const rawReap = resolveReaper(libcCandidates(process.platform, process.arch), (candidate) =>
     loadWaitpidReaper(candidate, { onFault: reapFaults.onFault, onReaped: ownedExits.record }),
   );
-  const reapZombies: ReapFn = () => reapFaults.runCycle(rawReap);
-  const spawn: SpawnSupervisorFn = cfg.spawn ?? ((command, options) => Bun.spawn([...command], options));
-  const killSupervisor = cfg.kill ?? ((pid: number, sig: "SIGTERM" | "SIGINT") => process.kill(pid, sig));
+  const kill: KillFn = cfg.kill ?? ((pid, sig) => process.kill(pid, sig));
   let terminating = false;
   let currentPid: number | undefined;
 
-  const buildEnv = (): Record<string, string> => cleanEnvRecord(cfg.env ?? process.env);
-
-  const signalSupervisor = (pid: number, sig: "SIGTERM" | "SIGINT"): void => {
-    try {
-      killSupervisor(pid, sig);
-    } catch (error) {
-      const code = probeErrorCode(error);
-      // Only ESRCH proves the child is already gone.
-      if (code.kind === "code" && code.code === "ESRCH") return;
-      reportSupervisorSignalFailure(logger, {
-        pid,
-        sig,
-        code: code.kind === "code" ? code.code : undefined,
-        error: safeErrorMessage(error),
-      });
-    }
-  };
-
   return {
     spawnSupervisor: () => {
-      let proc: SpawnedSupervisorProcess;
-      try {
-        // No custom process group: workers inherit PID 1's group and re-parent to
-        // PID 1 (this process) on supervisor exit — they are NOT killed (AD-2).
-        proc = spawn(["bun", "run", cfg.supervisorEntry], {
-          env: buildEnv(),
-          stdout: "inherit",
-          stderr: "inherit",
-        });
-      } catch (e) {
-        // A synchronous fork failure (EAGAIN/ENOMEM/EMFILE/ENOENT) is a non-start,
-        // charged to the crash-loop budget like a crash. Throwing would exit PID 1
-        // and kill every live worker without a drain (AD-2, multi-tenant spec
-        // FR-019/FR-021), under exactly the memory pressure where the failure is
-        // most likely transient.
-        currentPid = undefined;
-        logWithoutThrowing(logger, "error", "[thin-init] supervisor spawn failed; treating as a crash for the restart budget", {
-          supervisorEntry: cfg.supervisorEntry,
-          error: safeErrorMessage(e),
-        });
-        return { exited: Promise.resolve(ABNORMAL_SUPERVISOR_EXIT) };
-      }
-      // From here nothing may throw: a throw would strand the claim and misread a
-      // running supervisor as a non-start.
-      const pid = typeof proc.pid === "number" ? proc.pid : undefined;
-      currentPid = pid;
-      // Claim before yielding: the reaper runs only from a later task.
-      const claim = pid === undefined ? undefined : ownedExits.claim(pid);
-      if (claim?.kind === "already-claimed") {
-        // Unreachable while each wait settles before the next spawn.
-        logWithoutThrowing(logger, "error", "[thin-init] supervisor pid still claimed by an earlier owner; its exit cannot be recovered from the reap record", { pid });
-      }
-      logWithoutThrowing(logger, "info", "[thin-init] supervisor spawned", { pid });
-      return { exited: settleSupervisorExit(proc.exited, claim, ownedExits, logger) };
+      const proc = trySpawnSupervisor(cfg, logger);
+      currentPid = typeof proc?.pid === "number" ? proc.pid : undefined;
+      return {
+        exited: proc === undefined ? Promise.resolve(ABNORMAL_SUPERVISOR_EXIT) : superviseExit(proc, currentPid, ownedExits, logger),
+      };
     },
 
-    reapZombies,
+    reapZombies: () => reapFaults.runCycle(rawReap),
 
     isTerminating: () => terminating,
 
-    onSigchld: (handler) => {
-      const onChld = (): void => handler();
-      process.on("SIGCHLD", onChld);
-      // SIGCHLD can be coalesced under bursts; the timer bounds a dropped one.
-      const timer = setInterval(handler, cfg.reapIntervalMs ?? 30_000);
-      if (typeof timer.unref === "function") timer.unref();
-      return () => {
-        process.off("SIGCHLD", onChld);
-        clearInterval(timer);
-      };
-    },
+    onSigchld: (handler) => subscribeSigchld(handler, cfg.reapIntervalMs ?? 30_000),
 
     beginTermination: (sig) => {
       terminating = true;
       // The only drain signal off PID 1; as PID 1 the broadcast re-signals it,
       // which the supervisor's idempotent drain handler tolerates.
-      if (currentPid !== undefined) signalSupervisor(currentPid, sig);
+      if (currentPid !== undefined) signalSupervisor(kill, currentPid, sig, logger);
       broadcastSignalToWorkers(sig, {
         selfPid: process.pid,
         enumerate: () => readdirSync("/proc"),

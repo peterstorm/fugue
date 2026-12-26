@@ -24,6 +24,13 @@ pre-1.0, so a minor bump may carry breaking changes.
 - **A review is one message in Teams.** The line about the acting principal was posted as a
   separate message; it is on the card. The notification now names the run and the node.
 
+### Added
+
+- Every log line in which PID 1 reports how the supervisor exited carries an `event` field:
+  `supervisor-restarting`, `supervisor-crash-loop`, `supervisor-shutdown-failed`,
+  `supervisor-exit-reaped`, `supervisor-wait-failed` or `supervisor-exit-unaccounted`.
+  Alert on it instead of on the message.
+
 ## [0.10.0] — 2026-12-25
 
 ### Changed

@@ -124,8 +124,10 @@ Topology and components:
   SIGCHLD-driven loop so the pod never accumulates dead PIDs. The restart POLICY
   is the pure, unit-testable `decideSupervisorRestart` (sliding crash-loop
   window); the `runThinInit` shell only spawns, waits, reaps, and applies the
-  decision. On supervisor exit it logs "supervisor exited; restarting (workers
-  preserved)".
+  decision. On supervisor exit it logs a line whose `event` field is
+  `supervisor-restarting` (or `supervisor-crash-loop` when it gives up). During
+  pod shutdown it restarts nothing: a clean exit is not logged, an abnormal one is
+  `supervisor-shutdown-failed`.
 
 - **`packages/host/src/supervisor/lifecycle/worker-registry-redis.ts`** — the
   durable worker-registry. Key layout:

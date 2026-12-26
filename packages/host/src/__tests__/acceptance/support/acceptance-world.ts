@@ -46,6 +46,7 @@ import type { ConcurrencyState } from "../../../domain/concurrency.js";
 import { initCircuit } from "../../../domain/circuit-breaker.js";
 import type { CircuitState } from "../../../domain/circuit-breaker.js";
 import { parseHostConfig } from "../../../domain/config.js";
+import type { HostConfig } from "../../../domain/config.js";
 import { createRedisTokenStore, tokenStoreRedisOf } from "../../../adapters/token-store.js";
 import { KEYED_TOKEN_POSTURE } from "../../fixtures/team-token.js";
 import { markTenant } from "../../../domain/tenant.js";
@@ -55,7 +56,7 @@ import { TENANT_HEADER_NAME, verifyTenantHeader } from "../../../domain/tenant-h
 import { canonicalTeam, formatToken } from "../../../domain/auth.js";
 import type { AuthenticatedUser, Team } from "../../../domain/auth.js";
 import { epochMsOf } from "../../../domain/duration.js";
-import type { TokenStorePort } from "../../../ports.js";
+import type { HitlRedisPort, LogPort, RedisPort, TokenStorePort } from "../../../ports.js";
 import type {
   AdmitRunAuthorityFn,
   AdmittedRun,
@@ -79,9 +80,9 @@ import { createFakeRealmVerifier, createJwtSigner } from "./jwt-signer.js";
 import { createInMemoryRedis } from "./in-memory-redis.js";
 import { createInProcessUdsTransport } from "./in-process-uds.js";
 import { identityDeploymentEnv } from "./identity-deployment.js";
-import type { AuditCall, CapturingLogger } from "./capturing-sinks.js";
+import type { AuditCall, CapturingLogger, CapturingTracer } from "./capturing-sinks.js";
 import type { CapturedFormPost } from "./entra-token-endpoint.js";
-import type { IdentityTransportFakes } from "./identity-transports.js";
+import type { IdentityTransportFakes, IdentityTransportOptions } from "./identity-transports.js";
 import type { IdentityDeployment } from "./identity-deployment.js";
 import type { InMemoryRedis } from "./in-memory-redis.js";
 import type { InProcessUdsTransport } from "./in-process-uds.js";
@@ -413,47 +414,61 @@ export type AcceptanceWorld<D extends string, T extends string> = {
   readonly entraUserToken: (overrides?: JwtClaims, signer?: JwtSigner) => Promise<string>;
 };
 
-type ComposedWiring = {
-  readonly wiring: RunStartWiring;
+/** What one identity composition varies by; everything else about it is the same in every acceptance world. */
+type IdentityWiringOptions<W> = {
+  /** composeRunAuthorityWiring, handed over by the world, which decides when its module loads. */
+  readonly compose: (input: Parameters<ComposeRunAuthorityWiringFn>[0]) => Result<W, unknown>;
+  /** The host env, parsed by the production config parser. */
+  readonly env: Readonly<Record<string, string>>;
+  readonly catalog: CapabilityCatalog;
+  readonly signers: AcceptanceSigners;
+  /** The wiring's audit channel. */
+  readonly audit: LogPort;
+  /** The ledger, Redis and issued credentials of an earlier world this one is a reboot of; fresh ones unless given. */
+  readonly ledger?: CredentialLedger | undefined;
+  readonly storage?: InMemoryRedis | undefined;
+  /** The Redis port the wiring is given: `storage.redis`, or a decoration of it. */
+  readonly redis?: (RedisPort & HitlRedisPort) | undefined;
+} & Pick<IdentityTransportOptions, "issued" | "graphAnswer" | "script">;
+
+export type IdentityWiring<W> = {
+  readonly wiring: W;
+  readonly config: HostConfig;
+  readonly ledger: CredentialLedger;
   readonly fakes: IdentityTransportFakes;
   readonly storage: InMemoryRedis;
-  readonly workerLogger: CapturingLogger;
-  readonly spans: readonly unknown[];
-  readonly auditRecords: readonly unknown[];
+  readonly redis: RedisPort & HitlRedisPort;
+  readonly logger: CapturingLogger;
+  readonly tracer: CapturingTracer;
 };
 
-/** The injected composeRunAuthorityWiring over the fakes, with the production catalog parser. */
-const composeWiring = async (
-  options: AcceptanceWorldOptions<string, string>,
-  ledger: CredentialLedger,
-): Promise<ComposedWiring> => {
-  const { parseCapabilityCatalog } = await import("../../../domain/capability-catalog.js");
-  const config = unwrap(parseHostConfig(identityDeploymentEnv(options.deployment)), "host config");
-  const catalog: CapabilityCatalog = unwrap(parseCapabilityCatalog(options.catalog), "test catalog");
+/**
+ * The production identity wiring over the fake identity transports: the one
+ * composition every acceptance world stands on, so a change to what
+ * composeRunAuthorityWiring takes is made here alone.
+ */
+export const composeIdentityWiring = <W>(options: IdentityWiringOptions<W>): IdentityWiring<W> => {
+  const { signers, catalog, audit } = options;
+  const config = unwrap(parseHostConfig(options.env), "host config");
+  const ledger = options.ledger ?? createCredentialLedger();
+  const storage = options.storage ?? createInMemoryRedis();
+  const redis = options.redis ?? storage.redis;
   const fakes = createIdentityTransports({
     ledger,
-    realm: { issuer: ACCEPTANCE_REALM.issuer, signer: options.signers.realm },
-    entra: { tenants: [ENTRA_TENANT], signer: options.signers.entra },
+    // An unbrokered host names no realm; its realm endpoint is never reached.
+    realm: { issuer: config.REALM_JWT_ISSUER ?? "", signer: signers.realm },
+    entra: { tenants: [ENTRA_TENANT], signer: signers.entra },
+    issued: options.issued,
+    graphAnswer: options.graphAnswer,
+    script: options.script,
   });
-  const storage = createInMemoryRedis();
-  const workerLogger = createCapturingLogger();
+  const logger = createCapturingLogger();
   const tracer = createCapturingTracer();
-  const audit = createCapturingAuditSink();
   const wiring = unwrap(
-    options.seams.composeRunAuthorityWiring({
-      config,
-      catalog,
-      redis: storage.redis,
-      routedTenant: TENANT_ID,
-      transports: fakes.transports,
-      logger: workerLogger,
-      tracer,
-      audit: audit.sink,
-      now: () => epochMsOf(Date.now()),
-    }),
+    options.compose({ config, catalog, redis, routedTenant: TENANT_ID, transports: fakes.transports, logger, tracer, audit, now: () => epochMsOf(Date.now()) }),
     "composeRunAuthorityWiring",
   );
-  return { wiring, fakes, storage, workerLogger, spans: tracer.spans, auditRecords: audit.records };
+  return { wiring, config, ledger, fakes, storage, redis, logger, tracer };
 };
 
 /** The route's in-memory circuit-breaker state, one fresh closed circuit per DAG. */
@@ -811,9 +826,16 @@ export const INVALID_ENTRA_TOKEN_CASES: { readonly [R in TokenClaimCheck]: Inval
 export const createAcceptanceWorld = async <D extends string, T extends string = never>(
   options: AcceptanceWorldOptions<D, T>,
 ): Promise<AcceptanceWorld<D, T>> => {
-  const ledger = createCredentialLedger();
-  const composed = await composeWiring(options, ledger);
-  const logger = composed.workerLogger;
+  const { parseCapabilityCatalog } = await import("../../../domain/capability-catalog.js");
+  const audit = createCapturingAuditSink();
+  const composed = composeIdentityWiring({
+    compose: options.seams.composeRunAuthorityWiring,
+    env: identityDeploymentEnv(options.deployment),
+    catalog: unwrap(parseCapabilityCatalog(options.catalog), "test catalog"),
+    signers: options.signers,
+    audit: audit.sink,
+  });
+  const { ledger, logger } = composed;
   const tokenStore = createRedisTokenStore(tokenStoreRedisOf(composed.storage.redis), TENANT_ID, KEYED_TOKEN_POSTURE, logger);
   const teamTokens = await mintTeamTokens(tokenStore, options.variant);
   const registry = freeze(Object.values<RegisteredDag>(options.dags), sha, Date.now());
@@ -837,8 +859,8 @@ export const createAcceptanceWorld = async <D extends string, T extends string =
     observed,
     workerLogger: logger,
     proxyLogger,
-    auditRecords: composed.auditRecords,
-    spans: composed.spans,
+    auditRecords: audit.records,
+    spans: composed.tracer.spans,
     uds,
     teamTokens,
     storage: composed.storage,

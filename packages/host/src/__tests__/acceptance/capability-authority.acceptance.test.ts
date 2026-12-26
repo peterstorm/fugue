@@ -54,62 +54,22 @@
  * failure is never cached; custody is written once and redeemed, never
  * rotated (D1); no credential material on any observable surface (FR-022).
  *
- * The wiring module loads inside each testcase (before the catalog parser),
+ * The world (three agents, scripted token endpoints, a run bracket to mint in)
+ * is support/capability-world.ts. Its wiring module loads inside each testcase,
  * so a failure to load it fails that testcase alone, never collection.
  */
 
-import { beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { decodeJwt } from "jose";
-import {
-  dagId as makeDagId,
-  formatFrameworkError,
-  invocationFor,
-  nodeId as makeNodeId,
-  runId as makeRunId,
-} from "@fuguejs/framework";
-import type { FrameworkError, Result, RunId, ScopedCapabilityHandle } from "@fuguejs/framework";
-import type { HttpPostResponse } from "../../adapters/fetch-http-post.js";
+import { formatFrameworkError } from "@fuguejs/framework";
+import type { FrameworkError, RunId } from "@fuguejs/framework";
 import { addDuration, durationOfMs, durationOfSeconds, epochMsOf } from "../../domain/duration.js";
-import { parseHostConfig } from "../../domain/config.js";
-import { redactSecret } from "../../domain/redacted-secret.js";
-import type { RegisteredDag } from "../../domain/registry.js";
 import type { ReauthorizationReason } from "../../domain/capability-authority-contract.js";
-import type { DynamicsReadHandle, MailSendHandle, SitesReadHandle } from "../../domain/capability-scope.js";
-import type {
-  AuthorizedRun,
-  DelegatedHeader,
-  EntraObjectId,
-  EntraTenantId,
-  RealmSubject,
-  RunAuthorityIdentity,
-  RunMintingAuthority,
-  RunStartWiring,
-  TokenEndpointTransport,
-} from "../../domain/run-authority-contract.js";
-import { ENTRA_EXCHANGE_AUDIENCE, createIdentityTransports } from "./support/identity-transports.js";
-import {
-  ON_BEHALF_OF_GRANT,
-  ENTRA_EXPIRES_IN_SEC,
-  createIssuedTokens,
-  issuedOfKind,
-  stringClaim,
-} from "./support/entra-token-endpoint.js";
-import { createCapturingAuditSink, createCapturingLogger, createCapturingTracer } from "./support/capturing-sinks.js";
+import { ENTRA_EXCHANGE_AUDIENCE } from "./support/identity-transports.js";
+import { ON_BEHALF_OF_GRANT, ENTRA_EXPIRES_IN_SEC, issuedOfKind, stringClaim } from "./support/entra-token-endpoint.js";
 import { createClockControl } from "./support/clock-control.js";
-import { createInMemoryRedis } from "./support/in-memory-redis.js";
-import { identityDeploymentEnv } from "./support/identity-deployment.js";
-import type { CapturedFormPost, IssuedTokens } from "./support/entra-token-endpoint.js";
-import type { IdentityTransportFakes } from "./support/identity-transports.js";
-import type { CapturingAuditSink, CapturingLogger, CapturingTracer } from "./support/capturing-sinks.js";
-import type { IdentityDeployment } from "./support/identity-deployment.js";
-import type { InMemoryRedis } from "./support/in-memory-redis.js";
-import {
-  assertCustodyCiphertextOnly,
-  assertNoCredentialMaterial,
-  capturedSurfaces,
-  createCredentialLedger,
-} from "./support/credential-sentinel.js";
-import type { CredentialLedger, CustodyOpenCheck, CustodyRecordAtRest } from "./support/credential-sentinel.js";
+import { assertCustodyCiphertextOnly, assertNoCredentialMaterial, capturedSurfaces } from "./support/credential-sentinel.js";
+import type { CustodyOpenCheck, CustodyRecordAtRest } from "./support/credential-sentinel.js";
 import {
   AGENT_CLIENT,
   AGENT_ENTRA_ID,
@@ -118,467 +78,60 @@ import {
   ENTRA_IDENTITY_MODELS as MODELS,
   ENTRA_STEPS,
   ENTRA_TENANT,
-  GRAPH_CATALOG,
   GRAPH_DEFAULT_SCOPE,
   SITES_READ_DELEGATED_SCOPE,
   MAIL_SEND,
-  NO_LLM_METER,
   SITES_READ,
-  TEAM_A,
   TEAM_IDENTITY,
-  TENANT_ID,
-  USER_OID,
   USER_SUB,
-  acceptanceDag,
   brokerAuditRecordsOf,
-  createAcceptanceSigners,
   custodyKeyOf,
-  delegatedAudienceOf,
-  identityDeploymentOf,
-  nowSec,
   onBehalfOfExchanges,
   RETIRED_CUSTODY_KID,
   refreshRequests,
   retireCustodyKid,
-  signEntraUserToken,
 } from "./support/acceptance-world.js";
-import type { AcceptanceSigners, BrokerAuditRecord, EntraIdentityModel as Model } from "./support/acceptance-world.js";
+import type { BrokerAuditRecord } from "./support/acceptance-world.js";
 import { probeOutcomeOfMint, transplantOpenCheck } from "./support/custody-transplant-probe.js";
 import { unwrap } from "./support/parse.js";
+import type { TokenEndpointScript } from "./support/identity-transports.js";
+import {
+  OPS_CLIENT,
+  IDLE_CLIENT,
+  OPS_ENTRA_ID,
+  IDLE_ENTRA_ID,
+  AGENTS,
+  DYNAMICS_READ,
+  DYNAMICS_HOST,
+  DAG_AGENT,
+  USER,
+  OTHER_USER,
+  userIdentity,
+  deploymentFor,
+  createWorld,
+  wiredWorld,
+  inRun,
+  expectHandle,
+  expectFailure,
+  clientOf,
+  brokeredCapabilityOf,
+  invoke,
+  presentedCredential,
+  egressOf,
+  egressSince,
+  NO_EGRESS,
+  refuseRefresh,
+  authorityCause,
+} from "./support/capability-world.js";
+import type { BrokeredCapability, DagKey, TestUser, World, OpenRun } from "./support/capability-world.js";
 
-// ── Deployment ───────────────────────────────────────────────────────────────
+// ── What the requests and records name ───────────────────────────────────────
 
-const OPS_CLIENT = "fugue-agent-ops";
-const IDLE_CLIENT = "fugue-agent-idle";
-const OPS_ENTRA_ID = "d4c3b2a1-6f5e-4b7a-8c9d-1e2f3a4b5c6d";
-const IDLE_ENTRA_ID = "e5d4c3b2-7a6f-4c8b-9d0e-2f3a4b5c6d7e";
-const AGENTS = [AGENT_CLIENT, OPS_CLIENT, IDLE_CLIENT] as const;
-type Agent = (typeof AGENTS)[number];
-const ENTRA_IDENTITY_OF: Readonly<Record<Agent, string>> = {
-  [AGENT_CLIENT]: AGENT_ENTRA_ID,
-  [OPS_CLIENT]: OPS_ENTRA_ID,
-  [IDLE_CLIENT]: IDLE_ENTRA_ID,
-};
-/** Under agent-id, each agent's own blueprint (ENTRA_AGENT_BLUEPRINTS): never shared (NFR-011). */
-const BLUEPRINT_OF: Readonly<Record<Agent, string>> = {
-  [AGENT_CLIENT]: BLUEPRINT,
-  [OPS_CLIENT]: "b2e3c4d5-6f70-4829-b0c1-d2e3f4a5b6c7",
-  [IDLE_CLIENT]: "b3e4c5d6-7081-4930-a1d2-e3f4a5b6c7d8",
-};
-
-const DYNAMICS_READ = "dynamics:read";
-type BrokeredCapability = typeof MAIL_SEND | typeof SITES_READ | typeof DYNAMICS_READ;
-
-/** The parsed test catalog (OOS-004), identical under both models (FR-011): the Graph pair and a Dataverse capability. */
-const TEST_CATALOG = {
-  ...GRAPH_CATALOG,
-  [DYNAMICS_READ]: { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] },
-} as const;
-
-/** The realm-side assignment (AGENT_CLIENT_SCOPES): the idle agent holds none. */
-const AGENT_SCOPES: Readonly<Record<Agent, readonly BrokeredCapability[]>> = {
-  [AGENT_CLIENT]: [MAIL_SEND, SITES_READ, DYNAMICS_READ],
-  [OPS_CLIENT]: [MAIL_SEND, SITES_READ],
-  [IDLE_CLIENT]: [],
-};
-
-const DYNAMICS_HOST = "acme.crm4.dynamics.com";
-/** The scope a delegated dynamics read is requested for: exactly its catalog permission (ADR-0106). */
-const DYNAMICS_DELEGATED_SCOPE = `https://${DYNAMICS_HOST}/user_impersonation`;
 const CLIENT_ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 const TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange";
-const FRONTEND_CLIENT = "leaddesk-frontend";
 const CUSTODY_DEFAULT_MAX_MS = 604_800_000;
-
-/** The behaviour deployment's realm and delegation legs, spelled by the shared world. */
-const BASE_DEPLOYMENT = identityDeploymentOf({ mappedDags: [] });
-const DELEGATED_SCOPE = BASE_DEPLOYMENT.delegation?.scope ?? "access_agent";
-
-// ── DAGs (identical under both models) ───────────────────────────────────────
-
-const DAGS = {
-  mailApp: acceptanceDag("mail-app-dag", TEAM_A, [
-    { id: "send", requires: [MAIL_SEND] },
-    { id: "send-again", requires: [MAIL_SEND] },
-  ]),
-  opsApp: acceptanceDag("ops-app-dag", TEAM_A, [{ id: "send", requires: [MAIL_SEND] }]),
-  idleApp: acceptanceDag("idle-app-dag", TEAM_A, [{ id: "send", requires: [MAIL_SEND] }]),
-  mailMixed: acceptanceDag("mail-mixed-dag", TEAM_A, [
-    { id: "act", requires: [MAIL_SEND, SITES_READ] },
-    { id: "act-again", requires: [MAIL_SEND, SITES_READ] },
-  ]),
-  mailDelegated: acceptanceDag("mail-delegated-dag", TEAM_A, [
-    { id: "read-site", requires: [SITES_READ] },
-    { id: "read-crm", requires: [DYNAMICS_READ] },
-    { id: "read-site-again", requires: [SITES_READ] },
-  ]),
-} as const;
-
-type DagKey = keyof typeof DAGS;
-
-const DAG_AGENT: Readonly<Record<DagKey, Agent>> = {
-  mailApp: AGENT_CLIENT,
-  opsApp: OPS_CLIENT,
-  idleApp: IDLE_CLIENT,
-  mailMixed: AGENT_CLIENT,
-  mailDelegated: AGENT_CLIENT,
-};
-
-// ── Run identities ───────────────────────────────────────────────────────────
-
-type TestUser = { readonly sub: string; readonly oid: string };
-const USER: TestUser = { sub: USER_SUB, oid: USER_OID };
-const OTHER_USER: TestUser = { sub: "realm-user-9c4d", oid: "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e" };
-
-/**
- * The realm identity the auth middleware hands admission for a user. Test
- * constants stand in for the verified realm claims: CT-1 decides that path, so
- * the brand casts below are the only ones in this file.
- */
-const userIdentity = (user: TestUser): RunAuthorityIdentity => ({
-  kind: "user",
-  sub: user.sub as RealmSubject,
-  azp: FRONTEND_CLIENT,
-  entra: { oid: user.oid as EntraObjectId, tid: ENTRA_TENANT as EntraTenantId },
-});
-
-// ── The world ────────────────────────────────────────────────────────────────
-
-/** How the Entra leg is configured: wired for a model, or dark with no presence key or only the tenant. */
-type Leg = { readonly kind: "wired"; readonly model: Model } | { readonly kind: "dark"; readonly presence: "none" | "tenant-only" };
-
-/** A scripted token-endpoint answer, a transport rejection, or undefined for the default answer. */
-type Responder = (request: CapturedFormPost) => HttpPostResponse | { readonly reject: "timeout" | "network" } | undefined;
-
-type World = {
-  readonly leg: Leg;
-  readonly wiring: RunStartWiring;
-  readonly ledger: CredentialLedger;
-  readonly fakes: IdentityTransportFakes;
-  readonly storage: InMemoryRedis;
-  readonly logger: CapturingLogger;
-  readonly tracer: CapturingTracer;
-  readonly audit: CapturingAuditSink;
-  /** Every token request each endpoint received, rejected and scripted ones included. */
-  readonly calls: { readonly realm: CapturedFormPost[]; readonly entra: CapturedFormPost[] };
-  /** Per-test fault and answer scripts, read on every request. */
-  readonly respond: { realm?: Responder; entra?: Responder };
-  readonly realmAssertions: string[];
-  readonly userTokens: string[];
-  readonly issued: IssuedTokens;
-  readonly errors: FrameworkError[];
-  readonly handles: ScopedCapabilityHandle[];
-  readonly origins: unknown[];
-  /** A user's Entra token for the wired leg's delegated audience (delegatedAudienceOf); a dark leg has no model to audience one for. */
-  readonly entraUserToken: (user: TestUser, agent: Agent) => Promise<string>;
-  readonly signedRealmAssertion: (agent: Agent, claims: { readonly aud: readonly string[]; readonly scope: string }) => Promise<string>;
-  nextRun: number;
-};
-
-let signers: AcceptanceSigners;
-
-beforeAll(async () => {
-  signers = await createAcceptanceSigners();
-});
-
-const deploymentFor = (leg: Leg): IdentityDeployment => ({
-  ...BASE_DEPLOYMENT,
-  agentClientMap: Object.fromEntries((Object.keys(DAGS) as DagKey[]).map((k) => [DAGS[k].id, DAG_AGENT[k]])),
-  agentClientCredentials: Object.fromEntries(AGENTS.map((a) => [a, { clientId: a, clientSecret: `${a}-realm-secret` }])),
-  entra:
-    leg.kind === "wired"
-      ? {
-          tenant: ENTRA_TENANT,
-          model: leg.model,
-          ...(leg.model === "agent-id" ? { blueprints: BLUEPRINT_OF } : {}),
-          agentIdentities: ENTRA_IDENTITY_OF,
-        }
-      : undefined,
-});
-
-/**
- * The host env: the deployment, the realm-side scope assignment and the
- * Dataverse host, then the testcase's overrides; a dark leg keeps at most its
- * tenant.
- */
-const envFor = (leg: Leg, overrides: Readonly<Record<string, string>>): Record<string, string> => {
-  const env: Record<string, string> = {
-    ...identityDeploymentEnv(deploymentFor(leg)),
-    AGENT_CLIENT_SCOPES: JSON.stringify(AGENT_SCOPES),
-    DYNAMICS_ORG_HOST: DYNAMICS_HOST,
-    ...overrides,
-  };
-  if (leg.kind === "dark" && leg.presence === "tenant-only") env.ENTRA_TENANT_ID = ENTRA_TENANT;
-  return env;
-};
-
-const transportRejection = (reject: "timeout" | "network"): Error =>
-  reject === "timeout" ? new DOMException("The operation was aborted due to timeout", "TimeoutError") : new TypeError("fetch failed");
-
-/** Wraps a fake token endpoint: records every request, answers by the test's responder first, else by the fake. */
-const instrumented = (
-  inner: TokenEndpointTransport,
-  calls: CapturedFormPost[],
-  responder: () => Responder | undefined,
-  answered: (response: HttpPostResponse) => void,
-): TokenEndpointTransport => ({
-  post: async (url, body) => {
-    const request: CapturedFormPost = { url, form: Object.fromEntries(new URLSearchParams(body)) };
-    calls.push(request);
-    const scripted = responder()?.(request);
-    if (scripted !== undefined && "reject" in scripted) throw transportRejection(scripted.reject);
-    const response = scripted ?? (await inner.post(url, body));
-    answered(response);
-    return response;
-  },
-});
-
-const createWorld = async (leg: Leg, envOverrides: Readonly<Record<string, string>> = {}): Promise<World> => {
-  const { composeRunAuthorityWiring } = await import("../../adapters/run-authority-wiring.js");
-  const { parseCapabilityCatalog } = await import("../../domain/capability-catalog.js");
-  const config = unwrap(parseHostConfig(envFor(leg, envOverrides)), "host config");
-  const catalog = unwrap(parseCapabilityCatalog(TEST_CATALOG), "test catalog");
-  const ledger = createCredentialLedger();
-  const issued = createIssuedTokens();
-  const realmIssuer = BASE_DEPLOYMENT.realm?.issuer ?? "";
-  const fakes = createIdentityTransports({
-    ledger,
-    realm: { issuer: realmIssuer, signer: signers.realm },
-    entra: { tenants: [ENTRA_TENANT], signer: signers.entra },
-    issued,
-  });
-  const storage = createInMemoryRedis();
-  const logger = createCapturingLogger();
-  const tracer = createCapturingTracer();
-  const audit = createCapturingAuditSink();
-  const calls = { realm: [] as CapturedFormPost[], entra: [] as CapturedFormPost[] };
-  const respond: World["respond"] = {};
-  const realmAssertions: string[] = [];
-  const userTokens: string[] = [];
-  const transports = {
-    ...fakes.transports,
-    realmToken: instrumented(fakes.transports.realmToken, calls.realm, () => respond.realm, (response) => {
-      if (response.status === 200 && typeof response.json.access_token === "string") realmAssertions.push(response.json.access_token);
-    }),
-    entraToken: instrumented(fakes.transports.entraToken, calls.entra, () => respond.entra, () => undefined),
-  };
-  const wiring = unwrap(
-    composeRunAuthorityWiring({
-      config,
-      catalog,
-      redis: storage.redis,
-      routedTenant: TENANT_ID,
-      transports,
-      logger,
-      tracer,
-      audit: audit.sink,
-      now: () => epochMsOf(Date.now()),
-    }),
-    "composeRunAuthorityWiring",
-  );
-  return {
-    leg,
-    wiring,
-    ledger,
-    fakes,
-    storage,
-    logger,
-    tracer,
-    audit,
-    calls,
-    respond,
-    realmAssertions,
-    userTokens,
-    issued,
-    errors: [],
-    handles: [],
-    origins: [],
-    nextRun: 0,
-    entraUserToken: async (user, agent) => {
-      if (leg.kind === "dark") throw new Error("a dark Entra leg has no identity model, so no delegated audience to issue a user token for");
-      const token = await signEntraUserToken({
-        signer: signers.entra,
-        ledger,
-        kind: "entra-user-token",
-        claims: { oid: user.oid, sub: `entra-pairwise-${user.oid}` },
-        delegatedScope: DELEGATED_SCOPE,
-        audience: delegatedAudienceOf(leg.model, ENTRA_IDENTITY_OF[agent], BLUEPRINT_OF[agent]),
-      });
-      userTokens.push(token);
-      return token;
-    },
-    signedRealmAssertion: async (agent, claims) => {
-      const token = await signers.realm.sign({
-        iss: realmIssuer,
-        aud: claims.aud,
-        azp: agent,
-        sub: `service-account-${agent}`,
-        scope: claims.scope,
-        iat: nowSec(),
-        exp: nowSec() + 300,
-        jti: ledger.sentinels["realm-assertion"],
-      });
-      ledger.record("realm-assertion", token);
-      return token;
-    },
-  };
-};
-
-const wiredWorld = (model: Model, envOverrides: Readonly<Record<string, string>> = {}): Promise<World> =>
-  createWorld({ kind: "wired", model }, envOverrides);
-
-// ── Runs and mints ───────────────────────────────────────────────────────────
-
-type MintResult = Result<ScopedCapabilityHandle, FrameworkError>;
-
-type OpenRun = {
-  readonly runId: RunId;
-  readonly authorized: AuthorizedRun;
-  readonly minting: RunMintingAuthority;
-  readonly deadlineMs: number;
-  /** Mint through the run's broker, the Invocation derived by invocationFor. */
-  readonly mint: (node: string, requires: readonly BrokeredCapability[]) => Promise<MintResult>;
-};
-
-type RunSpec = {
-  readonly dag: DagKey;
-  readonly identity: RunAuthorityIdentity;
-  /** The Entra user token's user, for a user-delegated run. */
-  readonly delegatedFor?: TestUser;
-  readonly windowMs?: number;
-};
-
-/** Admit a run with the wiring's admitRunAuthority and run the body inside its withEstablishedAuthority bracket. */
-const inRun = async <T>(w: World, spec: RunSpec, body: (run: OpenRun) => Promise<T>): Promise<T> => {
-  const registered: RegisteredDag = DAGS[spec.dag];
-  const runId = makeRunId(`cap-run-${++w.nextRun}`);
-  const header: DelegatedHeader =
-    spec.delegatedFor === undefined
-      ? { kind: "absent" }
-      : { kind: "present", token: redactSecret(await w.entraUserToken(spec.delegatedFor, DAG_AGENT[spec.dag])) };
-  const admitted = unwrap(await w.wiring.admitRunAuthority(spec.identity, registered, header, runId), "admission");
-  const established = await w.wiring.lifecycle.withEstablishedAuthority(
-    admitted,
-    durationOfMs(spec.windowMs ?? 60_000),
-    async (authorized, deadlineMs) => {
-      if (authorized.kind !== "brokered") throw new Error(`expected a brokered run, got ${authorized.kind}`);
-      const minting = authorized.minting;
-      w.origins.push(minting.origin);
-      const mint = async (node: string, requires: readonly BrokeredCapability[]): Promise<MintResult> => {
-        const invocation = invocationFor(
-          { ...minting, meterLlm: NO_LLM_METER },
-          { runId, dagId: makeDagId(registered.id), nodeId: makeNodeId(node) },
-        );
-        const minted = await minting.broker.mintFor(invocation, requires);
-        if (minted.ok) w.handles.push(minted.value);
-        else w.errors.push(minted.error);
-        return minted;
-      };
-      const value = await body({ runId, authorized, minting, deadlineMs, mint });
-      return { ending: { outcome: "completed" }, value };
-    },
-  );
-  return unwrap(established, "establishment");
-};
-
-const expectHandle = (minted: MintResult): ScopedCapabilityHandle => {
-  if (!minted.ok) throw new Error(`expected a handle, got ${formatFrameworkError(minted.error)}`);
-  return minted.value;
-};
-
-const expectFailure = (minted: MintResult): FrameworkError => {
-  if (minted.ok) throw new Error(`expected a typed failure, got a handle for ${Object.keys(minted.value).join(", ")}`);
-  return minted.error;
-};
-
-const MESSAGE = { from: "agent@acme.test", to: "ops@acme.test", subject: "acceptance", body: "hello" };
-
-type HandleClients = {
-  readonly [MAIL_SEND]: MailSendHandle;
-  readonly [SITES_READ]: SitesReadHandle;
-  readonly [DYNAMICS_READ]: DynamicsReadHandle;
-};
-
-/** A handle entry's client, read at the entry's own type: a missing entry or one that is not a non-llm binding fails the testcase. */
-const nonLlmClientOf = <T>(entry: { readonly clientKind: string; readonly client: T } | undefined, capability: BrokeredCapability): T => {
-  if (entry === undefined) throw new Error(`the handle carries no ${capability}`);
-  expect(entry.clientKind).toBe("non-llm");
-  return entry.client;
-};
-
-/** Each capability's entry, read through the handle's registry-typed key: its client type is the handle the catalog assigns it. */
-const CLIENT_READERS: { readonly [C in BrokeredCapability]: (handle: ScopedCapabilityHandle) => HandleClients[C] } = {
-  [MAIL_SEND]: (handle) => nonLlmClientOf(handle[MAIL_SEND], MAIL_SEND),
-  [SITES_READ]: (handle) => nonLlmClientOf(handle[SITES_READ], SITES_READ),
-  [DYNAMICS_READ]: (handle) => nonLlmClientOf(handle[DYNAMICS_READ], DYNAMICS_READ),
-};
-
-const clientOf = <C extends BrokeredCapability>(handle: ScopedCapabilityHandle, capability: C): HandleClients[C] =>
-  CLIENT_READERS[capability](handle);
-
-const isBrokeredCapability = (key: string): key is BrokeredCapability => Object.hasOwn(CLIENT_READERS, key);
-
-/** A handle key read as the brokered capability it names; any other key fails the testcase. */
-const brokeredCapabilityOf = (key: string): BrokeredCapability => {
-  if (!isBrokeredCapability(key)) throw new Error(`the handle carries ${key}, which no DAG here declares`);
-  return key;
-};
-
-/** Invoke the capability's one operation, so its credential reaches the Graph transport. */
-const invoke = async (handle: ScopedCapabilityHandle, capability: BrokeredCapability): Promise<unknown> => {
-  if (capability === MAIL_SEND) return clientOf(handle, MAIL_SEND).sendMail(MESSAGE);
-  if (capability === SITES_READ) return clientOf(handle, SITES_READ).readSite("site-1");
-  return clientOf(handle, DYNAMICS_READ).read({ entity: "accounts" });
-};
-
-/** The bearer a handle presents downstream, and what the fake Entra endpoint issued it for. */
-const presentedCredential = async (w: World, handle: ScopedCapabilityHandle, capability: BrokeredCapability) => {
-  const before = w.fakes.requests.graph.length;
-  await invoke(handle, capability);
-  const request = w.fakes.requests.graph[before];
-  if (request === undefined) throw new Error(`${capability} made no downstream request`);
-  const issued = w.issued.get(request.bearer);
-  if (issued === undefined) throw new Error(`${capability} presented a bearer the Entra fake never issued`);
-  return { ...issued, url: request.url };
-};
-
-type Egress = { readonly realm: number; readonly entra: number; readonly graph: number };
-
-const egressOf = (w: World): Egress => ({
-  realm: w.calls.realm.length,
-  entra: w.calls.entra.length,
-  graph: w.fakes.requests.graph.length,
-});
-
-const egressSince = (w: World, before: Egress): Egress => {
-  const now = egressOf(w);
-  return { realm: now.realm - before.realm, entra: now.entra - before.entra, graph: now.graph - before.graph };
-};
-
-const NO_EGRESS: Egress = { realm: 0, entra: 0, graph: 0 };
-
-/**
- * Script Entra to refuse every refresh redeem with invalid_grant AADSTS`code`.
- * With a `description`, the error_description is that text followed by the
- * presented refresh token, so the scans see a credential echoed in a refusal.
- * Every other request takes the default answer.
- */
-const refuseRefresh = (w: World, refusal: { readonly code: number; readonly description?: string }): void => {
-  w.respond.entra = (r) =>
-    r.form.grant_type === "refresh_token"
-      ? {
-          status: 400,
-          json: {
-            error: "invalid_grant",
-            ...(refusal.description === undefined ? {} : { error_description: `${refusal.description} ${r.form.refresh_token ?? ""}` }),
-            error_codes: [refusal.code],
-          },
-        }
-      : undefined;
-};
-
-const authorityCause = (error: FrameworkError): unknown =>
-  error.kind === "authority-unavailable" ? error.cause : { notAuthorityUnavailable: error.kind };
+/** The scope a delegated dynamics read is requested for: exactly its catalog permission (ADR-0106). */
+const DYNAMICS_DELEGATED_SCOPE = `https://${DYNAMICS_HOST}/user_impersonation`;
 
 // ── Audit records ────────────────────────────────────────────────────────────
 
@@ -1316,7 +869,7 @@ const FEDERATION_REJECTIONS = [
 type TransientRow = {
   readonly hop: "realm" | "entra";
   readonly label: string;
-  readonly respond: Responder;
+  readonly respond: TokenEndpointScript;
 };
 
 const TRANSIENT_ROWS: readonly TransientRow[] = [

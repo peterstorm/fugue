@@ -2,9 +2,9 @@
  * The one LogPort the lifecycle harnesses observe supervisor exits through.
  *
  * The adapter and the supervise loop report a supervisor's exit only in their
- * log lines, so this is the single place that knows those lines' wording and
- * shape: a change to either breaks this module's parser, not two harnesses
- * that drifted apart.
+ * log lines, each naming its `SupervisorExitEvent` (supervisor-exit.ts). This is
+ * the single place that reads those lines, by that field, never by their
+ * wording. A healthy harness run has only the restart, give-up and reaped ones.
  *
  * Every warn and error line is parsed once (`supervisorExitLineOf`) into what
  * it reports, so a line is either one the harness expects or counted against
@@ -24,13 +24,14 @@
  */
 
 import type { LogPort } from "../../../ports.js";
+import type { SupervisorExitEvent } from "../../../supervisor/lifecycle/supervisor-exit.js";
 
-/** The adapter's info line for a supervisor exit the reaper collected (bun-init-process-adapter.ts). */
-const REAPER_COLLECTED = "supervisor exit collected by the PID-1 reaper";
-/** The supervise loop's warn line for a restart within budget (thin-init.ts). */
-const RESTARTING = "supervisor exited; restarting";
-/** The supervise loop's error line for a give-up (thin-init.ts). */
-const CRASH_LOOP_GIVE_UP = "supervisor crash-loop budget exhausted";
+const REAPER_COLLECTED: SupervisorExitEvent = "supervisor-exit-reaped";
+/** The loop's own lines: the event each names, and the level it is logged at. */
+const LOOP_LINES = {
+  warn: { event: "supervisor-restarting", kind: "restart" },
+  error: { event: "supervisor-crash-loop", kind: "give-up" },
+} as const satisfies Record<"warn" | "error", { readonly event: SupervisorExitEvent; readonly kind: string }>;
 
 /** A supervisor's exit code as the port reports it: a code, or `null` for none. */
 export type SupervisorExitCode = number | null;
@@ -52,9 +53,9 @@ export const supervisorExitLineOf = (
   msg: string,
   data: Record<string, unknown> | undefined,
 ): SupervisorExitLine => {
-  const kind = level === "warn" && msg.includes(RESTARTING) ? "restart" : level === "error" && msg.includes(CRASH_LOOP_GIVE_UP) ? "give-up" : undefined;
-  const exitCode = exitCodeOf(data);
-  return kind !== undefined && exitCode !== undefined ? { kind, exitCode } : { kind: "unexpected", level, msg, data };
+  const { event, kind } = LOOP_LINES[level];
+  const exitCode = data?.["event"] === event ? exitCodeOf(data) : undefined;
+  return exitCode === undefined ? { kind: "unexpected", level, msg, data } : { kind, exitCode };
 };
 
 export type SupervisorExitObserver = {
@@ -73,8 +74,8 @@ export const supervisorExitObserver = (): SupervisorExitObserver => {
     if (line.kind === "unexpected") console.error(`[${level}] ${msg}`, JSON.stringify(data));
   };
   const logger: LogPort = {
-    info: (msg) => {
-      if (msg.includes(REAPER_COLLECTED)) reaperCollected += 1;
+    info: (_msg, data) => {
+      if (data?.["event"] === REAPER_COLLECTED) reaperCollected += 1;
     },
     warn: observe("warn"),
     error: observe("error"),

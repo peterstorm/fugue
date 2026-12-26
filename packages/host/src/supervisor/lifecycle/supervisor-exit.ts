@@ -21,6 +21,32 @@ import { match } from "ts-pattern";
  */
 export const ABNORMAL_SUPERVISOR_EXIT = -1;
 
+/**
+ * What a log line about a supervisor's exit reports, carried in its `event`
+ * field: every such line of the supervise loop and of the adapter has one.
+ * Whoever acts on those lines (an alert, the lifecycle harnesses) reads the
+ * field, so the wording beside it stays free to change.
+ */
+export type SupervisorExitEvent =
+  /** The supervise loop restarts the supervisor, within its budget. */
+  | "supervisor-restarting"
+  /** The supervise loop gives up: the crash-loop budget is spent. */
+  | "supervisor-crash-loop"
+  /** The supervisor was killed or failed while the pod was shutting down. */
+  | "supervisor-shutdown-failed"
+  /** The PID-1 reaper collected the exit before Bun's own wait did. */
+  | "supervisor-exit-reaped"
+  /** Bun's own wait failed; the reaper's recorded status stands. */
+  | "supervisor-wait-failed"
+  /** No waiter has the exit's status: it counts as an abnormal exit. */
+  | "supervisor-exit-unaccounted";
+
+/** `data` as the log fields of a line reporting `event`, which `data` cannot replace. */
+export const supervisorExitLog = <E extends SupervisorExitEvent, D extends object>(
+  event: E,
+  data: D & { readonly event?: never },
+): { readonly event: E } & D => ({ event, ...data });
+
 /** How a child terminated, decoded from a raw POSIX wait status. */
 export type ChildTermination =
   | { readonly kind: "exited"; readonly code: number }

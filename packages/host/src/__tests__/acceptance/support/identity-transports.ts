@@ -20,8 +20,11 @@ import { createIssuedTokens, entraTokenAnswer } from "./entra-token-endpoint.js"
 import type { EntraCredentialValues, IssuedTokens, CapturedFormPost } from "./entra-token-endpoint.js";
 import type { JwtSigner } from "./jwt-signer.js";
 
-/** A scripted answer for one token request; `undefined` falls through to the default answer. */
-export type TokenEndpointScript = (request: CapturedFormPost) => HttpPostResponse | undefined;
+/** A transport that never answered: the request timed out, or the network failed. */
+type TransportRejection = { readonly reject: "timeout" | "network" };
+
+/** A scripted answer for one token request, or its transport's rejection; `undefined` falls through to the default answer. */
+export type TokenEndpointScript = (request: CapturedFormPost) => HttpPostResponse | TransportRejection | undefined;
 
 export type IdentityRequests = {
   readonly realmToken: readonly CapturedFormPost[];
@@ -36,6 +39,8 @@ export type IdentityTransportFakes = {
   readonly requests: IdentityRequests;
   /** Every credential the Entra token endpoint issued, keyed by its value: what it was issued for. */
   readonly issued: IssuedTokens;
+  /** Every assertion the realm token endpoint issued by its default answer, in order. */
+  readonly realmAssertions: readonly string[];
   /** The Entra requests that were on-behalf-of exchanges. */
   readonly onBehalfOfExchanges: () => readonly CapturedFormPost[];
   /** Realm-token, Entra-token and Graph requests: every token or resource egress (JWKS excluded). */
@@ -57,12 +62,12 @@ export type IdentityTransportOptions = {
    * refresh credentials against: a fresh one unless a rebooted host shares an
    * earlier host's, so a refresh credential issued before the reboot still redeems.
    */
-  readonly issued?: IssuedTokens;
+  readonly issued?: IssuedTokens | undefined;
   /** The values the Entra token endpoint issues: tagged per issue (the default), or each kind's bare sentinel. */
   readonly entraCredentials?: EntraCredentialValues;
   /** How the Graph transport answers each request; 200 with an empty body unless given. */
-  readonly graphAnswer?: (request: GraphRequest) => GraphResponse;
-  readonly script?: { readonly realmToken?: TokenEndpointScript; readonly entraToken?: TokenEndpointScript };
+  readonly graphAnswer?: ((request: GraphRequest) => GraphResponse) | undefined;
+  readonly script?: { readonly realmToken?: TokenEndpointScript; readonly entraToken?: TokenEndpointScript } | undefined;
 };
 
 const formOf = (url: string, body: string): CapturedFormPost => ({
@@ -83,7 +88,7 @@ export const REALM_ASSERTION_KID = "realm-assertion-key";
 
 /** A realm token endpoint answering client_credentials, scope "entra-exchange <capability>", with an RS256 assertion whose aud and scope carry exactly what the realm granted (AD-4). */
 const realmTokenAnswer =
-  (options: Pick<IdentityTransportOptions, "ledger" | "realm">) =>
+  (options: Pick<IdentityTransportOptions, "ledger" | "realm">, issued: string[]) =>
   async (request: CapturedFormPost): Promise<HttpPostResponse> => {
     if (request.form.grant_type !== "client_credentials") {
       return { status: 400, json: { error: "unsupported_grant_type" } };
@@ -103,10 +108,14 @@ const realmTokenAnswer =
       { kid: REALM_ASSERTION_KID },
     );
     options.ledger.record("realm-assertion", assertion);
+    issued.push(assertion);
     return { status: 200, json: { token_type: "Bearer", access_token: assertion, expires_in: 300, scope } };
   };
 
-/** A form-POST transport that captures each request, then answers it by script or, failing that, by default. */
+const rejectionError = ({ reject }: TransportRejection): Error =>
+  reject === "timeout" ? new DOMException("The operation was aborted due to timeout", "TimeoutError") : new TypeError("fetch failed");
+
+/** A form-POST transport that captures each request, then answers or rejects it by script or, failing that, answers by default. */
 const capturingTokenEndpoint = (
   captured: CapturedFormPost[],
   scripted: TokenEndpointScript | undefined,
@@ -115,7 +124,10 @@ const capturingTokenEndpoint = (
   post: async (url, body) => {
     const request = formOf(url, body);
     captured.push(request);
-    return scripted?.(request) ?? (await answer(request));
+    const scriptedAnswer = scripted?.(request);
+    if (scriptedAnswer === undefined) return answer(request);
+    if ("reject" in scriptedAnswer) throw rejectionError(scriptedAnswer);
+    return scriptedAnswer;
   },
 });
 
@@ -143,10 +155,11 @@ export const createIdentityTransports = (options: IdentityTransportOptions): Ide
   const entraToken: CapturedFormPost[] = [];
   const entraJwks: string[] = [];
   const graph: GraphRequest[] = [];
+  const realmAssertions: string[] = [];
   const issued = options.issued ?? createIssuedTokens();
 
   const transports: IdentityTransports = {
-    realmToken: capturingTokenEndpoint(realmToken, options.script?.realmToken, realmTokenAnswer(options)),
+    realmToken: capturingTokenEndpoint(realmToken, options.script?.realmToken, realmTokenAnswer(options, realmAssertions)),
     entraToken: capturingTokenEndpoint(
       entraToken,
       options.script?.entraToken,
@@ -160,6 +173,7 @@ export const createIdentityTransports = (options: IdentityTransportOptions): Ide
     transports,
     requests: { realmToken, entraToken, entraJwks, graph },
     issued,
+    realmAssertions,
     onBehalfOfExchanges: () => entraToken.filter((r) => r.form.requested_token_use === "on_behalf_of"),
     tokenEgress: () => realmToken.length + entraToken.length + graph.length,
   };
