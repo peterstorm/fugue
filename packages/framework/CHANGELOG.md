@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-12-26
+
 ### Added
 
 - **A lost audit record is counted and can raise an alert** ([ADR-0129](../../docs/adr/0129-a-refused-audit-write-is-counted.md)).
