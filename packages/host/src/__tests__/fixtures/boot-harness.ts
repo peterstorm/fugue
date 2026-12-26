@@ -27,7 +27,7 @@ import type { Capability, CapabilityHandle, DagId } from "@fuguejs/framework";
 import { createHost, type HostDeps, type HostInstance } from "../../host.js";
 import type { HostConfig } from "../../domain/config.js";
 import type { DagRegistration } from "../../domain/dag-registration.js";
-import type { BulkLoadResult, LoadResult, ModuleLoaderPort } from "../../ports.js";
+import type { BulkLoadResult, LoadResult, LogPort, ModuleLoaderPort } from "../../ports.js";
 import { fakeGit, fakeInfra, fakeLoader, fakeRedis, makeConfig, mkTenant, testLogger } from "./host-boot-fakes.js";
 import { TEST_TOKEN_STORE_KEYS } from "./team-token.js";
 
@@ -44,12 +44,14 @@ export type Boot = {
 
 /**
  * A boot's inputs: the env `makeConfig` parses, the static capabilities beside
- * the probe, and any HostDeps port to substitute. The config, shared infra,
+ * the probe, the log its audit records go to (silent unless given), and any
+ * HostDeps port to substitute. The config, shared infra,
  * logger, tenant and bind are the harness's own.
  */
 export type BootRequest = Omit<Partial<HostDeps>, "config" | "sharedInfra" | "logger" | "tenant" | "bind"> & {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly capabilities?: readonly CapabilityHandle[];
+  readonly auditLogger?: LogPort;
 };
 
 export type BootHarness = {
@@ -80,10 +82,11 @@ export const bootHarness = (socketPrefix: string): BootHarness => {
   const hosts: HostInstance[] = [];
   const sockets: string[] = [];
 
-  const boot = async ({ env = {}, capabilities = [], ...deps }: BootRequest = {}): Promise<Boot> => {
+  const boot = async ({ env = {}, capabilities = [], auditLogger, ...deps }: BootRequest = {}): Promise<Boot> => {
     const socket = join(tmpdir(), `${socketPrefix}-${crypto.randomUUID()}.sock`);
     sockets.push(socket);
     const redis = fakeRedis();
+    const infra = fakeInfra(redis.redis);
     const logger = testLogger();
     const probe = probeCapability();
     // A production worker carries a token-store keyring; a test that boots an
@@ -94,7 +97,7 @@ export const bootHarness = (socketPrefix: string): BootHarness => {
       git: fakeGit(),
       loader: fakeLoader(),
       redis: redis.port,
-      sharedInfra: { ...fakeInfra(redis.redis), capabilities: [probe.handle, ...capabilities] },
+      sharedInfra: { ...infra, logger: auditLogger ?? infra.logger, capabilities: [probe.handle, ...capabilities] },
       logger,
       tenant: mkTenant("acme"),
       bind: { unix: socket },

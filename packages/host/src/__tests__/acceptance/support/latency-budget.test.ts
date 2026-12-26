@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { TIMED_SAMPLES, WARM_UP_ITERATIONS, measureLatency, nearestRankPercentile, parseLatencyMeasurement } from "./latency-budget.js";
+import { TIMED_SAMPLES, WARM_UP_ITERATIONS, iterationsOf, measureLatency, nearestRankPercentile, parseLatencyMeasurement } from "./latency-budget.js";
 import { unwrap } from "./parse.js";
 
 const oneTo = (n: number): readonly number[] => Array.from({ length: n }, (_, i) => i + 1);
@@ -102,7 +102,27 @@ describe("measureLatency", () => {
       samples: 20,
     });
     expect(iteration).toBe(warmUps + 20);
-    expect(report).toEqual({ label: "fake clock", budgetMs: 50, warmUps, samples: 20, p50Ms: 10, p95Ms: 19, maxMs: 20 });
+    expect(report).toEqual({ label: "fake clock", budgetMs: 50, warmUps, samples: 20, attempts: 1, p50Ms: 10, p95Ms: 19, maxMs: 20 });
+  });
+
+  /** Each attempt's one sample costs what `costs` says, in order. */
+  const attemptsCosting = async (...costs: readonly number[]) => {
+    let clockMs = 0;
+    let ran = 0;
+    const report = await measureLatency({
+      label: "attempts", budgetMs: 10, warmUps: 1, samples: 1, now: () => clockMs, prepare: () => undefined,
+      run: async () => { clockMs += costs[Math.floor(ran / 2)] ?? 0; ran += 1; },
+    });
+    return { attempts: report.attempts, p95Ms: report.p95Ms, ran, iterations: iterationsOf(report) };
+  };
+
+  test("measures again while over budget, and reports the first attempt within it", async () => {
+    expect(await attemptsCosting(10, 1)).toEqual({ attempts: 1, p95Ms: 10, ran: 2, iterations: 2 });
+    expect(await attemptsCosting(90, 4, 1)).toEqual({ attempts: 2, p95Ms: 4, ran: 4, iterations: 4 });
+  });
+
+  test("code that is slow every time is reported over budget after three attempts", async () => {
+    expect(await attemptsCosting(11, 12, 13, 1)).toEqual({ attempts: 3, p95Ms: 13, ran: 6, iterations: 6 });
   });
 
   test("on the real clock, runs each warm-up and each sample once, each over its own prepare", async () => {

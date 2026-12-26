@@ -17,7 +17,7 @@ import { createErrorHandler } from "./middleware/error-handler.js";
 import { createAuthMiddleware } from "./middleware/auth.js";
 import { noStoreMiddleware } from "./middleware/no-store.js";
 import type { AuthMiddlewareDeps } from "./middleware/auth.js";
-import { healthHandler, readinessHandler } from "./handlers/health.js";
+import { createHealthHandler, readinessHandler } from "./handlers/health.js";
 import { listDagsHandler } from "./handlers/list-dags.js";
 import { createManifestHandler } from "./handlers/manifest.js";
 import { createRunDagHandler } from "./handlers/run-dag.js";
@@ -37,6 +37,8 @@ import type { ServedReviewPage } from "./review-page.js";
 
 export interface RouterDeps extends RunDagDeps, AuthMiddlewareDeps, ServedReviewPage {
   readonly getHostState: () => HostState;
+  /** Audit writes the log refused (ADR-0129), shown on `/health`. */
+  readonly failedAuditWrites: () => number;
   readonly logger: LogPort;
   /** IN-21: the manifest publishes each DAG's modes and delegated header from it. */
   readonly brokering: BrokeringNow;
@@ -144,7 +146,7 @@ export const createRouter = (deps: RouterDeps): Hono<HostEnv> => {
     await next();
   });
 
-  app.get("/health", healthHandler);
+  app.get("/health", createHealthHandler(deps.failedAuditWrites));
   app.get("/readiness", readinessHandler);
 
   if (deps.teamsBot) registerTeamsBotRoute(app, deps.teamsBot);

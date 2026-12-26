@@ -7,7 +7,7 @@ import { Hono } from "hono";
 import { gitSha, dagId } from "@fuguejs/framework";
 import type { DagDef } from "@fuguejs/framework";
 import { z } from "zod";
-import { healthHandler, readinessHandler } from "../../http/handlers/health.js";
+import { createHealthHandler, readinessHandler } from "../../http/handlers/health.js";
 import type { HostState } from "../../domain/host-state.js";
 import { freeze } from "../../domain/registry.js";
 import type { RegisteredDag } from "../../domain/registry.js";
@@ -20,13 +20,13 @@ type HostEnv = {
   };
 };
 
-const makeApp = (state: HostState) => {
+const makeApp = (state: HostState, failedAuditWrites = 0) => {
   const app = new Hono<HostEnv>();
   app.use("*", async (c, next) => {
     c.set("hostState", state);
     await next();
   });
-  app.get("/health", healthHandler);
+  app.get("/health", createHealthHandler(() => failedAuditWrites));
   app.get("/readiness", readinessHandler);
   return app;
 };
@@ -56,7 +56,14 @@ const stoppedState = (): HostState => ({
 
 // ── Tests ──────────────────────────────────────────────────────────────────
 
-describe("healthHandler", () => {
+describe("createHealthHandler", () => {
+  it("is degraded, still 200, once an audit write was refused, and says how many (ADR-0129)", async () => {
+    const res = await makeApp(readyState(), 2).request("/health");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ status: "degraded", failedAuditWrites: 2 });
+    expect(await (await makeApp(readyState()).request("/health")).json()).toMatchObject({ status: "ok", failedAuditWrites: 0 });
+  });
+
   it("always returns 200", async () => {
     const app = makeApp(bootingState());
     const res = await app.request("/health");

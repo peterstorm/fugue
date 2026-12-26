@@ -46,6 +46,7 @@ import {
 } from "./supervisor/lifecycle/grace-window-purge.js";
 import type { GracePurgeDeps } from "./supervisor/lifecycle/grace-window-purge.js";
 import { apply as applyAclUser, revoke as revokeAclUser } from "./supervisor/secrets/redis-acl-provisioner.js";
+import { createAuditChannel } from "./audit-channel.js";
 import {
   createLogAuditSink,
   createRedisStreamAuditSink,
@@ -393,7 +394,7 @@ const buildAdminTenantsDeps = (
   logger: LogPort,
 ): AdminTenantsDeps => {
   const audit: AuditPort = createCompoundAuditSink(
-    [createLogAuditSink(logger), createRedisStreamAuditSink(auditStream, logger)],
+    [createLogAuditSink(createAuditChannel(logger).log), createRedisStreamAuditSink(auditStream, logger)],
     logger,
   );
   return { auth, registry, lifecycle, tokenStore, audit, now: () => Date.now(), logger };

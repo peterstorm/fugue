@@ -35,6 +35,7 @@ const readyState = (): HostState => ({
 const makeRouterDeps = (tokenStore: TokenStorePort, route: RouteSeams = routeOf({ hitl: false })): RouterDeps => ({
   ...route.deps,
   getHostState: readyState,
+  failedAuditWrites: () => 0,
   adminToken: ADMIN_TOKEN,
   tokenStore,
   adminHandlerDeps: { tokenStore, clock: Date.now, generateRandomBytes: () => new Uint8Array(32) },

@@ -532,7 +532,7 @@ Authorization check: `identity.team === dag.team` → allowed. Admin always allo
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| `GET` | `/health` | Liveness — always `200` if process alive |
+| `GET` | `/health` | Liveness — always `200` if process alive. `failedAuditWrites` counts refused audit writes; above zero the status is `degraded` (ADR-0129) |
 | `GET` | `/review` | The review page's static document, with `REVIEW_PAGE_CLIENT_ID` set. It holds the realm's address and the client id; the runs it shows need the reviewer's token |
 | `GET` | `/readiness` | Readiness — `200` with `dagCount` when serving |
 

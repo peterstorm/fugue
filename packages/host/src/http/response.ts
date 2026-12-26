@@ -50,8 +50,9 @@ export interface DagManifestResponse extends DescribedDag {
 }
 
 interface HealthResponse {
-  readonly status: "ok" | "degraded" | "unavailable";
+  readonly status: "ok" | "degraded";
   readonly timestamp: string;
+  readonly failedAuditWrites: number;
 }
 
 interface ReadinessResponse {
@@ -133,11 +134,11 @@ export const dagListResponse = (c: Context, dags: readonly DagListItem[]): Respo
 
 export const healthResponse = (
   c: Context,
-  status: "ok" | "degraded" | "unavailable",
+  status: HealthResponse["status"],
+  failedAuditWrites: number,
 ): Response => {
-  const body: HealthResponse = { status, timestamp: new Date().toISOString() };
-  const httpStatus = status === "unavailable" ? 503 : 200;
-  return jsonWithStatus(c, body, httpStatus);
+  const body: HealthResponse = { status, timestamp: new Date().toISOString(), failedAuditWrites };
+  return c.json(body, 200);
 };
 
 export const readinessResponse = (

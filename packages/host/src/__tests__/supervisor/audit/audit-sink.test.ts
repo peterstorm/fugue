@@ -201,11 +201,12 @@ describe("redis-stream sink (never-throw contract)", () => {
   it("does NOT throw when the stream fails — logs and resolves", async () => {
     const stream = createFakeAuditStream();
     stream.setFail(true);
-    const warns: string[] = [];
-    const logger: LogPort = { info: () => {}, warn: (m) => warns.push(m), error: () => {} };
+    const warns: unknown[] = [];
+    const logger: LogPort = { info: () => {}, warn: (_m, data) => warns.push(data), error: () => {} };
     const sink = createRedisStreamAuditSink(stream, logger);
     await expect(sink.record(rec())).resolves.toBeUndefined();
-    expect(warns.length).toBe(1);
+    // The event an operator alerts on (ADR-0129).
+    expect(warns).toEqual([expect.objectContaining({ event: "audit-write-failed", tenant: "acme" })]);
     expect(stream.entries).toHaveLength(0);
   });
 
@@ -288,6 +289,7 @@ describe("compound sink", () => {
     expect(errors).toHaveLength(1);
     expect(errors[0]?.meta?.reason).toBe("sink down");
     expect(errors[0]?.meta?.sinkIndex).toBe(0);
+    expect(errors[0]?.meta?.event).toBe("audit-write-failed");
   });
 
   it("a throwing contract-violation logger cannot make compound record reject", async () => {

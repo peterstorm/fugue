@@ -5,9 +5,15 @@ import type { HostEnv } from "../env.js";
 import { healthResponse, readinessResponse } from "../response.js";
 import { canServeRequests, getRegistry } from "../../domain/host-state.js";
 
-/** Always 200 while the process is up; "degraded" lets monitoring alert without a restart. */
-export const healthHandler = (c: Context<HostEnv>): Response =>
-  healthResponse(c, c.get("hostState").phase === "degraded" ? "degraded" : "ok");
+/**
+ * Always 200 while the process is up; "degraded" lets monitoring alert without a
+ * restart. A refused audit write (ADR-0129) degrades until the process restarts:
+ * a record stays missing however well the log works afterwards.
+ */
+export const createHealthHandler = (failedAuditWrites: () => number) => (c: Context<HostEnv>): Response => {
+  const failed = failedAuditWrites();
+  return healthResponse(c, c.get("hostState").phase === "degraded" || failed > 0 ? "degraded" : "ok", failed);
+};
 
 export const readinessHandler = (c: Context<HostEnv>): Response => {
   const hostState = c.get("hostState");

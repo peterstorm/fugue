@@ -9,6 +9,7 @@
  * keyspace, written over its own connection, so no worker can reach it.
  */
 
+import { AUDIT_WRITE_FAILED } from "../../audit-channel.js";
 import type { LogPort } from "../../ports.js";
 import { safeErrorMessage } from "@fuguejs/framework";
 import { match } from "ts-pattern";
@@ -101,7 +102,7 @@ export const createRedisStreamAuditSink = (
         logger,
         "warn",
         "[audit] Redis stream XADD failed — audit record not persisted to stream",
-        { tenant: rec.tenant, action: rec.action, error },
+        { event: AUDIT_WRITE_FAILED, tenant: rec.tenant, action: rec.action, error },
         `[audit] REDIS STREAM FAILURE — ${rec.action} tenant='${rec.tenant}': ${error}`,
       );
     }
@@ -127,7 +128,7 @@ export const createCompoundAuditSink = (
           logger,
           "error",
           "[audit] compound sink: a sink violated the never-throw contract (rejected)",
-          { sinkIndex: index, tenant: rec.tenant, action: rec.action, reason },
+          { event: AUDIT_WRITE_FAILED, sinkIndex: index, tenant: rec.tenant, action: rec.action, reason },
           `[audit] COMPOUND SINK FAILURE — sink=${index} ${rec.action} tenant='${rec.tenant}': ${reason}`,
         );
       }

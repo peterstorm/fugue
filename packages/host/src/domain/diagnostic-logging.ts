@@ -20,11 +20,21 @@ export type DiagnosticLogger = {
 
 type DiagnosticFallback = (diagnostic: string) => unknown;
 
+/** A nested value as JSON: this line may be the last trace of an audit record, so who approved must be legible. */
+const renderValue = (value: unknown): string => {
+  try {
+    if (typeof value === "object" && value !== null && !(value instanceof Error)) return JSON.stringify(value);
+  } catch {
+    // Cyclic, a bigint or hostile: named the way any other value is.
+  }
+  return safeErrorMessage(value);
+};
+
 /** Render diagnostic data to a flat string, tolerating a hostile value. */
 const renderDiagnosticData = (data: Record<string, unknown>): string => {
   try {
     return Object.entries(data)
-      .map(([key, value]) => `${key}=${safeErrorMessage(value)}`)
+      .map(([key, value]) => `${key}=${renderValue(value)}`)
       .join(" ");
   } catch {
     return safeErrorMessage(data);

@@ -58,6 +58,8 @@ import { createRouter } from "./http/router.js";
 import { configuredReviewPage, reviewPageSettingsOf } from "./http/review-page.js";
 import type { RouterDeps } from "./http/router.js";
 import type { QueueBackend, WorkerHandle } from "@fuguejs/framework";
+import { createAuditChannel } from "./audit-channel.js";
+import type { AuditChannel } from "./audit-channel.js";
 import { logWithoutThrowing } from "./diagnostic-logging.js";
 import type { HitlRunService } from "./hitl/service.js";
 import { createWebhookNotifier, fetchWebhookHttp } from "./hitl/adapters/webhook-notifier.js";
@@ -520,6 +522,8 @@ export interface HostRuntime {
   readonly hostState: Cell<HostState>;
   readonly concurrency: Cell<ConcurrencyState>;
   readonly circuitBreakers: Map<DagId, CircuitState>;
+  /** The one channel every audit record of this host goes to, so one count covers them all. */
+  readonly audit: AuditChannel;
 }
 
 type BoundServer = { port: number; stop: () => void };
@@ -536,10 +540,11 @@ interface HostResources {
 
 type AcquiredBeforeServer = Pick<HostResources, "hitl" | "capabilities">;
 
-export const createHostRuntime = (config: HostConfig): HostRuntime => ({
+export const createHostRuntime = (config: HostConfig, auditLogger: LogPort): HostRuntime => ({
   hostState: cell(booting(Date.now())),
   concurrency: cell(initConcurrency(config.MAX_GLOBAL_CONCURRENCY, config.DEFAULT_DAG_CONCURRENCY)),
   circuitBreakers: new Map<DagId, CircuitState>(),
+  audit: createAuditChannel(auditLogger),
 });
 
 const createHostResources = (): HostResources => ({
@@ -651,6 +656,7 @@ export const buildRouterDeps = (
   return {
     ...hitl,
     getHostState: runtime.hostState.get,
+    failedAuditWrites: runtime.audit.failedWrites,
     getConcurrency: runtime.concurrency.get,
     setConcurrency: runtime.concurrency.set,
     circuit: {
@@ -1110,7 +1116,7 @@ export const bootCapabilityCatalog = (
  * is the boot's; identity faults become `identity-config-invalid`. The wiring
  * plans the legs (IN-21); the host plans nothing.
  */
-const bootRunAuthorityWiring = (deps: HostDeps, routedTenant: TenantId): Result<RunAuthorityWiring, HostError> => {
+const bootRunAuthorityWiring = (deps: HostDeps, routedTenant: TenantId, audit: LogPort): Result<RunAuthorityWiring, HostError> => {
   const catalog = bootCapabilityCatalog(deps, deps.config.CAPABILITY_AUTHORITY);
   if (!catalog.ok) return catalog;
   const { config, sharedInfra } = deps;
@@ -1122,7 +1128,7 @@ const bootRunAuthorityWiring = (deps: HostDeps, routedTenant: TenantId): Result<
     transports: deps.identityTransports ?? fetchIdentityTransports(deps.logger),
     logger: sharedInfra.logger,
     tracer: sharedInfra.tracer,
-    audit: sharedInfra.logger,
+    audit,
     now: () => epochMsOf(Date.now()),
   });
   if (!wiring.ok) return err({ kind: "identity-config-invalid", faults: wiring.error });
@@ -1179,9 +1185,8 @@ const bootReviewSettings = async (config: HostConfig, logger: LogPort): ReturnTy
  */
 export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, HostError>> => {
   const { config, git, loader, redis, sharedInfra, logger } = deps;
-
   const routedTenant: TenantId = deps.tenant ?? DEFAULT_TENANT_ID;
-  const runtime = createHostRuntime(config);
+  const runtime = createHostRuntime(config, sharedInfra.logger);
   const resources = createHostResources();
 
   const page = await bootReviewSettings(config, logger);
@@ -1190,7 +1195,7 @@ export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, H
   if (!startupResult.ok) return startupResult as Result<never, HostError>;
   const { registry, sha, syncConfig } = startupResult.value;
 
-  const wiring = bootRunAuthorityWiring(deps, routedTenant);
+  const wiring = bootRunAuthorityWiring(deps, routedTenant, runtime.audit.log);
   if (!wiring.ok) return wiring;
 
   const connected = await connectCapabilities(deps);
@@ -1209,6 +1214,7 @@ export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, H
     runAuthority: wiring.value,
     queueBackend: deps.queueBackend,
     getHostState: runtime.hostState.get,
+    audit: runtime.audit.log,
   });
   if (hitl.kind === "enabled") resources.hitl.set(hitl.engine);
 

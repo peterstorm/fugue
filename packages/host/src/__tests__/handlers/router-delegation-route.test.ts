@@ -96,6 +96,7 @@ const routerDeps = (
   const circuits = new Map<DagId, CircuitState>();
   return {
     getHostState: () => readyState(dags),
+    failedAuditWrites: () => 0,
     hitl: recordingHitl(recorded),
     // A DAG run reaching admission is recorded and refused (400), so a request the
     // custom-route fallback swallowed is visible in both the record and the status.
