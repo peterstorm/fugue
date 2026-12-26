@@ -12,7 +12,7 @@
 import { describe, it, expect } from "bun:test";
 import { nonEmptyString, ok, err } from "@fuguejs/framework";
 import type { DagId, HumanReviewOutcome, NodeId, RunId } from "@fuguejs/framework";
-import type { DecisionStorePort, HumanReviewNotifierPort } from "../ports.js";
+import type { DecidedGate, DecisionStorePort, HumanReviewNotifierPort } from "../ports.js";
 import { markTeam } from "../../domain/auth.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import { epochMsOf } from "../../domain/duration.js";
@@ -122,6 +122,29 @@ describe("makeOnHumanReview", () => {
     await hook(req);
 
     expect(notifier.sent.map((n) => n.executesAs)).toEqual([executesAs]);
+  });
+
+  it("shows a recorded decision where its review was delivered, whichever channel decided it, and nothing while there is none", async () => {
+    const shown: DecidedGate[] = [];
+    const notifier = { ...notifierSpy().port, async showDecision(decided: DecidedGate) { shown.push(decided); } };
+    await hookWith({ notifier })(req);
+    expect(shown).toEqual([]);
+    await hookWith({ notifier, decisions: decisionStore({ async getDecision() { return ok(DECISION); } }) })(req);
+    expect(shown).toEqual([{ runId: RUN, nodeId: NODE, decision: DECISION }]);
+  });
+
+  it.each([
+    ["never answers", (): Promise<void> => new Promise(() => {}), []],
+    ["rejects", async (): Promise<void> => { throw new Error("teams is down"); }, ["teams is down"]],
+    ["throws", (): Promise<void> => { throw new Error("teams is down"); }, ["teams is down"]],
+  ])("a transport that %s when shown the decision neither delays nor changes the run", async (_label, showDecision, logged) => {
+    const warned: unknown[] = [];
+    const logger = { info: () => {}, warn: (_message: string, data?: Readonly<Record<string, unknown>>) => { warned.push(data?.error); }, error: () => {} };
+    const { job, answer } = takingDelivery();
+    const decisions = decisionStore({ async getDecision() { return ok(DECISION); } });
+    expect(await hookWith({ notifier: { ...notifierSpy().port, showDecision }, decisions, job, logger })(req)).toBe(answer);
+    await Bun.sleep(0);
+    expect(warned).toEqual(logged);
   });
 
   it("delivers no decision when there is none to resolve the gate with", async () => {

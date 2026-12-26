@@ -10,7 +10,9 @@ import type { Result } from "@fuguejs/framework";
 import { z } from "zod";
 import type { HostError } from "../../../domain/host-error.js";
 import type { LogPort } from "../../../ports.js";
-import type { BotConnectorPort, ConversationReference, MessageEditPort, TeamsMessageId } from "./ports.js";
+import { parseTeamsMessageId } from "./ports.js";
+import type { BotConnectorPort, ConversationReference, MessageEditPort, PostedMessage, TeamsMessageId } from "./ports.js";
+import { isJsonObject } from "../../json-object.js";
 import { isTrustedBotServiceUrl } from "./trusted-host.js";
 
 interface BotConnectorConfig {
@@ -117,7 +119,7 @@ const writeActivity = async (
   activity: unknown,
   token: string,
   logger?: LogPort,
-): Promise<Result<void, HostError>> => {
+): Promise<Result<Response, HostError>> => {
   const { failed } = LABELS[write.kind];
   let res: Response;
   try {
@@ -138,7 +140,19 @@ const writeActivity = async (
     logger?.error?.(failed, { status: res.status, conversationId: conversation.conversationId });
     return err(notificationFailed(`bot ${write.kind} HTTP ${res.status}`));
   }
-  return ok(undefined);
+  return ok(res);
+};
+
+/** The message a send came to. Total: the message is posted whatever the answer says, so an unreadable one is no failure. */
+const postedMessageOf = async ({ serviceUrl, conversationId }: Conversation, res: Response): Promise<PostedMessage | undefined> => {
+  let answer: unknown;
+  try {
+    answer = await res.json();
+  } catch {
+    return undefined;
+  }
+  const messageId = parseTeamsMessageId(isJsonObject(answer) ? answer.id : undefined);
+  return messageId.ok ? { serviceUrl, conversationId, messageId: messageId.value } : undefined;
 };
 
 export const createBotConnector = (config: BotConnectorConfig, logger?: LogPort): BotConnectorPort & MessageEditPort => {
@@ -160,8 +174,8 @@ export const createBotConnector = (config: BotConnectorConfig, logger?: LogPort)
     return ok(cached.token);
   };
 
-  const authorizedWrite = async (conversation: Conversation, write: ActivityWrite, activity: unknown): Promise<Result<void, HostError>> => {
-    // The only check of a click's serviceUrl; for a send, defence-in-depth behind the capture path's.
+  const authorizedWrite = async (conversation: Conversation, write: ActivityWrite, activity: unknown): Promise<Result<Response, HostError>> => {
+    // The only check of a click's or a kept card's serviceUrl; for a send, defence-in-depth behind the capture path's.
     if (!isTrustedBotServiceUrl(conversation.serviceUrl)) {
       logger?.error?.(LABELS[write.kind].refused, { serviceUrl: conversation.serviceUrl });
       return err(notificationFailed(`bot ${write.kind}: untrusted serviceUrl '${conversation.serviceUrl}'`));
@@ -172,7 +186,13 @@ export const createBotConnector = (config: BotConnectorConfig, logger?: LogPort)
   };
 
   return {
-    sendToConversation: (ref, activity) => authorizedWrite(ref, { kind: "send" }, activity),
-    editMessage: ({ messageId, ...conversation }, activity) => authorizedWrite(conversation, { kind: "edit", messageId }, activity),
+    sendToConversation: async (ref, activity) => {
+      const sent = await authorizedWrite(ref, { kind: "send" }, activity);
+      return sent.ok ? ok(await postedMessageOf(ref, sent.value)) : sent;
+    },
+    editMessage: async ({ messageId, ...conversation }, activity) => {
+      const edited = await authorizedWrite(conversation, { kind: "edit", messageId }, activity);
+      return edited.ok ? ok(undefined) : edited;
+    },
   };
 };

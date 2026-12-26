@@ -8,17 +8,22 @@
  * delivery never falls back to a default channel that may belong to another
  * team. The review hook retries; an undelivered review does not park and the
  * run fails when the node's retries run out (ADR-0060, durable-delivery amendment).
+ *
+ * A decision made in Teams is shown by the click's own handler, which knows the
+ * clicker's name; this notifier shows the others.
  */
 
-import { err, safeErrorMessage } from "@fuguejs/framework";
+import { err, ok, safeErrorMessage } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../../../domain/host-error.js";
 import type { HumanReviewNotifierPort } from "../../ports.js";
 import type { ReauthorizationNotice, ReviewNotification, RunNotification } from "../../types.js";
+import { approverDisplayOf } from "../../approval-display.js";
 import { adaptiveCard, cardMessage, notificationContentOf, notificationSummaryOf } from "../notification-content.js";
 import type { ReviewPageLink } from "../notification-content.js";
 import { buildReviewCard } from "./card.js";
 import type { ConversationStorePort, BotConnectorPort } from "./ports.js";
+import type { ReviewCards } from "./review-cards.js";
 
 /** `summary` is what Teams shows in the notification. As `text` it was posted as a second message, apart from its card. */
 const proactiveMessage = (summary: string, card: unknown): unknown => ({ ...cardMessage(card), summary });
@@ -37,6 +42,7 @@ export const buildRunMessage = (n: RunNotification, page?: ReviewPageLink): unkn
 export const createBotFrameworkNotifier = (deps: {
   readonly connector: BotConnectorPort;
   readonly conversations: ConversationStorePort;
+  readonly cards: ReviewCards;
   readonly reviewPage?: ReviewPageLink | undefined;
 }): HumanReviewNotifierPort => ({
   async notify(notification): Promise<Result<void, HostError>> {
@@ -60,6 +66,13 @@ export const createBotFrameworkNotifier = (deps: {
         operation: `bot proactive send: no conversation reference for owning team '${notification.ownerTeam}'`,
       });
     }
-    return deps.connector.sendToConversation(refRes.value, activity);
+    const sent = await deps.connector.sendToConversation(refRes.value, activity);
+    if (!sent.ok) return sent;
+    if (notification.kind === "review") await deps.cards.keep(notification, sent.value);
+    return ok(undefined);
+  },
+  async showDecision({ runId, nodeId, decision }) {
+    if (decision.channel === "teams") return;
+    await deps.cards.showDecision({ runId, nodeId, action: decision.action, by: approverDisplayOf(decision.approver) });
   },
 });

@@ -91,13 +91,16 @@ type NotifyAnswer = Awaited<ReturnType<HumanReviewNotifierPort["notify"]>>;
 export const fanOutNotifier = (
   renderers: readonly [HumanReviewNotifierPort, ...HumanReviewNotifierPort[]],
   notifications: RunNotification[],
-): HumanReviewNotifierPort => ({
+): Required<HumanReviewNotifierPort> => ({
   notify: async (notification) => {
     notifications.push(notification);
     const [first, ...rest] = renderers;
     const answers: [NotifyAnswer, ...NotifyAnswer[]] = [await first.notify(notification)];
     for (const renderer of rest) answers.push(await renderer.notify(notification));
     return answers.find((a) => !a.ok) ?? answers[0];
+  },
+  showDecision: async (decided) => {
+    for (const renderer of renderers) await renderer.showDecision?.(decided);
   },
 });
 

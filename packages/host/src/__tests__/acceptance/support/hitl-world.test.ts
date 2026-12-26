@@ -9,10 +9,10 @@
 import { describe, expect, test } from "bun:test";
 import { err, ok } from "@fuguejs/framework";
 import type { HumanReviewNotifierPort } from "../../../hitl/ports.js";
-import type { RunNotification } from "../../../hitl/types.js";
+import type { HitlDecision, RunNotification } from "../../../hitl/types.js";
 import { reviewNotificationOf } from "../../../hitl/adapters/__tests__/fixtures/run-notifications.js";
 import { parseHostConfig } from "../../../domain/config.js";
-import { durationOfMs } from "../../../domain/duration.js";
+import { durationOfMs, epochMsOf } from "../../../domain/duration.js";
 import { closeWorldsAndRestoreClock, useWorldScope } from "./world-scope.js";
 import { createNodeObservation } from "./hitl-dags.js";
 import { deployedCustodyMaxSec } from "./park-causes.js";
@@ -214,6 +214,14 @@ describe("fanOutNotifier", () => {
     const notifier = fanOutNotifier([renderer("bot", handed, ok(undefined)), renderer("webhook", handed, first), renderer("third", handed, failure("third post"))], []);
     expect(await notifier.notify(notification)).toBe(first);
     expect(handed).toHaveLength(3);
+  });
+
+  test("shows a decision through every renderer that can", async () => {
+    const shown: string[] = [];
+    const showing = (name: string): HumanReviewNotifierPort => ({ ...renderer(name, [], ok(undefined)), showDecision: async ({ runId }) => { shown.push(`${name} ${runId}`); } });
+    const decision: HitlDecision = { channel: "http", approver: { kind: "admin" }, action: { kind: "approve" }, decidedAtMs: epochMsOf(1) };
+    await fanOutNotifier([renderer("webhook", [], ok(undefined)), showing("bot"), showing("third")], []).showDecision({ runId: notification.runId, nodeId: reviewNotificationOf().nodeId, decision });
+    expect(shown).toEqual([`bot ${notification.runId}`, `third ${notification.runId}`]);
   });
 });
 

@@ -151,6 +151,23 @@ describe("createBotConnector", () => {
     });
   });
 
+  it("a send answers the message it posted, as an edit needs it: without the reference's other fields", async () => {
+    installFetch((url) => (url === TOKEN_URL ? resp(200, tokenBody(3600)) : resp(201, { id: "1759", other: 1 })));
+    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
+    expect(await connector.sendToConversation({ ...ref, botId: "28:bot" }, {})).toEqual({ ok: true, value: { ...ref, messageId: messageId("1759") } });
+  });
+
+  it.each([
+    ["names no id", async () => ({})],
+    ["names an empty id", async () => ({ id: "" })],
+    ["is not an object", async () => null],
+    ["is not JSON", async () => { throw new SyntaxError("Unexpected end of JSON input"); }],
+  ])("a send whose answer %s is still sent: the message is in the channel", async (_label, json) => {
+    installFetch((url) => (url === TOKEN_URL ? resp(200, tokenBody(3600)) : { ok: true, status: 201, json }));
+    const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });
+    expect(await connector.sendToConversation(ref, {})).toEqual({ ok: true, value: undefined });
+  });
+
   it("maps an edit non-2xx to notification-failed, and never sends its token to an untrusted serviceUrl", async () => {
     const calls = installFetch((url) => (url === TOKEN_URL ? resp(200, tokenBody(3600)) : resp(404, {})));
     const connector = createBotConnector({ appId: "a", appPassword: "p", tokenUrl: TOKEN_URL, now: () => 1 });

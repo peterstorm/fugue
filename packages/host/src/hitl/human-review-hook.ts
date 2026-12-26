@@ -12,14 +12,14 @@
  * notification delivered.
  */
 
-import { asNonEmptyString } from "@fuguejs/framework";
+import { asNonEmptyString, safeErrorMessage } from "@fuguejs/framework";
 import type {
   RunId,
   DagId,
   NodeId,
   HumanReviewOutcome,
 } from "@fuguejs/framework";
-import type { DecisionStorePort, HumanReviewNotifierPort } from "./ports.js";
+import type { DecidedGate, DecisionStorePort, HumanReviewNotifierPort } from "./ports.js";
 import type { Team } from "../domain/auth.js";
 import type { LogPort } from "../ports.js";
 import type { ActingPrincipal } from "./types.js";
@@ -110,6 +110,22 @@ const deliverAndCommitNotification = async (
   }
 };
 
+/**
+ * Shown from the resumed slice, whichever channel decided: it holds the run's
+ * lease, so the slice that delivered the review has finished with it.
+ */
+const showDecision = async ({ notifier, logger }: Pick<OnHumanReviewDeps, "notifier" | "logger">, decided: DecidedGate): Promise<void> => {
+  try {
+    await notifier.showDecision?.(decided);
+  } catch (e) {
+    logWithoutThrowing(logger, "warn", "hitl: a recorded decision could not be shown where its review was delivered", {
+      runId: decided.runId,
+      nodeId: decided.nodeId,
+      error: safeErrorMessage(e),
+    });
+  }
+};
+
 /** The per-run hook; it returns a recorded decision without consuming it. */
 export const makeOnHumanReview = (deps: OnHumanReviewDeps) =>
   async (req: HumanReviewRequest): Promise<HumanReviewOutcome> => {
@@ -126,7 +142,11 @@ export const makeOnHumanReview = (deps: OnHumanReviewDeps) =>
       );
     }
 
-    if (decision.value !== null) return job.deliver(req.nodeId, decision.value);
+    if (decision.value !== null) {
+      // Not awaited: the run does not wait for a transport.
+      void showDecision(deps, { runId, nodeId: req.nodeId, decision: decision.value });
+      return job.deliver(req.nodeId, decision.value);
+    }
 
     const pending = await decisions.preparePending(runId, req.nodeId);
     if (!pending.ok) {

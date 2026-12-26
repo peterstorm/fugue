@@ -19,8 +19,10 @@ pre-1.0, so a minor bump may carry breaking changes.
   wrong one, remove the app from the team and add it again.
 - **Every approver sees that a review was decided.** Only the person who clicked saw the
   card change; everyone else kept an open card with working buttons. The bot now edits the
-  message for the whole channel. A late click no longer replaces the clicker's card, so it
-  keeps saying who decided. A card decided outside Teams still keeps its buttons.
+  message for the whole channel, also when the review was decided over HTTP or on the review
+  page. A late click no longer replaces the clicker's card, so it keeps saying who decided.
+  A card posted before the upgrade keeps its buttons when it is decided outside Teams.
+  Cards sent through a webhook do not change.
 - **A review is one message in Teams.** The line about the acting principal was posted as a
   separate message; it is on the card. The notification now names the run and the node.
 

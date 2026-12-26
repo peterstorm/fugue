@@ -46,6 +46,8 @@ import { handleBotActivity } from "../../../hitl/adapters/bot/messages-handler.j
 import { parseApproverTeams } from "../../../hitl/identity.js";
 import { createBotFrameworkNotifier } from "../../../hitl/adapters/bot/notifier.js";
 import { createRedisConversationStore } from "../../../hitl/adapters/bot/conversation-store.js";
+import { createRedisReviewCardStore } from "../../../hitl/adapters/bot/review-card-store.js";
+import { createReviewCards } from "../../../hitl/adapters/bot/review-cards.js";
 import { REVIEW_VERB } from "../../../hitl/adapters/bot/card.js";
 import { createWebhookNotifier } from "../../../hitl/adapters/webhook-notifier.js";
 import type { RunNotification } from "../../../hitl/types.js";
@@ -71,7 +73,8 @@ import { identityDeploymentEnv } from "./identity-deployment.js";
 import type { IdentityDeployment } from "./identity-deployment.js";
 import type { JwtClaims, JwtSigner } from "./jwt-signer.js";
 import type { CredentialLedger } from "./credential-sentinel.js";
-import { unwrap } from "./parse.js";
+import { isRecord, unwrap } from "./parse.js";
+import { mentionsRun } from "./hitl-waits.js";
 import {
   circuitStore,
   composeIdentityWiring,
@@ -256,14 +259,19 @@ const productionNotifiers = (edges: WorldEdges) => {
   const bot = createRecordingBotConnector();
   const webhook = createRecordingWebhookHttp();
   const notifications: RunNotification[] = [];
+  const cards = createReviewCards({
+    store: createRedisReviewCardStore(edges.redis, TENANT_ID, { ttlSec: edges.config.HITL_RUN_TTL_SEC }),
+    messages: bot,
+    logger: edges.logger,
+  });
   const notifier = fanOutNotifier(
     [
-      createBotFrameworkNotifier({ connector: bot, conversations }),
+      createBotFrameworkNotifier({ connector: bot, conversations, cards }),
       createWebhookNotifier({ webhookUrl: WEBHOOK_URL, approvalBaseUrl: BASE_URL }, webhook),
     ],
     notifications,
   );
-  return { conversations, bot, webhook, notifications, notifier };
+  return { conversations, cards, bot, webhook, notifications, notifier };
 };
 
 type ComposedRunPath = ReturnType<typeof productionNotifiers> & ReturnType<typeof composeHitlRunPath> & { readonly hostState: HostState };
@@ -362,7 +370,7 @@ const teamsChannel = async (edges: WorldEdges, run: ComposedRunPath): Promise<Hi
     verify: createFakeVerifyBotToken(BOT_TOKEN),
     hitl: run.service,
     conversations: run.conversations,
-    messages: run.bot,
+    cards: run.cards,
     // Parsed once, as host.ts's composition root parses it.
     approverTeams: parseApproverTeams(edges.config.HITL_APPROVER_TEAMS).approvers,
     teamChannels: edges.config.HITL_TEAM_CHANNELS,
@@ -378,7 +386,7 @@ const teamsChannel = async (edges: WorldEdges, run: ComposedRunPath): Promise<Hi
       type: "invoke",
       name: "adaptiveCard/action",
       id: activityId,
-      replyToId: "review-card-message",
+      replyToId: run.bot.sent.findLast(({ activity }) => isRecord(data) && mentionsRun(activity, String(data.runId)))?.message.messageId,
       ...inChannel,
       from: { id: `29:${from.aadObjectId}`, aadObjectId: from.aadObjectId, name: from.name },
       value: { action: { type: "Action.Execute", verb: REVIEW_VERB, data } },

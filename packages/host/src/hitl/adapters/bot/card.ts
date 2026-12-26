@@ -5,7 +5,8 @@
  * content; this module adds only the bot's controls.
  */
 
-import type { NodeId, RunId } from "@fuguejs/framework";
+import { match } from "ts-pattern";
+import type { HumanAction, NodeId, RunId } from "@fuguejs/framework";
 import type { ReviewNotification } from "../../types.js";
 import { adaptiveCard, openReviewAction, reviewCardBody } from "../notification-content.js";
 import type { ReviewPageLink } from "../notification-content.js";
@@ -58,3 +59,15 @@ export const buildResolvedCard = (review: ResolvedReview): unknown =>
     { type: "TextBlock", wrap: true, text: review.outcome },
     { type: "TextBlock", isSubtle: true, wrap: true, text: `run \`${review.runId}\` · node \`${review.nodeId}\`` },
   ]);
+
+const outcomeOf = (action: HumanAction, by: string): string =>
+  match(action)
+    .with({ kind: "approve" }, () => `Approved by ${by}.`)
+    .with({ kind: "approve-with-edit" }, () => `Approved with an edited output by ${by}.`)
+    .with({ kind: "reject" }, () => `Rejected by ${by}.`)
+    .with({ kind: "reroute" }, ({ targetNodeId }) => `Sent back to node \`${targetNodeId}\` by ${by}.`)
+    .exhaustive();
+
+/** The resolved card of a gate `by` decided. */
+export const buildDecidedCard = ({ runId, nodeId, action, by }: Omit<ResolvedReview, "outcome"> & { readonly action: HumanAction; readonly by: string }): unknown =>
+  buildResolvedCard({ runId, nodeId, outcome: outcomeOf(action, by) });

@@ -559,6 +559,12 @@ const expectApprovalPersisted = (world: World, runId: string): StoredDecision =>
   return decision;
 };
 
+/** The outcomes the run's review cards were changed to in Teams, by message, in order. */
+const outcomesInTeams = (world: World, runId: string): readonly (readonly [string, string | undefined])[] =>
+  world.bot.edited
+    .filter((e) => mentionsRun(e.activity, runId))
+    .map(({ message, activity }) => [message.messageId, /(?:Approved|Rejected|Sent back)[^"]* by [^"]*\./.exec(JSON.stringify(activity))?.[0]] as const);
+
 /** The audit log is a projection that agrees with both authoritative records. */
 const expectAuditAgrees = (accepted: HitlDecisionAudit, decision: StoredDecision, kind: RunKind): void => {
   expect(accepted.channel).toBe(decision.channel);
@@ -897,6 +903,9 @@ describe("CT-5 decision record", () => {
       expect(decision.channel).toBe("http");
       expect(decision.approver).toEqual(realmUserRef(SECOND_APPROVER));
       expectAuditAgrees(accepted.audit, decision, "delegated");
+      // Decided outside Teams, so nobody clicked the card: the channel sees who decided all the same (#158).
+      await eventually("the review card shows the decision", () => world.bot.edited.length > 0);
+      expect(outcomesInTeams(world, runId)).toEqual([["message-1", `Approved by realm user ${SECOND_APPROVER.sub}.`]]);
     },
     TEST_TIMEOUT_MS,
   );
@@ -921,6 +930,8 @@ describe("CT-5 decision record", () => {
       expect(decision.approver).toEqual(teamsUserRef(TEAMS_SECOND_APPROVER));
       expect(teamsActivityIdOf(decision)).toBe("activity-fr028");
       expectAuditAgrees(accepted.audit, decision, "app");
+      // The click's own edit, by the clicker's name; the resumed run does not write over it.
+      expect(outcomesInTeams(world, runId)).toEqual([["message-1", `Approved by ${TEAMS_SECOND_APPROVER.name}.`]]);
     },
     TEST_TIMEOUT_MS,
   );
@@ -1025,6 +1036,12 @@ describe("CT-5 decision record", () => {
       expect(liveDecisionKeys(world, runId)).toEqual([]);
       expectAuditAgrees(next.audit, approved, "app");
       expect(decisionAudits(world).map((a) => a.record.outcome)).toEqual(["accepted", "accepted"]);
+      // Each passage's card keeps its own outcome.
+      await eventually("both review cards show their decision", () => world.bot.edited.length >= 2);
+      expect(outcomesInTeams(world, runId)).toEqual([
+        ["message-1", `Sent back to node \`${GATE}\` by realm user ${APPROVER.sub}.`],
+        ["message-2", `Approved by realm user ${SECOND_APPROVER.sub}.`],
+      ]);
     },
     TEST_TIMEOUT_MS,
   );

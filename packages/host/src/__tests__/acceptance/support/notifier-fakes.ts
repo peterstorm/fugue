@@ -1,6 +1,7 @@
 /** Recording Bot Framework and webhook transports, and a fake Bot Framework token verifier. */
 
 import { err, ok } from "@fuguejs/framework";
+import { parseTeamsMessageId } from "../../../hitl/adapters/bot/ports.js";
 import type {
   BotConnectorPort,
   ConversationReference,
@@ -9,14 +10,16 @@ import type {
   VerifyBotToken,
 } from "../../../hitl/adapters/bot/ports.js";
 import type { WebhookHttp } from "../../../hitl/adapters/webhook-notifier.js";
+import { unwrap } from "./parse.js";
 
 export type RecordingBotConnector = BotConnectorPort & MessageEditPort & {
   readonly edited: readonly { readonly message: PostedMessage; readonly activity: unknown }[];
-  readonly sent: readonly { readonly ref: ConversationReference; readonly activity: unknown }[];
+  readonly sent: readonly { readonly ref: ConversationReference; readonly activity: unknown; readonly message: PostedMessage }[];
 };
 
+/** Names each message it posts, as Teams does, counting from message-1 */
 export const createRecordingBotConnector = (): RecordingBotConnector => {
-  const sent: { readonly ref: ConversationReference; readonly activity: unknown }[] = [];
+  const sent: { readonly ref: ConversationReference; readonly activity: unknown; readonly message: PostedMessage }[] = [];
   const edited: { readonly message: PostedMessage; readonly activity: unknown }[] = [];
   return {
     sent,
@@ -26,8 +29,10 @@ export const createRecordingBotConnector = (): RecordingBotConnector => {
       return ok(undefined);
     },
     sendToConversation: async (ref, activity) => {
-      sent.push({ ref, activity });
-      return ok(undefined);
+      const { serviceUrl, conversationId } = ref;
+      const message = { serviceUrl, conversationId, messageId: unwrap(parseTeamsMessageId(`message-${sent.length + 1}`), "a message id") };
+      sent.push({ ref, activity, message });
+      return ok(message);
     },
   };
 };

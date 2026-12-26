@@ -185,9 +185,18 @@ export interface RunQueuePort {
   enqueue(runId: RunId): Promise<Result<void, HostError>>;
 }
 
+/** A gate and the decision recorded at it. */
+export type DecidedGate = { readonly runId: RunId; readonly nodeId: NodeId; readonly decision: HitlDecision };
+
 /** Delivers a run's review request or re-authorization notice (AD-13) to its owner team. */
 export interface HumanReviewNotifierPort {
   notify(notification: RunNotification): Promise<Result<void, HostError>>;
+  /**
+   * Shows a recorded decision where its review was delivered. Best effort: the
+   * transport logs its own failures. Left out by a transport that cannot change
+   * what it sent.
+   */
+  showDecision?(decided: DecidedGate): Promise<void>;
 }
 
 /**

@@ -92,6 +92,17 @@ The 2026-12-25 run, with delegated runs and two approvers (`provision-approver.s
 | Private channel | 403 until the app is added under *Manage channel → Apps*; then the card posts and its buttons work |
 | Shared channel | not tested: the test accounts cannot create one |
 
+The 2026-12-26 run, with the `hitl-smoke` DAG on the bot transport, decided over `POST /runs/<runId>/approve` with the admin token:
+
+| Case | Result |
+|---|---|
+| Approve, reject, or approve with an edited output | the card in an open channel changed within about 2 seconds, without a reload, and names the outcome and "admin" |
+| Send the run back, then approve it | two cards; each keeps its own outcome |
+| Restart the host between the card and the decision | the card changed |
+| Click Approve in Teams | the card names the clicker |
+
+Right after the browser signed in, its open channel showed neither the edits nor a new card until it was reloaded; every later case updated by itself.
+
 Teams refused the repository's original manifest (v1.16): it now requires manifest v1.25 with `supportsChannelFeatures: "tier1"` for a channel app, and v1.25 drops `packageName` and spells the scope `groupChat`.
 
 ## Delegated flow

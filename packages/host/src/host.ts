@@ -64,7 +64,10 @@ import { createBotFrameworkNotifier } from "./hitl/adapters/bot/notifier.js";
 import { createBotConnector } from "./hitl/adapters/bot/connector.js";
 import { createBotTokenVerifier } from "./hitl/adapters/bot/verify.js";
 import { createRedisConversationStore } from "./hitl/adapters/bot/conversation-store.js";
-import type { ConversationStorePort, MessageEditPort } from "./hitl/adapters/bot/ports.js";
+import type { ConversationStorePort } from "./hitl/adapters/bot/ports.js";
+import { createRedisReviewCardStore } from "./hitl/adapters/bot/review-card-store.js";
+import { createReviewCards } from "./hitl/adapters/bot/review-cards.js";
+import type { ReviewCards } from "./hitl/adapters/bot/review-cards.js";
 import { handleBotActivity } from "./hitl/adapters/bot/messages-handler.js";
 import { describeRejectedApproverKey, parseApproverTeams } from "./hitl/identity.js";
 import type { BotResponse } from "./hitl/adapters/bot/messages-handler.js";
@@ -294,7 +297,7 @@ export type HitlWiring =
 interface NotifierWiring {
   readonly notifier: HumanReviewNotifierPort | undefined;
   /** What the bot's inbound handler shares with its notifier. */
-  readonly bot: { readonly conversations: ConversationStorePort; readonly messages: MessageEditPort } | undefined;
+  readonly bot: { readonly conversations: ConversationStorePort; readonly cards: ReviewCards } | undefined;
 }
 
 /** The composition requires a queue backend, so its absence is decided here, once. */
@@ -322,7 +325,12 @@ export const buildHitlNotifier = (
         },
         sharedInfra.logger,
       );
-      return { notifier: createBotFrameworkNotifier({ connector, conversations, reviewPage }), bot: { conversations, messages: connector } };
+      const cards = createReviewCards({
+        store: createRedisReviewCardStore(sharedInfra.redis, args.routedTenant, { ttlSec: args.config.HITL_RUN_TTL_SEC }),
+        messages: connector,
+        logger: sharedInfra.logger,
+      });
+      return { notifier: createBotFrameworkNotifier({ connector, conversations, cards, reviewPage }), bot: { conversations, cards } };
     })
     .with({ kind: "webhook" }, (webhook): NotifierWiring => ({
       notifier: createWebhookNotifier(
