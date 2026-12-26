@@ -141,7 +141,7 @@ describe("runThinInit (faked process seams)", () => {
     };
     const logger = { info: () => {}, warn: (msg: string, data?: unknown) => { warnings.push([msg, data]); }, error: () => {} };
     expect(await runThinInit(proc, { maxRestartsPerWindow: 5, windowMs: 60_000 }, () => 0, logger)).toEqual({ stoppedReason: "shutdown" });
-    expect(warnings).toEqual([["[thin-init] supervisor exited abnormally during pod shutdown", { exitCode: code }]]);
+    expect(warnings).toEqual([["[thin-init] supervisor exited abnormally during pod shutdown", { event: "supervisor-shutdown-failed", exitCode: code }]]);
   });
 
   test("each restart and the give-up are logged as their supervisor-exit event, with the exit code the loop saw", async () => {

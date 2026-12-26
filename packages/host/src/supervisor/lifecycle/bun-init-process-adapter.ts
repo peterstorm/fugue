@@ -275,15 +275,15 @@ const reportSupervisorExit = (exit: SupervisorExit, pid: number | undefined, rel
           logWithoutThrowing(logger, "info", "[thin-init] supervisor exit collected by the PID-1 reaper; status recovered from its reap record", supervisorExitLog("supervisor-exit-reaped", recovered)),
         )
         .with({ kind: "wait-failed" }, ({ diagnostic }) =>
-          logWithoutThrowing(logger, "error", "[thin-init] supervisor wait failed (not ECHILD); the PID-1 reaper's recorded status stands", {
+          logWithoutThrowing(logger, "error", "[thin-init] supervisor wait failed (not ECHILD); the PID-1 reaper's recorded status stands", supervisorExitLog("supervisor-wait-failed", {
             ...recovered,
             waitError: diagnostic,
-          }),
+          })),
         )
         .exhaustive();
     })
     .with({ kind: "unaccounted" }, ({ cause }) =>
-      logWithoutThrowing(logger, "error", "[thin-init] supervisor exit status unaccounted; counting it as an abnormal exit", { pid, cause, claim: released.kind }),
+      logWithoutThrowing(logger, "error", "[thin-init] supervisor exit status unaccounted; counting it as an abnormal exit", supervisorExitLog("supervisor-exit-unaccounted", { pid, cause, claim: released.kind })),
     )
     .exhaustive();
 

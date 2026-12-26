@@ -125,7 +125,9 @@ Topology and components:
   is the pure, unit-testable `decideSupervisorRestart` (sliding crash-loop
   window); the `runThinInit` shell only spawns, waits, reaps, and applies the
   decision. On supervisor exit it logs a line whose `event` field is
-  `supervisor-restarting` (or `supervisor-crash-loop` when it gives up).
+  `supervisor-restarting` (or `supervisor-crash-loop` when it gives up). During
+  pod shutdown it restarts nothing: a clean exit is not logged, an abnormal one is
+  `supervisor-shutdown-failed`.
 
 - **`packages/host/src/supervisor/lifecycle/worker-registry-redis.ts`** — the
   durable worker-registry. Key layout:

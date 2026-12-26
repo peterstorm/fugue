@@ -1,6 +1,7 @@
 // bot.test.ts — Bot Framework in-Teams review transport (ADR-0060):
 // pure card builder, proactive notifier, and the inbound activity handler
-// (approve/reject buttons, bot-added capture, auth), all with fakes.
+// (approve/reject buttons, bot-added capture, auth). The handler runs over the
+// production run service (fixtures/approval-service.ts); only the edges are fakes.
 
 import fc from "fast-check";
 import { describe, it, expect } from "bun:test";
@@ -224,7 +225,7 @@ const suspendedRecord = (overrides: Partial<RunMetadata> = {}): RunMetadata =>
 
 /** The run service holding `record`, the gate it is suspended at (or the ones given) awaiting a decision. */
 const hitlHolding = (record: RunMetadata | null = suspendedRecord(), openGates?: readonly string[]): ApprovalService =>
-  approvalServiceOver(record, openGates === undefined ? {} : { openGates: openGates.map((gate) => gate as NodeId) });
+  approvalServiceOver(record, { openGates: openGates?.map((gate) => gate as NodeId) });
 
 /** What each attempt came to, in order. */
 const outcomesOf = (hitl: ApprovalService): readonly string[] => hitl.audited.map((a) => a.outcome);
@@ -610,9 +611,11 @@ describe("bot messages handler", () => {
 
   it("a click that decided nothing edits nothing: not a late one, a refused one, or one on an unknown run", async () => {
     const { edits, messages } = recordingEdits();
-    await clickInChannel({ messages }, hitlHolding(suspendedRecord({ status: { kind: "completed", output: 1 } })));
-    await clickInChannel({ messages }, hitlHolding(suspendedRecord({ ownerTeam: markTeam("marketing") })));
-    await clickInChannel({ messages }, hitlHolding(null));
+    const late = hitlHolding(suspendedRecord({ status: { kind: "completed", output: 1 } }));
+    const refused = hitlHolding(suspendedRecord({ ownerTeam: markTeam("marketing") }));
+    const unknownRun = hitlHolding(null);
+    for (const hitl of [late, refused, unknownRun]) await clickInChannel({ messages }, hitl);
+    expect([late, refused, unknownRun].map(outcomesOf)).toEqual([["not-pending"], ["unauthorized"], ["not-pending"]]);
     expect(edits).toEqual([]);
   });
 

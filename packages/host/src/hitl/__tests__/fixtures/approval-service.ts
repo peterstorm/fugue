@@ -29,7 +29,7 @@ const TENANT = unwrap(tenantId("tenant-a"));
 
 type ApprovalServiceOptions = {
   /** The gates awaiting a decision; the one the run is suspended at unless given. */
-  readonly openGates?: readonly NodeId[];
+  readonly openGates?: readonly NodeId[] | undefined;
   /** What a parked run's view names as its audience; an unconfigured delegation leg unless given. */
   readonly delegatedAudience?: HitlRunAuthority["delegatedAudience"];
 };
@@ -88,7 +88,7 @@ export const approvalServiceOver = (record: RunMetadata | null, options: Approva
     notifier: { notify: unreached("the notifier") },
     executor: { seedCheckpoint: unreached("the executor"), run: unreached("the executor") },
     clock: () => 1,
-    runAuthority: { ...BINDING_RUN_AUTHORITY, ...(options.delegatedAudience === undefined ? {} : { delegatedAudience: options.delegatedAudience }) },
+    runAuthority: { ...BINDING_RUN_AUTHORITY, delegatedAudience: options.delegatedAudience ?? BINDING_RUN_AUTHORITY.delegatedAudience },
     runTtl: durationOfSeconds(3_600),
     tenant: TENANT,
     audit: {

@@ -26,8 +26,10 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ### Added
 
-- The log lines about a supervisor exit carry an `event` field: `supervisor-restarting`,
-  `supervisor-crash-loop` or `supervisor-exit-reaped`. Alert on it instead of on the message.
+- Every log line in which PID 1 reports how the supervisor exited carries an `event` field:
+  `supervisor-restarting`, `supervisor-crash-loop`, `supervisor-shutdown-failed`,
+  `supervisor-exit-reaped`, `supervisor-wait-failed` or `supervisor-exit-unaccounted`.
+  Alert on it instead of on the message.
 
 ## [0.10.0] — 2026-12-25
 

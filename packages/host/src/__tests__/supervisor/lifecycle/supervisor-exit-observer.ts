@@ -4,7 +4,7 @@
  * The adapter and the supervise loop report a supervisor's exit only in their
  * log lines, each naming its `SupervisorExitEvent` (supervisor-exit.ts). This is
  * the single place that reads those lines, by that field, never by their
- * wording.
+ * wording. A healthy harness run has only the restart, give-up and reaped ones.
  *
  * Every warn and error line is parsed once (`supervisorExitLineOf`) into what
  * it reports, so a line is either one the harness expects or counted against

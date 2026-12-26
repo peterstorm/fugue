@@ -121,7 +121,7 @@ export const runThinInit = async (
     proc.reapZombies();
     if (proc.isTerminating()) {
       // The supervisor cannot report its own kill or crash.
-      if (code !== 0) logWithoutThrowing(logger, "warn", "[thin-init] supervisor exited abnormally during pod shutdown", { exitCode: code });
+      if (code !== 0) logWithoutThrowing(logger, "warn", "[thin-init] supervisor exited abnormally during pod shutdown", supervisorExitLog("supervisor-shutdown-failed", { exitCode: code }));
       break;
     }
 

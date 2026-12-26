@@ -848,6 +848,25 @@ describe("createBunInitProcessAdapter (fork-failure resilience)", () => {
     expect(() => adapter.beginTermination("SIGTERM")).not.toThrow();
   });
 
+  test("a spawn failure after a supervisor that ran forgets that supervisor's pid: beginTermination signals nobody", async () => {
+    const signalled: number[] = [];
+    let spawns = 0;
+    const adapter = createBunInitProcessAdapter({
+      supervisorEntry: "/irrelevant/main-supervisor.ts",
+      spawn: () => {
+        spawns += 1;
+        if (spawns > 1) throw new Error("ENOMEM: cannot fork");
+        return { pid: 4242, exited: Promise.resolve(1) };
+      },
+      kill: (pid) => { signalled.push(pid); },
+    });
+    expect(await adapter.spawnSupervisor().exited).toBe(1);
+    expect(await adapter.spawnSupervisor().exited).toBe(-1);
+    // The kernel may have given 4242 to another process by now.
+    adapter.beginTermination("SIGTERM");
+    expect(signalled).toEqual([]);
+  });
+
   test("a logger that throws on every call never turns a started supervisor into a non-start: its real exit code is answered, nothing thrown, the spawn line on stderr", async () => {
     const adapter = createBunInitProcessAdapter(
       { supervisorEntry: "/irrelevant/main-supervisor.ts", spawn: () => ({ pid: 4243, exited: Promise.resolve(7) }) },
@@ -991,7 +1010,7 @@ describe("settleSupervisorExit (never rejects; recovers a reaper-collected statu
       {
         level: "error",
         msg: "[thin-init] supervisor exit status unaccounted; counting it as an abnormal exit",
-        data: { pid: 44, cause: { kind: "echild-without-reap-record" }, claim: "pending" },
+        data: { event: "supervisor-exit-unaccounted", pid: 44, cause: { kind: "echild-without-reap-record" }, claim: "pending" },
       },
     ]);
   });
@@ -999,7 +1018,7 @@ describe("settleSupervisorExit (never rejects; recovers a reaper-collected statu
   test("ECHILD for a supervisor with no pid is unaccounted with its claim not-claimed, never a rejection", async () => {
     const { logger, logs } = capturingLogger();
     expect(await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), undefined, createOwnedChildExits(), logger)).toBe(-1);
-    expect(logs[0]?.data).toEqual({ pid: undefined, cause: { kind: "echild-without-reap-record" }, claim: "not-claimed" });
+    expect(logs[0]?.data).toEqual({ event: "supervisor-exit-unaccounted", pid: undefined, cause: { kind: "echild-without-reap-record" }, claim: "not-claimed" });
   });
 
   test("a supervisor pid refused as already claimed settles unowned: no other owner's record is consumed", async () => {
@@ -1008,7 +1027,7 @@ describe("settleSupervisorExit (never rejects; recovers a reaper-collected statu
     const first = owned.claim(47);
     owned.record(47, 7 << 8);
     expect(await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), owned.claim(47), owned, logger)).toBe(-1);
-    expect(logs[0]?.data).toEqual({ pid: 47, cause: { kind: "echild-without-reap-record" }, claim: "not-claimed" });
+    expect(logs[0]?.data).toEqual({ event: "supervisor-exit-unaccounted", pid: 47, cause: { kind: "echild-without-reap-record" }, claim: "not-claimed" });
     expect(await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), first, owned)).toBe(7);
   });
 
@@ -1016,7 +1035,7 @@ describe("settleSupervisorExit (never rejects; recovers a reaper-collected statu
     const { logger, logs } = capturingLogger();
     const owned = createOwnedChildExits();
     expect(await settleSupervisorExit(Promise.reject(waitRejection("EINVAL")), owned.claim(45), owned, logger)).toBe(-1);
-    expect(logs[0]?.data).toEqual({ pid: 45, cause: { kind: "wait-failed", diagnostic: "EINVAL: unknown error, waitpid" }, claim: "pending" });
+    expect(logs[0]?.data).toEqual({ event: "supervisor-exit-unaccounted", pid: 45, cause: { kind: "wait-failed", diagnostic: "EINVAL: unknown error, waitpid" }, claim: "pending" });
   });
 
   test("any other wait failure when the reaper DID record a status: the real code stands and the wait error is logged beside it", async () => {
@@ -1030,6 +1049,7 @@ describe("settleSupervisorExit (never rejects; recovers a reaper-collected statu
         level: "error",
         msg: "[thin-init] supervisor wait failed (not ECHILD); the PID-1 reaper's recorded status stands",
         data: {
+          event: "supervisor-wait-failed",
           pid: 46,
           exitCode: 7,
           termination: { kind: "exited", code: 7 },
@@ -1055,7 +1075,7 @@ describe("settleSupervisorExit (never rejects; recovers a reaper-collected statu
     );
     expect(writes[0]).toEndWith("; loggerError=logger info down");
     expect(writes[1]).toStartWith(
-      "[host diagnostic fallback] error [thin-init] supervisor exit status unaccounted; counting it as an abnormal exit; pid=49 ",
+      "[host diagnostic fallback] error [thin-init] supervisor exit status unaccounted; counting it as an abnormal exit; event=supervisor-exit-unaccounted pid=49 ",
     );
     expect(writes[1]).toEndWith("claim=pending; loggerError=logger error down");
   });

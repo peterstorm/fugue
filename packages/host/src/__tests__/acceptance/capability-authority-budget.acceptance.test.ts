@@ -102,6 +102,7 @@ const deploymentFor = (model: Model): IdentityDeployment => ({
     ...(model === "agent-id" ? { blueprints: { [AGENT_CLIENT]: BLUEPRINT } } : {}),
     agentIdentities: { [AGENT_CLIENT]: AGENT_ENTRA_ID },
   },
+  agentClientScopes: { [AGENT_CLIENT]: [MAIL_SEND, SITES_READ] },
 });
 
 /** The realm identity admission receives; test constants stand in for verified realm claims (CT-1 decides that path). */
@@ -135,10 +136,7 @@ type BootInputs = {
 const bootInputsFor = async (model: Model): Promise<BootInputs> => {
   const { composeRunAuthorityWiring } = await import("../../adapters/run-authority-wiring.js");
   const { parseCapabilityCatalog } = await import("../../domain/capability-catalog.js");
-  const env = {
-    ...identityDeploymentEnv(deploymentFor(model)),
-    AGENT_CLIENT_SCOPES: JSON.stringify({ [AGENT_CLIENT]: [MAIL_SEND, SITES_READ] }),
-  };
+  const env = identityDeploymentEnv(deploymentFor(model));
   const catalog = unwrap(parseCapabilityCatalog(GRAPH_CATALOG), "test catalog");
   const assertions = new Map<string, string>();
   for (const capability of [MAIL_SEND, SITES_READ]) {
