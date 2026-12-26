@@ -63,6 +63,21 @@ describe("authorityChangedError — the one construction of an authority-changed
     }));
   });
 
+  it("keeps only the declared fields of a richer change, so extras neither survive nor tell equal drifts apart", () => {
+    fc.assert(fc.property(changesArb, fc.string(), fc.string(), ([first, ...rest], from, to) => {
+      const enriched = authorityChangedError("agent", [{ ...first, ...{ from, to } }, ...rest.map((change) => ({ ...change, from }))]);
+      expect(enriched).toEqual(authorityChangedError("agent", [first, ...rest]));
+      expect(isFrameworkError(enriched)).toBe(true);
+    }));
+  });
+
+  it("sorts by code unit, not by locale: the two disagree on punctuation", () => {
+    expect("a.b".localeCompare("a:b", "en")).toBe(1);
+    const e = authorityChangedError("agent", [{ capability: "a:b", change: "removed" }, { capability: "a.b", change: "removed" }]);
+    expect(e.cause.changes.map(({ capability }) => capability)).toEqual(["a.b", "a:b"]);
+    expect<string>(e.scope).toBe("a.b");
+  });
+
   it("keeps both changes of one capability", () => {
     expect<unknown>(authorityChangedError("a", [
       { capability: "s", change: "resource-changed" },

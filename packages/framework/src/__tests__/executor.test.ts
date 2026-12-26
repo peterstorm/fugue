@@ -5,7 +5,10 @@ import { z } from "zod";
 import { ok, err } from "../types/result.js";
 import type { NodeDef } from "../types/node.js";
 import type { DagDef } from "../types/dag.js";
-import type { HumanAction } from "../dag-runtime/types.js";
+import type { DagMachineContextPersisted, DagPhase, HumanAction } from "../dag-runtime/types.js";
+import { compileDagToMachine } from "../dag-runtime/machine.js";
+import { persistDagContext } from "../dag-runtime/persistence.js";
+import { createInMemoryJob } from "../queue/in-memory-job.js";
 import type { MintingAuthority } from "../types/capability-broker.js";
 import fc from "fast-check";
 import { runDag, type RunOptions } from "../executor/run-dag.js";
@@ -525,7 +528,7 @@ describe("runDag with resume", () => {
   const resumed = (id: string, dag: DagDef, input: unknown, checkpoint: Map<string, unknown>) =>
     runDag(dag, input, mkCtx({ runId: id as RunId }), { resume: { runId: id, checkpoint } });
 
-  it("refuses another run's checkpoint before any node runs: its idempotency keys would not match", async () => {
+  it("refuses another run's checkpoint before any node runs", async () => {
     const log: string[] = [];
     const result = await runDag(linearDag("resume-other", log), { value: 1 }, mkCtx({ runId: "run-b" as RunId }), {
       resume: { runId: "run-a", checkpoint: new Map([["A", { value: 2 }]]) },
@@ -535,6 +538,8 @@ describe("runDag with resume", () => {
     const message = !result.ok && result.error.kind === "node-crash" ? result.error.message : "";
     expect(message).toContain("'run-a'");
     expect(message).toContain("'run-b'");
+    // Not idempotency keys: those are the same under any run id (ADR-0118).
+    expect(message).toContain("where its records and finished map items are kept");
     expect(log).toEqual([]);
   });
 
@@ -661,6 +666,30 @@ describe("runDag routing (single-path — Wave 7 §7.3)", () => {
       const warnings = await warningsOf({ ...mkSimpleDag("advisory"), ...declared } as DagDef);
       expect(warnings).toHaveLength(expected);
       for (const warning of warnings) expect(warning).toContain("durability across worker crashes is not guaranteed");
+    });
+
+    it("warns once for conditional routing", async () => {
+      const node = (id: string) => createTransformNode({ id: N(id), inputSchema: z.any(), outputSchema: z.any(), transform: (i) => ok(i) });
+      const dag = defineDagFromArray({
+        id: "advisory-routing",
+        nodes: [node("A"), node("B"), node("C")],
+        edges: [
+          { from: DAG_INPUT, to: "A" },
+          { from: "A", to: "B", kind: "conditional", when: { label: "never", version: 1, check: () => false } },
+          { from: "A", to: "C", kind: "default" },
+        ],
+        outputNodeId: "C",
+      });
+      expect(await warningsOf(dag)).toHaveLength(1);
+    });
+
+    it("is silent when a job is supplied", async () => {
+      const dag = { ...mkSimpleDag("advisory-job"), defaultRetryLimit: 1 } as DagDef;
+      const compiled = compileDagToMachine(dag, null);
+      if (!compiled.ok) throw new Error("compile failed in test setup");
+      const { initialState: state, initialContext } = compiled.value;
+      const job = createInMemoryJob<DagPhase, DagMachineContextPersisted>({ state, context: persistDagContext(initialContext, dag, null) });
+      expect(await warningsOf(dag, { jobLike: job })).toEqual([]);
     });
 
     it("is silent when the caller suppresses it", async () => {

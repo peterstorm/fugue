@@ -24,7 +24,7 @@ pre-1.0, so a minor bump may carry breaking changes.
 - **Breaking (source): the framework API states rules it used to leave to the caller** ([ADR-0130](../../docs/adr/0130-the-framework-api-says-what-it-relies-on.md)).
   - resumeRun is removed. Write `runDag(dag, input, ctx, { resume: { runId, checkpoint } })`.
   - `resume.runId` must equal `ctx.runId`. Another run's id is refused before any node runs,
-    because the idempotency keys would not match and effects would be repeated.
+    because a map looks up its finished items under the run id and would run them again.
   - `parseTransitionOrdinal` and `parseCheckpointTransitions` return `{ kind, message }` as their
     error, not a string. Read `error.message`.
   - A `parked` phase and a `node-parked` event carry a `NonRetriableError`. Narrow an error with

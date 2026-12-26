@@ -69,7 +69,7 @@ export const readPromptFiles = async (dagDir: string): Promise<ReadonlyMap<strin
     if ((e as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return map;
     throw e;
   }
-  // Codepoint order makes every derived result independent of readdir order.
+  // Code-unit order makes every derived result independent of readdir order.
   for (const entry of [...entries].sort(byCodeUnit)) {
     if (!entry.endsWith(".txt")) continue;
     map.set(entry.slice(0, -4), await readFile(join(dir, entry), "utf-8"));

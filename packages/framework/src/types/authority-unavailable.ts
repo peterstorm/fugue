@@ -170,9 +170,13 @@ export const callerSafeAuthorityUnavailable = (e: AuthorityUnavailableError): Ca
 const byCapabilityThenChange = (a: AuthorityChangedCapability, b: AuthorityChangedCapability): number =>
   byCodeUnit(a.capability, b.capability) || byCodeUnit(a.change, b.change);
 
-/** The canonical form of a non-empty change list. Idempotent; sorting and dropping repeats keep it non-empty. */
+/**
+ * The canonical form of a non-empty change list, each entry reduced to its two
+ * declared fields. Idempotent; sorting and dropping repeats keep it non-empty.
+ */
 const canonicalChangesOf = (changes: NonEmptyArray<AuthorityChangedCapability>): AuthorityChanges =>
-  [...changes]
+  changes
+    .map(({ capability, change }) => ({ capability, change }))
     .sort(byCapabilityThenChange)
     .filter((change, i, sorted) => {
       const previous = sorted[i - 1];

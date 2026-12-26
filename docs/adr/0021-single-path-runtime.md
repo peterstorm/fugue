@@ -76,7 +76,7 @@ Unifying the paths required deciding on one semantic. **Determinism wins**: vali
 
 ## Migration notes
 
-- The `RunOptions.resume.runId` field is informational. The authoritative `runId` is `ctx.runId`.
+- `RunOptions.resume.runId` must equal `ctx.runId` ([0130](0130-the-framework-api-says-what-it-relies-on.md)). It was informational when this record was written.
 - `runDag` no longer needs `opts.resume` to be incompatible with `jobLike`, `humanReview`, or `retryLimits`. These now compose: `resume + jobLike` replays the per-node checkpoint inside a durable run; `resume + humanReview` skips the checkpointed nodes and gates on the reviewer for the remaining ones.
 - Tests that previously asserted `Err({ kind: "node-crash", message: "incompatible" })` for resume + SM-only opts have been deleted (`packages/framework/src/__tests__/executor.test.ts`). Their replacements assert the composition behavior.
 

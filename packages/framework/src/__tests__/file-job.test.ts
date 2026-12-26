@@ -30,6 +30,7 @@ import { runStateMachine } from "../state-machine/runner.js";
 import { replayEvents } from "../state-machine/replay.js";
 import type { JobLike, KernelCheckpoint, Machine, KernelRunOpts } from "../state-machine/types.js";
 import { GENESIS_TRANSITIONS, type TransitionOrdinal } from "../state-machine/transition-ordinal.js";
+import { sha256DedupKey } from "../state-machine/dedup-key.js";
 import { T } from "./_transition-helpers.js";
 import { captureThrow } from "./_capture-helpers.js";
 import {
@@ -658,16 +659,19 @@ describe("createFileJob — kernel without computeDedupKey", () => {
       Promise.resolve(state.kind === "pending" && state.count === 0 ? { type: "STEP" } : { type: "DONE" }),
     { errorEventOf: (): E => ({ type: "DONE" }) });
 
-  it("runs to the end, and every logged record carries a key", async () => {
+  it("runs to the end, and every record carries sha256DedupKey of its transition", async () => {
     const dir = tempDir();
     await drive(createFileJob<S, C>({ directory: dir, initial: genesis() }));
 
     const records = readFileEventRecords(dir);
     if (!records.ok) throw new Error(`unreadable log: ${records.error.kind}`);
     expect(records.value.map(({ event }) => event)).toEqual([{ type: "STEP" }, { type: "DONE" }]);
-    const keys = records.value.map(({ dedupKey }) => String(dedupKey));
-    expect(keys.every((key) => /^[0-9a-f]{16}$/.test(key))).toBe(true);
-    expect(new Set(keys).size).toBe(2);
+    const keyOf = (ordinal: number, count: number, event: E): string =>
+      sha256DedupKey(T(ordinal), machine.stateKey({ kind: "pending", count }), event);
+    expect(records.value.map(({ dedupKey }) => String(dedupKey))).toEqual([
+      keyOf(0, 0, { type: "STEP" }),
+      keyOf(1, 1, { type: "DONE" }),
+    ]);
   });
 
   it("logs a transition once when the process dies between the append and the checkpoint", async () => {

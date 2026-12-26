@@ -41,9 +41,10 @@ export interface RunOptions<P extends FrameworkError = FrameworkError> {
   /**
    * Crash-resume checkpoint (ADR-0017). Checkpointed nodes are skipped, their
    * output validated against the current `outputSchema`. `runId` names the run
-   * that wrote the checkpoint and must be `ctx.runId`: idempotency keys come
-   * from the run id, so under another one a repeated effect is not recognised.
-   * The checkpoint holds no DAG input: pass the original input.
+   * that wrote the checkpoint and must be `ctx.runId`: records, and a map's
+   * finished items, are looked up under the run id, so under another one those
+   * items run again. It is the caller's statement; the map carries no proof of
+   * it. The checkpoint holds no DAG input: pass the original input.
    */
   readonly resume?: {
     readonly runId: string;
@@ -145,7 +146,7 @@ const kernelOptionsOf = <P extends FrameworkError>(
       kind: "node-crash",
       retriability: "non-retriable",
       nodeId: EXECUTOR_NODE_ID,
-      message: `[runDag] resume.runId '${opts.resume.runId}' is not this run's id '${ctx.runId}' — resume a run under its own run id, so its idempotency keys match`,
+      message: `[runDag] resume.runId '${opts.resume.runId}' is not this run's id '${ctx.runId}' — resume a run under its own run id, where its records and finished map items are kept`,
     });
   }
 

@@ -1,5 +1,5 @@
-// Direct unit + property tests for the DAG runtime's production dedup keyer
-// (dag-runtime/dedup-key.ts). The file journal's dedup-key grammar demands a
+// Direct unit + property tests for the kernel's default dedup key
+// (state-machine/dedup-key.ts). The file journal's dedup-key grammar demands a
 // bounded, charset-safe key, and the transition ordinal must be part of the
 // digest input, or a resumed slice could re-derive an earlier slice's key.
 
