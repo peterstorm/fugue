@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.12.0] — 2026-12-26
+
 ### Added
 
 - **The Teams bot can sign in with a certificate** ([ADR-0127](../../docs/adr/0127-the-bot-signs-in-with-a-certificate.md)).
