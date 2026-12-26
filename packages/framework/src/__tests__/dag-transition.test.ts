@@ -28,6 +28,7 @@ import type { FrameworkError } from "../types/errors.js";
 import { defineDag, defineDagFromArray } from "../executor/define-dag.js";
 import { z } from "zod";
 import { nonEmptyString } from "../types/non-empty-string.js";
+import { nonRetriable } from "./_non-retriable.js";
 
 // ---------------------------------------------------------------------------
 // Helpers / fixtures
@@ -1714,23 +1715,23 @@ describe("dagTransition — parked (LC-3 park seam)", () => {
     cause: { kind: "reauthorization-required", reason: "refused" },
   };
   const parkedAt = (nodeId: string, wave = 1): Extract<DagPhase, { kind: "parked" }> =>
-    ({ kind: "parked", wave, nodeId: N(nodeId), error: parkable });
+    ({ kind: "parked", wave, nodeId: N(nodeId), error: nonRetriable(parkable) });
   const nodeParked = (
     nodeId: string,
     extra: Partial<Extract<DagEvent, { type: "node-parked" }>> = {},
-  ): DagEvent => ({ type: "node-parked", nodeId: N(nodeId), error: parkable, ...extra });
+  ): DagEvent => ({ type: "node-parked", nodeId: N(nodeId), error: nonRetriable(parkable), ...extra });
 
   it("running + node-parked => parked at the event's node on the running wave, carrying its error", () => {
     const ctx = makeCtx();
     const result = dagTransition(running(1), nodeParked("b"), ctx);
-    expect(result.state).toEqual({ kind: "parked", wave: 1, nodeId: N("b"), error: parkable });
+    expect<unknown>(result.state).toEqual({ kind: "parked", wave: 1, nodeId: N("b"), error: parkable });
   });
 
   it("retrying + node-parked => parked on the retrying wave", () => {
     const ctx = makeCtx();
     const retrying: DagPhase = { kind: "retrying", wave: 2, nodeId: N("c"), attempt: 1, nextDelayMs: 100 };
     const result = dagTransition(retrying, nodeParked("c"), ctx);
-    expect(result.state).toEqual({ kind: "parked", wave: 2, nodeId: N("c"), error: parkable });
+    expect<unknown>(result.state).toEqual({ kind: "parked", wave: 2, nodeId: N("c"), error: parkable });
   });
 
   it("node-parked merges the siblings' partial outputs and leaves every retry count unchanged, co-failed included", () => {
@@ -1779,7 +1780,7 @@ describe("dagTransition — parked (LC-3 park seam)", () => {
   it("parked + node-parked re-parks (a resume that is still refused), on the parked wave", () => {
     const ctx = makeCtx();
     const result = dagTransition(parkedAt("b", 1), nodeParked("c"), ctx);
-    expect(result.state).toEqual({ kind: "parked", wave: 1, nodeId: N("c"), error: parkable });
+    expect<unknown>(result.state).toEqual({ kind: "parked", wave: 1, nodeId: N("c"), error: parkable });
   });
 
   it("parked + node-parked at the same node leaves the parked state unchanged", () => {
@@ -1836,7 +1837,7 @@ describe("compileDagToMachine — parked predicates (LC-3)", () => {
       kind: "parked",
       wave: 3,
       nodeId: N("a"),
-      error: { kind: "aborted", reason: "x" },
+      error: nonRetriable({ kind: "aborted", reason: "x" }),
     };
     expect(machine.isHalted?.(phase)).toBe(true);
     expect(machine.isTerminal(phase)).toBe(false);

@@ -42,6 +42,7 @@ import { ok, err, type Result } from "../types/result.js";
 import { N } from "./_id-helpers.js";
 import { testNodeContext } from "./_context-factories.js";
 import { type NodeOverride, brandedOverride } from "./_node-override.js";
+import { nonRetriable } from "./_non-retriable.js";
 
 // ---------------------------------------------------------------------------
 // The caller's classification: a re-authorization-required authority failure
@@ -240,7 +241,7 @@ describe("park seam — without parkOn a failure is terminal exactly as before",
   it("runDagStatefulOutcome without parkOn fails with that error and closes the run's telemetry", async () => {
     const { dag, error } = parkingWave({ siblings: ["s0", "s1"], parking: "s1" });
     const observer = new RecordingObserver();
-    const outcome = await runDagStatefulOutcome(dag, null, observedCtx(observer));
+    const outcome = await runDagStatefulOutcome(dag, null, observedCtx(observer), { jobLike: inMemoryJobOf(dag) });
     expect(outcome).toEqual({ ok: false, error });
     expect(runTelemetryOf(observer)).toEqual({ starts: 1, ends: ["error"] });
   });
@@ -269,7 +270,7 @@ describe("park seam — parkOn holds for every failed node", () => {
     await runResumableDagJob(dag, null, makeCtx(), parkOpts(job));
 
     const { state, context } = job.data;
-    expect(state).toEqual({ kind: "parked", wave: 0, nodeId: N("s0"), error });
+    expect<unknown>(state).toEqual({ kind: "parked", wave: 0, nodeId: N("s0"), error });
     expect(context.outputs.get(N("s1"))).toBe("s1-out");
     expect(context.outputs.has(N("s0"))).toBe(false);
     expect(context.retries.size).toBe(0);
@@ -305,7 +306,7 @@ describe("park seam — parkOn holds for every failed node", () => {
       nodeId: N("s0"),
       error,
     });
-    expect(job.data.state).toEqual({ kind: "parked", wave: 0, nodeId: N("s0"), error });
+    expect(job.data.state).toEqual<unknown>({ kind: "parked", wave: 0, nodeId: N("s0"), error });
     expect(runs.get("s1")).toBe(1);
   });
 
@@ -322,7 +323,7 @@ describe("park seam — parkOn holds for every failed node", () => {
     }
     const parkedEvents = job.events.filter(({ event }) => isNodeParked(event));
     expect(parkedEvents).toHaveLength(3);
-    expect(job.data.state).toEqual({ kind: "parked", wave: 0, nodeId: N("s0"), error });
+    expect(job.data.state).toEqual<unknown>({ kind: "parked", wave: 0, nodeId: N("s0"), error });
 
     expect(await runResumableDagJob(dag, null, makeCtx(), parkOpts(job))).toEqual({ kind: "completed", output: "joined" });
   });
@@ -380,10 +381,10 @@ describe("park seam — parkOn holds for every failed node", () => {
     expect(outcome).toEqual({ ok: true, value: { kind: "parked", nodeId: N("s0"), error } });
   });
 
-  it("runDagStatefulOutcome parks under its in-memory fallback job too: a pause, so run-start with no run-end", async () => {
+  it("a park over a caller-supplied in-memory job is a pause too: run-start with no run-end", async () => {
     const { dag, error } = parkingWave({ siblings: ["s0", "s1"], parking: "s1" });
     const observer = new RecordingObserver();
-    const outcome = await runDagStatefulOutcome(dag, null, observedCtx(observer), { parkOn: isReauthorization });
+    const outcome = await runDagStatefulOutcome(dag, null, observedCtx(observer), { jobLike: inMemoryJobOf(dag), parkOn: isReauthorization });
     expect(outcome).toEqual({ ok: true, value: { kind: "parked", nodeId: N("s1"), error } });
     expect(runTelemetryOf(observer)).toEqual({ starts: 1, ends: [] });
   });
@@ -515,7 +516,7 @@ describe("park seam — synchronous entries map a parked run to err(error)", () 
       calls += 1;
       return calls === 1 && isReauthorization(e);
     };
-    const result = await runDagStatefulOutcome(dag, null, makeCtx(), { parkOn: flaky });
+    const result = await runDagStatefulOutcome(dag, null, makeCtx(), { jobLike: inMemoryJobOf(dag), parkOn: flaky });
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error).toMatchObject({ kind: "node-crash", nodeId: N("s0") });
@@ -592,7 +593,7 @@ describe("park seam — a parkOn that throws", () => {
     };
     const observer = new RecordingObserver();
 
-    const result = await runDagStatefulOutcome(dag, null, observedCtx(observer), { parkOn: throwsOnRecheck });
+    const result = await runDagStatefulOutcome(dag, null, observedCtx(observer), { jobLike: inMemoryJobOf(dag), parkOn: throwsOnRecheck });
 
     expect(calls).toBe(2);
     expect(result).toMatchObject({
@@ -628,7 +629,7 @@ describe("park seam — the executor", () => {
     const { dag, runs } = waveDag(["s0"], {});
     const { executor, ctx, randomReads } = executorFor(dag, isReauthorization);
 
-    const event = await executor({ kind: "parked", wave: 0, nodeId: N("s0"), error }, ctx);
+    const event = await executor({ kind: "parked", wave: 0, nodeId: N("s0"), error: nonRetriable(error) }, ctx);
 
     expect(event).toMatchObject({ type: "wave-done", wave: 0 });
     expect(runs.get("s0")).toBe(1);

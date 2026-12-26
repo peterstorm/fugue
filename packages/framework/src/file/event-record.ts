@@ -114,7 +114,7 @@ const dedupKeyError = (value: unknown): string | null => {
     return `dedupKey must be a string, got runtime type ${runtimeType} (FR-015)`;
   }
   if (value.includes("|")) {
-    return `dedupKey ${render(value)} contains "|" — forbidden: "|" is the keyless digest field separator (ADR-0076), so keyed and keyless digest domains must stay disjoint (FR-015); runStateMachine's default fallback keyer emits "|", so file-backed callers must inject an FR-015-safe computeDedupKey`;
+    return `dedupKey ${render(value)} contains "|" — forbidden: "|" is the keyless digest field separator (ADR-0076), so keyed and keyless digest domains must stay disjoint (FR-015); a computeDedupKey of your own must digest or avoid it`;
   }
   if (value !== "" && !DEDUP_KEY_PATTERN.test(value)) {
     return `dedupKey ${render(value)} does not match ${DEDUP_KEY_PATTERN.source} (FR-015)`;

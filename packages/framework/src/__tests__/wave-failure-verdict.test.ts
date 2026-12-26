@@ -99,7 +99,7 @@ describe("waveFailureVerdict — examples", () => {
   it("a single parkable failure parks with no co-failed nodes", () => {
     const failures = nonEmpty([failureOf("a", "parkable")]);
     const { parkOn } = recordingGuard(new Map([[N("a"), "parkable"]]));
-    expect(waveFailureVerdict(failures, parkOn)).toEqual({ kind: "park", primary: failures[0], coFailedNodeIds: [] });
+    expect<unknown>(waveFailureVerdict(failures, parkOn)).toEqual({ kind: "park", primary: failures[0], coFailedNodeIds: [] });
   });
 
   it("a parkable failure before a hard one fails the wave at the hard one, in either order", () => {

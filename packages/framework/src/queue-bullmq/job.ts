@@ -105,7 +105,7 @@ const parseJobOrdinal = (raw: unknown): Result<JobOrdinal, string> => {
   }
   if (!Object.hasOwn(raw, TRANSITIONS_FIELD)) return ok({ kind: "unrecorded" });
   const ordinal = parseTransitionOrdinal(Reflect.get(raw, TRANSITIONS_FIELD));
-  return ordinal.ok ? ok({ kind: "recorded", ordinal: ordinal.value }) : ordinal;
+  return ordinal.ok ? ok({ kind: "recorded", ordinal: ordinal.value }) : err(ordinal.error.message);
 };
 
 /**
@@ -260,7 +260,7 @@ export function adaptBullMQJob<S, C>(
       const commit = parseCheckpointCommit(d);
       if (!commit.ok) {
         throw new TypeError(
-          `[BullMQ] updateData refused for queue "${queueName}" job "${bullJob.id}": ${commit.error}`,
+          `[BullMQ] updateData refused for queue "${queueName}" job "${bullJob.id}": ${commit.error.message}`,
         );
       }
       try {

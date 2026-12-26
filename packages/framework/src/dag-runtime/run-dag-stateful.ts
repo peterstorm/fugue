@@ -36,7 +36,6 @@ import { emit } from "./emit.js";
 import { beginRunTelemetry, closeRootSpan, startRunSpan } from "./run-telemetry.js";
 import { type FreshnessIndex, InMemoryFreshnessIndex } from "./freshness-check.js";
 import type { ExecutionScope, ExecuteMappedChild, FanRuntime } from "./execution-scope.js";
-import { sha256DedupKey } from "./dedup-key.js";
 import { mappedChildNamespace } from "./idempotency-key.js";
 import { fwLogger } from "../logger.js";
 import { bestEffort, bestEffortLog } from "./best-effort.js";
@@ -649,16 +648,23 @@ const handleKernelError = (
 };
 
 /**
- * Run a DAG through the state-machine kernel, checkpointing to `opts.jobLike`
- * (in-memory when omitted). A suspend (ADR-0060) or park (AD-13) is surfaced as
- * a pause; a `failed` terminal is the `err`. Entries that cannot pause use
- * `runDagStatefulUnpaused`.
+ * The options of a run that may pause. The job is required: a pause lives only
+ * in its checkpoint, so without one there is nothing to resume (ADR-0060).
+ */
+export type PausableRunOpts<P extends FrameworkError = FrameworkError> = DagRunOpts<P> & {
+  readonly jobLike: NonNullable<DagRunOpts<P>["jobLike"]>;
+};
+
+/**
+ * Run a DAG through the state-machine kernel, checkpointing to `opts.jobLike`.
+ * A suspend (ADR-0060) or park (AD-13) is surfaced as a pause; a `failed`
+ * terminal is the `err`. Without a job to keep the pause, use `runDagStatefulUnpaused`.
  */
 export const runDagStatefulOutcome = <I, O, P extends FrameworkError = FrameworkError>(
   dag: DagDef,
   input: I,
   nodeCtx: NodeContext,
-  opts?: DagRunOpts<P>,
+  opts: PausableRunOpts<P>,
 ): Promise<Result<StatefulOutcome<O, P>, FrameworkError>> =>
   runDagStatefulResolving<I, O, P, PausedOutcome<P>>(dag, input, nodeCtx, opts, pauseOnPause);
 
@@ -807,7 +813,6 @@ const kernelRunOpts = <P extends FrameworkError>(
     onTrace: opts?.onTrace,
     errorEventOf,
     now: resources.now,
-    computeDedupKey: sha256DedupKey,
     logger: fwLogger(),
     // ADR-0060: `human-responded` is the only event produced by consuming a decision.
     ...(onDecisionConsumed !== undefined

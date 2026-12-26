@@ -25,7 +25,7 @@ export const createInMemoryJob = <S, C>(
   opts: InMemoryJobOptions = {},
 ): InMemoryJob<S, C> => {
   const seeded = parseJobSeed(initial);
-  if (!seeded.ok) throw new TypeError(`createInMemoryJob initial: ${seeded.error}`);
+  if (!seeded.ok) throw new TypeError(`createInMemoryJob initial: ${seeded.error.message}`);
   let snapshot: KernelCheckpoint<S, C> = seeded.value;
   const eventLog: RecordedEvent<unknown>[] = [];
   let currentProgress = 0;
@@ -44,7 +44,7 @@ export const createInMemoryJob = <S, C>(
     async updateData(d: KernelCheckpoint<S, C>): Promise<void> {
       // An absent or invalid ordinal is refused; the committed snapshot stays.
       const commit = parseCheckpointCommit(d);
-      if (!commit.ok) throw new TypeError(`createInMemoryJob updateData: ${commit.error}`);
+      if (!commit.ok) throw new TypeError(`createInMemoryJob updateData: ${commit.error.message}`);
       snapshot = commit.value;
     },
 

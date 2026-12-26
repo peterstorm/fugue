@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { runDagStateful } from "../dag-runtime/run-dag-stateful.js";
 import { runStateMachine } from "../state-machine/runner.js";
+import { transitionDedupPreimage } from "../state-machine/transition-ordinal.js";
 import { createInMemoryJob } from "../queue/in-memory-job.js";
 import { compileDagToMachine } from "../dag-runtime/machine.js";
 import { buildDagExecutor } from "../dag-runtime/executor.js";
@@ -356,8 +357,10 @@ describe("Wave 1.3 — dedup-key derivation distinguishes (prevState, event-type
     };
 
     const executor = async (_state: S, _ctx: C): Promise<E> => ({ type: "step" as const });
-    await runStateMachine(recorder, machine, executor, {
+    await runStateMachine<S, E, C>(recorder, machine, executor, {
       errorEventOf: () => ({ type: "step" as const }),
+      // The undigested key, so the assertion can read what it is made of.
+      computeDedupKey: transitionDedupPreimage,
     });
 
     // Six committed transitions per the walk table above. All six dedup keys
@@ -977,8 +980,10 @@ describe("Wave 4.7 — Machine.stateKey hook", () => {
       },
     };
     const executor = async (): Promise<E> => ({ type: "step" as const });
-    await runStateMachine(recorder, machine, executor, {
+    await runStateMachine<S, E, C>(recorder, machine, executor, {
       errorEventOf: () => ({ type: "step" as const }),
+      // The undigested key, so the assertion can read what it is made of.
+      computeDedupKey: transitionDedupPreimage,
     });
     expect(job.data.state.kind).toBe("done");
     // The hook ran at all...

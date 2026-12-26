@@ -7,6 +7,6 @@ import { parseTransitionOrdinal, type TransitionOrdinal } from "../state-machine
 /** Parse a fixture ordinal; throws on a value the boundary would refuse. */
 export const T = (n: number): TransitionOrdinal => {
   const parsed = parseTransitionOrdinal(n);
-  if (!parsed.ok) throw new Error(`fixture transition ordinal: ${parsed.error}`);
+  if (!parsed.ok) throw new Error(`fixture transition ordinal: ${parsed.error.message}`);
   return parsed.value;
 };

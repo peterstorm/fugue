@@ -1,7 +1,8 @@
 // runStateMachine — the durable state-machine kernel loop
 
 import type { Machine, Executor, JobLike, KernelRunOpts, TraceEvent } from "./types.js";
-import { nextTransitionOrdinal, transitionDedupPreimage } from "./transition-ordinal.js";
+import { sha256DedupKey } from "./dedup-key.js";
+import { nextTransitionOrdinal } from "./transition-ordinal.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 
 const defaultClassifyError = (error: unknown): { retriable: boolean; message: string } => ({
@@ -68,8 +69,7 @@ export const runStateMachine = async <S, E, C>(
 ): Promise<{ state: S; context: C }> => {
   const classify = opts.classifyError ?? defaultClassifyError;
   const nowFn = opts.now ?? Date.now;
-  // The unbounded, `|`-bearing preimage; adapters with a key grammar digest it.
-  const dedupKeyFn = opts.computeDedupKey ?? transitionDedupPreimage;
+  const dedupKeyFn = opts.computeDedupKey ?? sha256DedupKey;
   const log = opts.logger ?? { warn: () => {}, error: () => {} };
   const readTraceNow = (): number | undefined => {
     try {

@@ -127,8 +127,9 @@ work with one predicate and no extra bookkeeping.
   `node-crash` whose message ends "cannot pause; use runResumableDagJob with a
   durable jobLike for HITL runs.", carried as the thrown error's `cause`, and
   the run's telemetry is closed as a failed run's. The kernel entry
-  `runDagStatefulOutcome` still surfaces `suspended` under its in-memory job:
-  only the worker entry fails closed. A park behaves the same way (ADR 0096);
+  `runDagStatefulOutcome` requires a `jobLike` in its type, so it cannot pause
+  into a job nobody holds
+  ([ADR 0130](0130-the-framework-api-says-what-it-relies-on.md), 2026-12-26). A park behaves the same way (ADR 0096);
   both pauses go through one kernel resolution policy (`PauseResolution`:
   `pauseOnPause` or `failOnPause`).
 

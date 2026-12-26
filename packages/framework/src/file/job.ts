@@ -79,7 +79,7 @@ const createFileJobUnchecked = <S, C>(args: CreateFileJobArgs<S, C>): FileJob<S,
   // The seed crosses the same lossless codec as updateData, so the snapshot is
   // rebuilt from canonical bytes and detached from caller-owned values.
   const seeded = parseJobSeed(args.initial);
-  if (!seeded.ok) throw new TypeError(`createFileJob initial: ${seeded.error}`);
+  if (!seeded.ok) throw new TypeError(`createFileJob initial: ${seeded.error.message}`);
   const initialCommit = serializeFileCheckpoint(seeded.value);
   const initialSnapshot = checkpointDataOf(initialCommit);
   const journal = createFileJournal(

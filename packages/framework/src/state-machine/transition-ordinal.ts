@@ -7,7 +7,7 @@
 //     continues from the persisted ordinal, so no resumed key can repeat one an
 //     earlier slice committed, even over the same (state, event) transitions.
 //
-// Pure: no crypto; a shell digests `transitionDedupPreimage` if it needs to.
+// Pure. The kernel digests `transitionDedupPreimage` into the key (`dedup-key.ts`).
 
 import { type Result, ok, err } from "../types/result.js";
 import { safeDiagnosticRender } from "../types/safe-error.js";
@@ -34,11 +34,25 @@ export const GENESIS_TRANSITIONS = 0 as TransitionOrdinal;
 /** The checkpoint envelope field the ordinal is persisted under. */
 export const TRANSITIONS_FIELD = "transitions";
 
+/** Why a value is not a `TransitionOrdinal`. `message` is one printable line. */
+export interface InvalidTransitionOrdinal {
+  readonly kind: "invalid-transition-ordinal";
+  readonly message: string;
+}
+
+/** Why a checkpoint cannot be committed. `message` is one printable line. */
+export type CheckpointCommitError =
+  | InvalidTransitionOrdinal
+  | { readonly kind: "not-a-checkpoint"; readonly message: string };
+
 /** Parse an untrusted value into a `TransitionOrdinal`. `-0` normalizes to `0`, as JSON persists it. */
-export const parseTransitionOrdinal = (raw: unknown): Result<TransitionOrdinal, string> =>
+export const parseTransitionOrdinal = (raw: unknown): Result<TransitionOrdinal, InvalidTransitionOrdinal> =>
   typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0
     ? ok((raw === 0 ? 0 : raw) as TransitionOrdinal)
-    : err(`${TRANSITIONS_FIELD} must be a non-negative safe integer, got ${safeDiagnosticRender(raw)}`);
+    : err({
+        kind: "invalid-transition-ordinal",
+        message: `${TRANSITIONS_FIELD} must be a non-negative safe integer, got ${safeDiagnosticRender(raw)}`,
+      });
 
 /**
  * Parse the ordinal a persisted checkpoint records (the read rule). An absent
@@ -59,7 +73,7 @@ export const parseTransitionOrdinal = (raw: unknown): Result<TransitionOrdinal, 
  * prefix (e.g. `12|4:ab`); DAG state keys start with a letter, and
  * `Machine.stateKey` states the precondition.
  */
-export const parseCheckpointTransitions = (envelope: object): Result<TransitionOrdinal, string> =>
+export const parseCheckpointTransitions = (envelope: object): Result<TransitionOrdinal, InvalidTransitionOrdinal> =>
   Object.hasOwn(envelope, TRANSITIONS_FIELD)
     ? parseTransitionOrdinal(Reflect.get(envelope, TRANSITIONS_FIELD))
     : ok(GENESIS_TRANSITIONS);
@@ -71,9 +85,12 @@ export const parseCheckpointTransitions = (envelope: object): Result<TransitionO
  */
 export const parseCheckpointCommit = <S, C>(
   checkpoint: CheckpointCommit<S, C>,
-): Result<CheckpointCommit<S, C>, string> => {
+): Result<CheckpointCommit<S, C>, CheckpointCommitError> => {
   if (typeof checkpoint !== "object" || checkpoint === null || Array.isArray(checkpoint)) {
-    return err(`a checkpoint must be a { state, context, ${TRANSITIONS_FIELD} } object, got ${safeDiagnosticRender(checkpoint)}`);
+    return err({
+      kind: "not-a-checkpoint",
+      message: `a checkpoint must be a { state, context, ${TRANSITIONS_FIELD} } object, got ${safeDiagnosticRender(checkpoint)}`,
+    });
   }
   const transitions = parseTransitionOrdinal(checkpoint.transitions);
   return transitions.ok
@@ -103,7 +120,7 @@ const eventTypeOf = (event: unknown): string => {
  * The dedup-key preimage of a committed transition:
  * `<ordinal>|<prevStateKey length>:<prevStateKey>|<eventType>`. The length
  * prefix makes it unambiguous, so distinct triples never share a preimage.
- * A shell digests it (`sha256DedupKey`) when it needs a bounded key.
+ * Unbounded and `|`-bearing, so it is digested (`sha256DedupKey`) before it is a key.
  */
 export const transitionDedupPreimage = (
   ordinal: TransitionOrdinal,

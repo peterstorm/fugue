@@ -25,8 +25,8 @@ export {
 } from "./result.js";
 
 // ── Errors ────────────────────────────────────────────────────────────────
-export type { FrameworkError, FrameworkErrorKind, MissingCapability, PartialTokenUsage } from "./errors.js";
-export { asFrameworkError, formatFrameworkError, isFrameworkError, isFrameworkErrorKind, PersistedFrameworkErrorSchema, FrameworkAugmentedError, usageOfError } from "./errors.js";
+export type { FrameworkError, FrameworkErrorKind, MissingCapability, NonRetriableError, PartialTokenUsage } from "./errors.js";
+export { asFrameworkError, formatFrameworkError, isFrameworkError, isFrameworkErrorKind, PersistedFrameworkErrorSchema, FrameworkAugmentedError, isNonRetriable, usageOfError } from "./errors.js";
 export { frameworkError } from "./error-factories.js";
 
 // ── Token usage ───────────────────────────────────────────────────────────

@@ -19,8 +19,25 @@ pre-1.0, so a minor bump may carry breaking changes.
   write audit records with a log that notices a full disk or a broken pipe; code that calls
   `createHost` can pass its own as `auditLogger`.
 
+### Changed
+
+- **Breaking (source): the framework API states rules it used to leave to the caller** ([ADR-0130](../../docs/adr/0130-the-framework-api-says-what-it-relies-on.md)).
+  - resumeRun is removed. Write `runDag(dag, input, ctx, { resume: { runId, checkpoint } })`.
+  - `resume.runId` must equal `ctx.runId`. Another run's id is refused before any node runs,
+    because the idempotency keys would not match and effects would be repeated.
+  - `parseTransitionOrdinal` and `parseCheckpointTransitions` return `{ kind, message }` as their
+    error, not a string. Read `error.message`.
+  - A `parked` phase and a `node-parked` event carry a `NonRetriableError`. Narrow an error with
+    `isNonRetriable`. A stored `parked` checkpoint with a retriable error is refused.
+  - The changes of an `authority-changed` failure are sorted and without repeats. Build the
+    failure with `authorityChangedError`; a cause written by hand no longer compiles.
+
 ### Fixed
 
+- `runStateMachine` works over `createFileJob` without a `computeDedupKey`. Its own key is now a
+  digest; it used to hold a `|`, which the file journal refuses. If you drive the kernel yourself
+  over a durable job, a run that crashed just before the upgrade can log one event twice. DAG
+  runs are not affected.
 - The stderr line written when the host's log fails now shows nested values as JSON. The
   approver of a lost approval record was printed as `[object Object]`.
 
@@ -298,7 +315,7 @@ pre-1.0, so a minor bump may carry breaking changes.
   `safeToRepeat` reason; `defineDag` throws without one.
 - Remove `ENTRA_CLIENT_ID` from the host's settings; the host refuses to boot
   with it.
-- Pass the DAG input to `resumeRun`.
+- Pass the DAG input to resumeRun.
 - Clients must not parse the message of a 500 or 503: it is generic now, and the
   detail is in the host's log.
 - **Let every human-review run on the host finish, or be decided, before you
@@ -474,8 +491,8 @@ pre-1.0, so a minor bump may carry breaking changes.
   author's message alone (no node name) and `details: {field}`. It never counts
   against the circuit breaker and carries no `Retry-After`. `validation` still
   answers 500 (#59, ADR-0112).
-- **Breaking (source):** `resumeRun` takes the run's DAG input:
-  `resumeRun(runId, dag, input, ctx, checkpoint)`, in `runDag`'s order. A
+- **Breaking (source):** resumeRun takes the run's DAG input:
+  resumeRun(runId, dag, input, ctx, checkpoint), in `runDag`'s order. A
   checkpoint holds node outputs only, so the input is the caller's to keep and
   pass (#57). A four-argument call no longer compiles.
 - **Breaking (configuration), host:** `ENTRA_CLIENT_ID` is removed, and a host
@@ -529,7 +546,7 @@ pre-1.0, so a minor bump may carry breaking changes.
   thinking budget, output schema and, for `createLlmWithToolsNode`, the tools,
   tool choice and iteration limit (#106). Existing entries miss once after the
   upgrade.
-- `resumeRun` resumed every run with an `undefined` DAG input, so any node that
+- resumeRun resumed every run with an `undefined` DAG input, so any node that
   ran again and read `$input` (the root of a run that failed at its root, or a
   sibling of a checkpointed node) failed its input validation (#57).
 - **A collect map runs on the host.** `createCollectMapNode` returned an object

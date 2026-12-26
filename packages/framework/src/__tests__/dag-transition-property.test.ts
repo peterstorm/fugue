@@ -25,6 +25,7 @@ import { N, D } from "./_id-helpers.js";
 import { FE } from "./_freshness-helpers.js";
 import { z } from "zod";
 import { nonEmptyString } from "../types/non-empty-string.js";
+import { isNonRetriable, type NonRetriableError } from "../types/errors.js";
 
 // ---------------------------------------------------------------------------
 // Minimal DagDef + DagMachineContext fixture for transitions
@@ -103,6 +104,9 @@ const arbFrameworkError: fc.Arbitrary<FrameworkError> = fc.oneof(
   }),
 );
 
+/** What a wave can park on: `retriabilityOf` calls it non-retriable. */
+const arbNonRetriableError: fc.Arbitrary<NonRetriableError> = arbFrameworkError.filter(isNonRetriable);
+
 const arbDagPhase: fc.Arbitrary<DagPhase> = fc.oneof(
   fc.constant({ kind: "pending" as const }),
   fc.record({ kind: fc.constant("running" as const), wave: fc.nat(5) }),
@@ -146,7 +150,7 @@ const arbDagPhase: fc.Arbitrary<DagPhase> = fc.oneof(
     kind: fc.constant("parked" as const),
     wave: fc.nat(5),
     nodeId: arbNodeId,
-    error: arbFrameworkError,
+    error: arbNonRetriableError,
   }),
   fc.record({
     kind: fc.constant("succeeded" as const),
@@ -177,7 +181,7 @@ const arbDagEvent: fc.Arbitrary<DagEvent> = fc.oneof(
   fc.record({
     type: fc.constant("node-parked" as const),
     nodeId: arbNodeId,
-    error: arbFrameworkError,
+    error: arbNonRetriableError,
     partialOutputs: fc.option(fc.constant(new Map<NodeId, unknown>([[N("a"), "a-out"]])), { nil: undefined }),
     coFailedNodeIds: fc.option(fc.constant([N("b")]), { nil: undefined }),
   }),
@@ -315,7 +319,7 @@ const waveTriple = fc
   .record({
     wave: fc.nat(5),
     nodeId: arbNodeId,
-    error: arbFrameworkError,
+    error: arbNonRetriableError,
     attempt: fc.integer({ min: 1, max: 5 }),
     nextDelayMs: fc.integer({ min: 100, max: 5000 }),
   })

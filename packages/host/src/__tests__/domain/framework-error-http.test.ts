@@ -227,7 +227,7 @@ describe("classifyFrameworkError", () => {
       [federationRejectedCause("audience"), 502],
       ...REAUTHORIZATION_REASONS.map((reason): readonly [AuthorityUnavailableCause, number] => [{ kind: "reauthorization-required", reason }, 401]),
       [{ kind: "capability-not-admitted" }, 403],
-      [{ kind: "authority-changed", changes: [{ capability: "graph:mail.send", change: "mode-changed" }] }, 409],
+      [authorityChangedError("agent-x", [{ capability: "graph:mail.send", change: "mode-changed" }]).cause, 409],
     ];
 
     for (const [cause, status] of statusByCause) {

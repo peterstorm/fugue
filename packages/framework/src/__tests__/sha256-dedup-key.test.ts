@@ -6,7 +6,7 @@
 import { describe, it, expect } from "bun:test";
 import { createHash } from "node:crypto";
 import fc from "fast-check";
-import { sha256DedupKey } from "../dag-runtime/dedup-key.js";
+import { sha256DedupKey } from "../state-machine/dedup-key.js";
 import { transitionDedupPreimage } from "../state-machine/transition-ordinal.js";
 import { isDedupKey } from "../file.js";
 import { T } from "./_transition-helpers.js";
