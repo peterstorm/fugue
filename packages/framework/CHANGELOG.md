@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-12-26
+
 ### Fixed
 
 - **A team's Teams reviews stay in one channel.** The host stored the channel of every
@@ -28,6 +30,7 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ### Added
 
+- Fugue is licensed under Apache 2.0. Each package says so and contains the licence.
 - Every log line in which PID 1 reports how the supervisor exited carries an `event` field:
   `supervisor-restarting`, `supervisor-crash-loop`, `supervisor-shutdown-failed`,
   `supervisor-exit-reaped`, `supervisor-wait-failed` or `supervisor-exit-unaccounted`.
