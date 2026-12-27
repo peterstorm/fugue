@@ -179,9 +179,9 @@ const readErrorField = (error: Error, key: "cause" | "message" | "stack"): unkno
 };
 
 /** Accept only an own data property from the framework's closed vocabulary. */
-const readFrameworkErrorKind = (error: Error): FrameworkErrorKind | undefined => {
+const readFrameworkErrorKind = (value: unknown, property: "frameworkErrorKind" | "kind"): FrameworkErrorKind | undefined => {
   try {
-    const descriptor = Object.getOwnPropertyDescriptor(error, "frameworkErrorKind");
+    const descriptor = Object.getOwnPropertyDescriptor(value, property);
     if (descriptor === undefined || !("value" in descriptor)) return undefined;
     return isFrameworkErrorKind(descriptor.value) ? descriptor.value : undefined;
   } catch {
@@ -206,7 +206,7 @@ export const createErrorHandler = (
 
   const frameworkErrorKind = thrownError === undefined
     ? undefined
-    : readFrameworkErrorKind(thrownError);
+    : readFrameworkErrorKind(thrownError, "frameworkErrorKind");
   if (thrownError !== undefined && frameworkErrorKind !== undefined) {
     logWithoutThrowing(logger, "error", "Framework error in request handler", {
       kind: frameworkErrorKind,
@@ -226,6 +226,8 @@ export const createErrorHandler = (
     error: safeErrorMessage(thrown),
     stack: thrownError === undefined ? undefined : readErrorField(thrownError, "stack"),
     causeMessage: causeValue === undefined ? undefined : safeErrorMessage(causeValue),
+    // Hono wraps a thrown value that is no Error as a cause; a framework error has no message to name it by.
+    causeKind: readFrameworkErrorKind(causeValue, "kind"),
     causeStack: causeError === undefined ? undefined : readErrorField(causeError, "stack"),
   });
   return errorResponse(c, 500, "internal-error", "An unexpected error occurred");

@@ -85,3 +85,9 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Driver-loads smoke on the production base image
         run: bun scripts/oracle-driver-smoke.ts
+      # @fuguejs/oracle accepts oracledb 7 too; bun.lock holds the newest.
+      - name: The same smoke on the oldest driver the adapter accepts
+        run: |
+          bun add --dev --exact --cwd packages/adapter-oracle oracledb@7.0.0
+          test "$(cd packages/adapter-oracle && bun -p 'require("oracledb/package.json").version')" = 7.0.0
+          bun scripts/oracle-driver-smoke.ts

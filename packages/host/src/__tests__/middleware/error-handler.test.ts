@@ -88,6 +88,18 @@ describe("error-handler middleware", () => {
       expect(body.details).toBeDefined();
       expect(body.details.issues).toHaveLength(1);
     });
+
+    it("answers a value thrown without an Error like any other: a HostError by its kind, anything else as a 500", async () => {
+      const { logger, logs } = createTestLogger();
+      const answerTo = async (thrown: unknown) => {
+        const res = await createApp(logger, () => { throw thrown; }).request("/throw");
+        return [res.status, (await res.json()).error];
+      };
+      const hostErr: HostError = teamAlreadyExists("sales");
+      expect(await answerTo(hostErr)).toEqual([409, "team-already-exists"]);
+      expect(await answerTo("out of paper")).toEqual([500, "internal-error"]);
+      expect(logs).toEqual([{ msg: "Unhandled error in request handler", data: expect.objectContaining({ error: "out of paper" }) }]);
+    });
   });
 
   // ── Per-kind detail fields, asserted through a real dispatched response ────
@@ -1064,6 +1076,18 @@ describe("error-handler middleware", () => {
       expect(response.status).toBe(500);
       expect(logs[0]?.data?.causeMessage).toBe("primitive root cause");
       expect(logs[0]?.data?.causeStack).toBeUndefined();
+    });
+
+    it("logs the kind of a framework error thrown as a value, and of nothing else", async () => {
+      const kindLoggedFor = async (thrown: unknown) => {
+        const { logger, logs } = createTestLogger();
+        const res = await createApp(logger, () => { throw thrown; }).request("/throw");
+        expect(await res.json()).toMatchObject({ error: "internal-error" });
+        return logs.map(({ data }) => data?.causeKind);
+      };
+      expect(await kindLoggedFor({ kind: "aborted", reason: "shutdown" })).toEqual(["aborted"]);
+      expect(await kindLoggedFor({ kind: "cpr-0101011234" })).toEqual([undefined]);
+      expect(await kindLoggedFor("out of paper")).toEqual([undefined]);
     });
 
     it("logs cause chain when present", async () => {
