@@ -510,14 +510,17 @@ describe("createShutdownHandler (drain, grace and idempotency)", () => {
     expect(logs.at(-1)).toMatchObject({ level: "info", msg: "[thin-init] supervisor + workers have exited — exiting pod" });
   });
 
-  test("no child left is not enough while the supervisor's exit is unreported; a report that never comes is bounded by the grace", () => {
-    const { pod, onSignal } = fakePod();
-    Object.assign(pod, { outcome: "none-left", supervisionEnded: false });
+  test("no child left is not enough while the supervisor's exit is unreported; a report that never comes is bounded by the grace, which says so", () => {
+    const { logger, logs } = capturingLogger();
+    const { pod, onSignal } = fakePod(logger);
+    pod.outcome = "none-left";
+    pod.supervisionEnded = false;
     onSignal("SIGTERM");
     pod.drainPolls[0]?.fn();
     expect(pod.exits).toEqual([]);
     pod.graceTimers[0]?.fn();
     expect(pod.exits).toEqual([0]);
+    expect(logs.at(-1)).toMatchObject({ level: "warn", data: { children: "none-left", supervisionEnded: false } });
   });
 
   test("a broken waitpid never reads as drained: only the grace ends the pod", () => {
@@ -537,7 +540,7 @@ describe("createShutdownHandler (drain, grace and idempotency)", () => {
     onSignal("SIGINT");
     pod.graceTimers[0]?.fn();
     expect(pod.exits).toEqual([0]);
-    expect(logs.at(-1)).toMatchObject({ level: "warn", data: { graceMs: 7000, children: outcome } });
+    expect(logs.at(-1)).toMatchObject({ level: "warn", data: { graceMs: 7000, children: outcome, supervisionEnded: true } });
     expect(logs.at(-1)?.msg).toContain("shutdown grace ended");
   });
 

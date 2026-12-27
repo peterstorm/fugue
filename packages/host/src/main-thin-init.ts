@@ -134,7 +134,7 @@ export const createShutdownHandler = (deps: ShutdownDeps): ((sig: "SIGTERM" | "S
   logWithoutThrowing(logger, "warn", "[thin-init] shutdown signal received — draining supervisor + workers, exiting pod", { sig, graceMs });
   deps.beginTermination(sig);
   deps.setGraceTimer(() => {
-    logWithoutThrowing(logger, "warn", "[thin-init] shutdown grace ended — exiting pod, any process still running is killed", { graceMs, children: deps.reapZombies() });
+    logWithoutThrowing(logger, "warn", "[thin-init] shutdown grace ended — exiting pod, any process still running is killed", { graceMs, children: deps.reapZombies(), supervisionEnded: deps.supervisionEnded() });
     deps.exit(0);
   }, graceMs);
   deps.setDrainPoll(() => {

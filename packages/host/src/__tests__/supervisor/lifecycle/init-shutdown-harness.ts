@@ -55,7 +55,8 @@ if (supervisor === undefined) throw new Error(`unknown fake supervisor: ${proces
 writeFileSync(join(dir, "main-supervisor.ts"), supervisor);
 
 // The kernel can tell the binary that no child is left before Bun tells it how the
-// supervisor ended. Bun is held back here, so that every run takes that order.
+// supervisor ended. Bun is held back here, so that a supervisor which is the last
+// child to exit always takes that order.
 const LATE_REPORT_MS = 300;
 const spawn = Bun.spawn;
 Bun.spawn = ((command: string[], options: object) => {

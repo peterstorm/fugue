@@ -177,7 +177,7 @@ Key invariants:
   left: orphans re-parent to it, so `waitpid` answering ECHILD means that the
   supervisor and all workers have exited. The kernel can say so before Bun has
   settled the supervisor's exit, so PID 1 also waits until the supervise loop has
-  ended: until 0.14.0 it could exit first, and `supervisor-shutdown-failed` was then
+  ended: up to 0.14.0 it could exit first, and `supervisor-shutdown-failed` was then
   missing from the log. The wait is bounded by
   `THIN_INIT_SHUTDOWN_GRACE_MS`, which defaults to what a worker may take to stop
   (`DRAIN_TIMEOUT_MS` plus 15 s of teardown). Up to 0.9.2 PID 1 always waited a

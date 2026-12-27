@@ -19,8 +19,9 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ### Fixed
 
-- On pod shutdown the thin-init reports a supervisor that stopped with a failure every time.
-  Before, it could exit first, and the line was missing from the log.
+- On pod shutdown the thin-init waits, within its grace, for the supervisor's exit, so that a
+  failed stop is logged. Before, it could exit first, and the line was missing from the log. When
+  the grace ends first, its warning says so in `supervisionEnded`.
 
 ## [0.14.0] — 2026-12-27
 
