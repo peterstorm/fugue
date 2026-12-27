@@ -21,7 +21,7 @@
     "@fuguejs/framework": "workspace:*"
   },
   "peerDependencies": {
-    "oracledb": "^7.0.0",
+    "oracledb": "^26.1.0",
     "zod": "^4.6.6"
   },
   "peerDependenciesMeta": {
@@ -33,9 +33,9 @@
     }
   },
   "devDependencies": {
-    "@types/oracledb": "^6.5.0",
+    "@types/oracledb": "^26.1.0",
     "@types/bun": "1.4.1",
-    "oracledb": "^7.0.0",
+    "oracledb": "^26.1.0",
     "zod": "^4.6.6"
   },
   "publishConfig": {
