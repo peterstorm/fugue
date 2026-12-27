@@ -132,7 +132,7 @@ describe.skipIf(!redisConfigured)(
         REDIS_URL!,
         applied.value,
         (scopedUrl, options) => {
-          scoped = new RedisClass(scopedUrl, options);
+          scoped = new RedisClass(scopedUrl, { ...options, replyMapping: "legacy" });
           return scoped;
         },
       );

@@ -9,6 +9,13 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- The host moves to ioredis 6. It speaks RESP3 to Redis, or RESP2 where the server knows no
+  RESP3. Replies keep their shape. After a lost connection the pause between attempts grows to
+  about 5 seconds, where it stopped at 2.
+- `@fuguejs/framework` accepts ioredis 6 beside 5 as its optional peer.
+
 ## [0.13.0] — 2026-12-26
 
 ### Added

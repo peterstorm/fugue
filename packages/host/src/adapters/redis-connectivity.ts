@@ -490,7 +490,8 @@ export const ensureConnected = async (client: ConnectableRedis): Promise<void> =
 /** The one `import("ioredis")`, dynamic so an injected factory never loads the driver. */
 export const defaultIoredisFactory = async (): Promise<RedisClientFactory> => {
   const { Redis } = await import("ioredis");
-  return (redisUrl, options) => new Redis(redisUrl, options);
+  // Replies keep the shape every caller here reads, whatever protocol the connection speaks.
+  return (redisUrl, options) => new Redis(redisUrl, { ...options, replyMapping: "legacy" });
 };
 
 /**

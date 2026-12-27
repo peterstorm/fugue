@@ -77,7 +77,7 @@ describe("silenceDetecting", () => {
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const { port } = server.address() as AddressInfo;
-    const redis = new Redis({ host: "127.0.0.1", port, ...options, Connector: silenceDetecting(CHECKS) });
+    const redis = new Redis({ host: "127.0.0.1", port, ...options, replyMapping: "legacy", Connector: silenceDetecting(CHECKS) });
     redis.on("error", () => {});
     await enough.promise;
     redis.disconnect();
