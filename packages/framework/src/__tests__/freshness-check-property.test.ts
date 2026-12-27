@@ -8,7 +8,7 @@ import { FE, witness, witnessValue, stampWitness, RN } from "./_freshness-helper
  */
 
 import { describe, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { N, R, D } from "./_id-helpers.js";
 import {
   checkFreshness,
@@ -119,8 +119,8 @@ const referenceConflictCount = (
 // ---------------------------------------------------------------------------
 
 describe("freshness conflict detection — property tests (Phase 3)", () => {
-  it("checkFreshness conflict count matches reference implementation", () => {
-    fc.assert(
+  it("checkFreshness conflict count matches reference implementation", async () => {
+    await fc.assert(
       fc.property(
         fc.array(arbWriteEvent, { minLength: 0, maxLength: 20 }),
         (specs) => {
@@ -134,9 +134,9 @@ describe("freshness conflict detection — property tests (Phase 3)", () => {
     );
   });
 
-  it("InMemoryFreshnessIndex agrees with checkFreshness for sequential writes", () => {
-    fc.assert(
-      fc.asyncProperty(
+  it("InMemoryFreshnessIndex agrees with checkFreshness for sequential writes", async () => {
+    await fc.assert(
+      fc.property(
         fc.array(arbWriteEvent, { minLength: 0, maxLength: 15 }),
         async (specs) => {
           // Sort by time so the index sees them in order
@@ -166,7 +166,7 @@ describe("freshness conflict detection — property tests (Phase 3)", () => {
 
   it("InMemoryFreshnessIndex selects the greatest timestamp regardless of arrival order", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.integer({ min: 0, max: 9_000 }),
         fc.integer({ min: 1, max: 1_000 }),
         fc.boolean(),
@@ -205,12 +205,12 @@ describe("freshness conflict detection — property tests (Phase 3)", () => {
     );
   });
 
-  it("stampWitness yields the stamped resource and preserves (kind, value) for any input", () => {
+  it("stampWitness yields the stamped resource and preserves (kind, value) for any input", async () => {
     // Exercises the new resource-free → stamp path directly (the conflict
     // properties above build full Witness events and never reach stampWitness).
     // For any (resource, kind, non-empty value), the framework stamps exactly
     // the given resource and leaves the author-supplied (kind, value) intact.
-    fc.assert(
+    await fc.assert(
       fc.property(
         arbResource,
         arbWitnessKind,
@@ -228,8 +228,8 @@ describe("freshness conflict detection — property tests (Phase 3)", () => {
     );
   });
 
-  it("no conflicts when all writes to a resource are sequential and conditioned on latest", () => {
-    fc.assert(
+  it("no conflicts when all writes to a resource are sequential and conditioned on latest", async () => {
+    await fc.assert(
       fc.property(
         arbResource,
         fc.array(fc.integer({ min: 1, max: 100 }), {

@@ -10,7 +10,7 @@
 // moves.
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { z } from "zod";
 
 import { dagFingerprint } from "../checkpoint/fingerprint.js";
@@ -194,10 +194,10 @@ describe("dagFingerprint — scheduling independence (property)", () => {
     estimator: fc.constantFrom(...FAN_ESTIMATORS),
   });
 
-  it("two arbitrary scheduling values fingerprint identically (1,000 cases)", () => {
+  it("two arbitrary scheduling values fingerprint identically (1,000 cases)", async () => {
     const baseline = dagOf([mapNode()]);
     const fingerprint = dagFingerprint(baseline);
-    fc.assert(
+    await fc.assert(
       fc.property(schedulingArb, schedulingArb, (left, right) => {
         expect(dagFingerprint(withScheduling(baseline, "fan", left))).toBe(fingerprint);
         expect(dagFingerprint(withScheduling(baseline, "fan", right))).toBe(fingerprint);
@@ -206,10 +206,10 @@ describe("dagFingerprint — scheduling independence (property)", () => {
     );
   });
 
-  it("every arbitrary scheduling value matches the pre-scheduling shape (1,000 cases)", () => {
+  it("every arbitrary scheduling value matches the pre-scheduling shape (1,000 cases)", async () => {
     const baseline = dagOf([collectMapNode()]);
     const stripped = dagFingerprint(stripScheduling(baseline));
-    fc.assert(
+    await fc.assert(
       fc.property(schedulingArb, (authored) => {
         expect(dagFingerprint(withScheduling(baseline, "collect-fan", authored))).toBe(stripped);
       }),

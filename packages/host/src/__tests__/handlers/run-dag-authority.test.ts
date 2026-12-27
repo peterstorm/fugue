@@ -138,7 +138,7 @@ const REFUSALS: readonly { readonly refusal: AdmissionRefusal; readonly status: 
 describe("run-dag: admission precedes the HITL fork, concurrency and every context", () => {
   test("AS-010: a refused admission answers run-authority-refused at the table's status, touching nothing past admission", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.constantFrom(...REFUSALS), fc.boolean(), async ({ refusal, status }, hitl) => {
+      fc.property(fc.constantFrom(...REFUSALS), fc.boolean(), async ({ refusal, status }, hitl) => {
         const { deps, observed } = routeOf({ refuse: refusal });
         const dag = hitl ? HITL : SYNC;
         const res = await submit(appOf(deps, [dag]), dag, { query: "q" });

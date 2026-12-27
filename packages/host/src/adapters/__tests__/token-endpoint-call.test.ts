@@ -88,8 +88,8 @@ describe("unansweredOf — a transport failure classified by what was thrown", (
     expect(unansweredOf(hostile)).toEqual({ kind: "network", cause: "object" });
   });
 
-  test("property: only the two deadline names are a timeout; every other name is a network failure", () => {
-    fc.assert(
+  test("property: only the two deadline names are a timeout; every other name is a network failure", async () => {
+    await fc.assert(
       fc.property(fc.string(), (name) => {
         const expected = name === "TimeoutError" || name === "AbortError" ? "timeout" : "network";
         expect(unansweredOf(foreignError(name)).kind).toBe(expected);

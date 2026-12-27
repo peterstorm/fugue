@@ -11,7 +11,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { PersistedFrameworkErrorSchema } from "../types/errors.js";
 import { uncachedInputTokens } from "../types/token-usage.js";
 
@@ -68,8 +68,8 @@ describe("persisted usage — backward compatibility", () => {
     expect(error.usage).toBeUndefined();
   });
 
-  it("parses any legacy two-field record into a well-formed TokenUsage", () => {
-    fc.assert(
+  it("parses any legacy two-field record into a well-formed TokenUsage", async () => {
+    await fc.assert(
       fc.property(fc.nat({ max: 1_000_000 }), fc.nat({ max: 1_000_000 }), (tokensIn, tokensOut) => {
         const parsed = PersistedFrameworkErrorSchema.safeParse(
           persistedNodeCrash({ tokensIn, tokensOut }),

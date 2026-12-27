@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { ExportResultCode, type ExportResult } from "@opentelemetry/core";
 import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
 import { CompositeSpanExporter } from "./composite-exporter.js";
@@ -632,7 +632,7 @@ describe("CompositeSpanExporter — properties", () => {
 
   it("result is SUCCESS iff at least one child succeeds; every child exported once", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.array(behaviorArb, { minLength: 1, maxLength: 8 }),
         async (behaviors) => {
           const children = behaviors.map((b) => new FakeExporter(b));
@@ -661,7 +661,7 @@ describe("CompositeSpanExporter — properties", () => {
 
   it("failure counters equal the number of failing children per export", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.array(behaviorArb, { minLength: 1, maxLength: 8 }),
         async (behaviors) => {
           const children = behaviors.map((b) => new FakeExporter(b));
@@ -681,7 +681,7 @@ describe("CompositeSpanExporter — properties", () => {
 
   it("shutdown/forceFlush never reject regardless of child rejection pattern", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.array(fc.boolean(), { minLength: 1, maxLength: 6 }),
         async (rejectFlags) => {
           const children = rejectFlags.map(

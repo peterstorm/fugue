@@ -355,8 +355,8 @@ describe("llm-meter: reservation bounds concurrent overshoot (SC-003)", () => {
 // ---------------------------------------------------------------------------
 
 describe("llm-meter: projection/read-model agreement", () => {
-  it("a projected breach exists iff remaining has an exhausted or unpriced axis (property)", () => {
-    fc.assert(fc.property(
+  it("a projected breach exists iff remaining has an exhausted or unpriced axis (property)", async () => {
+    await fc.assert(fc.property(
       fc.nat({ max: 10_000 }),
       fc.nat({ max: 100 }),
       fc.nat({ max: 2_000 }),
@@ -385,8 +385,8 @@ describe("llm-meter: projection/read-model agreement", () => {
     ));
   });
 
-  it("legal reservation transitions never produce a negative in-flight count (property)", () => {
-    fc.assert(fc.property(fc.nat({ max: 100 }), (admissions) => {
+  it("legal reservation transitions never produce a negative in-flight count (property)", async () => {
+    await fc.assert(fc.property(fc.nat({ max: 100 }), (admissions) => {
       let state = reservationWith(admissions, freeCall(1));
       expect(state.inFlight).toBe(admissions);
       for (let released = 0; released < admissions; released += 1) {
@@ -403,8 +403,8 @@ describe("llm-meter: projection/read-model agreement", () => {
     }));
   });
 
-  it("projection is monotone in inFlight for a learned non-negative call (property)", () => {
-    fc.assert(fc.property(
+  it("projection is monotone in inFlight for a learned non-negative call (property)", async () => {
+    await fc.assert(fc.property(
       fc.nat({ max: 10_000 }),
       fc.nat({ max: 1_000 }),
       fc.nat({ max: 50 }),
@@ -427,8 +427,8 @@ describe("llm-meter: properties", () => {
     fc.nat({ max: 5_000 }).map((t) => unpricedCall(t, "unpriced-model")),
   );
 
-  it("a run's total equals the fold of its calls, in any order", () => {
-    fc.assert(
+  it("a run's total equals the fold of its calls, in any order", async () => {
+    await fc.assert(
       fc.property(fc.array(arbCall, { maxLength: 20 }), (calls) => {
         const metered = calls.reduce((m, c) => accumulate(m, runA, c), emptyMeter());
         const folded = calls.reduce(addSpend, NO_SPEND);
@@ -437,8 +437,8 @@ describe("llm-meter: properties", () => {
     );
   });
 
-  it("is monotone — no sequence of calls ever decreases any axis", () => {
-    fc.assert(
+  it("is monotone — no sequence of calls ever decreases any axis", async () => {
+    await fc.assert(
       fc.property(fc.array(arbCall, { minLength: 1, maxLength: 20 }), (calls) => {
         let meter = emptyMeter();
         let previous = spendFor(meter, runA);
@@ -453,8 +453,8 @@ describe("llm-meter: properties", () => {
     );
   });
 
-  it("refuses IFF some declared ceiling is reached — neither over- nor under-refusal", () => {
-    fc.assert(
+  it("refuses IFF some declared ceiling is reached — neither over- nor under-refusal", async () => {
+    await fc.assert(
       fc.property(
         fc.array(
           fc.tuple(fc.nat({ max: 400 }), fc.nat({ max: 400 })).map(([t, m]) => pricedCall(t, micros(m))),
@@ -474,8 +474,8 @@ describe("llm-meter: properties", () => {
     );
   });
 
-  it("admitting never refuses a run whose spend is strictly under every ceiling", () => {
-    fc.assert(
+  it("admitting never refuses a run whose spend is strictly under every ceiling", async () => {
+    await fc.assert(
       fc.property(fc.nat({ max: 999 }), (spent) => {
         const meter = accumulate(emptyMeter(), runA, freeCall(spent));
         expect(admit(meter, runA, emptyReservation, limitsOf([tokens(1000)])).kind).toBe("admit");
@@ -558,8 +558,8 @@ describe("llm-meter: properties", () => {
     if (decision.kind === "admit") expect(decision.state.inFlight).toBe(1);
   });
 
-  it("an unpriced candidate NEVER admits under a USD ceiling, whatever the spend", () => {
-    fc.assert(
+  it("an unpriced candidate NEVER admits under a USD ceiling, whatever the spend", async () => {
+    await fc.assert(
       fc.property(
         fc.nat({ max: 5000 }),
         fc.nat({ max: 20 }),

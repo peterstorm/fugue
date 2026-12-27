@@ -54,8 +54,8 @@ const registeredDagArb = (idOverride?: DagId): fc.Arbitrary<RegisteredDag> =>
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 describe("Registry property tests", () => {
-  it("INVARIANT: withDag always makes the dag findable via lookupDag", () => {
-    fc.assert(
+  it("INVARIANT: withDag always makes the dag findable via lookupDag", async () => {
+    await fc.assert(
       fc.property(
         dagIdArb,
         registeredDagArb(),
@@ -73,8 +73,8 @@ describe("Registry property tests", () => {
     );
   });
 
-  it("INVARIANT: withDag(r, dag).dags.size >= r.dags.size", () => {
-    fc.assert(
+  it("INVARIANT: withDag(r, dag).dags.size >= r.dags.size", async () => {
+    await fc.assert(
       fc.property(
         registeredDagArb(),
         shaArb,
@@ -88,8 +88,8 @@ describe("Registry property tests", () => {
     );
   });
 
-  it("INVARIANT: withoutDag is idempotent", () => {
-    fc.assert(
+  it("INVARIANT: withoutDag is idempotent", async () => {
+    await fc.assert(
       fc.property(
         dagIdArb,
         registeredDagArb(),
@@ -107,8 +107,8 @@ describe("Registry property tests", () => {
     );
   });
 
-  it("INVARIANT: freeze never mutates when followed by withDag/withoutDag", () => {
-    fc.assert(
+  it("INVARIANT: freeze never mutates when followed by withDag/withoutDag", async () => {
+    await fc.assert(
       fc.property(
         registeredDagArb(),
         shaArb,
@@ -130,8 +130,8 @@ describe("Registry property tests", () => {
     );
   });
 
-  it("INVARIANT: healthyCount <= dags.size", () => {
-    fc.assert(
+  it("INVARIANT: healthyCount <= dags.size", async () => {
+    await fc.assert(
       fc.property(
         fc.array(registeredDagArb(), { minLength: 0, maxLength: 10 }),
         shaArb,

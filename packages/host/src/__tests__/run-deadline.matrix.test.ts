@@ -177,8 +177,8 @@ const expectBounded = (w: DelegationWindow, now: EpochMs, max: CustodySeconds, d
 // ── Owner rows ───────────────────────────────────────────────────────────────
 
 describe("INV-8 owner: establishment fixes the deadline", () => {
-  test("openDelegationWindow: deadline = t + window, custody expiry = min(t + max, deadline)", () => {
-    fc.assert(
+  test("openDelegationWindow: deadline = t + window, custody expiry = min(t + max, deadline)", async () => {
+    await fc.assert(
       fc.property(establishmentArb, (e) => {
         const w = establish(e);
         expectBounded(w, epochMsOf(e.t), e.cap, epochMsOf(e.t + e.windowMs));
@@ -186,8 +186,8 @@ describe("INV-8 owner: establishment fixes the deadline", () => {
     );
   });
 
-  test("the window clamps the expiry to the deadline: a max reaching past it, at establishment or any later renewal, lands exactly on it", () => {
-    fc.assert(
+  test("the window clamps the expiry to the deadline: a max reaching past it, at establishment or any later renewal, lands exactly on it", async () => {
+    await fc.assert(
       fc.property(instantArb, capArb, fc.integer({ min: 1, max: 3_600_000 }), fc.integer({ min: 0, max: 3 * RUN_TTL_SEC * 1000 }), (t, max, short, later) => {
         const deadline = t + Math.max(0, max * 1000 - short);
         const w = openDelegationWindow(epochMsOf(t), durationOfMs(deadline - t), max);
@@ -200,8 +200,8 @@ describe("INV-8 owner: establishment fixes the deadline", () => {
     );
   });
 
-  test("custodyExpiryFor is the one expiry rule: the bound is the deadline whenever it is the nearer one", () => {
-    fc.assert(
+  test("custodyExpiryFor is the one expiry rule: the bound is the deadline whenever it is the nearer one", async () => {
+    await fc.assert(
       fc.property(instantArb, capArb, fc.integer({ min: 0, max: 2 * RUN_TTL_SEC * 1000 }), (now, max, ahead) => {
         const deadline = epochMsOf(now + ahead);
         const expiry = custodyExpiryFor(epochMsOf(now), max, deadline);
@@ -212,8 +212,8 @@ describe("INV-8 owner: establishment fixes the deadline", () => {
 });
 
 describe("INV-8 owner: re-authorization never moves the deadline", () => {
-  test("renewDelegationWindow and boundFromRenewal keep the deadline across any sequence of re-authorizations", () => {
-    fc.assert(
+  test("renewDelegationWindow and boundFromRenewal keep the deadline across any sequence of re-authorizations", async () => {
+    await fc.assert(
       fc.property(establishmentArb, reauthorizationsArb, (e, steps) => {
         const deadline = epochMsOf(e.t + e.windowMs);
         let bound = boundOf(establish(e));
@@ -233,8 +233,8 @@ describe("INV-8 owner: re-authorization never moves the deadline", () => {
     );
   });
 
-  test("a re-established custody's TTL never reaches past the deadline", () => {
-    fc.assert(
+  test("a re-established custody's TTL never reaches past the deadline", async () => {
+    await fc.assert(
       fc.property(establishmentArb, fc.integer({ min: 0, max: 3 * RUN_TTL_SEC * 1000 }), capArb, (e, elapsed, max) => {
         const at = epochMsOf(e.t + elapsed);
         const renewed = boundFromRenewal(boundOf(establish(e)), at, max);
@@ -246,7 +246,7 @@ describe("INV-8 owner: re-authorization never moves the deadline", () => {
 
   test("the reestablish guard accepts exactly the renewals with at least a second left before the deadline", async () => {
     await fc.assert(
-      fc.asyncProperty(establishmentArb, fc.integer({ min: 0, max: 3 * RUN_TTL_SEC * 1000 }), capArb, async (e, elapsed, max) => {
+      fc.property(establishmentArb, fc.integer({ min: 0, max: 3 * RUN_TTL_SEC * 1000 }), capArb, async (e, elapsed, max) => {
         const at = epochMsOf(e.t + elapsed);
         const renewed = boundFromRenewal(boundOf(establish(e)), at, max);
         const held = transitionCustody({ kind: "revoked", reason: "refused" }, { kind: "reestablish", sealed: await sealedFor(renewed), nowMs: at, cap: max });
@@ -259,7 +259,7 @@ describe("INV-8 owner: re-authorization never moves the deadline", () => {
 
   test("the reestablish guard refuses cap-exceeded exactly when the sealed expiry reaches past now + the guard's max", async () => {
     await fc.assert(
-      fc.asyncProperty(establishmentArb, fc.integer({ min: 0, max: RUN_TTL_SEC * 1000 }), capArb, capArb, async (e, elapsed, sealedMax, guardMax) => {
+      fc.property(establishmentArb, fc.integer({ min: 0, max: RUN_TTL_SEC * 1000 }), capArb, capArb, async (e, elapsed, sealedMax, guardMax) => {
         const at = epochMsOf(e.t + elapsed);
         const renewed = boundFromRenewal(boundOf(establish(e)), at, sealedMax);
         const expiry = renewed.authority.delegation.custodyExpiresAtMs;
@@ -271,8 +271,8 @@ describe("INV-8 owner: re-authorization never moves the deadline", () => {
     );
   });
 
-  test("reauthorizationOpen reads the deadline, never the custody expiry", () => {
-    fc.assert(
+  test("reauthorizationOpen reads the deadline, never the custody expiry", async () => {
+    await fc.assert(
       fc.property(establishmentArb, fc.integer({ min: -2000, max: 2000 }), (e, offset) => {
         const w = establish(e);
         const at = epochMsOf(Math.max(0, w.runDeadlineMs + offset));
@@ -283,8 +283,8 @@ describe("INV-8 owner: re-authorization never moves the deadline", () => {
 });
 
 describe("INV-8 owner: the custody max that bounds every expiry", () => {
-  test("the owner's parsers (composed by the parseCustodySeconds fixture) admit exactly the whole seconds 0 < s ≤ the run TTL, so no max reaches past the run record", () => {
-    fc.assert(
+  test("the owner's parsers (composed by the parseCustodySeconds fixture) admit exactly the whole seconds 0 < s ≤ the run TTL, so no max reaches past the run record", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 60, max: 2 * RUN_TTL_SEC }), fc.integer({ min: -5, max: 3 * RUN_TTL_SEC }), (runTtlSec, s) => {
         const parsed = parseCustodySeconds(s, runTtlSec);
         if (s <= 0) expect(parsed).toEqual({ ok: false, error: { kind: "custody-max-invalid", maxSec: s } });
@@ -302,8 +302,8 @@ describe("INV-8 owner: the custody max that bounds every expiry", () => {
 });
 
 describe("INV-8 owner: the record TTL that bounds a re-authorized custody", () => {
-  test("parseRecordTtlSeconds admits exactly the whole seconds > 0, unchanged", () => {
-    fc.assert(
+  test("parseRecordTtlSeconds admits exactly the whole seconds > 0, unchanged", async () => {
+    await fc.assert(
       fc.property(fc.oneof(fc.integer({ min: -5, max: 3 * RUN_TTL_SEC }), fc.double()), (s) => {
         const parsed = parseRecordTtlSeconds(s);
         if (Number.isInteger(s) && s > 0) expect<number>(unwrap(parsed)).toBe(s);
@@ -321,8 +321,8 @@ describe("INV-8 owner: the record TTL that bounds a re-authorized custody", () =
 });
 
 describe("INV-8 owner: no redeem outlives the custody expiry the deadline bounds", () => {
-  test("from the renewed custody expiry on, a redeem reads nothing and an absent custody reads custody-expired", () => {
-    fc.assert(
+  test("from the renewed custody expiry on, a redeem reads nothing and an absent custody reads custody-expired", async () => {
+    await fc.assert(
       fc.property(establishmentArb, fc.integer({ min: 0, max: 3 * RUN_TTL_SEC * 1000 }), capArb, fc.integer({ min: -3000, max: 3000 }), (e, elapsed, max, offset) => {
         const renewed = boundFromRenewal(boundOf(establish(e)), epochMsOf(e.t + elapsed), max);
         const binding = custodyBindingOf(renewed);
@@ -342,8 +342,8 @@ describe("INV-8 owner: no redeem outlives the custody expiry the deadline bounds
 });
 
 describe("INV-8 owner: the run-store boundary", () => {
-  test("parseDelegationWindow accepts a persisted window iff its expiry is not after its deadline, and keeps both", () => {
-    fc.assert(
+  test("parseDelegationWindow accepts a persisted window iff its expiry is not after its deadline, and keeps both", async () => {
+    await fc.assert(
       fc.property(instantArb, fc.integer({ min: -RUN_TTL_SEC * 1000, max: 10_000 }), (deadline, offset) => {
         const parsed = parseDelegationWindow({ runDeadlineMs: deadline, custodyExpiresAtMs: deadline + offset });
         if (offset > 0) {
@@ -362,7 +362,7 @@ describe("INV-8 owner: the run-store boundary", () => {
 
   test("planReauthorizedRecord persists a renewal with the record's deadline and refuses every moved one", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         establishmentArb,
         fc.integer({ min: 0, max: RUN_TTL_SEC * 1000 }),
         capArb,
@@ -434,7 +434,7 @@ describe("INV-8 owner: the run-store boundary", () => {
 
     test("a held sealed under any binding but the re-established authority's (agent, initiator or expiry) never becomes a Reestablished: custody-binding-mismatch at parseReestablished, the brand's one owner", async () => {
       await fc.assert(
-        fc.asyncProperty(fc.integer({ min: 1, max: 3_600_000 }), fc.boolean(), capArb, async (shift, later, max) => {
+        fc.property(fc.integer({ min: 1, max: 3_600_000 }), fc.boolean(), capArb, async (shift, later, max) => {
           const at = epochMsOf(T + 1000);
           const renewed = boundFromRenewal(recorded, at, max);
           const binding = custodyBindingOf(renewed);
@@ -464,7 +464,7 @@ describe("INV-8 owner: the run-store boundary", () => {
 
     test("under one second of custody TTL left at the commit's own clock: window-closed", async () => {
       await fc.assert(
-        fc.asyncProperty(fc.integer({ min: 0, max: 5000 }), capArb, async (late, max) => {
+        fc.property(fc.integer({ min: 0, max: 5000 }), capArb, async (late, max) => {
           const at = epochMsOf(T + 1000);
           const renewed = boundFromRenewal(recorded, at, max);
           const commitAt = epochMsOf(renewed.authority.delegation.custodyExpiresAtMs - 1000 + late);
@@ -477,7 +477,7 @@ describe("INV-8 owner: the run-store boundary", () => {
 
     test("custody whose TTL exceeds the record's: custody-outlives-record", async () => {
       await fc.assert(
-        fc.asyncProperty(capArb, fc.integer({ min: -3, max: 3 }), async (max, delta) => {
+        fc.property(capArb, fc.integer({ min: -3, max: 3 }), async (max, delta) => {
           const at = epochMsOf(T + 1000);
           const renewed = boundFromRenewal(recorded, at, max);
           const custodyTtl = custodyTtlSecOf(renewed.authority.delegation.custodyExpiresAtMs, at);
@@ -506,7 +506,7 @@ const establishmentWorld = (start: number, cap: CustodySeconds, exchangeMs: numb
 describe("INV-8 sibling: establishment sets the deadline once, re-establishment keeps it", () => {
   test("establishDelegation: deadline = t + window at its post-exchange read t, through openDelegationWindow, however long the exchange", async () => {
     await fc.assert(
-      fc.asyncProperty(establishmentArb, fc.integer({ min: 0, max: 30_000 }), async (e, exchangeMs) => {
+      fc.property(establishmentArb, fc.integer({ min: 0, max: 30_000 }), async (e, exchangeMs) => {
         const world = establishmentWorld(e.t, e.cap, exchangeMs);
         const result = await establishDelegation(SILENT_LOGGER)(world.establishDeps, world.admitted, durationOfMs(e.windowMs));
         const t = epochMsOf(e.t + exchangeMs);
@@ -527,7 +527,7 @@ describe("INV-8 sibling: establishment sets the deadline once, re-establishment 
 
   test("reestablishDelegation returns the established deadline through any sequence of re-authorizations, the expiry custodyExpiryFor(t, max, deadline)", async () => {
     await fc.assert(
-      fc.asyncProperty(establishmentArb, reauthorizationsArb, fc.integer({ min: 0, max: 5_000 }), async (e, steps, exchangeMs) => {
+      fc.property(establishmentArb, reauthorizationsArb, fc.integer({ min: 0, max: 5_000 }), async (e, steps, exchangeMs) => {
         fc.pre(e.windowMs >= 1000);
         const world = establishmentWorld(e.t, e.cap, exchangeMs);
         const established = unwrap(await establishDelegation(SILENT_LOGGER)(world.establishDeps, world.admitted, durationOfMs(e.windowMs)));
@@ -597,7 +597,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
 
   test("park, re-authorized mark and resume through the store persist only LC-2's fields, and re-establishment afterwards still answers the established deadline", async () => {
     await fc.assert(
-      fc.asyncProperty(establishmentArb, reasonArb, fc.integer({ min: 0, max: 60_000 }), async (e, reason, elapsed) => {
+      fc.property(establishmentArb, reasonArb, fc.integer({ min: 0, max: 60_000 }), async (e, reason, elapsed) => {
         fc.pre(e.windowMs >= 1000 + elapsed);
         const world = establishmentWorld(e.t, e.cap, 0);
         const established = unwrap(await establishDelegation(SILENT_LOGGER)(world.establishDeps, world.admitted, durationOfMs(e.windowMs)));
@@ -637,7 +637,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
 
   test("a delegated run's persisted authority (initiator and delegation window) round-trips through park, mark and resume unchanged: its deadline at rest is the established one, and re-establishment still answers it", async () => {
     await fc.assert(
-      fc.asyncProperty(establishmentArb, reasonArb, fc.integer({ min: 0, max: 60_000 }), async (e, reason, elapsed) => {
+      fc.property(establishmentArb, reasonArb, fc.integer({ min: 0, max: 60_000 }), async (e, reason, elapsed) => {
         fc.pre(e.windowMs >= 1000 + elapsed);
         const world = establishmentWorld(e.t, e.cap, 0);
         const established = unwrap(await establishDelegation(SILENT_LOGGER)(world.establishDeps, world.admitted, durationOfMs(e.windowMs)));
@@ -702,7 +702,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
 
   test("markReauthorized commits the record under the re-established authority, its deadline the established one, and custody beside it, TTL from the commit's one clock read", async () => {
     await fc.assert(
-      fc.asyncProperty(establishmentArb, fc.integer({ min: 0, max: 60_000 }), async (e, elapsed) => {
+      fc.property(establishmentArb, fc.integer({ min: 0, max: 60_000 }), async (e, elapsed) => {
         fc.pre(e.windowMs >= 2000 + elapsed);
         const parked = await parkedDelegatedRun(e);
         const deadline = parked.established.authority.delegation.runDeadlineMs;
@@ -727,7 +727,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
 
   test("a Reestablished whose deadline moved is refused before any write: the record and the custody keyspace are as they were", async () => {
     await fc.assert(
-      fc.asyncProperty(establishmentArb, fc.integer({ min: 1, max: 86_400_000 }), async (e, later) => {
+      fc.property(establishmentArb, fc.integer({ min: 1, max: 86_400_000 }), async (e, later) => {
         fc.pre(e.windowMs >= 2000);
         const parked = await parkedDelegatedRun(e);
         const { version } = await parked.versioned();

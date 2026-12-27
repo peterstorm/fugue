@@ -22,16 +22,16 @@ const identityOf = (oid: string, tid: string): RealmIdentity => {
 };
 
 describe("realmIdentityOf", () => {
-  test("round trip: the claims a realm token names read back, lowercased, whatever else it carries", () => {
-    fc.assert(
+  test("round trip: the claims a realm token names read back, lowercased, whatever else it carries", async () => {
+    await fc.assert(
       fc.property(guidArb, guidArb, fc.dictionary(fc.stringMatching(/^[a-z]{1,8}$/), fc.jsonValue()), (oid, tid, others) => {
         expect<unknown>(realmIdentityOf(jwtOf({ ...others, entra_oid: oid, entra_tid: tid }))).toEqual({ ok: true, value: { oid: oid.toLowerCase(), tid: tid.toLowerCase() } });
       }),
     );
   });
 
-  test("a token without both claims as GUIDs names no identity", () => {
-    fc.assert(
+  test("a token without both claims as GUIDs names no identity", async () => {
+    await fc.assert(
       fc.property(guidArb, fc.constantFrom("entra_oid", "entra_tid"), fc.oneof(fc.constant(undefined), fc.string(), fc.integer()), (id, field, value) => {
         fc.pre(typeof value !== "string" || !/^[0-9a-f-]{36}$/i.test(value));
         const claims = { entra_oid: id, entra_tid: id, [field]: value };
@@ -40,8 +40,8 @@ describe("realmIdentityOf", () => {
     );
   });
 
-  test("total: any string reads as an identity or a fault naming why, and no fault carries the token", () => {
-    fc.assert(
+  test("total: any string reads as an identity or a fault naming why, and no fault carries the token", async () => {
+    await fc.assert(
       fc.property(fc.oneof(fc.string(), fc.string().map((s) => `a.${s}.b`), fc.base64String().map((s) => `a.${s}.b`)), (token) => {
         const read = realmIdentityOf(token);
         if (read.ok) return;
@@ -57,8 +57,8 @@ describe("realmIdentityOf", () => {
 describe("accountFor", () => {
   const accountArb = fc.record({ localAccountId: guidArb, tenantId: guidArb, username: fc.string() });
 
-  test("only an account whose object id and tenant are the identity's, case blind; one whenever one is there, in any order", () => {
-    fc.assert(
+  test("only an account whose object id and tenant are the identity's, case blind; one whenever one is there, in any order", async () => {
+    await fc.assert(
       fc.property(fc.array(accountArb, { maxLength: 6 }), guidArb, guidArb, fc.boolean(), fc.nat(), (others, oid, tid, present, at) => {
         const identity = identityOf(oid, tid);
         const mine = { localAccountId: oid.toUpperCase(), tenantId: tid, username: "me" };
@@ -75,8 +75,8 @@ describe("accountFor", () => {
     );
   });
 
-  test("the same object id in another tenant is another account", () => {
-    fc.assert(
+  test("the same object id in another tenant is another account", async () => {
+    await fc.assert(
       fc.property(guidArb, guidArb, guidArb, (oid, tid, otherTid) => {
         fc.pre(tid.toLowerCase() !== otherTid.toLowerCase());
         expect(accountFor([{ localAccountId: oid, tenantId: otherTid }], identityOf(oid, tid))).toBeUndefined();

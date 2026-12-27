@@ -14,7 +14,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { parseHostConfig } from "../../domain/config.js";
 import { buildOracleCapability, connectStringHost } from "../oracle-capability.js";
 import type { SyncLogger } from "../../sync/sync-loop.js";
@@ -149,7 +149,7 @@ describe("connectStringHost — adversarial credential vectors (FR-041/SC-008)",
     expect(surfaced).toContain("PORT=1521");
   });
 
-  it("property: a `user/password@host` connect string is reduced to exactly the host tail", () => {
+  it("property: a `user/password@host` connect string is reduced to exactly the host tail", async () => {
     // The fixed host uses only `[a-z0-9.:/]`. Credential tokens draw from a
     // DISJOINT alphabet (uppercase + symbols) so a credential substring can never
     // coincidentally appear inside the host — the "reduced to exactly the host"
@@ -187,7 +187,7 @@ describe("connectStringHost — adversarial credential vectors (FR-041/SC-008)",
     const pwWithAt = fc
       .tuple(pwToken, fc.array(pwToken, { minLength: 1, maxLength: 4 }))
       .map(([head, tail]) => [head, ...tail].join("@"));
-    fc.assert(
+    await fc.assert(
       fc.property(userToken, fc.oneof(pwToken, pwWithAt), (user, password) => {
         const host = "dbhost.oister.dk:1521/pricing";
         const surfaced = connectStringHost(`${user}/${password}@${host}`);

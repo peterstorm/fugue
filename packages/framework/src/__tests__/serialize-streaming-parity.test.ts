@@ -5,7 +5,7 @@
 // is unaffected.
 
 import { describe, expect, test } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { MAX_SAFE_RECORD_DEPTH, serializeValue, toJson } from "../state-machine/serialize.js";
 
 /** What the historical two-step `toJson` produced: its bytes, or its error message. */
@@ -51,8 +51,8 @@ const nested = (levels: number, wrap: (inner: unknown) => unknown): unknown => {
 };
 
 describe("toJson streams the serializer grammar byte-for-byte", () => {
-  test("matches JSON.stringify(serializeValue(v)) over arbitrary values", () => {
-    fc.assert(fc.property(value, (v) => {
+  test("matches JSON.stringify(serializeValue(v)) over arbitrary values", async () => {
+    await fc.assert(fc.property(value, (v) => {
       expect(streamed(v)).toBe(reference(v));
     }), { numRuns: 5000 });
   });

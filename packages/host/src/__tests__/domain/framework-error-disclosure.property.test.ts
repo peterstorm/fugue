@@ -16,7 +16,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { formatFrameworkError, frameworkError, nodeId, type FrameworkError } from "@fuguejs/framework";
 import { classifyFrameworkError, discloseFrameworkError } from "../../domain/framework-error-http.js";
 import { GENERIC_SERVER_FAULT_MESSAGE } from "../../domain/host-error.js";
@@ -97,14 +97,14 @@ const callerFacing = (error: FrameworkError): string => {
 };
 
 describe("discloseFrameworkError (#59)", () => {
-  it("no caller-facing answer carries a node id or internal text, under any stack of fan and retry wrappers", () => {
-    fc.assert(fc.property(runFailure, (error) => {
+  it("no caller-facing answer carries a node id or internal text, under any stack of fan and retry wrappers", async () => {
+    await fc.assert(fc.property(runFailure, (error) => {
       expect(callerFacing(error)).not.toContain(CANARY);
     }));
   });
 
-  it("a server fault answers the generic message with no details at a 5xx, and its detail keeps what it hid", () => {
-    fc.assert(fc.property(fault, (error) => {
+  it("a server fault answers the generic message with no details at a 5xx, and its detail keeps what it hid", async () => {
+    await fc.assert(fc.property(fault, (error) => {
       const disclosure = discloseFrameworkError(error);
       expect(disclosure).toMatchObject({ kind: "server-fault", message: GENERIC_SERVER_FAULT_MESSAGE });
       expect(disclosure).not.toHaveProperty("details");
@@ -113,16 +113,16 @@ describe("discloseFrameworkError (#59)", () => {
     }));
   });
 
-  it("an answer below 500 is always client-safe: a caller-fault answer keeps its line", () => {
-    fc.assert(fc.property(runFailure, (error) => {
+  it("an answer below 500 is always client-safe: a caller-fault answer keeps its line", async () => {
+    await fc.assert(fc.property(runFailure, (error) => {
       const disclosure = discloseFrameworkError(error);
       if (disclosure.status < 500) expect(disclosure.kind).toBe("client-safe");
       expect(disclosure.status).toBe(classifyFrameworkError(error).status);
     }));
   });
 
-  it("a fan answers exactly as its primary child: the wrapper and its secondaries change nothing the caller reads", () => {
-    fc.assert(fc.property(runFailure, fault, internalNodeId, (primary, secondary, mapNode) => {
+  it("a fan answers exactly as its primary child: the wrapper and its secondaries change nothing the caller reads", async () => {
+    await fc.assert(fc.property(runFailure, fault, internalNodeId, (primary, secondary, mapNode) => {
       const fan: FrameworkError = {
         kind: "fan-child-failed",
         nodeId: mapNode,
@@ -135,8 +135,8 @@ describe("discloseFrameworkError (#59)", () => {
     }));
   });
 
-  it("a rejected request answers 422 with the author's message alone and the field at fault", () => {
-    fc.assert(fc.property(internalNodeId, callerText, (node, message) => {
+  it("a rejected request answers 422 with the author's message alone and the field at fault", async () => {
+    await fc.assert(fc.property(internalNodeId, callerText, (node, message) => {
       expect<unknown>(discloseFrameworkError(frameworkError.requestRejected(node, "cvr", message))).toEqual({
         kind: "client-safe",
         status: 422,

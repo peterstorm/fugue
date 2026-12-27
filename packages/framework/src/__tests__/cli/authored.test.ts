@@ -9,7 +9,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   parseAuthoredDag,
   parseAuthoredDagJson,
@@ -1706,7 +1706,7 @@ describe("hostile free-text properties", () => {
     return d;
   };
 
-  it("rejects ANY purpose/description containing a JS line terminator", () => {
+  it("rejects ANY purpose/description containing a JS line terminator", async () => {
     // The FULL ECMAScript LineTerminator set — \n, \r, and the U+2028/U+2029
     // separators JS also honors as `//`-comment terminators.
     const withNewline = fc
@@ -1716,7 +1716,7 @@ describe("hostile free-text properties", () => {
         fc.string({ maxLength: 20 }),
       )
       .map(([a, nl, b]) => `${a}${nl}${b}`);
-    fc.assert(
+    await fc.assert(
       fc.property(withNewline, (s) => {
         expect(parseAuthoredDag(setFreeText(FIXTURES.linear!, s)).ok).toBe(false);
       }),
@@ -1735,7 +1735,7 @@ describe("hostile free-text properties", () => {
     const root = join(tmpRoot, "prop-gauntlet");
     await mkdir(root, { recursive: true });
     await fc.assert(
-      fc.asyncProperty(singleLineHostile, async (s) => {
+      fc.property(singleLineHostile, async (s) => {
         const parsed = parseAuthoredDag(setFreeText(FIXTURES.linear!, s));
         if (!parsed.ok) throw new Error(parsed.problems.join("; "));
         const verdict = await runGauntlet(parsed.dag, root);
@@ -1826,7 +1826,7 @@ describe("hostile free-text properties", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Identifier-collision property (mirrors the hostile-text asyncProperty):
+// Identifier-collision property (mirrors the hostile-text property):
 // every set of lexically-valid (KEBAB_IDENT) node ids either fails
 // parseAuthoredDag with a precise collision/reserved message, or generates a
 // module that survives the real gauntlet — there is no third outcome where
@@ -1860,7 +1860,7 @@ describe("identifier collision property", () => {
     const root = join(tmpRoot, "prop-identifiers");
     await mkdir(root, { recursive: true });
     await fc.assert(
-      fc.asyncProperty(nodeIds, kinds, async (ids, kindPool) => {
+      fc.property(nodeIds, kinds, async (ids, kindPool) => {
         const dagInput: AuthoredDagInput = {
           fugueAuthored: 1,
           name: "prop-ids",

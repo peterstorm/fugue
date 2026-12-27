@@ -346,7 +346,7 @@ describe("a DAG that survives every crash", () => {
   });
 
   it("any line of steps and charges, in or out of a map", async () => {
-    await fc.assert(fc.asyncProperty(
+    await fc.assert(fc.property(
       fc.array(fc.boolean(), { minLength: 1, maxLength: 4 }), fc.option(fc.integer({ min: 1, max: 3 }), { nil: undefined }),
       async (charges, items) => {
         const report = await crashMatrix(() => {

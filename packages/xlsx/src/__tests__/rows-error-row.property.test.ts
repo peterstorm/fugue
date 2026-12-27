@@ -6,7 +6,7 @@
  * row validation failures recover nothing.
  */
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { z } from "zod";
 import type { FrameworkError } from "@fuguejs/framework";
 import { nodeId } from "@fuguejs/framework";
@@ -31,8 +31,8 @@ const rejectRow = (rowIndex: number, value: CellValue, message: string): Framewo
 };
 
 describe("xlsxErrorRow ∘ foldRow", () => {
-  it("recovers exactly the 1-based worksheet row any failing data row was minted with", () => {
-    fc.assert(
+  it("recovers exactly the 1-based worksheet row any failing data row was minted with", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1, max: Number.MAX_SAFE_INTEGER - 1 }),
         cellValue,
@@ -46,15 +46,15 @@ describe("xlsxErrorRow ∘ foldRow", () => {
     );
   });
 
-  it("recovers nothing from an error not minted as an xlsx row validation failure", () => {
-    fc.assert(
+  it("recovers nothing from an error not minted as an xlsx row validation failure", async () => {
+    await fc.assert(
       fc.property(fc.nat({ max: Number.MAX_SAFE_INTEGER }), fc.string(), (n, rest) => {
         const message = `row ${n}: ${rest}`;
         expect(xlsxErrorRow(xlsxCrash(message))).toBeNull();
         expect(xlsxErrorRow({ kind: "validation", nodeId: nodeId("not-xlsx"), message })).toBeNull();
       }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.string().filter((m) => !/^row \d+: /.test(m)),
         (message) => {

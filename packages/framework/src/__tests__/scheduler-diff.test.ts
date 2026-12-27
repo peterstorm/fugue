@@ -5,7 +5,7 @@
 //         classified into exactly one of {add, remove, update, unchanged}
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { diffRegistry } from "../scheduler/diff.js";
 import type { TaskConfig, TaskRegistry } from "../scheduler/types.js";
 
@@ -191,8 +191,8 @@ describe("diffRegistry", () => {
     const registryArb = fc.uniqueArray(idArb, { maxLength: 8, selector: (s) => s })
       .chain((ids) => fc.tuple(...ids.map((id) => taskArb(id))).map((tasks) => reg(...tasks)));
 
-    it("|add| + |remove| + |update| + |unchanged| = |active ∪ desired|", () => {
-      fc.assert(
+    it("|add| + |remove| + |update| + |unchanged| = |active ∪ desired|", async () => {
+      await fc.assert(
         fc.property(registryArb, registryArb, (active, desired) => {
           const diff = diffRegistry(active, desired);
           const unionIds = new Set<string>([...active.keys(), ...desired.keys()]);
@@ -214,8 +214,8 @@ describe("diffRegistry", () => {
       );
     });
 
-    it("every id ∈ active ∪ desired appears in EXACTLY one of {add, remove, update, unchanged}", () => {
-      fc.assert(
+    it("every id ∈ active ∪ desired appears in EXACTLY one of {add, remove, update, unchanged}", async () => {
+      await fc.assert(
         fc.property(registryArb, registryArb, (active, desired) => {
           const diff = diffRegistry(active, desired);
           const unionIds = new Set<string>([...active.keys(), ...desired.keys()]);
@@ -244,8 +244,8 @@ describe("diffRegistry", () => {
       );
     });
 
-    it("add ⊆ desired \\ active, remove ⊆ active \\ desired, update ⊆ active ∩ desired", () => {
-      fc.assert(
+    it("add ⊆ desired \\ active, remove ⊆ active \\ desired, update ⊆ active ∩ desired", async () => {
+      await fc.assert(
         fc.property(registryArb, registryArb, (active, desired) => {
           const diff = diffRegistry(active, desired);
           for (const t of diff.add) {

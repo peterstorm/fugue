@@ -44,16 +44,16 @@ const RAW_EXPECTATION = {
 const EXPECT: Expectation = okValueOf(expectationOf(RAW_EXPECTATION));
 
 describe("parseQueryId", () => {
-  it("accepts every plain id of 1 to 128 characters", () => {
-    fc.assert(
+  it("accepts every plain id of 1 to 128 characters", async () => {
+    await fc.assert(
       fc.property(fc.stringMatching(/^[A-Za-z0-9_-]{1,128}$/), (raw) => {
         expect(parseQueryId(raw).ok).toBe(true);
       }),
     );
   });
 
-  it("refuses anything that could leave a KQL string literal, and an id of 129 characters", () => {
-    fc.assert(
+  it("refuses anything that could leave a KQL string literal, and an id of 129 characters", async () => {
+    await fc.assert(
       fc.property(fc.string({ minLength: 1 }).filter((s) => /[^A-Za-z0-9_-]/.test(s)), (raw) => {
         expect(errorKindOf(parseQueryId(raw))).toBe("bad-id");
       }),

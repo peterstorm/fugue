@@ -26,8 +26,8 @@ const HOST = new URL("http://127.0.0.1:3077");
 const segmentArb = fc.stringMatching(/^[A-Za-z0-9_-]{1,12}$/);
 
 describe("upstreamOf", () => {
-  test("the run API goes to the host at the same path, query kept, under the host's base path", () => {
-    fc.assert(
+  test("the run API goes to the host at the same path, query kept, under the host's base path", async () => {
+    await fc.assert(
       fc.property(fc.constantFrom("dags", "runs"), fc.array(segmentArb, { minLength: 1, maxLength: 3 }), fc.constantFrom("", "?a=1"), fc.constantFrom("", "/base", "/base/"), (root, segments, search, base) => {
         const path = `/${root}/${segments.join("/")}`;
         const upstream = upstreamOf(new URL(`http://localhost:5173${path}${search}`), new URL(`http://127.0.0.1:3077${base}`));
@@ -36,8 +36,8 @@ describe("upstreamOf", () => {
     );
   });
 
-  test("any other path goes nowhere", () => {
-    fc.assert(
+  test("any other path goes nowhere", async () => {
+    await fc.assert(
       fc.property(fc.array(segmentArb, { maxLength: 3 }), (segments) => {
         fc.pre(segments[0] !== "dags" && segments[0] !== "runs");
         expect(upstreamOf(new URL(`http://localhost:5173/${segments.join("/")}`), HOST)).toBeUndefined();
@@ -57,8 +57,8 @@ describe("upstreamOf", () => {
     expect(upstreamOf(new URL("http://localhost:5173/runs/a/%2e%2e/b"), HOST)?.pathname).toBe("/runs/b");
   });
 
-  test("the upstream is always the host's origin", () => {
-    fc.assert(
+  test("the upstream is always the host's origin", async () => {
+    await fc.assert(
       fc.property(fc.webPath(), (path) => {
         const upstream = upstreamOf(new URL(`http://localhost:5173${path}`), HOST);
         if (upstream !== undefined) expect(upstream.origin).toBe(HOST.origin);
@@ -68,9 +68,9 @@ describe("upstreamOf", () => {
 });
 
 describe("forwardedHeaders", () => {
-  test("only the allowlisted headers travel, unchanged", () => {
+  test("only the allowlisted headers travel, unchanged", async () => {
     const nameArb = fc.oneof(fc.constantFrom(...FORWARDED_HEADERS, "cookie", "origin", "x-forwarded-for", "host"), fc.stringMatching(/^[a-z][a-z-]{0,12}$/));
-    fc.assert(
+    await fc.assert(
       fc.property(fc.dictionary(nameArb, fc.stringMatching(/^[ -~]{0,20}$/).map((s) => s.trim())), (sent) => {
         const out = forwardedHeaders(new Headers(sent));
         for (const [name, value] of out) {
@@ -165,13 +165,13 @@ describe("pending action", () => {
     fc.record({ kind: fc.constant("reauthorize" as const), runId: fc.string({ minLength: 1 }) }),
   );
 
-  test("round trip: what is stored reads back as the same action", () => {
-    fc.assert(fc.property(actionArb, (action) => expect(decodePending(encodePending(action))).toEqual(action)));
+  test("round trip: what is stored reads back as the same action", async () => {
+    await fc.assert(fc.property(actionArb, (action) => expect(decodePending(encodePending(action))).toEqual(action)));
   });
 
-  test("anything else stored is nothing pending, never a throw", () => {
+  test("anything else stored is nothing pending, never a throw", async () => {
     expect(decodePending(null)).toBeUndefined();
-    fc.assert(
+    await fc.assert(
       fc.property(fc.oneof(fc.string(), fc.jsonValue().map((v) => JSON.stringify(v))), (stored) => {
         const read = decodePending(stored);
         if (read !== undefined) expect(decodePending(encodePending(read))).toEqual(read);
@@ -206,8 +206,8 @@ describe("frontendConfigFromEnv", () => {
     expect(noHint.ok && noHint.value.keycloak.idpHint).toBeUndefined();
   });
 
-  test("a missing or malformed variable is named, its value never echoed", () => {
-    fc.assert(
+  test("a missing or malformed variable is named, its value never echoed", async () => {
+    await fc.assert(
       fc.property(fc.constantFrom(...Object.keys(ENV).filter((k) => k !== "KEYCLOAK_IDP_HINT")), fc.constantFrom(undefined, "not-a-guid-or-url-zz"), (key, value) => {
         const read = frontendConfigFromEnv({ ...ENV, [key]: value });
         if (read.ok) return; // realm and client id accept any non-empty name

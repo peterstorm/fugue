@@ -53,8 +53,8 @@ const applyAction = (state: CircuitState, action: Action): CircuitState => {
 // ── Properties ─────────────────────────────────────────────────────────────
 
 describe("circuit-breaker properties", () => {
-  test("closed state always allows requests", () => {
-    fc.assert(
+  test("closed state always allows requests", async () => {
+    await fc.assert(
       fc.property(fc.nat({ max: 1_000_000 }), (now) => {
         const state = initCircuit(now);
         expect(isAllowed(state)).toBe(true);
@@ -62,8 +62,8 @@ describe("circuit-breaker properties", () => {
     );
   });
 
-  test("forceReset always produces closed state that allows requests", () => {
-    fc.assert(
+  test("forceReset always produces closed state that allows requests", async () => {
+    await fc.assert(
       fc.property(
         fc.array(actionArb, { minLength: 1, maxLength: 50 }),
         (actions) => {
@@ -80,8 +80,8 @@ describe("circuit-breaker properties", () => {
     );
   });
 
-  test("success from closed stays closed", () => {
-    fc.assert(
+  test("success from closed stays closed", async () => {
+    await fc.assert(
       fc.property(
         fc.nat({ max: 1_000_000 }),
         fc.nat({ max: 1_000_000 }),
@@ -95,8 +95,8 @@ describe("circuit-breaker properties", () => {
     );
   });
 
-  test("success from half-open transitions to closed", () => {
-    fc.assert(
+  test("success from half-open transitions to closed", async () => {
+    await fc.assert(
       fc.property(fc.nat({ max: 1_000_000 }), (now) => {
         const halfOpen: CircuitState = { state: "half-open", testRequestAllowed: true };
         const next = recordSuccess(halfOpen, now);
@@ -105,8 +105,8 @@ describe("circuit-breaker properties", () => {
     );
   });
 
-  test("threshold+1 failures within window → open", () => {
-    fc.assert(
+  test("threshold+1 failures within window → open", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1, max: 20 }),
         fc.integer({ min: 1000, max: 120_000 }),
@@ -123,8 +123,8 @@ describe("circuit-breaker properties", () => {
     );
   });
 
-  test("fewer than threshold failures keeps circuit closed", () => {
-    fc.assert(
+  test("fewer than threshold failures keeps circuit closed", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 2, max: 20 }),
         fc.integer({ min: 1000, max: 120_000 }),
@@ -141,8 +141,8 @@ describe("circuit-breaker properties", () => {
     );
   });
 
-  test("failure count is never negative after any sequence of actions", () => {
-    fc.assert(
+  test("failure count is never negative after any sequence of actions", async () => {
+    await fc.assert(
       fc.property(
         fc.array(actionArb, { minLength: 1, maxLength: 100 }),
         (actions) => {
@@ -158,8 +158,8 @@ describe("circuit-breaker properties", () => {
     );
   });
 
-  test("open circuit blocks all requests", () => {
-    fc.assert(
+  test("open circuit blocks all requests", async () => {
+    await fc.assert(
       fc.property(fc.nat({ max: 1_000_000 }), (now) => {
         const open: CircuitState = { state: "open", openedAt: now, reason: { kind: "threshold-exceeded", threshold: 5, windowMs: 60_000 } };
         expect(isAllowed(open)).toBe(false);
@@ -167,8 +167,8 @@ describe("circuit-breaker properties", () => {
     );
   });
 
-  test("attemptReset only transitions from open after cooldown", () => {
-    fc.assert(
+  test("attemptReset only transitions from open after cooldown", async () => {
+    await fc.assert(
       fc.property(
         fc.nat({ max: 500_000 }),
         fc.integer({ min: 1000, max: 60_000 }),
@@ -188,8 +188,8 @@ describe("circuit-breaker properties", () => {
     );
   });
 
-  test("consumeTestRequest in half-open disables further requests", () => {
-    fc.assert(
+  test("consumeTestRequest in half-open disables further requests", async () => {
+    await fc.assert(
       fc.property(fc.constant(null), () => {
         const halfOpen: CircuitState = { state: "half-open", testRequestAllowed: true };
         expect(isAllowed(halfOpen)).toBe(true);

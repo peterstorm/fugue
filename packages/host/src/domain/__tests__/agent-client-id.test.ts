@@ -12,8 +12,8 @@ import * as fc from "fast-check";
 import { agentClientIdForDag, parseAgentClientId } from "../auth.js";
 
 describe("parseAgentClientId — the AgentClientId brand's one parser", () => {
-  test("every non-empty client id parses to itself", () => {
-    fc.assert(
+  test("every non-empty client id parses to itself", async () => {
+    await fc.assert(
       fc.property(fc.string({ minLength: 1 }), (raw) => {
         expect<unknown>(parseAgentClientId(raw)).toEqual({ ok: true, value: raw });
       }),

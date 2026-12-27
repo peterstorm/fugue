@@ -105,7 +105,7 @@ describe("custody cipher: seal and open", () => {
   it("round-trips any plaintext under the binding it was sealed with", async () => {
     const cipher = createCustodyCipher(custodyKeyringOf());
     await fc.assert(
-      fc.asyncProperty(fc.string({ unit: "grapheme", maxLength: 200 }), bindingFieldsArb, async (plaintext, fields) => {
+      fc.property(fc.string({ unit: "grapheme", maxLength: 200 }), bindingFieldsArb, async (plaintext, fields) => {
         const binding = custodyBindingFrom(fields);
         const sealed = await cipher.seal(binding, redactSecret(plaintext));
         expect(await opened(cipher, binding, sealed.credential)).toBe(plaintext);
@@ -159,7 +159,7 @@ describe("custody cipher: tampering is refused unopenable", () => {
   it("refuses every binding but its own (property)", async () => {
     const cipher = createCustodyCipher(custodyKeyringOf());
     await fc.assert(
-      fc.asyncProperty(bindingFieldsArb, bindingFieldsArb, async (own, other) => {
+      fc.property(bindingFieldsArb, bindingFieldsArb, async (own, other) => {
         fc.pre(JSON.stringify(own) !== JSON.stringify(other));
         const sealed = await cipher.seal(custodyBindingFrom(own), redactSecret(SECRET));
         expect(await opened(cipher, custodyBindingFrom(other), sealed.credential)).toBe("unopenable");
@@ -181,7 +181,7 @@ describe("custody cipher: tampering is refused unopenable", () => {
     const binding = custodyBindingFrom();
     const sealed = await cipher.seal(binding, redactSecret(SECRET));
     await fc.assert(
-      fc.asyncProperty(fc.nat(), async (index) => {
+      fc.property(fc.nat(), async (index) => {
         const ciphertext = flipByte(sealed.credential.ciphertext, index);
         expect(await opened(cipher, binding, { ...sealed.credential, ciphertext })).toBe("unopenable");
       }),
@@ -356,7 +356,7 @@ describe("custody at rest: ciphertext only", () => {
   it("encodes a held record as its sealed fields alone, and no encoding of the plaintext appears (property)", async () => {
     const cipher = createCustodyCipher(custodyKeyringOf());
     await fc.assert(
-      fc.asyncProperty(fc.string({ minLength: 8, maxLength: 120 }), async (secret) => {
+      fc.property(fc.string({ minLength: 8, maxLength: 120 }), async (secret) => {
         const sealed = await cipher.seal(custodyBindingFrom(), redactSecret(secret));
         const bytes = encodeCustody(heldOf(sealed));
         expect(JSON.parse(bytes)).toEqual({ kind: "held", sealed: { ...sealed.credential } });
@@ -470,7 +470,7 @@ describe("custody at rest: the revocation write", () => {
     const raw = encodeCustody(heldOf(sealed));
     // Hundredths of a millisecond either side of NOW: an expiry can fall between milliseconds (a JWT NumericDate's).
     const hundredths = fc.integer({ min: -500_000, max: 500_000 }).map((n) => n / 100);
-    fc.assert(
+    await fc.assert(
       fc.property(hundredths, hundredths, (expiryOffset, nowOffset) => {
         const read = heldReadOf({ ...binding, expiresAtMs: at(NOW + expiryOffset) }, raw);
         const nowMs = at(NOW + nowOffset);

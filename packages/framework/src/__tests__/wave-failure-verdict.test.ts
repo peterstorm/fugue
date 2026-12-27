@@ -7,7 +7,7 @@
 // `dag-park-seam.test.ts`; this file pins the rule itself over every mix.
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { waveFailureVerdict, type NodeFailure, type ParkOn } from "../dag-runtime/park-verdict.js";
 import { retriabilityOf, type FrameworkError } from "../types/errors.js";
 import type { NodeId } from "../types/ids.js";
@@ -49,8 +49,8 @@ const nonEmpty = <T>(items: readonly T[]): readonly [T, ...T[]] => {
 };
 
 describe("waveFailureVerdict — property over every mix of failures", () => {
-  it("parks only when every failure is parkable; otherwise fails at the first hard failure, consulting the guard only up to it", () => {
-    fc.assert(
+  it("parks only when every failure is parkable; otherwise fails at the first hard failure, consulting the guard only up to it", async () => {
+    await fc.assert(
       fc.property(waveArb, (wave) => {
         const failures = nonEmpty(wave.map(({ id, failureClass }) => failureOf(id, failureClass)));
         const { parkOn, consulted } = recordingGuard(new Map(wave.map(({ id, failureClass }) => [N(id), failureClass])));

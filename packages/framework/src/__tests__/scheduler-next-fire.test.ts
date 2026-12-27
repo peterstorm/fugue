@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { nextFireAfter } from "../scheduler/next-fire.js";
 
 const fireOf = (cron: string, after: Date, taskId = "task"): string => {
@@ -14,12 +14,12 @@ const localDate = (iso: string): number[] => {
   return [d.getMonth() + 1, d.getDate()];
 };
 
-/** Run `body` with the process in `zone`, then put the zone back. */
-const inZone = <T>(zone: string, body: () => T): T => {
+/** Run `body` with the process in `zone`, then put the zone back. The zone is the whole process's: await one call before the next. */
+const inZone = async <T>(zone: string, body: () => T | Promise<T>): Promise<T> => {
   const before = Intl.DateTimeFormat().resolvedOptions().timeZone;
   process.env.TZ = zone;
   try {
-    return body();
+    return await body();
   } finally {
     process.env.TZ = before;
   }
@@ -36,8 +36,8 @@ describe("nextFireAfter", () => {
     expect(localDate(fireOf("0 5 1 * */1", NOON))).toEqual([8, 1]);
   });
 
-  it("every spelling of 'any day of the week' means the same as *", () => {
-    fc.assert(
+  it("every spelling of 'any day of the week' means the same as *", async () => {
+    await fc.assert(
       fc.property(
         arbMinute, arbHour, arbDayOfMonth, arbInstant,
         fc.constantFrom("*/1", "1-7", "0-7", "0/1", "1/1"),
@@ -50,8 +50,8 @@ describe("nextFireAfter", () => {
     );
   });
 
-  it("every spelling of 'any day of the month' means the same as *", () => {
-    fc.assert(
+  it("every spelling of 'any day of the month' means the same as *", async () => {
+    await fc.assert(
       fc.property(
         arbMinute, arbHour, arbDayOfWeek, arbInstant, fc.constantFrom("*/1", "1-31", "1/1"),
         (minute, hour, day, after, anyDay) => {
@@ -94,8 +94,8 @@ describe("nextFireAfter", () => {
     expect(localDate(fireOf("0 5 16 * 5", NOON))).toEqual([7, 16]);
   });
 
-  it("the next fire is always later than the instant it was asked for", () => {
-    fc.assert(
+  it("the next fire is always later than the instant it was asked for", async () => {
+    await fc.assert(
       fc.property(arbMinute, arbDayOfMonth, arbDayOfWeek, arbInstant, (minute, dom, dow, after) => {
         const next = nextFireAfter({ id: "t", cron: `${minute} * ${dom} * ${dow}` }, after);
         expect(next.ok && next.value.getTime() > after.getTime()).toBe(true);
@@ -103,12 +103,12 @@ describe("nextFireAfter", () => {
     );
   });
 
-  it("the next fire is always later, also where the clock goes back by half an hour", () => {
+  it("the next fire is always later, also where the clock goes back by half an hour", async () => {
     // Lord Howe's clock goes from 02:00 to 01:30 at 15:00 UTC on 4 April 2026.
     const change = Date.UTC(2026, 3, 4, 15);
     const arbNearChange = fc.integer({ min: -48 * 3_600_000, max: 6 * 3_600_000 }).map((ms) => new Date(change + ms));
-    inZone("Australia/Lord_Howe", () => {
-      fc.assert(
+    await inZone("Australia/Lord_Howe", async () => {
+      await fc.assert(
         fc.property(arbMinute, fc.oneof(arbHour.map(String), fc.constant("*")), arbNearChange, (minute, hour, after) => {
           const next = nextFireAfter({ id: "t", cron: `${minute} ${hour} * * *` }, after);
           expect(next.ok && next.value > after).toBe(true);
@@ -130,13 +130,13 @@ describe("nextFireAfter", () => {
     ["daily, asked the day before", "0 2 * * *", "2026-04-03T15:06:00.000Z", "2026-04-04T15:30:00.000Z"],
     ["yearly, asked months before", "0 2 5 4 *", "2026-01-01T00:00:00.000Z", "2026-04-04T15:30:00.000Z"],
     ["a minute before the change", "50 1 * * *", "2026-04-04T14:00:00.000Z", "2026-04-04T14:50:00.000Z"],
-  ])("Lord Howe's half hour: %s", (_name, cron, after, expected) => {
-    expect(inZone("Australia/Lord_Howe", () => fireOf(cron, new Date(after)))).toBe(expected);
+  ])("Lord Howe's half hour: %s", async (_name, cron, after, expected) => {
+    expect(await inZone("Australia/Lord_Howe", () => fireOf(cron, new Date(after)))).toBe(expected);
   });
 
-  it("a midnight task runs on the day whose clock skips midnight", () => {
+  it("a midnight task runs on the day whose clock skips midnight", async () => {
     // Santiago goes from 24:00 on 5 September 2026 to 01:00.
-    expect(inZone("America/Santiago", () => fireOf("0 0 * * *", new Date("2026-09-05T12:00:00Z")))).toBe(
+    expect(await inZone("America/Santiago", () => fireOf("0 0 * * *", new Date("2026-09-05T12:00:00Z")))).toBe(
       "2026-09-06T04:00:00.000Z",
     );
   });

@@ -17,7 +17,7 @@
 //     place the FR-015 charset exclusion lives
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { createHash } from "node:crypto";
 import { toJson } from "../state-machine/serialize.js";
 import { parseFileEventRecord } from "../file/event-record.js";
@@ -343,8 +343,8 @@ describe("keyDigest — sha256 hex mapping (ADR-0076)", () => {
     }
   });
 
-  it("property: generated UTF-16 strings retain every code-unit distinction", () => {
-    fc.assert(
+  it("property: generated UTF-16 strings retain every code-unit distinction", async () => {
+    await fc.assert(
       fc.property(utf16StringArbitrary, (resource) => {
         const expected = isWellFormedUtf16Reference(resource)
           ? sha256hex(resource)
@@ -354,7 +354,7 @@ describe("keyDigest — sha256 hex mapping (ADR-0076)", () => {
       { numRuns: 1_000 },
     );
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         illFormedUtf16StringArbitrary,
         illFormedUtf16StringArbitrary,

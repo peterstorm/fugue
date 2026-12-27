@@ -102,8 +102,8 @@ describe.each(PARSERS)("$name", ({ parse, error }) => {
     for (const raw of NOT_GUIDS) expect(parse(raw)).toEqual({ ok: false, error });
   });
 
-  test("property: accepts iff the value is a string of the 8-4-4-4-12 hex shape, yielding its lowercase spelling", () => {
-    fc.assert(
+  test("property: accepts iff the value is a string of the 8-4-4-4-12 hex shape, yielding its lowercase spelling", async () => {
+    await fc.assert(
       fc.property(nearGuid, (raw) => {
         const parsed = parse(raw);
         expect(parsed).toEqual(isGuidShape(raw) ? { ok: true, value: raw.toLowerCase() } : { ok: false, error });
@@ -111,8 +111,8 @@ describe.each(PARSERS)("$name", ({ parse, error }) => {
     );
   });
 
-  test("property: two spellings of one GUID are one value, and parsing a parsed value changes nothing", () => {
-    fc.assert(
+  test("property: two spellings of one GUID are one value, and parsing a parsed value changes nothing", async () => {
+    await fc.assert(
       fc.property(respeltUuid, ({ uuid, respelt }) => {
         const parsed = parse(respelt);
         expect(parsed).toEqual(parse(uuid));

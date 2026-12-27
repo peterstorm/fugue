@@ -15,7 +15,7 @@ import { describe, it, expect, afterEach } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { z } from "zod";
 import { runDag, runDagAsWorkerJob, runResumableDagJob } from "../executor/run-dag.js";
 import { runDagStateful, runDagStatefulOutcome, type ParkOn } from "../dag-runtime/run-dag-stateful.js";
@@ -669,7 +669,7 @@ describe("park seam — the executor", () => {
 describe("park seam — property: parked then resumed ends succeeded, completed siblings run once", () => {
   it("for any wave and any non-empty set of parkable failures", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.integer({ min: 1, max: 5 }).chain((width) =>
           fc.tuple(
             fc.constant(width),

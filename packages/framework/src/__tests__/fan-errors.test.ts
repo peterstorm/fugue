@@ -10,7 +10,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { frameworkError } from "../types/error-factories.js";
 import {
   asFrameworkError,
@@ -135,7 +135,7 @@ describe("fan-budget-refused", () => {
     expect(recovered).not.toBe(wire);
   });
 
-  it("round-trips any refusal record (property)", () => {
+  it("round-trips any refusal record (property)", async () => {
     const facts = fc.record({
       ceiling: fc.oneof(
         fc.record({ kind: fc.constant("tokens" as const), limit: fc.nat() }),
@@ -149,7 +149,7 @@ describe("fan-budget-refused", () => {
       remaining: fc.nat(),
       lowerBound: fc.boolean(),
     });
-    fc.assert(fc.property(facts, (f) => {
+    await fc.assert(fc.property(facts, (f) => {
       const e = frameworkError.fanBudgetRefused(mapNode, fanRefusal(f));
       expect(roundTrip(e)).toEqual(e);
       expect(isFrameworkError(e)).toBe(true);
@@ -261,13 +261,13 @@ describe("fan-child-failed", () => {
     }
   });
 
-  it("round-trips a child-failed error whose attached refusal breaches each axis (property)", () => {
+  it("round-trips a child-failed error whose attached refusal breaches each axis (property)", async () => {
     const refusalsPerAxis = [
       fanRefusal({ ...refusalFacts, ceiling: { kind: "tokens", limit: 1000 }, perChildEstimate: 120 }),
       fanRefusal({ ...refusalFacts, ceiling: { kind: "calls", limit: 10 }, perChildEstimate: 2 }),
       refusal, // usd
     ];
-    fc.assert(fc.property(fc.constantFrom(...refusalsPerAxis), (attached) => {
+    await fc.assert(fc.property(fc.constantFrom(...refusalsPerAxis), (attached) => {
       const e = frameworkError.fanChildFailed(mapNode, primary, { kind: "refusal", refusal: attached });
       expect(roundTrip(e)).toEqual(e);
       expect(isFrameworkError(e)).toBe(true);
@@ -298,7 +298,7 @@ describe("fan-child-failed", () => {
     expect(refusalOnly).toContain("also refused by budget projection");
   });
 
-  it("takes its retriability from the primary child error, whatever the causes (property)", () => {
+  it("takes its retriability from the primary child error, whatever the causes (property)", async () => {
     const primaries: readonly FrameworkError[] = [
       transient("retry me"),
       crash("deterministic"),
@@ -306,7 +306,7 @@ describe("fan-child-failed", () => {
       { kind: "validation", nodeId: childNode, message: "bad output" },
       frameworkError.fanBudgetRefused(childNode, refusal),
     ];
-    fc.assert(fc.property(
+    await fc.assert(fc.property(
       fc.constantFrom(...primaries),
       fc.constantFrom(...arms.map(([, c]) => c)),
       (error, causes) => {
@@ -316,14 +316,14 @@ describe("fan-child-failed", () => {
     ));
   });
 
-  it("follows its primary recursively: a nested fan-child-failed inherits the innermost primary's retriability (property)", () => {
+  it("follows its primary recursively: a nested fan-child-failed inherits the innermost primary's retriability (property)", async () => {
     const primaries: readonly FrameworkError[] = [
       transient("retry me"),
       crash("deterministic"),
       { kind: "node-crash", nodeId: childNode, message: "flaky", retriability: "retriable" },
       frameworkError.fanBudgetRefused(childNode, refusal),
     ];
-    fc.assert(fc.property(
+    await fc.assert(fc.property(
       fc.constantFrom(...primaries),
       fc.constantFrom(...arms.map(([, c]) => c)),
       (innermost, innerCauses) => {
@@ -416,8 +416,8 @@ describe("fan-child-failed", () => {
       )).toThrow(/unique lowest failure index/);
     });
 
-    it("accepts any set of distinct indices whose minimum is the primary (property)", () => {
-      fc.assert(fc.property(
+    it("accepts any set of distinct indices whose minimum is the primary (property)", async () => {
+      await fc.assert(fc.property(
         fc.uniqueArray(fc.nat({ max: 10_000 }), { minLength: 2, maxLength: 12 }),
         (indices) => {
           const [low, ...rest] = [...indices].sort((a, b) => a - b);

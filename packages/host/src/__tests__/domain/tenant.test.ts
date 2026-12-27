@@ -83,8 +83,8 @@ describe("tenantId", () => {
     }
   });
 
-  it("property: any accepted id is safe to interpolate into a fugue:<tenant>:* prefix without escaping", () => {
-    fc.assert(
+  it("property: any accepted id is safe to interpolate into a fugue:<tenant>:* prefix without escaping", async () => {
+    await fc.assert(
       fc.property(fc.string(), (raw) => {
         const r = tenantId(raw);
         if (!isOk(r)) return; // only assert about accepted ids
@@ -97,7 +97,7 @@ describe("tenantId", () => {
     );
   });
 
-  it("property: tenantId(s) is Ok ⟺ TENANT_ID_REGEX.test(s) — both sides, over a char set that INCLUDES forbidden chars", () => {
+  it("property: tenantId(s) is Ok ⟺ TENANT_ID_REGEX.test(s) — both sides, over a char set that INCLUDES forbidden chars", async () => {
     // A char arbitrary that mixes allowed chars with the EXACT forbidden ones
     // (`:`, glob metas, slash, whitespace) at meaningful density, so the
     // REJECTION side is exercised — not just the accept side. Strings are
@@ -106,7 +106,7 @@ describe("tenantId", () => {
       ..."abcXYZ09_-".split(""), // allowed
       ..."*?[]/: \t\n".split(""), // forbidden: glob metas, slash, colon, whitespace
     );
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(charArb, { minLength: 0, maxLength: 70 }).map((cs) => cs.join("")),
         (s) => {
@@ -195,12 +195,12 @@ describe("markTenant", () => {
     }
   });
 
-  it("property: markTenant throws for EVERY id the regex rejects", () => {
+  it("property: markTenant throws for EVERY id the regex rejects", async () => {
     const charArb = fc.constantFrom(
       ..."abc09_-".split(""),
       ..."*?[]/: ".split(""),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(charArb, { minLength: 0, maxLength: 70 }).map((cs) => cs.join("")),
         (s) => {
@@ -271,8 +271,8 @@ describe("resolveTenant", () => {
     if (isErr(r)) expect(r.error.kind).toBe("tenant-unknown");
   });
 
-  it("property: a resolved Tenant ALWAYS maps to a registered id, and to the caller's own team", () => {
-    fc.assert(
+  it("property: a resolved Tenant ALWAYS maps to a registered id, and to the caller's own team", async () => {
+    await fc.assert(
       fc.property(
         fc.uniqueArray(fc.stringMatching(/^[a-z][a-z0-9_-]{0,20}$/), { minLength: 1, maxLength: 8 }),
         fc.string(),

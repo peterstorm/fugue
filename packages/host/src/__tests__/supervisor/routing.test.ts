@@ -96,8 +96,8 @@ describe("routeRequest — property: never routes unless admitted AND live", () 
     fc.constant<WorkerPresence>({ kind: "unavailable" }),
   );
 
-  it("a route decision implies admitted + live, and its socket equals the live presence's", () => {
-    fc.assert(
+  it("a route decision implies admitted + live, and its socket equals the live presence's", async () => {
+    await fc.assert(
       fc.property(idArb, admissionArb, presenceArb, (id, admission, presence) => {
         const tenant = makeTenant(id);
         const d = routeRequest(tenant, admission, presence);
@@ -113,8 +113,8 @@ describe("routeRequest — property: never routes unless admitted AND live", () 
     );
   });
 
-  it("an unknown admission ALWAYS refuses tenant-unknown regardless of worker presence", () => {
-    fc.assert(
+  it("an unknown admission ALWAYS refuses tenant-unknown regardless of worker presence", async () => {
+    await fc.assert(
       fc.property(idArb, presenceArb, (id, presence) => {
         const d = routeRequest(makeTenant(id), { kind: "unknown" }, presence);
         expect(d.kind).toBe("refuse");

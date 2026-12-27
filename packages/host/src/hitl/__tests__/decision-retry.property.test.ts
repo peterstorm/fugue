@@ -77,8 +77,8 @@ const attemptArb: fc.Arbitrary<DecideAttempt> = fc.tuple(callerArb, actionArb, g
 // ── Properties ───────────────────────────────────────────────────────────────
 
 describe("classifyDecisionAttempt — the attempt that wrote a decision is its duplicate", () => {
-  test("AS-043 / IN-20: for every attempt, the decision it wrote classifies the attempt again as duplicate", () => {
-    fc.assert(fc.property(attemptArb, atArb, (attempt, at) => {
+  test("AS-043 / IN-20: for every attempt, the decision it wrote classifies the attempt again as duplicate", async () => {
+    await fc.assert(fc.property(attemptArb, atArb, (attempt, at) => {
       expect(classifyDecisionAttempt(attempt, { kind: "already-resolved", stored: decisionOf(attempt, at) })).toBe("duplicate");
     }));
   });
@@ -91,15 +91,15 @@ describe("classifyDecisionAttempt — the attempt that wrote a decision is its d
     expect(classifyDecisionAttempt(retry, { kind: "already-resolved", stored })).toBe("duplicate");
   });
 
-  test("AS-043: an attempt carries the actor-free action its decision stores: one value, normalized where the attempt is issued", () => {
-    fc.assert(fc.property(attemptArb, atArb, (attempt, at) => {
+  test("AS-043: an attempt carries the actor-free action its decision stores: one value, normalized where the attempt is issued", async () => {
+    await fc.assert(fc.property(attemptArb, atArb, (attempt, at) => {
       expect(attempt.action).not.toHaveProperty("actor");
       expect(decisionOf(attempt, at).action).toEqual(attempt.action);
     }));
   });
 
-  test("an actor alone never makes two HTTP actions differ: the same approver and action with another actor is a duplicate", () => {
-    fc.assert(fc.property(httpCallerArb, actionArb, fc.string(), gateArb, atArb, (caller, action, actor, gate, at) => {
+  test("an actor alone never makes two HTTP actions differ: the same approver and action with another actor is a duplicate", async () => {
+    await fc.assert(fc.property(httpCallerArb, actionArb, fc.string(), gateArb, atArb, (caller, action, actor, gate, at) => {
       const stored = decisionOf(attemptBy(caller, action, gate), at);
       const other = attemptBy(caller, { ...action, actor }, gate);
       expect(classifyDecisionAttempt(other, { kind: "already-resolved", stored })).toBe("duplicate");

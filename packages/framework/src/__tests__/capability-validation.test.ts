@@ -259,8 +259,8 @@ describe("validateCapabilities + mergeScopedCapabilities — seam invariant (pro
     .stringMatching(/^[a-z][a-zA-Z0-9:.-]{0,30}$/)
     .filter((s) => !builtins.has(s) && !reserved.has(s));
 
-  it("for ANY non-built-in, non-reserved name: a broker claiming provides() passes validation AND the minted handle survives the merge", () => {
-    fc.assert(
+  it("for ANY non-built-in, non-reserved name: a broker claiming provides() passes validation AND the minted handle survives the merge", async () => {
+    await fc.assert(
       fc.property(customCapabilityName, (name) => {
         const capName = name as Capability;
         const broker: CapabilityBroker = {
@@ -293,8 +293,8 @@ describe("validateCapabilities + mergeScopedCapabilities — seam invariant (pro
     );
   });
 
-  it("the rejected complement: every built-in key claimed by a broker fails validation AND merge (the seam agrees on both sides)", () => {
-    fc.assert(
+  it("the rejected complement: every built-in key claimed by a broker fails validation AND merge (the seam agrees on both sides)", async () => {
+    await fc.assert(
       fc.property(fc.constantFrom(...BUILTIN_CAPABILITY_KEYS), (builtin) => {
         const broker: CapabilityBroker = {
           mintFor: async () => ok({} as ScopedCapabilityHandle),

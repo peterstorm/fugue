@@ -40,8 +40,8 @@ describe("frozenMapOf", () => {
     expect(frozen).not.toEqual(new Map([["a", 2]]));
   });
 
-  it("preserves every source's entries and their order", () => {
-    fc.assert(
+  it("preserves every source's entries and their order", async () => {
+    await fc.assert(
       fc.property(entriesArb, (entries) => {
         const frozen = frozenMapOf(new Map(entries));
         expect([...frozen]).toEqual(entries);
@@ -73,8 +73,8 @@ describe("frozenSetOf", () => {
     expect(frozen).not.toEqual(new Set(["b"]));
   });
 
-  it("preserves every source's values and their order", () => {
-    fc.assert(
+  it("preserves every source's values and their order", async () => {
+    await fc.assert(
       fc.property(fc.uniqueArray(fc.string(), { maxLength: 12 }), (values) => {
         expect([...frozenSetOf(new Set(values))]).toEqual(values);
       }),

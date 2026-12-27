@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { finishError, orderFailures } from "../error-order.js";
 import type { FrameworkError } from "../../../types/errors.js";
 import { fanRefusal, type FanRefusal, type IndexedError } from "../../../types/fan-scheduling.js";
@@ -43,8 +43,8 @@ describe("orderFailures (FR-021)", () => {
     });
   });
 
-  it("drops nothing and orders deterministically over any arrival order", () => {
-    fc.assert(fc.property(fc.uniqueArray(fc.nat(500), { minLength: 1, maxLength: 30 }), (indices) => {
+  it("drops nothing and orders deterministically over any arrival order", async () => {
+    await fc.assert(fc.property(fc.uniqueArray(fc.nat(500), { minLength: 1, maxLength: 30 }), (indices) => {
       const [head, ...tail] = indices.map(failed);
       const { primary, secondary } = orderFailures([head!, ...tail]);
       const sorted = [...indices].sort((a, b) => a - b);
@@ -99,8 +99,8 @@ describe("finishError — precedence and no-drop laws (FR-021, FR-025, SC-006)",
   const failuresArb = fc.uniqueArray(fc.nat(500), { maxLength: 20 }).map((ix) => ix.map(failed));
   const refusalArb = fc.option(fc.constant(refusal), { nil: null });
 
-  it("keeps every failure exactly once, the lowest as primary, and never drops the refusal", () => {
-    fc.assert(fc.property(failuresArb, refusalArb, fc.boolean(), (failures, r, aborted) => {
+  it("keeps every failure exactly once, the lowest as primary, and never drops the refusal", async () => {
+    await fc.assert(fc.property(failuresArb, refusalArb, fc.boolean(), (failures, r, aborted) => {
       const error = finishError(fan, failures, r, aborted);
       const sorted = failures.map((f) => f.index).sort((a, b) => a - b);
       if (failures.length === 0) {

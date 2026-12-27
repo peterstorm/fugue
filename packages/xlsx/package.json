@@ -35,7 +35,7 @@
     "@fuguejs/fs": "workspace:*",
     "@types/bun": "1.4.1",
     "exceljs": "^4.4.0",
-    "fast-check": "^4.7.0",
+    "fast-check": "^5.0.1",
     "jszip": "^3.10.2",
     "xlsx": "^0.18.5",
     "zod": "^4.6.6"

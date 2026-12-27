@@ -45,16 +45,16 @@ const maxArb: fc.Arbitrary<CustodyMaxSeconds | undefined> = fc.option(
 const runTtlArb: fc.Arbitrary<RecordTtlSeconds> = fc.integer({ min: 60, max: 4 * DEFAULT_CUSTODY_MAX_SEC }).map((s) => unwrap(parseRecordTtlSeconds(s)));
 
 describe("parseCustodyMaxSeconds", () => {
-  test("admits exactly the whole seconds > 0, unchanged", () => {
-    fc.assert(
+  test("admits exactly the whole seconds > 0, unchanged", async () => {
+    await fc.assert(
       fc.property(wholePositive, (s) => {
         expect<number>(unwrap(parseCustodyMaxSeconds(s))).toBe(s);
       }),
     );
   });
 
-  test("zero, negative, fractional or non-finite → custody-max-invalid naming the value", () => {
-    fc.assert(
+  test("zero, negative, fractional or non-finite → custody-max-invalid naming the value", async () => {
+    await fc.assert(
       fc.property(notWholePositive, (s) => {
         expect(parseCustodyMaxSeconds(s)).toEqual({ ok: false, error: { kind: "custody-max-invalid", maxSec: s } });
       }),
@@ -63,8 +63,8 @@ describe("parseCustodyMaxSeconds", () => {
 });
 
 describe("custodySecondsOf", () => {
-  test("the max, or min(604800, run TTL) when unset, when it is at most the run TTL; else custody-max-exceeds-run-ttl naming both", () => {
-    fc.assert(
+  test("the max, or min(604800, run TTL) when unset, when it is at most the run TTL; else custody-max-exceeds-run-ttl naming both", async () => {
+    await fc.assert(
       fc.property(maxArb, runTtlArb, (max, runTtl) => {
         const resolved = custodySecondsOf(max, runTtl);
         const maxSec: number = max ?? Math.min(DEFAULT_CUSTODY_MAX_SEC, runTtl);
@@ -77,8 +77,8 @@ describe("custodySecondsOf", () => {
     );
   });
 
-  test("an unset max never exceeds the run TTL, and a resolved max is whole seconds > 0", () => {
-    fc.assert(
+  test("an unset max never exceeds the run TTL, and a resolved max is whole seconds > 0", async () => {
+    await fc.assert(
       fc.property(runTtlArb, maxArb, (runTtl, max) => {
         expect(custodySecondsOf(undefined, runTtl).ok).toBe(true);
         const resolved = custodySecondsOf(max, runTtl);
@@ -89,8 +89,8 @@ describe("custodySecondsOf", () => {
     );
   });
 
-  test("parseCustodySeconds is parseCustodyMaxSeconds then custodySecondsOf, for every raw max", () => {
-    fc.assert(
+  test("parseCustodySeconds is parseCustodyMaxSeconds then custodySecondsOf, for every raw max", async () => {
+    await fc.assert(
       fc.property(fc.option(fc.oneof(wholePositive, notWholePositive), { nil: undefined }), runTtlArb, (raw, runTtl) => {
         const parsedMax = raw === undefined ? undefined : parseCustodyMaxSeconds(raw);
         const composed = parsedMax === undefined ? custodySecondsOf(undefined, runTtl) : parsedMax.ok ? custodySecondsOf(parsedMax.value, runTtl) : parsedMax;
@@ -101,8 +101,8 @@ describe("custodySecondsOf", () => {
 });
 
 describe("config carries both brands into the leg planner", () => {
-  test("DELEGATED_CUSTODY_MAX_SEC and HITL_RUN_TTL_SEC parse into whole seconds > 0, or fail boot naming the key", () => {
-    fc.assert(
+  test("DELEGATED_CUSTODY_MAX_SEC and HITL_RUN_TTL_SEC parse into whole seconds > 0, or fail boot naming the key", async () => {
+    await fc.assert(
       fc.property(wholePositive, fc.integer({ min: 60, max: 4 * DEFAULT_CUSTODY_MAX_SEC }), (max, ttl) => {
         const config = hostConfigOf({ DELEGATED_CUSTODY_MAX_SEC: String(max), HITL_RUN_TTL_SEC: String(ttl) });
         expect<number | undefined>(config.DELEGATED_CUSTODY_MAX_SEC).toBe(max);

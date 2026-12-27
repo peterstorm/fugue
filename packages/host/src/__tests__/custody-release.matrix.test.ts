@@ -223,7 +223,7 @@ const syncOutcomeArb = fc.constantFrom(...Object.values(SYNC_OUTCOMES));
 describe("INV-4 owner rows: the sync bracket", () => {
   test("every plan and every settled ending: custody held during the body, absent after, released by sync-ended{outcome}", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.constantFrom(...PLAN_KINDS), syncOutcomeArb, async (kind, outcome) => {
+      fc.property(fc.constantFrom(...PLAN_KINDS), syncOutcomeArb, async (kind, outcome) => {
         const world = makeWorld();
         const admitted = admittedPlan(kind);
         const during: [number, string][] = [];
@@ -242,7 +242,7 @@ describe("INV-4 owner rows: the sync bracket", () => {
 
   test("a rejected body is released as sync-ended{failed}, and the rejection propagates", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.constantFrom(...PLAN_KINDS), async (kind) => {
+      fc.property(fc.constantFrom(...PLAN_KINDS), async (kind) => {
         const world = makeWorld();
         const admitted = admittedPlan(kind);
         const boom = new Error(`body of ${kind} crashed`);
@@ -345,7 +345,7 @@ describe("INV-4 owner rows: the HITL operations", () => {
 
   test("record creation failed after establishment: persist-failed, released abandoned{hitl, persist}", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.constantFrom(...PLAN_KINDS), async (kind) => {
+      fc.property(fc.constantFrom(...PLAN_KINDS), async (kind) => {
         const world = makeWorld();
         const admitted = admittedPlan(kind);
         const result = await world.lifecycle.establishForRecord(admitted, WINDOW, async () => err(REDIS_DOWN));

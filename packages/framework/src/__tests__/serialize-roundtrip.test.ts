@@ -4,7 +4,7 @@
 // and primitives. Asserts the deepEqual roundtrip property holds.
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { serializeValue, deserializeValue, toJson, fromJson } from "../state-machine/serialize.js";
 
 // ---------------------------------------------------------------------------
@@ -80,8 +80,8 @@ const value = (): fc.Arbitrary<unknown> =>
   })).value;
 
 describe("§6.7 — serialize roundtrip property", () => {
-  it("deserialize(serialize(x)) ≅ x for arbitrary Map/Set/Array/object/primitive structures", () => {
-    fc.assert(
+  it("deserialize(serialize(x)) ≅ x for arbitrary Map/Set/Array/object/primitive structures", async () => {
+    await fc.assert(
       fc.property(value(), (x) => {
         const round = deserializeValue(serializeValue(x));
         return deepEqual(round, x);
@@ -90,8 +90,8 @@ describe("§6.7 — serialize roundtrip property", () => {
     );
   });
 
-  it("fromJson(toJson(x)) ≅ x — the JSON-bracketed form preserves the same invariant", () => {
-    fc.assert(
+  it("fromJson(toJson(x)) ≅ x — the JSON-bracketed form preserves the same invariant", async () => {
+    await fc.assert(
       fc.property(value(), (x) => {
         const round = fromJson(toJson(x));
         return deepEqual(round, x);

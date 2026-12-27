@@ -214,7 +214,7 @@ describe("a fan-in behind a router", () => {
 
   it("agrees with every route a real run can take", async () => {
     let absences = 0;
-    await fc.assert(fc.asyncProperty(routedShape, async ({ nodeCount, edges }) => {
+    await fc.assert(fc.property(routedShape, async ({ nodeCount, edges }) => {
       const choice = new Map<string, number>();
       const routed = edges.map((edge): EdgeDefRawInput => {
         const from = `n${edge.from}`;

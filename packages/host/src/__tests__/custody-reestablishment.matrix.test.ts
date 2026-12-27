@@ -158,7 +158,7 @@ for (const backend of BACKENDS) {
     describe("INV-7 owner rows: reauthorize re-establishes under a fresh expiry and writes nothing", () => {
       test("open window: Reestablished at custodyExpiryFor(t, max, deadline) ≤ the kept deadline; closed: window-closed; custody untouched either way", async () => {
         await fc.assert(
-          fc.asyncProperty(
+          fc.property(
             fc.integer({ min: 60, max: 7_200 }),
             fc.integer({ min: 0, max: RUN_WINDOW_SEC * 1_000 + 5_000 }),
             async (maxSec, elapsedMs) => {

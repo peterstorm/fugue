@@ -28,7 +28,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { fanStep, initFan, isFanDone, type FanCommand, type FanEvent, type ProjectionRecord } from "../fan-machine.js";
 import { ceilingsOfRemaining } from "../seed.js";
 import { remainingFor, type Remaining } from "../../../types/budget-capability.js";
@@ -205,8 +205,8 @@ const scenarioArb = (opts: Readonly<{ estimator?: fc.Arbitrary<FanEstimator>; se
 // ---------------------------------------------------------------------------
 
 describe("FR-018 (a) — post-refusal spend ≤ (C−1)·M", () => {
-  it("holds unconditionally, for every estimator (largest-seen and percentiles)", () => {
-    fc.assert(fc.property(scenarioArb({ estimator: fc.constantFrom(...FAN_ESTIMATORS) }), (s) => {
+  it("holds unconditionally, for every estimator (largest-seen and percentiles)", async () => {
+    await fc.assert(fc.property(scenarioArb({ estimator: fc.constantFrom(...FAN_ESTIMATORS) }), (s) => {
       const o = simulate(s);
       expect(o.finished).toBe(true);
       if (o.spentAtRefusal === null) return;
@@ -228,9 +228,9 @@ const spikeFree = (s: Scenario, o: Outcome): boolean =>
   }) && s.width > 0;
 
 describe("FR-018 (b) — spike-free post-probe dispatches never cross a ceiling", () => {
-  it("ends at or under every ceiling whenever at least one projected admission happened", () => {
+  it("ends at or under every ceiling whenever at least one projected admission happened", async () => {
     let exercised = 0;
-    fc.assert(fc.property(scenarioArb(), (s) => {
+    await fc.assert(fc.property(scenarioArb(), (s) => {
       const o = simulate(s);
       const projectedAdmission = o.admissions.some((a) => a.projectedEstimate !== null);
       if (!projectedAdmission || !spikeFree(s, o)) return;
@@ -240,9 +240,9 @@ describe("FR-018 (b) — spike-free post-probe dispatches never cross a ceiling"
     expect(exercised).toBeGreaterThan(MIN_EXERCISED);
   });
 
-  it("holds with a seed and a raised ceiling, where EVERY dispatch is projected (no probe)", () => {
+  it("holds with a seed and a raised ceiling, where EVERY dispatch is projected (no probe)", async () => {
     let exercised = 0;
-    fc.assert(fc.property(scenarioArb({ seeded: true }), (s) => {
+    await fc.assert(fc.property(scenarioArb({ seeded: true }), (s) => {
       const o = simulate(s);
       expect(o.admissions.every((a) => a.projectedEstimate !== null)).toBe(true);
       if (o.admissions.length === 0 || !spikeFree(s, o)) return;
@@ -252,12 +252,12 @@ describe("FR-018 (b) — spike-free post-probe dispatches never cross a ceiling"
     expect(exercised).toBeGreaterThan(MIN_EXERCISED);
   });
 
-  it("C = 1 with the probe child the most expensive is always spike-free and stays within budget", () => {
+  it("C = 1 with the probe child the most expensive is always spike-free and stays within budget", async () => {
     const arb = scenarioArb().map((s) => {
       const top = maxOf(s.costs);
       return { ...s, effective: 1, fails: new Set<number>(), costs: [top, ...s.costs] };
     });
-    fc.assert(fc.property(arb, (s) => {
+    await fc.assert(fc.property(arb, (s) => {
       const o = simulate(s);
       expect(spikeFree(s, o)).toBe(true);
       if (o.admissions.some((a) => a.projectedEstimate !== null)) {
@@ -268,8 +268,8 @@ describe("FR-018 (b) — spike-free post-probe dispatches never cross a ceiling"
 });
 
 describe("FR-018 (c) — the probe carve-out and the projection gate", () => {
-  it("the unprojected probe is at most C children, spending at most C·M", () => {
-    fc.assert(fc.property(scenarioArb(), (s) => {
+  it("the unprojected probe is at most C children, spending at most C·M", async () => {
+    await fc.assert(fc.property(scenarioArb(), (s) => {
       const o = simulate(s);
       const probe = o.admissions.filter((a) => a.projectedEstimate === null);
       expect(probe.length).toBeLessThanOrEqual(Math.min(s.effective, s.width));
@@ -280,8 +280,8 @@ describe("FR-018 (c) — the probe carve-out and the projection gate", () => {
     }), RUNS);
   });
 
-  it("an admit means R × e ≤ max(0, L − S) on every axis — so after a probe overshoot any non-zero estimate is refused", () => {
-    fc.assert(fc.property(scenarioArb({ seeded: false }), (s) => {
+  it("an admit means R × e ≤ max(0, L − S) on every axis — so after a probe overshoot any non-zero estimate is refused", async () => {
+    await fc.assert(fc.property(scenarioArb({ seeded: false }), (s) => {
       for (const p of simulate(s).projections) {
         const axis = p.record.axis;
         if (axis === "usd") throw new Error("usd is not budgeted in this model");

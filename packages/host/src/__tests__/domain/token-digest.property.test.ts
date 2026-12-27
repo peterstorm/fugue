@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { formatToken, type TeamTokenShaped } from "../../domain/auth.js";
 import { tenantId, type TenantId } from "../../domain/tenant-id.js";
 import {
@@ -57,8 +57,8 @@ const posture = fc.oneof(fc.constant(UNKEYED_POSTURE), keyedPosture);
 const suffixes = (digests: readonly TokenDigest[]): readonly string[] => digests.map(digestKeySuffix);
 
 describe("tokenDigestsOf", () => {
-  it("is deterministic: one token, tenant and posture always give the same digests", () => {
-    fc.assert(
+  it("is deterministic: one token, tenant and posture always give the same digests", async () => {
+    await fc.assert(
       fc.property(posture, tenant, token, (p, t, tok) => {
         expect(suffixes(tokenDigestsOf(p, t, tok))).toEqual(suffixes(tokenDigestsOf(p, t, tok)));
       }),
@@ -66,8 +66,8 @@ describe("tokenDigestsOf", () => {
     );
   });
 
-  it("different keys under the same kid give different digests", () => {
-    fc.assert(
+  it("different keys under the same kid give different digests", async () => {
+    await fc.assert(
       fc.property(kid, keyBytes, keyBytes, tenant, token, (k, a, b, t, tok) => {
         fc.pre(Buffer.compare(Buffer.from(a), Buffer.from(b)) !== 0);
         const under = (bytes: Uint8Array) =>
@@ -78,8 +78,8 @@ describe("tokenDigestsOf", () => {
     );
   });
 
-  it("an HMAC digest never equals the SHA-256 digest of the same token", () => {
-    fc.assert(
+  it("an HMAC digest never equals the SHA-256 digest of the same token", async () => {
+    await fc.assert(
       fc.property(keyedPosture, tenant, token, (p, t, tok) => {
         const [unkeyed] = tokenDigestsOf(UNKEYED_POSTURE, t, tok);
         for (const digest of tokenDigestsOf(p, t, tok).filter((d) => d.scheme === "hmac-sha256")) {
@@ -91,8 +91,8 @@ describe("tokenDigestsOf", () => {
     );
   });
 
-  it("the tenant-derived key separates tenants: one token and keyring give two tenants different digests", () => {
-    fc.assert(
+  it("the tenant-derived key separates tenants: one token and keyring give two tenants different digests", async () => {
+    await fc.assert(
       fc.property(keyedPosture, tenant, tenant, token, (p, a, b, tok) => {
         fc.pre(a !== b);
         const hmacOf = (t: TenantId) => tokenDigestsOf(p, t, tok).filter((d) => d.scheme === "hmac-sha256").map((d) => d.hex);
@@ -103,8 +103,8 @@ describe("tokenDigestsOf", () => {
     );
   });
 
-  it("different tokens give different digests", () => {
-    fc.assert(
+  it("different tokens give different digests", async () => {
+    await fc.assert(
       fc.property(posture, tenant, token, token, (p, t, a, b) => {
         fc.pre(a !== b);
         const fromA = new Set(suffixes(tokenDigestsOf(p, t, a)));
@@ -114,8 +114,8 @@ describe("tokenDigestsOf", () => {
     );
   });
 
-  it("reads the active kid first, every other kid once, and SHA-256 last exactly when legacy read holds", () => {
-    fc.assert(
+  it("reads the active kid first, every other kid once, and SHA-256 last exactly when legacy read holds", async () => {
+    await fc.assert(
       fc.property(keyring, fc.boolean(), tenant, token, (ring, legacyRead, t, tok) => {
         const digests = tokenDigestsOf({ kind: "keyed", keyring: ring, legacyRead }, t, tok);
         const [active] = digests;
@@ -130,8 +130,8 @@ describe("tokenDigestsOf", () => {
     );
   });
 
-  it("an unkeyed posture reads the SHA-256 digest alone", () => {
-    fc.assert(
+  it("an unkeyed posture reads the SHA-256 digest alone", async () => {
+    await fc.assert(
       fc.property(tenant, token, (t, tok) => {
         const digests = tokenDigestsOf(UNKEYED_POSTURE, t, tok);
         expect(digests).toHaveLength(1);
@@ -157,8 +157,8 @@ describe("tokenDigestsOf", () => {
 });
 
 describe("retiredDigestsOf", () => {
-  it("is every digest but the active one, SHA-256 included whether or not legacy read holds", () => {
-    fc.assert(
+  it("is every digest but the active one, SHA-256 included whether or not legacy read holds", async () => {
+    await fc.assert(
       fc.property(keyedPosture, tenant, token, (p, t, tok) => {
         const retired = suffixes(retiredDigestsOf(p, t, tok));
         const [active] = tokenDigestsOf(p, t, tok);
@@ -170,8 +170,8 @@ describe("retiredDigestsOf", () => {
     );
   });
 
-  it("is empty when unkeyed: there is no older digest to retire", () => {
-    fc.assert(
+  it("is empty when unkeyed: there is no older digest to retire", async () => {
+    await fc.assert(
       fc.property(tenant, token, (t, tok) => expect(retiredDigestsOf(UNKEYED_POSTURE, t, tok)).toEqual([])),
       RUNS,
     );
@@ -179,8 +179,8 @@ describe("retiredDigestsOf", () => {
 });
 
 describe("digest key suffixes", () => {
-  it("round trip: every digest a store writes parses back from its key suffix", () => {
-    fc.assert(
+  it("round trip: every digest a store writes parses back from its key suffix", async () => {
+    await fc.assert(
       fc.property(posture, tenant, token, (p, t, tok) => {
         for (const digest of [...tokenDigestsOf(p, t, tok), ...retiredDigestsOf(p, t, tok)]) {
           const parsed = parseDigestKeySuffix(digestKeySuffix(digest));
@@ -192,14 +192,14 @@ describe("digest key suffixes", () => {
     );
   });
 
-  it("parses only what it writes: any string that parses is that digest's own suffix", () => {
+  it("parses only what it writes: any string that parses is that digest's own suffix", async () => {
     const suffixLike = fc.oneof(
       fc.string(),
       fc.stringMatching(/^[0-9a-fA-F]{60,68}$/),
       fc.tuple(fc.string({ maxLength: 12 }), fc.string({ maxLength: 34 }), fc.stringMatching(/^[0-9a-f]{63,65}$/)).map((parts) => parts.join(":")),
       fc.tuple(kid, fc.stringMatching(/^[0-9a-f]{64}$/)).map(([k, hex]) => `hmac-sha256:${k}:${hex}`),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(suffixLike, (raw) => {
         const parsed = parseDigestKeySuffix(raw);
         if (parsed !== undefined) expect(digestKeySuffix(parsed)).toBe(raw);
@@ -215,8 +215,8 @@ describe("digest key suffixes", () => {
     }
   });
 
-  it("a label names the scheme and kid, never the hex", () => {
-    fc.assert(
+  it("a label names the scheme and kid, never the hex", async () => {
+    await fc.assert(
       fc.property(posture, tenant, token, (p, t, tok) => {
         for (const digest of tokenDigestsOf(p, t, tok)) expect(digestLabel(digest)).not.toContain(digest.hex);
       }),
@@ -226,8 +226,8 @@ describe("digest key suffixes", () => {
 });
 
 describe("digestStandingOf", () => {
-  it("agrees with the read order: the active digest is active, every other read digest awaits migration", () => {
-    fc.assert(
+  it("agrees with the read order: the active digest is active, every other read digest awaits migration", async () => {
+    await fc.assert(
       fc.property(posture, tenant, token, (p, t, tok) => {
         const [active, ...older] = tokenDigestsOf(p, t, tok);
         expect(digestStandingOf(p, active)).toBe("active");
@@ -237,8 +237,8 @@ describe("digestStandingOf", () => {
     );
   });
 
-  it("a digest the store never reads is unreadable", () => {
-    fc.assert(
+  it("a digest the store never reads is unreadable", async () => {
+    await fc.assert(
       fc.property(keyring, keyring, tenant, token, (ring, other, t, tok) => {
         const sha = tokenDigestsOf(UNKEYED_POSTURE, t, tok)[0];
         expect(digestStandingOf({ kind: "keyed", keyring: ring, legacyRead: false }, sha)).toBe("unreadable");
@@ -260,8 +260,8 @@ describe("digestMigrationOf", () => {
     return { active, older: retiredDigestsOf(p, t, tok) };
   });
 
-  it("a hit on the active digest moves nothing, whatever the team record names", () => {
-    fc.assert(
+  it("a hit on the active digest moves nothing, whatever the team record names", async () => {
+    await fc.assert(
       fc.property(pair, fc.boolean(), ({ active, older }, recordKnown) => {
         const named = older[0];
         expect(digestMigrationOf(active, active, recordKnown && named !== undefined ? { digest: named } : undefined)).toEqual({ kind: "none" });
@@ -270,8 +270,8 @@ describe("digestMigrationOf", () => {
     );
   });
 
-  it("an older hit moves when the record names it, finishes when the record names the active digest, and is otherwise unowned", () => {
-    fc.assert(
+  it("an older hit moves when the record names it, finishes when the record names the active digest, and is otherwise unowned", async () => {
+    await fc.assert(
       fc.property(pair, ({ active, older }) => {
         for (const hit of older) {
           const owner = { digest: hit };
@@ -299,8 +299,8 @@ describe("retiredDigestsBesides", () => {
       .map((picked) => ({ active: active!, lists: picked }));
   });
 
-  it("names every given digest but the active one, each once", () => {
-    fc.assert(
+  it("names every given digest but the active one, each once", async () => {
+    await fc.assert(
       fc.property(lists, ({ active, lists: given }) => {
         const retired = suffixes(retiredDigestsBesides(active, ...given));
         expect(new Set(retired).size).toBe(retired.length);
@@ -313,8 +313,8 @@ describe("retiredDigestsBesides", () => {
     );
   });
 
-  it("is idempotent, and the order of its lists does not matter", () => {
-    fc.assert(
+  it("is idempotent, and the order of its lists does not matter", async () => {
+    await fc.assert(
       fc.property(lists, ({ active, lists: given }) => {
         const once = retiredDigestsBesides(active, ...given);
         expect(suffixes(retiredDigestsBesides(active, once))).toEqual(suffixes(once));
@@ -324,8 +324,8 @@ describe("retiredDigestsBesides", () => {
     );
   });
 
-  it("keeps a digest the current posture no longer derives: a move never forgets an older copy", () => {
-    fc.assert(
+  it("keeps a digest the current posture no longer derives: a move never forgets an older copy", async () => {
+    await fc.assert(
       fc.property(keyring, keyring, tenant, token, (before, after, t, tok) => {
         const recorded = retiredDigestsOf({ kind: "keyed", keyring: before, legacyRead: true }, t, tok);
         const posture: TokenDigestPosture = { kind: "keyed", keyring: after, legacyRead: true };
@@ -341,11 +341,11 @@ describe("retiredDigestsBesides", () => {
 });
 
 describe("digestCensusOf", () => {
-  it("counts every record once by standing and once by label", () => {
+  it("counts every record once by standing and once by label", async () => {
     const recorded = fc.array(fc.tuple(posture, tenant, token), { maxLength: 8 }).map((rows) =>
       rows.flatMap(([p, t, tok]) => [...tokenDigestsOf(p, t, tok), ...retiredDigestsOf(p, t, tok)]),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(posture, recorded, (p, digests) => {
         const census = digestCensusOf(p, digests);
         expect(census.active + census.awaiting + census.unreadable).toBe(digests.length);
@@ -358,8 +358,8 @@ describe("digestCensusOf", () => {
 });
 
 describe("boot reports", () => {
-  it("the posture report names the active kid and never a key", () => {
-    fc.assert(
+  it("the posture report names the active kid and never a key", async () => {
+    await fc.assert(
       fc.property(keyedPosture, fc.constantFrom("info" as const, "warn" as const), (p, level) => {
         const report = tokenDigestPostureReportOf(p, level);
         expect(report.level).toBe("info");

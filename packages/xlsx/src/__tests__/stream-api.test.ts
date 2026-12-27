@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from "bun:test";
 import ExcelJS from "exceljs";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { strToU8, zipSync } from "fflate";
 import { z } from "zod";
 import type { FrameworkError } from "@fuguejs/framework";
@@ -385,7 +385,7 @@ describe("determinism", () => {
     const cell = fc.oneof(fc.constant(null), fc.integer({ min: -1000, max: 1000 }), fc.string({ maxLength: 6 }));
     const Loose = z.object({ a: z.unknown(), b: z.unknown() }).passthrough();
     await fc.assert(
-      fc.asyncProperty(fc.array(fc.tuple(cell, cell), { maxLength: 30 }), async (rows) => {
+      fc.property(fc.array(fc.tuple(cell, cell), { maxLength: 30 }), async (rows) => {
         const bytes = await makeBook({ S: [["a", "b"], ...rows] });
         const viaParse = await parseWorkbook(bytes, Loose);
         const viaFold = await foldRows(open(bytes), Loose, {}, [] as Array<z.infer<typeof Loose>>, collect);

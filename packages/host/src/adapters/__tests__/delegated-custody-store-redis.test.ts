@@ -94,7 +94,7 @@ const testClock = () => {
 describe("the Redis store: put's one SET NX and INV-4's idle-eviction cover", () => {
   it("TTL = custodyTtlSecOf(binding expiry, now) whole seconds, ≤ the cap ≤ HITL_RUN_TTL_SEC; the record is evicted by the binding expiry", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc
           .integer({ min: 60, max: HITL_RUN_TTL_SEC })
           .chain((runTtlSec) =>
@@ -269,7 +269,7 @@ describe("the Redis store: revoke's set-if-value on the bytes read", () => {
     const instant = fc.oneof(fc.integer({ min: 1_000, max: 600_000 }), fc.double({ min: 1_000, max: 600_000, noNaN: true }));
     const remaining = fc.oneof(fc.integer({ min: 1, max: 1_000 }), fc.double({ min: Number.MIN_VALUE, max: 1_000, noNaN: true }));
     await fc.assert(
-      fc.asyncProperty(instant, remaining, async (lifetimeMs, remainingMs) => {
+      fc.property(instant, remaining, async (lifetimeMs, remainingMs) => {
         const { clock, store, asked } = revokesRecorded("any-expiry-tenant");
         const binding = bindingOf("any-expiry", START + lifetimeMs);
         await store.put(await heldUnder(binding, clock.now()), clock.now());
@@ -413,7 +413,7 @@ describe("createReauthorizationCommit: one setAllIfValues guarded on the record 
 
   it("committed: the record and the custody written together, the record at its TTL, custody at custodyTtlSecOf of its binding expiry", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.integer({ min: 2_000, max: HITL_RUN_TTL_SEC * 1_000 }), async (remainingMs) => {
+      fc.property(fc.integer({ min: 2_000, max: HITL_RUN_TTL_SEC * 1_000 }), async (remainingMs) => {
         const tenant = tenantOf("commit-tenant");
         const world = commitWorld(tenant);
         world.memory.seed(runRecordKeyOf(tenant, "committed"), "awaiting", RECORD_TTL_SEC);
@@ -540,7 +540,7 @@ describe("decideReauthorizationCommit: the commit's three refusals and its one w
 
   it("property: the refusals in order (another run, under one second of custody, custody outliving the record), else the one guarded write", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.integer({ min: -5_000, max: 2 * HITL_RUN_TTL_SEC * 1_000 }),
         fc.integer({ min: 1, max: HITL_RUN_TTL_SEC }),
         runsArb,

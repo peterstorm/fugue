@@ -42,8 +42,8 @@ const renderingsOf = (secret: ReturnType<typeof redactSecret>): readonly string[
 ];
 
 describe("redactSecret", () => {
-  test("no rendering of a RedactedSecret ever contains the value", () => {
-    fc.assert(
+  test("no rendering of a RedactedSecret ever contains the value", async () => {
+    await fc.assert(
       fc.property(credential, (value) => {
         const secret = redactSecret(value);
         for (const rendering of renderingsOf(secret)) {
@@ -53,8 +53,8 @@ describe("redactSecret", () => {
     );
   });
 
-  test("toJSON, toString, String(), template literals and inspection render exactly [redacted]", () => {
-    fc.assert(
+  test("toJSON, toString, String(), template literals and inspection render exactly [redacted]", async () => {
+    await fc.assert(
       fc.property(fc.string({ unit: "binary" }), (value) => {
         const secret = redactSecret(value);
         expect(secret.toJSON()).toBe(REDACTED);
@@ -69,8 +69,8 @@ describe("redactSecret", () => {
     );
   });
 
-  test("has no own property, enumerable or not, and nothing to spread or clone", () => {
-    fc.assert(
+  test("has no own property, enumerable or not, and nothing to spread or clone", async () => {
+    await fc.assert(
       fc.property(fc.string({ unit: "binary" }), (value) => {
         const secret = redactSecret(value);
         expect(Object.keys(secret)).toEqual([]);
@@ -119,16 +119,16 @@ describe("redactSecret", () => {
 });
 
 describe("revealSecret", () => {
-  test("reads back exactly the value redactSecret was given", () => {
-    fc.assert(
+  test("reads back exactly the value redactSecret was given", async () => {
+    await fc.assert(
       fc.property(fc.string({ unit: "binary" }), (value) => {
         expect(revealSecret(redactSecret(value))).toBe(value);
       }),
     );
   });
 
-  test("keeps each secret's value separate", () => {
-    fc.assert(
+  test("keeps each secret's value separate", async () => {
+    await fc.assert(
       fc.property(fc.string(), fc.string(), (a, b) => {
         const first = redactSecret(a);
         const second = redactSecret(b);

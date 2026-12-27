@@ -41,8 +41,8 @@ const selection = fc.shuffledSubarray([...TRACE_BACKENDS], { minLength: 1 });
 const padding = fc.constantFrom("", " ", "  ", "\t");
 
 describe("observabilityPlanOf — properties", () => {
-  it("plans exactly the selected backends, in the order named", () => {
-    fc.assert(
+  it("plans exactly the selected backends, in the order named", async () => {
+    await fc.assert(
       fc.property(selection, (backends) => {
         const plan = planOf({ ...COMPLETE, OBSERVABILITY_TRACE_BACKENDS: backends.join(",") });
         expect(plan.ok && plan.value.kind === "exporting" && plan.value.targets.map((t) => t.kind)).toEqual(backends);
@@ -50,8 +50,8 @@ describe("observabilityPlanOf — properties", () => {
     );
   });
 
-  it("is unchanged by whitespace around entries", () => {
-    fc.assert(
+  it("is unchanged by whitespace around entries", async () => {
+    await fc.assert(
       fc.property(selection, fc.array(fc.tuple(padding, padding), { minLength: 2, maxLength: 2 }), (backends, pads) => {
         const padded = backends.map((b, i) => `${pads[i]![0]}${b}${pads[i]![1]}`).join(",");
         expect(planOf({ ...COMPLETE, OBSERVABILITY_TRACE_BACKENDS: padded })).toEqual(
@@ -61,8 +61,8 @@ describe("observabilityPlanOf — properties", () => {
     );
   });
 
-  it("always refuses a repeated backend", () => {
-    fc.assert(
+  it("always refuses a repeated backend", async () => {
+    await fc.assert(
       fc.property(selection, fc.constantFrom<TraceBackend>(...TRACE_BACKENDS), (backends, repeated) => {
         const config = parseHostConfig({
           ...HOST_ENV,
@@ -74,8 +74,8 @@ describe("observabilityPlanOf — properties", () => {
     );
   });
 
-  it("ignores a backend's setting exactly when it is present and its backend is unselected", () => {
-    fc.assert(
+  it("ignores a backend's setting exactly when it is present and its backend is unselected", async () => {
+    await fc.assert(
       fc.property(
         fc.subarray([...TRACE_BACKENDS]),
         fc.boolean(),
@@ -99,9 +99,9 @@ describe("observabilityPlanOf — properties", () => {
     );
   });
 
-  it("never echoes a configured value in a refusal", () => {
+  it("never echoes a configured value in a refusal", async () => {
     const secret = fc.stringMatching(/^[A-Za-z0-9]{12,40}$/).map((s) => `secret${s}`);
-    fc.assert(
+    await fc.assert(
       fc.property(secret, secret, (uriSecret, connectionSecret) => {
         // A valid selection, so both target refusals (bad URI, no InstrumentationKey) are reached.
         const targets = parseHostConfig({

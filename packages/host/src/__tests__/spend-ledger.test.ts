@@ -194,7 +194,7 @@ for (const [name, build] of BACKENDS) {
       // independent of append order. Transaction isolation is a separate
       // adapter responsibility.
       await fc.assert(
-        fc.asyncProperty(
+        fc.property(
           fc.array(
             fc.oneof(
               fc.tuple(fc.nat({ max: 500 }), fc.nat({ max: 500 })).map(([t, m]) => pricedCall(t, micros(m))),
@@ -229,7 +229,7 @@ for (const [name, build] of BACKENDS) {
 
     it("agrees with addSpend — the ledger cannot disagree with the in-process meter", async () => {
       await fc.assert(
-        fc.asyncProperty(
+        fc.property(
           fc.array(
             fc.tuple(fc.nat({ max: 400 }), fc.nat({ max: 400 })).map(([t, m]) => pricedCall(t, micros(m))),
             { maxLength: 10 },

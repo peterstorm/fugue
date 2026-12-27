@@ -147,8 +147,8 @@ describe("remainingFor", () => {
     }).toThrow();
   });
 
-  it("preserves canonical axes and never exposes negative headroom (property)", () => {
-    fc.assert(fc.property(declaredCeilings, pricedSpend, (limits, spend) => {
+  it("preserves canonical axes and never exposes negative headroom (property)", async () => {
+    await fc.assert(fc.property(declaredCeilings, pricedSpend, (limits, spend) => {
       const remaining = remainingFor(limits, spend);
       expect(remaining.kind).toBe("budgeted");
       if (remaining.kind !== "budgeted") return;
@@ -160,8 +160,8 @@ describe("remainingFor", () => {
     }));
   });
 
-  it("emits unpriced iff a USD axis must evaluate unpriced projected spend (property)", () => {
-    fc.assert(fc.property(
+  it("emits unpriced iff a USD axis must evaluate unpriced projected spend (property)", async () => {
+    await fc.assert(fc.property(
       declaredCeilings,
       fc.uniqueArray(fc.string({ minLength: 1, maxLength: 12 }), { minLength: 1, maxLength: 4 }),
       nonNegativeInteger,

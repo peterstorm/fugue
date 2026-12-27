@@ -19,8 +19,8 @@ const BASE = "https://host.example";
 const keptAsWritten = (segment: string): boolean => new URL(`/runs/${segment}/x`, BASE).pathname === `/runs/${segment}/x`;
 
 describe("segmentOf", () => {
-  test("any id is one segment kept as written, decoding back to the id; only empty, dots or a lone surrogate have none", () => {
-    fc.assert(
+  test("any id is one segment kept as written, decoding back to the id; only empty, dots or a lone surrogate have none", async () => {
+    await fc.assert(
       fc.property(fc.oneof(fc.string(), fc.string({ unit: "binary" }), fc.constantFrom("", ".", "..", "a/b", "..\\admin", "%2e%2e", "\uD800")), (id) => {
         const segment = segmentOf(id);
         if (segment === undefined) {
@@ -35,8 +35,8 @@ describe("segmentOf", () => {
 });
 
 describe("parseSegment", () => {
-  test("anything accepted is kept by a URL as one segment, as written", () => {
-    fc.assert(
+  test("anything accepted is kept by a URL as one segment, as written", async () => {
+    await fc.assert(
       fc.property(fc.oneof(fc.string(), fc.string({ unit: "binary" }), fc.stringMatching(/^[.%2eE\\/a]{1,6}$/)), (published) => {
         if (parseSegment(published) !== undefined) expect(keptAsWritten(published)).toBe(true);
       }),

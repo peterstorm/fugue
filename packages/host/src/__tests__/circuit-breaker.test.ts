@@ -275,7 +275,7 @@ describe("Circuit Breaker", () => {
   // -------------------------------------------------------------------------
 
   describe("property tests", () => {
-    test("circuit never transitions from open to closed without going through half-open", () => {
+    test("circuit never transitions from open to closed without going through half-open", async () => {
       // Simulate random sequences of events and verify the invariant
       const arbAction = fc.constantFrom(
         "success" as const,
@@ -283,7 +283,7 @@ describe("Circuit Breaker", () => {
         "reset-attempt" as const,
       );
 
-      fc.assert(
+      await fc.assert(
         fc.property(
           fc.array(
             fc.record({
@@ -324,7 +324,7 @@ describe("Circuit Breaker", () => {
       );
     });
 
-    test("forceReset always produces closed state regardless of input", () => {
+    test("forceReset always produces closed state regardless of input", async () => {
       const arbCircuitState: fc.Arbitrary<CircuitState> = fc.oneof(
         fc.record({
           state: fc.constant("closed" as const),
@@ -345,7 +345,7 @@ describe("Circuit Breaker", () => {
         }),
       );
 
-      fc.assert(
+      await fc.assert(
         fc.property(
           arbCircuitState,
           fc.integer({ min: 0, max: 2_000_000 }),
@@ -361,8 +361,8 @@ describe("Circuit Breaker", () => {
       );
     });
 
-    test("recordSuccess from half-open always transitions to closed", () => {
-      fc.assert(
+    test("recordSuccess from half-open always transitions to closed", async () => {
+      await fc.assert(
         fc.property(
           fc.boolean(),
           fc.integer({ min: 0, max: 2_000_000 }),
@@ -376,8 +376,8 @@ describe("Circuit Breaker", () => {
       );
     });
 
-    test("failures below threshold never open the circuit", () => {
-      fc.assert(
+    test("failures below threshold never open the circuit", async () => {
+      await fc.assert(
         fc.property(
           fc.integer({ min: 1, max: THRESHOLD }),
           fc.integer({ min: 0, max: 1_000_000 }),
@@ -394,8 +394,8 @@ describe("Circuit Breaker", () => {
       );
     });
 
-    test("threshold+1 failures within window always opens the circuit", () => {
-      fc.assert(
+    test("threshold+1 failures within window always opens the circuit", async () => {
+      await fc.assert(
         fc.property(
           fc.integer({ min: 0, max: 1_000_000 }),
           (startTime) => {
@@ -410,8 +410,8 @@ describe("Circuit Breaker", () => {
       );
     });
 
-    test("sliding window reset: spaced-out failures never trip", () => {
-      fc.assert(
+    test("sliding window reset: spaced-out failures never trip", async () => {
+      await fc.assert(
         fc.property(
           fc.integer({ min: 1, max: 20 }),
           (count) => {

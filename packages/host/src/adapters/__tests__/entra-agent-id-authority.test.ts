@@ -173,7 +173,7 @@ describe("createAgentIdAuthority — acquireApp", () => {
   test("the credential is issued to the identity ref's agent identity: fmi_path and the second client_id are that identity", async () => {
     const guid = fc.uuid({ version: 4 }).map((value) => value as EntraClientId);
     await fc.assert(
-      fc.asyncProperty(guid, async (agentIdentity) => {
+      fc.property(guid, async (agentIdentity) => {
         const { http, calls } = scriptedTransport(T1_ANSWER, ACCESS_ANSWER);
 
         await authorityOver(http).acquireApp(identityRef(agentIdentity), REALM_ASSERTION, GRAPH, liveSignal());
@@ -188,7 +188,7 @@ describe("createAgentIdAuthority — acquireApp", () => {
   test("NFR-011: step 1 authenticates as the ref's own blueprint, at the ref's tenant: never a blueprint the ref does not name", async () => {
     const guid = fc.uuid({ version: 4 });
     await fc.assert(
-      fc.asyncProperty(guid, guid, guid, async (tenant, blueprint, agentIdentity) => {
+      fc.property(guid, guid, guid, async (tenant, blueprint, agentIdentity) => {
         const { http, calls } = scriptedTransport(T1_ANSWER, ACCESS_ANSWER);
         const ref = entraIdentityOf(agentIdentity, { kind: "agent-id", blueprint }, tenant as EntraTenantId);
 

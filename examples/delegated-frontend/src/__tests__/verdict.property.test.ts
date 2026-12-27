@@ -77,8 +77,8 @@ const kinds = (observed: Observations, cookies: ThirdPartyCookies): readonly str
 };
 
 describe("verdictOf", () => {
-  test("a clean run passes under either cookie setting, re-authorizing or not", () => {
-    fc.assert(
+  test("a clean run passes under either cookie setting, re-authorizing or not", async () => {
+    await fc.assert(
       fc.property(
         cookiesArb.chain((cookies) => fc.boolean().chain((reauthorizing) => cleanArb(cookies, reauthorizing).map((observed) => ({ cookies, observed })))),
         ({ cookies, observed }) => {
@@ -93,8 +93,8 @@ describe("verdictOf", () => {
     expect(AGENT_PHASES.map((a) => allowedRoundTrips("blocked", a))).toEqual([1, 0]);
   });
 
-  test("round trips beyond the allowance for either agent fail, naming the agent and the count", () => {
-    fc.assert(
+  test("round trips beyond the allowance for either agent fail, naming the agent and the count", async () => {
+    await fc.assert(
       fc.property(cleanAnyArb, fc.constantFrom(...AGENT_PHASES), fc.integer({ min: 1, max: 3 }), ({ cookies, observed }, agent, extra) => {
         const trips = allowedRoundTrips(cookies, agent) + extra;
         const tripped: Observations = { ...observed, roundTrips: [...observed.roundTrips.filter((p) => p !== agent), ...Array<Phase>(trips).fill(agent)] };
@@ -103,8 +103,8 @@ describe("verdictOf", () => {
     );
   });
 
-  test("an Entra page for an agent fails; a page off Entra does not", () => {
-    fc.assert(
+  test("an Entra page for an agent fails; a page off Entra does not", async () => {
+    await fc.assert(
       fc.property(cleanAnyArb, fc.constantFrom(...AGENT_PHASES), ({ cookies, observed }, agent) => {
         expect(kinds({ ...observed, visits: [...observed.visits, { phase: agent, host: ENTRA_HOST }] }, cookies)).toEqual(["entra-page-shown"]);
         expect(kinds({ ...observed, visits: [...observed.visits, { phase: agent, host: "kc.example" }] }, cookies)).toEqual([]);
@@ -112,8 +112,8 @@ describe("verdictOf", () => {
     );
   });
 
-  test("a prompt outside the sign-in phases fails, naming its phase and step", () => {
-    fc.assert(
+  test("a prompt outside the sign-in phases fails, naming its phase and step", async () => {
+    await fc.assert(
       fc.property(cleanAnyArb, fc.constantFrom(...AFTER_SIGN_IN), ({ cookies, observed }, phase) => {
         const verdict = verdictOf({ ...observed, prompts: [...observed.prompts, { phase, prompt: "password" }] }, cookies);
         expect(verdict).toEqual({ kind: "failed", criteria: [{ kind: "prompt-after-sign-in", phase, prompt: "password" }] });
@@ -121,8 +121,8 @@ describe("verdictOf", () => {
     );
   });
 
-  test("an error, or a run not done, fails", () => {
-    fc.assert(
+  test("an error, or a run not done, fails", async () => {
+    await fc.assert(
       fc.property(cleanAnyArb, ({ cookies, observed }) => {
         const failed: RunSeen = { ...DONE, state: "failed" };
         expect(kinds({ ...observed, outcome: { kind: "errored", error: "the app did not reach done" } }, cookies)).toEqual(["check-errored"]);
@@ -166,8 +166,8 @@ describe("parkedOf", () => {
 });
 
 describe("observer", () => {
-  test("each observation carries the phase it was seen in; a snapshot is not changed by what is seen after", () => {
-    fc.assert(
+  test("each observation carries the phase it was seen in; a snapshot is not changed by what is seen after", async () => {
+    await fc.assert(
       fc.property(fc.array(fc.tuple(fc.constantFrom(...PHASES), fc.constantFrom("visit", "prompt", "trip")), { maxLength: 20 }), (steps) => {
         const observer = createObserver();
         expect(observer.phase()).toBe("sign-in");

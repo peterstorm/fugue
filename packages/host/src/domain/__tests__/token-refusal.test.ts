@@ -2,7 +2,7 @@
 // closed OAuth codes and numbers, whatever the body is.
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { isOAuthErrorCode } from "../oauth-error-code.js";
 import { tokenRefusalOf } from "../token-refusal.js";
 
@@ -17,8 +17,8 @@ describe("tokenRefusalOf", () => {
     expect(tokenRefusalOf(body)).toEqual({ ...refusal, errorCodes: [...refusal.errorCodes] });
   });
 
-  it("answers any body, and repeats only known codes and numbers", () => {
-    fc.assert(fc.property(fc.anything(), (body) => {
+  it("answers any body, and repeats only known codes and numbers", async () => {
+    await fc.assert(fc.property(fc.anything(), (body) => {
       const { error, errorCodes, ...rest } = tokenRefusalOf(body);
       return Object.keys(rest).length === 0 && (error === undefined || isOAuthErrorCode(error)) && errorCodes.every((code) => typeof code === "number");
     }));

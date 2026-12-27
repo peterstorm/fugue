@@ -1,6 +1,6 @@
 import { FE, witness, RN } from "./_freshness-helpers.js";
 import { afterEach, describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { RecordingObserver, createObserver } from "../observer/observer.js";
 import { dispatchEvent } from "../observer/dispatch.js";
 import type { ObserverEvent } from "../types/events.js";
@@ -66,8 +66,8 @@ const arbEventType: fc.Arbitrary<ObserverEvent> = fc.oneof(
 // ---------------------------------------------------------------------------
 
 describe("Observer property tests", () => {
-  it("RecordingObserver captures every event without loss", () => {
-    fc.assert(
+  it("RecordingObserver captures every event without loss", async () => {
+    await fc.assert(
       fc.property(fc.array(arbEventType, { minLength: 0, maxLength: 50 }), (events) => {
         const rec = new RecordingObserver();
         for (const e of events) rec.observe(e);
@@ -77,8 +77,8 @@ describe("Observer property tests", () => {
     );
   });
 
-  it("createObserver routes each event to the correct handler", () => {
-    fc.assert(
+  it("createObserver routes each event to the correct handler", async () => {
+    await fc.assert(
       fc.property(arbEventType, (event) => {
         const seen: string[] = [];
         const obs = createObserver({
@@ -119,8 +119,8 @@ describe("Observer property tests", () => {
     await Promise.resolve();
   });
 
-  it("dispatchEvent with throwing observer does not propagate", () => {
-    fc.assert(
+  it("dispatchEvent with throwing observer does not propagate", async () => {
+    await fc.assert(
       fc.property(arbEventType, (event) => {
         const throwing = {
           observe() { throw new Error("observer-boom"); },

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { runStateMachine } from "../state-machine/runner.js";
 import type { JobLike, KernelCheckpoint, Machine } from "../state-machine/types.js";
 import { GENESIS_TRANSITIONS } from "../state-machine/transition-ordinal.js";
@@ -227,7 +227,7 @@ describe("runStateMachine — transition-ordinal dedup keys across resumed slice
 
   it("property: dedup keys are pairwise distinct across any number of resumed slices, and every transition is logged", async () => {
     await fc.assert(
-      fc.asyncProperty(scriptArb, async (script) => {
+      fc.property(scriptArb, async (script) => {
         const { job, inner, keys, checkpoints } = recordingJob({ ...GENESIS, transitions: GENESIS_TRANSITIONS });
         await runToCompletion(job, script);
 
@@ -246,7 +246,7 @@ describe("runStateMachine — transition-ordinal dedup keys across resumed slice
 
   it("property: replay from any checkpoint re-derives exactly the keys already committed after it", async () => {
     await fc.assert(
-      fc.asyncProperty(scriptArb, fc.nat(), async (script, pick) => {
+      fc.property(scriptArb, fc.nat(), async (script, pick) => {
         const original = recordingJob({ ...GENESIS, transitions: GENESIS_TRANSITIONS });
         await runToCompletion(original.job, script);
 
@@ -264,7 +264,7 @@ describe("runStateMachine — transition-ordinal dedup keys across resumed slice
 
   it("property: a crash between appendEvent and updateData at any transition re-derives the same key and logs it once", async () => {
     await fc.assert(
-      fc.asyncProperty(scriptArb, fc.nat(), async (script, pick) => {
+      fc.property(scriptArb, fc.nat(), async (script, pick) => {
         const clean = recordingJob({ ...GENESIS, transitions: GENESIS_TRANSITIONS });
         await runToCompletion(clean.job, script);
         const crashAt = (pick % clean.keys.length) + 1;

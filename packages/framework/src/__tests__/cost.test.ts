@@ -93,8 +93,8 @@ describe("isPricedModel", () => {
     }
   });
 
-  it("is false for any string the price table does not own", () => {
-    fc.assert(
+  it("is false for any string the price table does not own", async () => {
+    await fc.assert(
       fc.property(fc.string(), (model) => {
         expect(isPricedModel(model)).toBe(
           Object.prototype.hasOwnProperty.call(PRICE_TABLE, model),
@@ -133,8 +133,8 @@ describe("spendOfUnknownCall", () => {
     }
   });
 
-  it("names any unpriceable model it is handed", () => {
-    fc.assert(
+  it("names any unpriceable model it is handed", async () => {
+    await fc.assert(
       fc.property(
         fc.string({ minLength: 1 }).filter((m) => !isPricedModel(m)),
         (model) => {
@@ -146,8 +146,8 @@ describe("spendOfUnknownCall", () => {
     );
   });
 
-  it("never reports a positive cost — an unread usage must not look expensive OR free-with-headroom", () => {
-    fc.assert(
+  it("never reports a positive cost — an unread usage must not look expensive OR free-with-headroom", async () => {
+    await fc.assert(
       fc.property(fc.string(), (model) => {
         const spend = spendOfUnknownCall(model);
         expect(spend.usage).toBe("unknown");

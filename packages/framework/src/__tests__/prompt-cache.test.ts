@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   MAX_CACHE_BREAKPOINTS,
   NO_CACHE_PLAN,
@@ -50,8 +50,8 @@ describe("planPromptCache — policy to placement", () => {
     });
   });
 
-  it("carries the declared TTL through unchanged", () => {
-    fc.assert(
+  it("carries the declared TTL through unchanged", async () => {
+    await fc.assert(
       fc.property(arbPolicy, (policy) => {
         const plan = planPromptCache(policy);
         expect(plan.ttl).toBe(policy.kind === "none" ? null : policy.ttl);
@@ -61,8 +61,8 @@ describe("planPromptCache — policy to placement", () => {
 });
 
 describe("INV-PC-5 — a plan never approaches the provider's breakpoint cap", () => {
-  it("emits at most 2 breakpoints for any policy", () => {
-    fc.assert(
+  it("emits at most 2 breakpoints for any policy", async () => {
+    await fc.assert(
       fc.property(fc.option(arbPolicy, { nil: undefined }), (policy) => {
         const count = plannedBreakpointCount(planPromptCache(policy));
         expect(count).toBeLessThanOrEqual(2);
@@ -71,8 +71,8 @@ describe("INV-PC-5 — a plan never approaches the provider's breakpoint cap", (
     );
   });
 
-  it("ties `planRequestsCaching` to emitting at least one breakpoint", () => {
-    fc.assert(
+  it("ties `planRequestsCaching` to emitting at least one breakpoint", async () => {
+    await fc.assert(
       fc.property(fc.option(arbPolicy, { nil: undefined }), (policy) => {
         const plan = planPromptCache(policy);
         expect(planRequestsCaching(plan)).toBe(plannedBreakpointCount(plan) > 0);

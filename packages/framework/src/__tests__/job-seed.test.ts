@@ -5,7 +5,7 @@
 // never silently defaulted to genesis.
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { parseJobSeed, type JobSeed } from "../state-machine/job-seed.js";
 import { GENESIS_TRANSITIONS, type TransitionOrdinal } from "../state-machine/transition-ordinal.js";
 import type { KernelCheckpoint } from "../state-machine/types.js";
@@ -14,8 +14,8 @@ import { T } from "./_transition-helpers.js";
 const ordinalArb = fc.nat({ max: Number.MAX_SAFE_INTEGER }).map(T);
 
 describe("parseJobSeed — fresh runs", () => {
-  it("starts every fresh seed at the genesis ordinal, keeping its state and context", () => {
-    fc.assert(
+  it("starts every fresh seed at the genesis ordinal, keeping its state and context", async () => {
+    await fc.assert(
       fc.property(fc.jsonValue(), fc.jsonValue(), (state, context) => {
         const parsed = parseJobSeed<unknown, unknown>({ state, context });
         expect(parsed).toEqual({ ok: true, value: { state, context, transitions: GENESIS_TRANSITIONS } });
@@ -39,8 +39,8 @@ describe("parseJobSeed — fresh runs", () => {
 });
 
 describe("parseJobSeed — resumed runs", () => {
-  it("carries the resumed checkpoint's own ordinal, whatever it is", () => {
-    fc.assert(
+  it("carries the resumed checkpoint's own ordinal, whatever it is", async () => {
+    await fc.assert(
       fc.property(fc.jsonValue(), fc.jsonValue(), ordinalArb, (state, context, transitions) => {
         const parsed = parseJobSeed<unknown, unknown>({ resumed: { state, context, transitions } });
         expect(parsed).toEqual({ ok: true, value: { state, context, transitions } });
