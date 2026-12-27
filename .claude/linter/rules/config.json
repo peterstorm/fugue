@@ -227,7 +227,6 @@
         "bullmq",
         "cron-parser",
         "yaml",
-        "typescript",
         "@opentelemetry/",
         "@anthropic-ai/sdk",
         "@azure/",
@@ -250,6 +249,18 @@
             "@fuguejs\\/framework"
           ],
           "reason": "not an import: a regex literal (/} from \"@fuguejs\\/framework\";/) that matches generated dag.ts source, which the text-based import extractor reads as a specifier"
+        },
+        "packages/framework/src/scripts/check-imports.ts": {
+          "allow": [
+            "@typescript/typescript6"
+          ],
+          "reason": "the import checker parses the package's source; the parser is a devDependency, so no runtime module may import it"
+        },
+        "packages/framework/src/__tests__/module-graph-acyclic.test.ts": {
+          "allow": [
+            "@typescript/typescript6"
+          ],
+          "reason": "the module-graph test reads every module's imports from its syntax tree"
         }
       }
     },

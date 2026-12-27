@@ -14,7 +14,7 @@
 import { describe, expect, it } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
-import ts from "typescript";
+import ts from "@typescript/typescript6";
 
 // Resolve from this test module: `bun test packages/framework` runs at repo root.
 const SRC = join(__dirname, "..");
