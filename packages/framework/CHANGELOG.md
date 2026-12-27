@@ -17,6 +17,12 @@ pre-1.0, so a minor bump may carry breaking changes.
   failure. Before, it passed the host's error handler by. The log names the kind of a framework
   error thrown that way.
 
+### Fixed
+
+- On pod shutdown the thin-init waits, within its grace, for the supervisor's exit, so that a
+  failed stop is logged. Before, it could exit first, and the line was missing from the log. When
+  the grace ends first, its warning says so in `supervisionEnded`.
+
 ## [0.14.0] — 2026-12-27
 
 ### Changed

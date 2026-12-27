@@ -107,6 +107,11 @@ interface ShutdownDeps {
   readonly beginTermination: (sig: "SIGTERM" | "SIGINT") => void;
   readonly isTerminating: () => boolean;
   readonly reapZombies: () => ReapOutcome;
+  /**
+   * The supervise loop has ended, so it has reported how the supervisor exited. The
+   * kernel can say that no child is left before Bun settles the supervisor's exit.
+   */
+  readonly supervisionEnded: () => boolean;
   readonly graceMs: number;
   readonly logger: LogPort;
   readonly exit: (code: number) => void;
@@ -119,8 +124,9 @@ interface ShutdownDeps {
 const DRAIN_POLL_MS = 100;
 
 /**
- * The first signal forwards shutdown; PID 1 then exits as soon as no child is
- * left, or when the grace window ends. A repeat must not re-arm the timers.
+ * The first signal forwards shutdown; PID 1 then exits as soon as no child is left
+ * and the supervisor's exit is reported, or when the grace window ends. A repeat
+ * must not re-arm the timers.
  */
 export const createShutdownHandler = (deps: ShutdownDeps): ((sig: "SIGTERM" | "SIGINT") => void) => (sig) => {
   if (deps.isTerminating()) return;
@@ -128,11 +134,11 @@ export const createShutdownHandler = (deps: ShutdownDeps): ((sig: "SIGTERM" | "S
   logWithoutThrowing(logger, "warn", "[thin-init] shutdown signal received — draining supervisor + workers, exiting pod", { sig, graceMs });
   deps.beginTermination(sig);
   deps.setGraceTimer(() => {
-    logWithoutThrowing(logger, "warn", "[thin-init] shutdown grace ended — exiting pod, any process still running is killed", { graceMs, children: deps.reapZombies() });
+    logWithoutThrowing(logger, "warn", "[thin-init] shutdown grace ended — exiting pod, any process still running is killed", { graceMs, children: deps.reapZombies(), supervisionEnded: deps.supervisionEnded() });
     deps.exit(0);
   }, graceMs);
   deps.setDrainPoll(() => {
-    if (deps.reapZombies() !== "none-left") return;
+    if (deps.reapZombies() !== "none-left" || !deps.supervisionEnded()) return;
     logWithoutThrowing(logger, "info", "[thin-init] supervisor + workers have exited — exiting pod", { sig });
     deps.exit(0);
   }, DRAIN_POLL_MS);
@@ -195,11 +201,13 @@ const readThinInitConfig = (logger: LogPort): ThinInitEnvConfig => {
 const installShutdownSignals = (
   adapter: ReturnType<typeof createBunInitProcessAdapter>,
   cfg: ThinInitEnvConfig,
+  supervisionEnded: () => boolean,
   logger: LogPort,
 ): void => {
   // PID 1 has no default signal dispositions: without a handler SIGTERM is ignored.
   const onSignal = createShutdownHandler({
     ...adapter,
+    supervisionEnded,
     graceMs: cfg.shutdownGraceMs,
     logger,
     exit: (code) => process.exit(code),
@@ -227,7 +235,8 @@ const main = async (): Promise<void> => {
 
   installProcessLifetimeReaper(adapter);
 
-  installShutdownSignals(adapter, cfg, logger);
+  let supervisionEnded = false;
+  installShutdownSignals(adapter, cfg, () => supervisionEnded, logger);
 
   logger.info("[thin-init] starting (PID 1)", {
     pid: process.pid,
@@ -250,6 +259,7 @@ const main = async (): Promise<void> => {
     })
     .with("shutdown", () => {
       // The drain poll and the grace timer own the exit.
+      supervisionEnded = true;
     })
     .exhaustive();
 };

@@ -54,6 +54,16 @@ const supervisor = supervisors[process.argv[2] ?? ""];
 if (supervisor === undefined) throw new Error(`unknown fake supervisor: ${process.argv[2]}`);
 writeFileSync(join(dir, "main-supervisor.ts"), supervisor);
 
+// The kernel can tell the binary that no child is left before Bun tells it how the
+// supervisor ended. Bun is held back here, so that a supervisor which is the last
+// child to exit always takes that order.
+const LATE_REPORT_MS = 300;
+const spawn = Bun.spawn;
+Bun.spawn = ((command: string[], options: object) => {
+  const { pid, exited } = spawn(command, options);
+  return { pid, exited: exited.finally(() => Bun.sleep(LATE_REPORT_MS)) };
+}) as typeof Bun.spawn;
+
 process.on("exit", () => {
   console.info("RESULT exitedAt=" + Date.now());
   rmSync(dir, { recursive: true });
