@@ -227,7 +227,7 @@
         "bullmq",
         "cron-parser",
         "yaml",
-        "typescript",
+        "@typescript/typescript6",
         "@opentelemetry/",
         "@anthropic-ai/sdk",
         "@azure/",
