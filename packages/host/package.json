@@ -22,7 +22,7 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.91.1",
+    "@anthropic-ai/sdk": "^1.23.0",
     "@azure/identity": "^4.14.1",
     "@fuguejs/framework": "workspace:*",
     "@fuguejs/fs": "workspace:*",
