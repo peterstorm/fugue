@@ -85,8 +85,8 @@ describe("spawnClearance (pure)", () => {
     expect(spawnClearance(draining)).toEqual({ kind: "blocked", by: "draining" });
   });
 
-  test("property: a spawn is blocked exactly while the entry still holds the tenant's socket, and names its phase", () => {
-    fc.assert(
+  test("property: a spawn is blocked exactly while the entry still holds the tenant's socket, and names its phase", async () => {
+    await fc.assert(
       fc.property(workerStateArb, (state) => {
         const clearance = spawnClearance(state);
         const holdsSocket = "udsPath" in state;
@@ -109,16 +109,16 @@ describe("drainOverdue (pure)", () => {
     expect(drainOverdue(draining(100), 1_000, 1_100)).toBe(true);
   });
 
-  test("property: a draining worker is overdue exactly once its drain age reaches the kill deadline", () => {
-    fc.assert(
+  test("property: a draining worker is overdue exactly once its drain age reaches the kill deadline", async () => {
+    await fc.assert(
       fc.property(drainingStateArb, fc.integer({ min: 1, max: 100_000 }), instantArb, (state, killAfterMs, now) => {
         expect(drainOverdue(state, killAfterMs, now)).toBe(now - state.drainStartedAt >= killAfterMs);
       }),
     );
   });
 
-  test("property: overdue is monotone in time — once overdue, a later instant stays overdue", () => {
-    fc.assert(
+  test("property: overdue is monotone in time — once overdue, a later instant stays overdue", async () => {
+    await fc.assert(
       fc.property(drainingStateArb, fc.integer({ min: 1, max: 100_000 }), instantArb, fc.nat(), (state, killAfterMs, now, later) => {
         if (drainOverdue(state, killAfterMs, now)) expect(drainOverdue(state, killAfterMs, now + later)).toBe(true);
       }),
@@ -157,8 +157,8 @@ describe("decideCrashRestart (pure)", () => {
     expect(decideCrashRestart(prior, { maxRestartsPerWindow: 50, restartWindowMs: 1_000 }, 10).action).toBe("give-up");
   });
 
-  test("property: crashes inside one window restart exactly min(crashes, max) times", () => {
-    fc.assert(
+  test("property: crashes inside one window restart exactly min(crashes, max) times", async () => {
+    await fc.assert(
       fc.property(policyArb, instantArb, fc.array(fc.nat(), { minLength: 1, maxLength: 20 }), (policy, t0, offsets) => {
         const instants = offsets.map((o) => t0 + (o % policy.restartWindowMs)).sort((a, b) => a - b);
         const windowed = [t0, ...instants];
@@ -168,8 +168,8 @@ describe("decideCrashRestart (pure)", () => {
     );
   });
 
-  test("property: give-up is a fixpoint — the budget is unchanged and charging again still gives up", () => {
-    fc.assert(
+  test("property: give-up is a fixpoint — the budget is unchanged and charging again still gives up", async () => {
+    await fc.assert(
       fc.property(policyArb, instantArb, fc.integer({ min: 1, max: 20 }), (policy, now, crashes) => {
         const decisions = chargeAll(policy, Array.from({ length: crashes }, () => now));
         const last = decisions[decisions.length - 1];
@@ -181,8 +181,8 @@ describe("decideCrashRestart (pure)", () => {
     );
   });
 
-  test("property: a crash a full window after the window opened always restarts (recovery by sliding)", () => {
-    fc.assert(
+  test("property: a crash a full window after the window opened always restarts (recovery by sliding)", async () => {
+    await fc.assert(
       fc.property(policyArb, instantArb, fc.integer({ min: 1, max: 20 }), fc.nat(), (policy, t0, crashes, extra) => {
         const decisions = chargeAll(policy, Array.from({ length: crashes }, () => t0));
         const budget = decisions[decisions.length - 1]?.budget;
@@ -217,8 +217,8 @@ describe("workerRecordOf (pure)", () => {
     });
   });
 
-  test("property: a record exists exactly for the phases that hold a process and socket, and names that phase", () => {
-    fc.assert(
+  test("property: a record exists exactly for the phases that hold a process and socket, and names that phase", async () => {
+    await fc.assert(
       fc.property(workerStateArb, (state) => {
         const record = workerRecordOf(state);
         const holdsSocket = "udsPath" in state;
@@ -246,8 +246,8 @@ describe("adoptedState (pure)", () => {
     expect(adoptedState(record, undefined, 0).eagerPin).toBe(true);
   });
 
-  test("property: an adopted worker keeps the record's health — a drained worker never becomes routable", () => {
-    fc.assert(
+  test("property: an adopted worker keeps the record's health — a drained worker never becomes routable", async () => {
+    await fc.assert(
       fc.property(workerRecordArb, fc.option(fc.boolean(), { nil: undefined }), instantArb, (record, pin, now) => {
         const state = adoptedState(record, pin, now);
         expect(state.phase).toBe(record.health);
@@ -258,8 +258,8 @@ describe("adoptedState (pure)", () => {
     );
   });
 
-  test("property: round trip — persisting an adopted worker reproduces the record it was adopted from", () => {
-    fc.assert(
+  test("property: round trip — persisting an adopted worker reproduces the record it was adopted from", async () => {
+    await fc.assert(
       fc.property(workerRecordArb, instantArb, (record, now) => {
         expect(workerRecordOf(adoptedState(record, undefined, now))).toEqual(record);
       }),
@@ -363,8 +363,8 @@ describe("composeSpawnEnv (pure)", () => {
     expect(composeSpawnEnv({ extraEnv }, undefined)).toBe(extraEnv);
   });
 
-  test("property: every present source sets its key, an absent one adds none, and platform values win", () => {
-    fc.assert(
+  test("property: every present source sets its key, an absent one adds none, and platform values win", async () => {
+    await fc.assert(
       fc.property(sourcesArb, credArb, (sources, acl) => {
         const env = composeSpawnEnv(sources, acl);
         const platform: Record<string, string | undefined> = {
@@ -391,8 +391,8 @@ describe("composeSpawnEnv (pure)", () => {
     );
   });
 
-  test("property: composing never mutates the tenant's extraEnv", () => {
-    fc.assert(
+  test("property: composing never mutates the tenant's extraEnv", async () => {
+    await fc.assert(
       fc.property(sourcesArb, credArb, (sources, acl) => {
         const before = JSON.stringify(sources.extraEnv);
         composeSpawnEnv(sources, acl);

@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { parseHostConfig } from "../config.js";
 import { parsePostgresUrl } from "../postgres-url.js";
 
@@ -18,15 +18,15 @@ const target = fc
   .map(([host, port, database]) => `${host}${port === undefined ? "" : `:${port}`}/${database}`);
 
 describe("parsePostgresUrl", () => {
-  it("accepts any escaped credentials and shows only the target", () => {
-    fc.assert(fc.property(fc.constantFrom("postgres", "postgresql"), credential, credential, target, (scheme, user, password, at) => {
+  it("accepts any escaped credentials and shows only the target", async () => {
+    await fc.assert(fc.property(fc.constantFrom("postgres", "postgresql"), credential, credential, target, (scheme, user, password, at) => {
       const raw = `${scheme}://${encodeURIComponent(user)}:${encodeURIComponent(password)}@${at}?sslmode=require`;
       expect(parsePostgresUrl(raw)).toEqual({ ok: true, value: { connectionString: raw, target: at } as never });
     }));
   });
 
-  it("with unescaped credentials, shows the target or refuses without echoing anything", () => {
-    fc.assert(
+  it("with unescaped credentials, shows the target or refuses without echoing anything", async () => {
+    await fc.assert(
       fc.property(fc.constantFrom("", "1", "12/", "12?", "12#", "5432/x?"), credential, credential, target, (prefix, user, password, at) => {
         const parsed = parsePostgresUrl(`postgres://${user}:${prefix}${password}@${at}`);
         if (parsed.ok) expect(parsed.value.target).toBe(at);

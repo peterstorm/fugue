@@ -37,8 +37,8 @@ const builders = [
 // ── Builders ─────────────────────────────────────────────────────────────────
 
 describe("duration builders", () => {
-  test("epochMsOf and durationOfMs keep every finite, non-negative ms value unchanged", () => {
-    fc.assert(
+  test("epochMsOf and durationOfMs keep every finite, non-negative ms value unchanged", async () => {
+    await fc.assert(
       fc.property(finiteNonNegative, (ms) => {
         expect<number>(epochMsOf(ms)).toBe(ms);
         expect<number>(durationOfMs(ms)).toBe(ms);
@@ -46,8 +46,8 @@ describe("duration builders", () => {
     );
   });
 
-  test("durationOfSeconds(s) is s × 1000 ms", () => {
-    fc.assert(
+  test("durationOfSeconds(s) is s × 1000 ms", async () => {
+    await fc.assert(
       fc.property(exactSeconds, (seconds) => {
         expect<number>(durationOfSeconds(seconds)).toBe(seconds * 1000);
         expect<number>(durationOfSeconds(seconds) / 1000).toBe(seconds);
@@ -67,8 +67,8 @@ describe("duration builders", () => {
   });
 
   for (const [name, build] of builders) {
-    test(`${name} throws a RangeError naming itself on NaN, ±Infinity and negatives`, () => {
-      fc.assert(
+    test(`${name} throws a RangeError naming itself on NaN, ±Infinity and negatives`, async () => {
+      await fc.assert(
         fc.property(outOfDomain, (bad) => {
           expect(() => build(bad)).toThrow(RangeError);
           expect(() => build(bad)).toThrow(`${name}: expected a finite number >= 0, got ${bad}`);
@@ -86,8 +86,8 @@ describe("duration builders", () => {
 // ── Arithmetic ───────────────────────────────────────────────────────────────
 
 describe("addDuration", () => {
-  test("is exact: the instant moves by exactly the duration", () => {
-    fc.assert(
+  test("is exact: the instant moves by exactly the duration", async () => {
+    await fc.assert(
       fc.property(exactMs, exactMs, (t, d) => {
         const later = addDuration(epochMsOf(t), durationOfMs(d));
         expect<number>(later - t).toBe(d);
@@ -95,16 +95,16 @@ describe("addDuration", () => {
     );
   });
 
-  test("adding no time is the identity", () => {
-    fc.assert(
+  test("adding no time is the identity", async () => {
+    await fc.assert(
       fc.property(exactMs, (t) => {
         expect<number>(addDuration(epochMsOf(t), durationOfMs(0))).toBe(t);
       }),
     );
   });
 
-  test("is monotone in the duration", () => {
-    fc.assert(
+  test("is monotone in the duration", async () => {
+    await fc.assert(
       fc.property(exactMs, exactMs, exactMs, (t, d1, d2) => {
         const [shorter, longer] = d1 <= d2 ? [d1, d2] : [d2, d1];
         const at = epochMsOf(t);
@@ -113,8 +113,8 @@ describe("addDuration", () => {
     );
   });
 
-  test("is monotone in the instant", () => {
-    fc.assert(
+  test("is monotone in the instant", async () => {
+    await fc.assert(
       fc.property(exactMs, exactMs, exactMs, (t1, t2, d) => {
         const [earlier, later] = t1 <= t2 ? [t1, t2] : [t2, t1];
         const duration = durationOfMs(d);
@@ -131,8 +131,8 @@ describe("addDuration", () => {
 });
 
 describe("remainingUntil", () => {
-  test("remainingUntil(addDuration(t, d), t) = d", () => {
-    fc.assert(
+  test("remainingUntil(addDuration(t, d), t) = d", async () => {
+    await fc.assert(
       fc.property(exactMs, exactMs, (t, d) => {
         const now = epochMsOf(t);
         expect<number>(remainingUntil(addDuration(now, durationOfMs(d)), now)).toBe(d);
@@ -140,16 +140,16 @@ describe("remainingUntil", () => {
     );
   });
 
-  test("is never negative, for any deadline and any now", () => {
-    fc.assert(
+  test("is never negative, for any deadline and any now", async () => {
+    await fc.assert(
       fc.property(finiteNonNegative, finiteNonNegative, (deadline, now) => {
         expect<number>(remainingUntil(epochMsOf(deadline), epochMsOf(now))).toBeGreaterThanOrEqual(0);
       }),
     );
   });
 
-  test("is zero once the deadline has passed", () => {
-    fc.assert(
+  test("is zero once the deadline has passed", async () => {
+    await fc.assert(
       fc.property(exactMs, exactMs, (t, d) => {
         const deadline = epochMsOf(t);
         expect<number>(remainingUntil(deadline, addDuration(deadline, durationOfMs(d)))).toBe(0);
@@ -157,8 +157,8 @@ describe("remainingUntil", () => {
     );
   });
 
-  test("is bounded by the deadline itself", () => {
-    fc.assert(
+  test("is bounded by the deadline itself", async () => {
+    await fc.assert(
       fc.property(exactMs, exactMs, (deadline, now) => {
         expect<number>(remainingUntil(epochMsOf(deadline), epochMsOf(now))).toBeLessThanOrEqual(deadline);
       }),

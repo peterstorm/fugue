@@ -12,8 +12,8 @@ describe("parseTenantTokenUrl", () => {
     expect(parseTenantTokenUrl(at(tenant))).toEqual({ ok: true, value: at(tenant) as never });
   });
 
-  it.each(["common", "organizations", "consumers", "botframework.com", "9188040d-6c67-4c5b-b112-36a304b66dad"])("refuses the shared %s, in any letter case", (tenant) => {
-    fc.assert(fc.property(fc.mixedCase(fc.constant(tenant)), (spelled) => {
+  it.each(["common", "organizations", "consumers", "botframework.com", "9188040d-6c67-4c5b-b112-36a304b66dad"])("refuses the shared %s, in any letter case", async (tenant) => {
+    await fc.assert(fc.property(fc.mixedCase(fc.constant(tenant)), (spelled) => {
       expect(parseTenantTokenUrl(at(spelled))).toEqual(REFUSED);
     }));
   });
@@ -28,7 +28,7 @@ describe("parseTenantTokenUrl", () => {
     expect(parseTenantTokenUrl(raw)).toEqual(REFUSED);
   });
 
-  it("never throws", () => {
-    fc.assert(fc.property(fc.oneof(fc.string(), fc.webUrl()), (raw) => { parseTenantTokenUrl(raw); }));
+  it("never throws", async () => {
+    await fc.assert(fc.property(fc.oneof(fc.string(), fc.webUrl()), (raw) => { parseTenantTokenUrl(raw); }));
   });
 });

@@ -219,8 +219,8 @@ describe("worker-lifecycle: property — transitions are total (never throw)", (
         ),
     );
 
-  test("every transition on every state returns a Result, never throws", () => {
-    fc.assert(
+  test("every transition on every state returns a Result, never throws", async () => {
+    await fc.assert(
       fc.property(arbState(), fc.nat(), fc.integer({ min: 1, max: 2_000_000 }), (state, now, ttl) => {
         // Calling each transition must not throw; result must be a discriminated Result.
         const results = [
@@ -243,8 +243,8 @@ describe("worker-lifecycle: property — transitions are total (never throw)", (
     );
   });
 
-  test("property — eager-pinned live workers are NEVER idle-evictable", () => {
-    fc.assert(
+  test("property — eager-pinned live workers are NEVER idle-evictable", async () => {
+    await fc.assert(
       fc.property(fc.nat(), fc.integer({ min: 1, max: 1_000_000 }), fc.nat(), (start, ttl, elapsed) => {
         const live = unwrap(workerLive(requestWorker(T, true, start), 1, "/s", start));
         const now = start + elapsed;

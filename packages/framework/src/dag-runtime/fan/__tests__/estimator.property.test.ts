@@ -10,7 +10,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { estimate, PERCENTILE_MIN_SAMPLES } from "../estimator.js";
 import { spendDelta } from "../spend-window.js";
 import { FAN_ESTIMATORS, type FanEstimator, type SpendSample } from "../../../types/fan-scheduling.js";
@@ -98,8 +98,8 @@ describe("estimate — fallback below 5 samples (FR-046, SC-014)", () => {
 });
 
 describe("estimate — nearest-rank laws (AD-5)", () => {
-  it("every axis estimate is an observed sample value (MicroUsd-safe integer)", () => {
-    fc.assert(fc.property(samplesArb(1), estimatorArb, (samples, e) => {
+  it("every axis estimate is an observed sample value (MicroUsd-safe integer)", async () => {
+    await fc.assert(fc.property(samplesArb(1), estimatorArb, (samples, e) => {
       const { perChild } = estimate(samples, e);
       for (const axis of AXES) {
         expect(axisValues(samples, axis)).toContain(perChild[axis]);
@@ -108,8 +108,8 @@ describe("estimate — nearest-rank laws (AD-5)", () => {
     }), RUNS);
   });
 
-  it("is monotone in the percentile: p50 ≤ p90 ≤ p95 ≤ largest-seen on every axis", () => {
-    fc.assert(fc.property(samplesArb(0), (samples) => {
+  it("is monotone in the percentile: p50 ≤ p90 ≤ p95 ≤ largest-seen on every axis", async () => {
+    await fc.assert(fc.property(samplesArb(0), (samples) => {
       const [p50, p90, p95, max] = (["p50", "p90", "p95", "largest-seen"] as const)
         .map((e) => estimate(samples, e).perChild);
       for (const axis of AXES) {
@@ -120,8 +120,8 @@ describe("estimate — nearest-rank laws (AD-5)", () => {
     }), RUNS);
   });
 
-  it("largest-seen is the per-axis maximum M, and applied falls back exactly below 5 samples", () => {
-    fc.assert(fc.property(samplesArb(0), estimatorArb, (samples, e) => {
+  it("largest-seen is the per-axis maximum M, and applied falls back exactly below 5 samples", async () => {
+    await fc.assert(fc.property(samplesArb(0), estimatorArb, (samples, e) => {
       const largest = estimate(samples, "largest-seen").perChild;
       for (const axis of AXES) {
         expect(largest[axis]).toBe(Math.max(0, ...axisValues(samples, axis)));
@@ -130,8 +130,8 @@ describe("estimate — nearest-rank laws (AD-5)", () => {
     }), RUNS);
   });
 
-  it("is invariant under sample order and never mutates its input", () => {
-    fc.assert(fc.property(samplesArb(0), estimatorArb, fc.integer(), (samples, e, seed) => {
+  it("is invariant under sample order and never mutates its input", async () => {
+    await fc.assert(fc.property(samplesArb(0), estimatorArb, fc.integer(), (samples, e, seed) => {
       const before = samples.map((s) => ({ ...s }));
       const shuffled = [...samples].sort((a, b) => ((a.tokens * 31 + seed) % 7) - ((b.tokens * 31 + seed) % 7));
       expect(estimate(shuffled, e)).toEqual(estimate(samples, e));
@@ -165,8 +165,8 @@ describe("spendDelta — lifetime-window measure (AD-3)", () => {
     expect(spendDelta(before, after)).toEqual(sample(25, 1, 0));
   });
 
-  it("is total over ANY snapshot pair: never throws, each axis is max(0, after − before)", () => {
-    fc.assert(fc.property(spendArb, spendArb, (before, after) => {
+  it("is total over ANY snapshot pair: never throws, each axis is max(0, after − before)", async () => {
+    await fc.assert(fc.property(spendArb, spendArb, (before, after) => {
       const s = spendDelta(before, after);
       expect(s).toEqual(sample(
         Math.max(0, after.tokens - before.tokens),
@@ -188,15 +188,15 @@ describe("spendDelta — lifetime-window measure (AD-3)", () => {
     expect(spendDelta(before, after)).toEqual(sample(0, 1, 70, true));
   });
 
-  it("is exact for a lone child: the window equals the child's settled spend", () => {
-    fc.assert(fc.property(spendArb, spendArb, (before, child) => {
+  it("is exact for a lone child: the window equals the child's settled spend", async () => {
+    await fc.assert(fc.property(spendArb, spendArb, (before, child) => {
       const s = spendDelta(before, addSpend(before, child));
       expect(s).toEqual(sample(child.tokens, child.calls, child.usd.kind === "priced" ? child.usd.micros : 0));
     }), RUNS);
   });
 
-  it("never under-counts a child whose window overlaps concurrent siblings", () => {
-    fc.assert(fc.property(spendArb, spendArb, spendArb, (before, child, sibling) => {
+  it("never under-counts a child whose window overlaps concurrent siblings", async () => {
+    await fc.assert(fc.property(spendArb, spendArb, spendArb, (before, child, sibling) => {
       const s = spendDelta(before, addSpend(addSpend(before, child), sibling));
       const exact = spendDelta(before, addSpend(before, child));
       for (const axis of AXES) expect(s[axis]).toBeGreaterThanOrEqual(exact[axis]);

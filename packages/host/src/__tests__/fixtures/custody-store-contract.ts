@@ -432,7 +432,7 @@ const CONTRACT_CASES: readonly ContractCase[] = [
     run: async (world) => {
       let probed = 0;
       await fc.assert(
-        fc.asyncProperty(fc.integer({ min: 1_000, max: 7_200_000 }), fc.integer({ min: 0, max: 7_200_000 }), async (remainingMs, probeMs) => {
+        fc.property(fc.integer({ min: 1_000, max: 7_200_000 }), fc.integer({ min: 0, max: 7_200_000 }), async (remainingMs, probeMs) => {
           probed += 1;
           const { binding } = await established(world, `ttl-probe-${probed}`, remainingMs);
           const ttlMs = Math.floor(remainingMs / 1_000) * 1_000;

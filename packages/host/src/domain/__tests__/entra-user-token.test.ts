@@ -91,8 +91,8 @@ describe("issuerFor and jwksUriFor", () => {
     expect(jwksUriFor(TENANT)).toBe(`https://login.microsoftonline.com/${TENANT}/discovery/v2.0/keys`);
   });
 
-  test("FR-008: the validator checks iss against issuerFor(expect.tenant), so the two cannot drift", () => {
-    fc.assert(
+  test("FR-008: the validator checks iss against issuerFor(expect.tenant), so the two cannot drift", async () => {
+    await fc.assert(
       fc.property(fc.uuid(), (tenant) => {
         const expect = expectation(undefined, tenant);
         const claims = withClaims({ tid: tenant, iss: issuerFor(entraTenant(tenant)) });
@@ -383,8 +383,8 @@ const brokenChecksArb = fc
   .chain((checks) => fc.tuple(fc.constant(checks), fc.tuple(...checks.map((check) => breakers[check]))));
 
 describe("validateEntraUserTokenClaims property", () => {
-  test("AS-023: accepts iff every constraint holds; otherwise the reason is the first failing check in AD-7's order", () => {
-    fc.assert(
+  test("AS-023: accepts iff every constraint holds; otherwise the reason is the first failing check in AD-7's order", async () => {
+    await fc.assert(
       fc.property(validClaimsArb, brokenChecksArb, (claims, [checks, breaks]) => {
         let broken: unknown = claims;
         for (const apply of [...breaks].reverse()) {

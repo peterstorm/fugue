@@ -12,7 +12,7 @@
  * exactly what the test says it is.
  */
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { strToU8, zipSync } from "fflate";
 import * as XLSX from "xlsx";
 import { z } from "zod";
@@ -120,8 +120,8 @@ describe("serialToDate — SheetJS numdate port", () => {
     fc.double({ min: 0, max: 2958465, noNaN: true, noDefaultInfinity: true }),
   );
 
-  it("matches SheetJS for random serials in the 1900 date system", () => {
-    fc.assert(
+  it("matches SheetJS for random serials in the 1900 date system", async () => {
+    await fc.assert(
       fc.property(fc.array(serials, { minLength: 1, maxLength: 40 }), (xs) => {
         const cells = sheetjsCells(serialColumn(xs, 14));
         xs.forEach((serial, i) => {
@@ -136,7 +136,7 @@ describe("serialToDate — SheetJS numdate port", () => {
 
   it("matches SheetJS for date1904 workbooks too (SheetJS applies no 1904 shift to Date values)", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.array(serials, { minLength: 1, maxLength: 20 }), async (xs) => {
+      fc.property(fc.array(serials, { minLength: 1, maxLength: 20 }), async (xs) => {
         const bytes = serialColumn(xs, 22, true);
         const cells = sheetjsCells(bytes);
         const parsed = await parseWorkbook(bytes, z.object({ d: z.date() }));
@@ -162,12 +162,12 @@ const escapeAll = (s: string): string =>
   Array.from({ length: s.length }, (_, i) => `_x${s.charCodeAt(i).toString(16).padStart(4, "0")}_`).join("");
 
 describe("decodeXmlEscapes", () => {
-  it("round-trips any string encoded entirely as _xHHHH_ code units", () => {
-    fc.assert(fc.property(fc.string({ unit: "binary", maxLength: 40 }), (s) => decodeXmlEscapes(escapeAll(s)) === s));
+  it("round-trips any string encoded entirely as _xHHHH_ code units", async () => {
+    await fc.assert(fc.property(fc.string({ unit: "binary", maxLength: 40 }), (s) => decodeXmlEscapes(escapeAll(s)) === s));
   });
 
-  it("leaves strings without an _xHHHH_ sequence unchanged", () => {
-    fc.assert(
+  it("leaves strings without an _xHHHH_ sequence unchanged", async () => {
+    await fc.assert(
       fc.property(
         fc.string().filter((s) => !/_x[\da-f]{4}_/i.test(s)),
         (s) => decodeXmlEscapes(s) === s,
@@ -200,9 +200,9 @@ describe("isDateFormat — SSF.is_date port and built-in id table", () => {
     }
   });
 
-  it("agrees with SheetJS SSF.is_date on arbitrary format strings", () => {
+  it("agrees with SheetJS SSF.is_date on arbitrary format strings", async () => {
     const chars = fc.constantFrom(..."0#?.,;E+-%@*_\\\"[]()/: GgeneralAaMmDdYyHhSsBb12$€Red".split(""));
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(chars, { maxLength: 24 }), (cs) => {
         const fmt = cs.join("");
         expect([fmt, isDateFormat(fmt)]).toEqual([fmt, XLSX.SSF.is_date(fmt)]);

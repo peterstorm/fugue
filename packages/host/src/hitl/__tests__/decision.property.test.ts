@@ -135,26 +135,26 @@ const same = (a: unknown, b: unknown): boolean => toJson(a) === toJson(b);
 // ── classifyDecisionAttempt ──────────────────────────────────────────────────
 
 describe("classifyDecisionAttempt — accepted iff the write won, duplicate iff the same click", () => {
-  test("AS-043: an attempt whose write won is accepted, whatever it carries", () => {
-    fc.assert(fc.property(attemptArb, (attempt) => {
+  test("AS-043: an attempt whose write won is accepted, whatever it carries", async () => {
+    await fc.assert(fc.property(attemptArb, (attempt) => {
       expect(classifyDecisionAttempt(attempt, { kind: "accepted" })).toBe("accepted");
     }));
   });
 
-  test("AS-043: an attempt on no pending gate (none open, or an unknown run) is not-pending", () => {
-    fc.assert(fc.property(attemptArb, (attempt) => {
+  test("AS-043: an attempt on no pending gate (none open, or an unknown run) is not-pending", async () => {
+    await fc.assert(fc.property(attemptArb, (attempt) => {
       expect(classifyDecisionAttempt(attempt, { kind: "not-pending" })).toBe("not-pending");
     }));
   });
 
-  test("AS-043: the same attempt again, whenever it was first decided, is a duplicate", () => {
-    fc.assert(fc.property(attemptArb, atArb, (attempt, at) => {
+  test("AS-043: the same attempt again, whenever it was first decided, is a duplicate", async () => {
+    await fc.assert(fc.property(attemptArb, atArb, (attempt, at) => {
       expect(classifyDecisionAttempt(attempt, { kind: "already-resolved", stored: decisionOf(attempt, at) })).toBe("duplicate");
     }));
   });
 
-  test("over any stored decision: duplicate exactly by the plan's equality rule, else not-pending", () => {
-    fc.assert(fc.property(attemptArb, decisionArb, (attempt, stored) => {
+  test("over any stored decision: duplicate exactly by the plan's equality rule, else not-pending", async () => {
+    await fc.assert(fc.property(attemptArb, decisionArb, (attempt, stored) => {
       const sameClick =
         attempt.channel === "teams"
           ? stored.channel === "teams" && stored.teamsActivityId === attempt.teamsActivityId
@@ -163,8 +163,8 @@ describe("classifyDecisionAttempt — accepted iff the write won, duplicate iff 
     }));
   });
 
-  test("Teams: a redelivered activity is a duplicate; another activity is not-pending, even with the same approver and action", () => {
-    fc.assert(fc.property(attemptOn(teamsChannelArb), activityIdArb, atArb, (attempt, otherId, at) => {
+  test("Teams: a redelivered activity is a duplicate; another activity is not-pending, even with the same approver and action", async () => {
+    await fc.assert(fc.property(attemptOn(teamsChannelArb), activityIdArb, atArb, (attempt, otherId, at) => {
       if (attempt.channel !== "teams") throw new Error("teams channel generator");
       const stored = decisionOf(attempt, at);
       const other = attemptFrom({ channel: "teams", approver: attempt.approver, teamsActivityId: otherId }, attempt.action, attempt.gate);
@@ -174,8 +174,8 @@ describe("classifyDecisionAttempt — accepted iff the write won, duplicate iff 
     }));
   });
 
-  test("HTTP: the same approver with another action, or another approver with the same action, is not-pending", () => {
-    fc.assert(fc.property(attemptOn(httpChannelArb), httpApproverArb, actionArb, atArb, (attempt, approver, action, at) => {
+  test("HTTP: the same approver with another action, or another approver with the same action, is not-pending", async () => {
+    await fc.assert(fc.property(attemptOn(httpChannelArb), httpApproverArb, actionArb, atArb, (attempt, approver, action, at) => {
       if (attempt.channel !== "http") throw new Error("http channel generator");
       const stored = decisionOf(attempt, at);
       const otherAction = attemptFrom({ channel: "http", approver: attempt.approver }, action, attempt.gate);
@@ -202,8 +202,8 @@ describe("classifyDecisionAttempt — accepted iff the write won, duplicate iff 
     expect(classifyDecisionAttempt(attempt, { kind: "already-resolved", stored: listed })).toBe("not-pending");
   });
 
-  test("an attempt on one channel is never a duplicate of a decision stored from the other", () => {
-    fc.assert(fc.property(attemptOn(httpChannelArb), attemptOn(teamsChannelArb), atArb, (http, teams, at) => {
+  test("an attempt on one channel is never a duplicate of a decision stored from the other", async () => {
+    await fc.assert(fc.property(attemptOn(httpChannelArb), attemptOn(teamsChannelArb), atArb, (http, teams, at) => {
       expect(classifyDecisionAttempt(http, { kind: "already-resolved", stored: decisionOf(teams, at) })).toBe("not-pending");
       expect(classifyDecisionAttempt(teams, { kind: "already-resolved", stored: decisionOf(http, at) })).toBe("not-pending");
     }));
@@ -213,8 +213,8 @@ describe("classifyDecisionAttempt — accepted iff the write won, duplicate iff 
 // ── decisionOf and approvalRecordOf ──────────────────────────────────────────
 
 describe("decisionOf and approvalRecordOf — one whole value, one equal record", () => {
-  test("FR-028: the decision carries the attempt's channel, approver, activity id and action, and the decision time", () => {
-    fc.assert(fc.property(attemptArb, atArb, (attempt, at) => {
+  test("FR-028: the decision carries the attempt's channel, approver, activity id and action, and the decision time", async () => {
+    await fc.assert(fc.property(attemptArb, atArb, (attempt, at) => {
       const decision = decisionOf(attempt, at);
       expect(decision.channel).toBe(attempt.channel);
       expect(decision.approver).toEqual(attempt.approver);
@@ -227,8 +227,8 @@ describe("decisionOf and approvalRecordOf — one whole value, one equal record"
     }));
   });
 
-  test("FR-028: the approval record is the decision's channel, approver and activity id at the gate, with its action kind and time only", () => {
-    fc.assert(fc.property(decisionArb, nodeIdArb, (decision, gate) => {
+  test("FR-028: the approval record is the decision's channel, approver and activity id at the gate, with its action kind and time only", async () => {
+    await fc.assert(fc.property(decisionArb, nodeIdArb, (decision, gate) => {
       const record = approvalRecordOf(gate, decision);
       const expected: ApprovalRecord =
         decision.channel === "teams"
@@ -257,8 +257,8 @@ const identityArb: fc.Arbitrary<AuthIdentity | TeamsApprover> = fc.oneof(
 );
 
 describe("authorizeApproval — agrees with canAccessDag", () => {
-  test("AS-043: Ok exactly when canAccessDag admits the identity to the run's owner team, else unauthorized", () => {
-    fc.assert(fc.property(identityArb, teamArb, (identity, owner) => {
+  test("AS-043: Ok exactly when canAccessDag admits the identity to the run's owner team, else unauthorized", async () => {
+    await fc.assert(fc.property(identityArb, teamArb, (identity, owner) => {
       const decided = authorizeApproval(identity, owner);
       expect(decided.ok).toBe(canAccessDag(identity, owner));
       if (!decided.ok) expect(decided.error).toBe("unauthorized");
@@ -276,8 +276,8 @@ const ownerArb: fc.Arbitrary<Team | undefined> = fc.option(teamArb, { nil: undef
 const fieldsOf = (attempt: ApprovalAttempt): DecideAttemptFields | UnknownRunAttempt | UnauthorizedAttempt => attempt;
 
 describe("approvalAttemptOf and unknownRunAttemptOf — the service's one authorization of a channel's request", () => {
-  test("AS-043: over HTTP, unauthorized exactly when the run is known and canAccessDag refuses, unknown-run at an unknown run; always naming httpApproverOf", () => {
-    fc.assert(fc.property(httpIdentityArb, ownerArb, gateArb, actionArb, (identity, owner, gate, action) => {
+  test("AS-043: over HTTP, unauthorized exactly when the run is known and canAccessDag refuses, unknown-run at an unknown run; always naming httpApproverOf", async () => {
+    await fc.assert(fc.property(httpIdentityArb, ownerArb, gateArb, actionArb, (identity, owner, gate, action) => {
       const attempt = attemptAtRunOf({ channel: "http", identity, gate, action }, owner);
       const approver = httpApproverOf(identity);
       expect(fieldsOf(attempt)).toEqual(
@@ -290,8 +290,8 @@ describe("approvalAttemptOf and unknownRunAttemptOf — the service's one author
     }));
   });
 
-  test("AS-043: a mapped Teams clicker decides exactly when canAccessDag admits it to a known run's owner, named by object id and activity id only", () => {
-    fc.assert(fc.property(teamsMemberArb, ownerArb, activityIdArb, gateArb, actionArb, (clicker, owner, teamsActivityId, gate, action) => {
+  test("AS-043: a mapped Teams clicker decides exactly when canAccessDag admits it to a known run's owner, named by object id and activity id only", async () => {
+    await fc.assert(fc.property(teamsMemberArb, ownerArb, activityIdArb, gateArb, actionArb, (clicker, owner, teamsActivityId, gate, action) => {
       const attempt = attemptAtRunOf({ channel: "teams", clicker, teamsActivityId, gate, action }, owner);
       const approver: TeamsApproverRef = { kind: "teams-user", aadObjectId: clicker.aadObjectId };
       expect(fieldsOf(attempt)).toEqual(
@@ -304,8 +304,8 @@ describe("approvalAttemptOf and unknownRunAttemptOf — the service's one author
     }));
   });
 
-  test("at an unknown run no request is a decide attempt: one naming an approver is unknown-run, a click naming none unauthorized", () => {
-    fc.assert(fc.property(httpIdentityArb, teamsMemberArb, oidArb, activityIdArb, gateArb, actionArb, (identity, clicker, aadObjectId, teamsActivityId, gate, action) => {
+  test("at an unknown run no request is a decide attempt: one naming an approver is unknown-run, a click naming none unauthorized", async () => {
+    await fc.assert(fc.property(httpIdentityArb, teamsMemberArb, oidArb, activityIdArb, gateArb, actionArb, (identity, clicker, aadObjectId, teamsActivityId, gate, action) => {
       const cases: readonly (readonly [ApprovalRequest, "unknown-run" | "unauthorized"])[] = [
         [{ channel: "http", identity, gate, action }, "unknown-run"],
         [{ channel: "teams", clicker, teamsActivityId, gate, action }, "unknown-run"],
@@ -316,8 +316,8 @@ describe("approvalAttemptOf and unknownRunAttemptOf — the service's one author
     }));
   });
 
-  test("AS-043: an object id the approver-team map does not hold is refused at every known run, and a click with none at every run", () => {
-    fc.assert(fc.property(oidArb, ownerArb, activityIdArb, gateArb, actionArb, (aadObjectId, owner, teamsActivityId, gate, action) => {
+  test("AS-043: an object id the approver-team map does not hold is refused at every known run, and a click with none at every run", async () => {
+    await fc.assert(fc.property(oidArb, ownerArb, activityIdArb, gateArb, actionArb, (aadObjectId, owner, teamsActivityId, gate, action) => {
       const unmapped = attemptAtRunOf({ channel: "teams", clicker: { kind: "unmapped", aadObjectId }, teamsActivityId, gate, action }, owner);
       expect(unmapped.kind).toBe(owner === undefined ? "unknown-run" : "unauthorized");
       expect(unmapped.approver).toEqual({ kind: "teams-user", aadObjectId });
@@ -328,8 +328,8 @@ describe("approvalAttemptOf and unknownRunAttemptOf — the service's one author
     }));
   });
 
-  test("requestApproverOf names the approver the attempt names, authorized or not", () => {
-    fc.assert(fc.property(httpIdentityArb, teamsMemberArb, ownerArb, activityIdArb, (identity, clicker, owner, teamsActivityId) => {
+  test("requestApproverOf names the approver the attempt names, authorized or not", async () => {
+    await fc.assert(fc.property(httpIdentityArb, teamsMemberArb, ownerArb, activityIdArb, (identity, clicker, owner, teamsActivityId) => {
       const requests: readonly ApprovalRequest[] = [
         { channel: "http", identity, gate: { kind: "current" }, action: { kind: "approve" } },
         { channel: "teams", clicker, teamsActivityId, gate: { kind: "current" }, action: { kind: "approve" } },
@@ -340,12 +340,12 @@ describe("approvalAttemptOf and unknownRunAttemptOf — the service's one author
     }));
   });
 
-  test("a decide attempt's action is a DecidedAction: the actor is stripped, and the type admits none", () => {
+  test("a decide attempt's action is a DecidedAction: the actor is stripped, and the type admits none", async () => {
     const named: HumanAction = { kind: "reject", reason: "no", actor: "mallory" };
     // @ts-expect-error a HumanAction may name an actor; a DecidedAction (what a decision stores) may not.
     const unstripped: DecidedAction = named;
     expect<unknown>(unstripped).toBe(named);
-    fc.assert(fc.property(teamArb, (owner) => {
+    await fc.assert(fc.property(teamArb, (owner) => {
       const attempt = approvalAttemptOf({ channel: "http", identity: { kind: "admin" }, gate: { kind: "current" }, action: named }, owner);
       const decided: DecidedAction | undefined = attempt.kind === "decide" ? attempt.action : undefined;
       expect(decided).toEqual({ kind: "reject", reason: "no" });
@@ -358,16 +358,16 @@ describe("approvalAttemptOf and unknownRunAttemptOf — the service's one author
 const GUID_IN_TEXT = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
 describe("approverDisplayOf — never renders an object id it was not given", () => {
-  test("every GUID the display shows is one the approver itself carries", () => {
-    fc.assert(fc.property(approverArb, (approver) => {
+  test("every GUID the display shows is one the approver itself carries", async () => {
+    await fc.assert(fc.property(approverArb, (approver) => {
       const display = approverDisplayOf(approver);
       expect(display.length).toBeGreaterThan(0);
       for (const shown of display.match(GUID_IN_TEXT) ?? []) expect(JSON.stringify(approver)).toContain(shown);
     }));
   });
 
-  test("a realm user is shown by realm subject, never by Entra object id or tenant; a Teams user by object id; an unknown approver by no id", () => {
-    fc.assert(fc.property(realmSubArb, principalArb, oidArb, (realmSub, entra, aadObjectId) => {
+  test("a realm user is shown by realm subject, never by Entra object id or tenant; a Teams user by object id; an unknown approver by no id", async () => {
+    await fc.assert(fc.property(realmSubArb, principalArb, oidArb, (realmSub, entra, aadObjectId) => {
       const realm = approverDisplayOf({ kind: "realm-user", realmSub, entra });
       expect(realm).toContain(realmSub);
       expect(realm).not.toContain(entra.oid);
@@ -395,8 +395,8 @@ const executesAsArb: fc.Arbitrary<ExecutesAs> = fc.oneof(
 );
 
 describe("describeActingPrincipal — the acting principal as the approver is shown it", () => {
-  test("AS-043: names the agent client and every capability it acts on as itself; the initiator and the delegated capabilities exactly when delegating", () => {
-    fc.assert(fc.property(executesAsArb, (executesAs) => {
+  test("AS-043: names the agent client and every capability it acts on as itself; the initiator and the delegated capabilities exactly when delegating", async () => {
+    await fc.assert(fc.property(executesAsArb, (executesAs) => {
       const text = describeActingPrincipal(executesAs);
       expect(text).toContain(executesAs.agent);
       for (const capability of executesAs.asAgent) expect(text).toContain(capability);
@@ -419,21 +419,21 @@ describe("describeActingPrincipal — the acting principal as the approver is sh
 const stored = (value: unknown): unknown => fromJson(toJson(value));
 
 describe("parseStoredDecision — one whole HitlDecision, or corrupt", () => {
-  test("FR-028: every decision reads back as written", () => {
-    fc.assert(fc.property(decisionArb, (decision) => {
+  test("FR-028: every decision reads back as written", async () => {
+    await fc.assert(fc.property(decisionArb, (decision) => {
       expect(parseStoredDecision(stored(decision))).toEqual({ ok: true, value: decision });
     }));
   });
 
-  test("FR-028: an http decision with a teams-user approver, or a teams decision with an http approver, is corrupt", () => {
-    fc.assert(fc.property(decisionArb, teamsApproverArb, httpApproverArb, (decision, teamsUser, httpUser) => {
+  test("FR-028: an http decision with a teams-user approver, or a teams decision with an http approver, is corrupt", async () => {
+    await fc.assert(fc.property(decisionArb, teamsApproverArb, httpApproverArb, (decision, teamsUser, httpUser) => {
       const mismatched = decision.channel === "http" ? { ...decision, approver: teamsUser } : { ...decision, approver: httpUser };
       expect(parseStoredDecision(stored(mismatched)).ok).toBe(false);
     }));
   });
 
-  test("FR-028: a teams decision without its activity id, an http decision carrying one, and a record without an approver are corrupt", () => {
-    fc.assert(fc.property(decisionArb, activityIdArb, (decision, activityId) => {
+  test("FR-028: a teams decision without its activity id, an http decision carrying one, and a record without an approver are corrupt", async () => {
+    await fc.assert(fc.property(decisionArb, activityIdArb, (decision, activityId) => {
       const { approver: _approver, ...withoutApprover } = decision;
       expect(parseStoredDecision(stored(withoutApprover)).ok).toBe(false);
       if (decision.channel === "teams") {
@@ -445,20 +445,20 @@ describe("parseStoredDecision — one whole HitlDecision, or corrupt", () => {
     }));
   });
 
-  test("a bare HumanAction (the pre-approver decision value) is corrupt", () => {
-    fc.assert(fc.property(actionArb, (action) => {
+  test("a bare HumanAction (the pre-approver decision value) is corrupt", async () => {
+    await fc.assert(fc.property(actionArb, (action) => {
       expect(parseStoredDecision(stored(action)).ok).toBe(false);
     }));
   });
 
-  test("AS-043: a stored decision whose action names an actor is corrupt: its approver is the one statement of who decided", () => {
-    fc.assert(fc.property(decisionArb, fc.string(), (decision, actor) => {
+  test("AS-043: a stored decision whose action names an actor is corrupt: its approver is the one statement of who decided", async () => {
+    await fc.assert(fc.property(decisionArb, fc.string(), (decision, actor) => {
       expect(parseStoredDecision(stored({ ...decision, action: { ...decision.action, actor } })).ok).toBe(false);
     }));
   });
 
-  test("AS-043: the decision an attempt writes carries no actor, even when the attempt's action named one", () => {
-    fc.assert(fc.property(channelArb, actionArb, gateArb, fc.string(), atArb, (channel, action, gate, actor, at) => {
+  test("AS-043: the decision an attempt writes carries no actor, even when the attempt's action named one", async () => {
+    await fc.assert(fc.property(channelArb, actionArb, gateArb, fc.string(), atArb, (channel, action, gate, actor, at) => {
       const decision = decisionOf(attemptFrom(channel, { ...action, actor }, gate), at);
       expect(decision.action).not.toHaveProperty("actor");
       expect(decision.action).toEqual(action);

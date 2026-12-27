@@ -8,7 +8,7 @@
 //    `isDeepStrictEqual(fromJson(toJson(v)), v)` holds.
 
 import { describe, expect, test } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { isDeepStrictEqual } from "node:util";
 import { assertExactRoundTrip, assertLosslessEvent } from "../file/event-record.js";
 import { fromJson, toJson } from "../state-machine/serialize.js";
@@ -113,8 +113,8 @@ const nested = (levels: number): unknown => {
 };
 
 describe("assertLosslessEvent keeps the previous walk's verdicts and messages", () => {
-  test("over arbitrary and hostile values", () => {
-    fc.assert(fc.property(value, (v) => {
+  test("over arbitrary and hostile values", async () => {
+    await fc.assert(fc.property(value, (v) => {
       expect(current(v)).toBe(legacy(v));
     }), { numRuns: 20_000 });
   });
@@ -139,8 +139,8 @@ describe("assertExactRoundTrip accepts exactly what restores deep-strictly-equal
     }
   };
 
-  test("over arbitrary and hostile values", () => {
-    fc.assert(fc.property(primitiveKeyedValue, (v) => {
+  test("over arbitrary and hostile values", async () => {
+    await fc.assert(fc.property(primitiveKeyedValue, (v) => {
       expect(outcome(() => assertExactRoundTrip(v)) === "accepted").toBe(restoresExactly(v));
     }), { numRuns: 20_000 });
   });

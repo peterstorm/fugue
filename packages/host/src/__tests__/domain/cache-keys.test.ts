@@ -118,8 +118,8 @@ describe("cache key builders — prefix-containment property (SECURITY: AD-4 / S
   // break out of the tenant prefix.
   const keyArb = fc.string({ minLength: 1 });
 
-  it("EVERY builder output is prefixed `fugue:<tenant>:` for any tenant + inputs", () => {
-    fc.assert(
+  it("EVERY builder output is prefixed `fugue:<tenant>:` for any tenant + inputs", async () => {
+    await fc.assert(
       fc.property(tenantArb, idArb, idArb, keyArb, (t, d, r, k) => {
         const prefix = `fugue:${t}:`;
         const keys = [
@@ -135,8 +135,8 @@ describe("cache key builders — prefix-containment property (SECURITY: AD-4 / S
     );
   });
 
-  it("two DISTINCT tenants have prefix-disjoint, non-colliding namespaces for identical inputs", () => {
-    fc.assert(
+  it("two DISTINCT tenants have prefix-disjoint, non-colliding namespaces for identical inputs", async () => {
+    await fc.assert(
       fc.property(tenantArb, tenantArb, idArb, idArb, keyArb, (tA, tB, d, r, k) => {
         fc.pre(tA !== tB);
         const prefixA = `fugue:${tA}:`;

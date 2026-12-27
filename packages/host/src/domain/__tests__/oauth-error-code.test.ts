@@ -62,9 +62,9 @@ describe("isOAuthErrorCode", () => {
     for (const value of NOT_CODES) expect(isOAuthErrorCode(value)).toBe(false);
   });
 
-  test("property: holds iff the value is one of the listed codes", () => {
+  test("property: holds iff the value is one of the listed codes", async () => {
     const known = new Set<unknown>(CODES);
-    fc.assert(
+    await fc.assert(
       fc.property(fc.oneof(fc.constantFrom(...CODES), fc.string(), fc.anything()), (value) => {
         expect(isOAuthErrorCode(value)).toBe(known.has(value));
       }),

@@ -110,12 +110,12 @@ const copyOf = <T>(value: T): T => structuredClone(value);
 // ── Properties ───────────────────────────────────────────────────────────────
 
 describe("LC-2 transitionRunStatus: exactly the declared transitions", () => {
-  test("every (kind, update kind) pair: accepted iff LC-2 declares it (terminal self-rows as their byte-equal rewrite)", () => {
+  test("every (kind, update kind) pair: accepted iff LC-2 declares it (terminal self-rows as their byte-equal rewrite)", async () => {
     const accepted: string[] = [];
     for (const from of KINDS) {
       for (const to of UPDATE_KINDS) {
-        const current = fc.sample(statusArbOf(from), { numRuns: 1, seed: 7 })[0]!;
-        const next = from === to ? (copyOf(current) as RunStatusUpdate) : (fc.sample(statusArbOf(to), { numRuns: 1, seed: 11 })[0] as RunStatusUpdate);
+        const current = (await fc.sample(statusArbOf(from), { numRuns: 1, seed: 7 }))[0]!;
+        const next = from === to ? (copyOf(current) as RunStatusUpdate) : ((await fc.sample(statusArbOf(to), { numRuns: 1, seed: 11 }))[0] as RunStatusUpdate);
         if (transitionRunStatus(current, next).ok) accepted.push(`${from} -> ${to}`);
       }
     }
@@ -124,8 +124,8 @@ describe("LC-2 transitionRunStatus: exactly the declared transitions", () => {
     );
   });
 
-  test("a declared pair from a live state accepts the requested update unchanged, whatever its fields", () => {
-    fc.assert(
+  test("a declared pair from a live state accepts the requested update unchanged, whatever its fields", async () => {
+    await fc.assert(
       fc.property(statusArb, updateArb, (current, next) => {
         fc.pre(!TERMINAL.includes(current.kind) && declared(current.kind, next.kind));
         expect(transitionRunStatus(current, next)).toEqual({ ok: true, value: next });
@@ -134,8 +134,8 @@ describe("LC-2 transitionRunStatus: exactly the declared transitions", () => {
     );
   });
 
-  test("an undeclared pair is an undeclared-transition refusal naming both kinds", () => {
-    fc.assert(
+  test("an undeclared pair is an undeclared-transition refusal naming both kinds", async () => {
+    await fc.assert(
       fc.property(statusArb, updateArb, (current, next) => {
         fc.pre(!declared(current.kind, next.kind));
         expect(transitionRunStatus(current, next)).toEqual({
@@ -147,8 +147,8 @@ describe("LC-2 transitionRunStatus: exactly the declared transitions", () => {
     );
   });
 
-  test("the machine's verdict is the oracle's for every generated (state, update)", () => {
-    fc.assert(
+  test("the machine's verdict is the oracle's for every generated (state, update)", async () => {
+    await fc.assert(
       fc.property(statusArb, updateArb, (current, next) => {
         const expected = declared(current.kind, next.kind)
           && (!TERMINAL.includes(current.kind) || JSON.stringify(current) === JSON.stringify(next));
@@ -162,8 +162,8 @@ describe("LC-2 transitionRunStatus: exactly the declared transitions", () => {
 describe("LC-2 terminal rows accept only a byte-equal rewrite", () => {
   const terminalArb = fc.constantFrom<Kind>(...TERMINAL).chain(statusArbOf);
 
-  test("an equal copy of a terminal status is accepted and answered as written (idempotent settle)", () => {
-    fc.assert(
+  test("an equal copy of a terminal status is accepted and answered as written (idempotent settle)", async () => {
+    await fc.assert(
       fc.property(terminalArb, (current) => {
         const rewrite = copyOf(current) as RunStatusUpdate;
         expect(transitionRunStatus(current, rewrite)).toEqual({ ok: true, value: rewrite });
@@ -171,8 +171,8 @@ describe("LC-2 terminal rows accept only a byte-equal rewrite", () => {
     );
   });
 
-  test("a different terminal of the same kind is a terminal-rewrite refusal", () => {
-    fc.assert(
+  test("a different terminal of the same kind is a terminal-rewrite refusal", async () => {
+    await fc.assert(
       fc.property(terminalArb, terminalArb, (current, next) => {
         fc.pre(current.kind === next.kind && JSON.stringify(current) !== JSON.stringify(next));
         expect<unknown>(transitionRunStatus(current, next as RunStatusUpdate)).toEqual({
@@ -183,8 +183,8 @@ describe("LC-2 terminal rows accept only a byte-equal rewrite", () => {
     );
   });
 
-  test("no update leaves a terminal state for another state: resurrection is refused", () => {
-    fc.assert(
+  test("no update leaves a terminal state for another state: resurrection is refused", async () => {
+    await fc.assert(
       fc.property(terminalArb, updateArb, (current, next) => {
         fc.pre(next.kind !== current.kind);
         const result = transitionRunStatus(current, next);
@@ -196,8 +196,8 @@ describe("LC-2 terminal rows accept only a byte-equal rewrite", () => {
 });
 
 describe("LC-2 re-authorization states", () => {
-  test("no entry into reauthorized but from awaiting-reauthorization", () => {
-    fc.assert(
+  test("no entry into reauthorized but from awaiting-reauthorization", async () => {
+    await fc.assert(
       fc.property(statusArb, statusArbOf("reauthorized"), (current, next) => {
         expect(transitionRunStatus(current, next as RunStatusUpdate).ok).toBe(current.kind === "awaiting-reauthorization");
       }),
@@ -205,8 +205,8 @@ describe("LC-2 re-authorization states", () => {
     );
   });
 
-  test("a parked run leaves awaiting-reauthorization only by re-authorization or failure", () => {
-    fc.assert(
+  test("a parked run leaves awaiting-reauthorization only by re-authorization or failure", async () => {
+    await fc.assert(
       fc.property(statusArbOf("awaiting-reauthorization"), updateArb, (current, next) => {
         expect(transitionRunStatus(current, next).ok).toBe(next.kind === "reauthorized" || next.kind === "failed");
       }),
@@ -214,8 +214,8 @@ describe("LC-2 re-authorization states", () => {
     );
   });
 
-  test("a run parks awaiting-reauthorization only from running; a re-park of a parked run is refused", () => {
-    fc.assert(
+  test("a run parks awaiting-reauthorization only from running; a re-park of a parked run is refused", async () => {
+    await fc.assert(
       fc.property(statusArb, statusArbOf("awaiting-reauthorization"), (current, next) => {
         expect(transitionRunStatus(current, next as RunStatusUpdate).ok).toBe(current.kind === "running");
       }),
@@ -223,8 +223,8 @@ describe("LC-2 re-authorization states", () => {
     );
   });
 
-  test("a reauthorized run leaves only for running (the resume slice)", () => {
-    fc.assert(
+  test("a reauthorized run leaves only for running (the resume slice)", async () => {
+    await fc.assert(
       fc.property(statusArbOf("reauthorized"), updateArb, (current, next) => {
         expect(transitionRunStatus(current, next).ok).toBe(next.kind === "running");
       }),
@@ -240,8 +240,8 @@ describe("LC-2 queued is create-only", () => {
     expect<string>(queued.kind).toBe("queued");
   });
 
-  test("queued is left only for running", () => {
-    fc.assert(
+  test("queued is left only for running", async () => {
+    await fc.assert(
       fc.property(updateArb, (next) => {
         expect(transitionRunStatus({ kind: "queued" }, next).ok).toBe(next.kind === "running");
       }),
@@ -250,8 +250,8 @@ describe("LC-2 queued is create-only", () => {
 });
 
 describe("isTerminalRunStatus", () => {
-  test("is true exactly for completed and failed: the two states no update leaves", () => {
-    fc.assert(
+  test("is true exactly for completed and failed: the two states no update leaves", async () => {
+    await fc.assert(
       fc.property(statusArb, (status) => {
         expect(isTerminalRunStatus(status)).toBe(TERMINAL.includes(status.kind));
       }),

@@ -112,7 +112,7 @@ describe("createHttpRealmAssertionMint — the realm request", () => {
 
   test("FR-003: no realm request is a token exchange, whatever the capability (every body client_credentials, two grants, no subject)", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.stringMatching(/^msgraph:[a-z]{1,8}\.[a-z]{1,8}$/), async (name) => {
+      fc.property(fc.stringMatching(/^msgraph:[a-z]{1,8}\.[a-z]{1,8}$/), async (name) => {
         const realm = fakeRealm(minted(GRANTED));
         await mintFor(realm.http).mintFederationAssertion(AGENT, admittedGraphCapability(name), liveSignal());
         expect(realm.calls()).toHaveLength(1);
@@ -210,7 +210,7 @@ describe("createHttpRealmAssertionMint — every non-2xx is handed to classifyTo
     ] as const satisfies readonly OAuthErrorCode[];
     const nonSuccess = fc.oneof(fc.integer({ min: 100, max: 199 }), fc.integer({ min: 300, max: 599 }));
     await fc.assert(
-      fc.asyncProperty(nonSuccess, fc.option(fc.constantFrom(...codes), { nil: undefined }), async (status, error) => {
+      fc.property(nonSuccess, fc.option(fc.constantFrom(...codes), { nil: undefined }), async (status, error) => {
         const json = error === undefined ? {} : { error, error_description: "ignored text" };
         const failure: TokenEndpointFailure =
           error === undefined ? { kind: "status", status, errorCodes: [] } : { kind: "status", status, error, errorCodes: [] };
@@ -334,7 +334,7 @@ describe("createHttpRealmAssertionMint — transport rejections and the caller's
       }),
     );
     await fc.assert(
-      fc.asyncProperty(behaviour, async (answer) => {
+      fc.property(behaviour, async (answer) => {
         const r = await mintOver(lawlessRealm(answer));
         expect(typeof r.ok).toBe("boolean");
       }),

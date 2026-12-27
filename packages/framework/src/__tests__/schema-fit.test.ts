@@ -267,43 +267,51 @@ const sampled = fc.letrec<{ node: Sampled; leaf: Sampled }>((tie) => ({
   ),
 })).node;
 
-const outputsOf = ({ schema, raw }: Sampled, count: number, seed: number): readonly unknown[] =>
-  fc.sample(raw, { numRuns: count, seed }).flatMap((value) => {
+const outputsOf = async ({ schema, raw }: Sampled, count: number, seed: number): Promise<readonly unknown[]> =>
+  (await fc.sample(raw, { numRuns: count, seed })).flatMap((value) => {
     const parsed = schema.safeParse(value);
     return parsed.success ? [parsed.data] : [];
   });
 
+/** The first draw with a `wanted` output, or none: what is wanted can be rare, so each draw is ten times the last. */
+const outputsWith = async (sampled: Sampled, seed: number, wanted: (output: unknown) => boolean): Promise<readonly unknown[]> => {
+  for (const count of [20, 200, 2000]) {
+    const outputs = await outputsOf(sampled, count, seed);
+    if (outputs.some(wanted)) return outputs;
+  }
+  return [];
+};
+
 const RUNS = 1000;
 
 describe("schemaFit — properties", () => {
-  it("incompatible: the consumer really refuses a value the producer returns", () => {
+  it("incompatible: the consumer really refuses a value the producer returns", async () => {
     let seen = 0;
-    fc.assert(fc.property(sampled, sampled, fc.integer(), (producer, consumer, seed) => {
+    await fc.assert(fc.property(sampled, sampled, fc.integer(), async (producer, consumer, seed) => {
       const fit = schemaFit(producer.schema, consumer.schema);
       if (fit.kind !== "incompatible") return;
       seen++;
       const isRefused = (value: unknown): boolean => !consumer.schema.safeParse(value).success;
       if (fit.rejects === "every") {
-        // Few raw values may parse: draw more only while none does.
-        const outputs = [20, 200, 2000].reduce<readonly unknown[]>((found, count) => (found.length > 0 ? found : outputsOf(producer, count, seed)), []);
+        // Few raw values may parse.
+        const outputs = await outputsWith(producer, seed, () => true);
         expect(outputs.length).toBeGreaterThan(0);
         expect(outputs.every(isRefused)).toBe(true);
         return;
       }
-      // A counterexample can be rare in a deep union: draw more only while none is found.
-      const found = [20, 200, 2000].some((count) => outputsOf(producer, count, seed).some(isRefused));
-      expect(found).toBe(true);
+      // A counterexample can be rare in a deep union.
+      expect((await outputsWith(producer, seed, isRefused)).length).toBeGreaterThan(0);
     }), { numRuns: RUNS });
     expect(seen).toBeGreaterThan(200);
   });
 
-  it("compatible: the consumer accepts every value the producer returns", () => {
+  it("compatible: the consumer accepts every value the producer returns", async () => {
     let seen = 0;
     const pair = fc.oneof(fc.tuple(sampled, sampled), sampled.map((s): [Sampled, Sampled] => [s, s]));
-    fc.assert(fc.property(pair, fc.integer(), ([producer, consumer], seed) => {
+    await fc.assert(fc.property(pair, fc.integer(), async ([producer, consumer], seed) => {
       if (schemaFit(producer.schema, consumer.schema).kind !== "compatible") return;
       seen++;
-      for (const value of outputsOf(producer, 50, seed)) expect(consumer.schema.safeParse(value).success).toBe(true);
+      for (const value of await outputsOf(producer, 50, seed)) expect(consumer.schema.safeParse(value).success).toBe(true);
     }), { numRuns: RUNS });
     expect(seen).toBeGreaterThan(200);
   });

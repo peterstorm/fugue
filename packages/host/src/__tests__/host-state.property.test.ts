@@ -86,8 +86,8 @@ const isServingPhase = (state: HostState): boolean =>
 // ── Property Tests ─────────────────────────────────────────────────────────
 
 describe("HostState property tests", () => {
-  it("INVARIANT: registry is never lost from a serving state", () => {
-    fc.assert(
+  it("INVARIANT: registry is never lost from a serving state", async () => {
+    await fc.assert(
       fc.property(
         fc.array(actionArb, { minLength: 1, maxLength: 30 }),
         (actions) => {
@@ -107,8 +107,8 @@ describe("HostState property tests", () => {
     );
   });
 
-  it("INVARIANT: canServeRequests matches serving phases exactly", () => {
-    fc.assert(
+  it("INVARIANT: canServeRequests matches serving phases exactly", async () => {
+    await fc.assert(
       fc.property(
         fc.array(actionArb, { minLength: 1, maxLength: 30 }),
         (actions) => {
@@ -125,8 +125,8 @@ describe("HostState property tests", () => {
     );
   });
 
-  it("INVARIANT: servingRegistry is the registry exactly when the host can serve", () => {
-    fc.assert(
+  it("INVARIANT: servingRegistry is the registry exactly when the host can serve", async () => {
+    await fc.assert(
       fc.property(
         fc.array(actionArb, { minLength: 1, maxLength: 30 }),
         (actions) => {
@@ -143,8 +143,8 @@ describe("HostState property tests", () => {
     );
   });
 
-  it("INVARIANT: drainComplete is reachable from any serving state", () => {
-    fc.assert(
+  it("INVARIANT: drainComplete is reachable from any serving state", async () => {
+    await fc.assert(
       fc.property(
         fc.array(actionArb, { minLength: 1, maxLength: 20 }),
         (actions) => {
@@ -173,8 +173,8 @@ describe("HostState property tests", () => {
     );
   });
 
-  it("INVARIANT: no action sequence from stopped produces a non-stopped state", () => {
-    fc.assert(
+  it("INVARIANT: no action sequence from stopped produces a non-stopped state", async () => {
+    await fc.assert(
       fc.property(
         fc.array(actionArb, { minLength: 1, maxLength: 20 }),
         (actions) => {
@@ -194,8 +194,8 @@ describe("HostState property tests", () => {
     );
   });
 
-  it("INVARIANT: applying an invalid transition never crashes", () => {
-    fc.assert(
+  it("INVARIANT: applying an invalid transition never crashes", async () => {
+    await fc.assert(
       fc.property(
         fc.array(actionArb, { minLength: 1, maxLength: 50 }),
         (actions) => {

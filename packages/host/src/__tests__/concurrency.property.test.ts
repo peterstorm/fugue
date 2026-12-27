@@ -21,8 +21,11 @@ import {
 // ── Properties ─────────────────────────────────────────────────────────────
 
 describe("concurrency properties", () => {
-  test("acquire N then release N in order → global.current === 0", () => {
-    fc.assert(
+  test.each<[string, (tokens: readonly AcquireToken[]) => readonly AcquireToken[]]>([
+    ["order", (tokens) => tokens],
+    ["reverse order", (tokens) => [...tokens].reverse()],
+  ])("acquire N then release N in %s → global.current === 0", async (_order, inOrder) => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1, max: 50 }),
         fc.integer({ min: 1, max: 20 }),
@@ -42,7 +45,7 @@ describe("concurrency properties", () => {
           }
 
           // Release all tokens
-          for (const token of tokens) {
+          for (const token of inOrder(tokens)) {
             state = release(state, token);
           }
 
@@ -52,38 +55,8 @@ describe("concurrency properties", () => {
     );
   });
 
-  test("acquire N then release N in reverse order → global.current === 0", () => {
-    fc.assert(
-      fc.property(
-        fc.integer({ min: 1, max: 50 }),
-        fc.integer({ min: 1, max: 20 }),
-        (globalMax, n) => {
-          const effectiveN = Math.min(n, globalMax);
-          let state = initConcurrency(globalMax, globalMax);
-          const tokens: AcquireToken[] = [];
-          const id = dagId("test-dag");
-
-          for (let i = 0; i < effectiveN; i++) {
-            const result = acquire(state, id, i);
-            if (result.ok) {
-              state = result.value.state;
-              tokens.push(result.value.token);
-            }
-          }
-
-          // Release in reverse order
-          for (let i = tokens.length - 1; i >= 0; i--) {
-            state = release(state, tokens[i]!);
-          }
-
-          expect(state.global.current).toBe(0);
-        },
-      ),
-    );
-  });
-
-  test("global.current never exceeds global.max", () => {
-    fc.assert(
+  test("global.current never exceeds global.max", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1, max: 100 }),
         fc.integer({ min: 1, max: 200 }),
@@ -104,8 +77,8 @@ describe("concurrency properties", () => {
     );
   });
 
-  test("acquire at exact capacity returns error", () => {
-    fc.assert(
+  test("acquire at exact capacity returns error", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1, max: 50 }),
         (max) => {
@@ -130,8 +103,8 @@ describe("concurrency properties", () => {
     );
   });
 
-  test("release never makes current go below zero", () => {
-    fc.assert(
+  test("release never makes current go below zero", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1, max: 50 }),
         fc.integer({ min: 0, max: 10 }),
@@ -164,8 +137,8 @@ describe("concurrency properties", () => {
     );
   });
 
-  test("multiple DAGs don't interfere with each other's per-DAG limits", () => {
-    fc.assert(
+  test("multiple DAGs don't interfere with each other's per-DAG limits", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 2, max: 10 }),
         fc.integer({ min: 1, max: 5 }),

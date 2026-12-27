@@ -148,8 +148,8 @@ describe("parseTenantConfig — one typed fault per invariant", () => {
     expect(faultOf({ ...valid(), admission: { maxConcurrentRuns: -1, maxQueuedRuns: -1 } })?.kind).toBe("invalid-admission-limits");
   });
 
-  it("property: a valid config parses to an active config carrying its fields, detached from the input", () => {
-    fc.assert(fc.property(
+  it("property: a valid config parses to an active config carrying its fields, detached from the input", async () => {
+    await fc.assert(fc.property(
       fc.constantFrom("a", "b", "c"),
       fc.nat({ max: 1_000 }),
       fc.nat({ max: 1_000 }),
@@ -224,8 +224,8 @@ describe("tenantConfig parse boundary", () => {
     expect(isOk(tenantConfig({ ...makeConfig("a"), dagsRoot: "/dags/a/releases/current" }))).toBe(true);
   });
 
-  it("property: a tenant can never claim another tenant's fs or DAG subtree", () => {
-    fc.assert(fc.property(
+  it("property: a tenant can never claim another tenant's fs or DAG subtree", async () => {
+    await fc.assert(fc.property(
       fc.constantFrom("a", "b", "c"),
       fc.constantFrom("a", "b", "c"),
       (owner, other) => {
@@ -479,8 +479,8 @@ describe("registryOf parse boundary", () => {
     expect(isOk(parsed)).toBe(true);
   });
 
-  it("property: any two distinct active tenant ids sharing a team are rejected", () => {
-    fc.assert(
+  it("property: any two distinct active tenant ids sharing a team are rejected", async () => {
+    await fc.assert(
       fc.property(fc.string({ minLength: 1, maxLength: 40 }), (team) => {
         const a = makeConfig("a", { team: markTeam(team) });
         const b = makeConfig("b", { team: markTeam(team) });
@@ -642,8 +642,8 @@ const snapshot = (reg: TenantRegistry): string =>
   );
 
 describe("property: idempotency (SC-009)", () => {
-  it("repeating any register is a no-op — identical end state", () => {
-    fc.assert(
+  it("repeating any register is a no-op — identical end state", async () => {
+    await fc.assert(
       fc.property(idArb, fc.constantFrom("/x", "/y"), fc.array(actionArb, { maxLength: 20 }), (id, fsRoot, prefix) => {
         // Build an arbitrary base registry.
         let base = emptyRegistry();
@@ -660,8 +660,8 @@ describe("property: idempotency (SC-009)", () => {
     );
   });
 
-  it("repeating any deregister is a no-op — identical end state, clock not bumped", () => {
-    fc.assert(
+  it("repeating any deregister is a no-op — identical end state, clock not bumped", async () => {
+    await fc.assert(
       fc.property(idArb, fc.array(actionArb, { maxLength: 20 }), (id, prefix) => {
         let base = emptyRegistry();
         prefix.forEach((a, i) => { base = apply(base, a, i + 1); });
@@ -676,8 +676,8 @@ describe("property: idempotency (SC-009)", () => {
     );
   });
 
-  it("transformations never mutate their input registry", () => {
-    fc.assert(
+  it("transformations never mutate their input registry", async () => {
+    await fc.assert(
       fc.property(fc.array(actionArb, { maxLength: 30 }), (actions) => {
         let reg = emptyRegistry();
         actions.forEach((a, i) => {
@@ -691,8 +691,8 @@ describe("property: idempotency (SC-009)", () => {
     );
   });
 
-  it("lookup is fail-closed for every deregistered tenant in any reachable state", () => {
-    fc.assert(
+  it("lookup is fail-closed for every deregistered tenant in any reachable state", async () => {
+    await fc.assert(
       fc.property(fc.array(actionArb, { maxLength: 30 }), (actions) => {
         let reg = emptyRegistry();
         actions.forEach((a, i) => { reg = apply(reg, a, i + 1); });
@@ -708,8 +708,8 @@ describe("property: idempotency (SC-009)", () => {
     );
   });
 
-  it("the active variant NEVER carries a deregisteredAt in any reachable state (illegal-state-free)", () => {
-    fc.assert(
+  it("the active variant NEVER carries a deregisteredAt in any reachable state (illegal-state-free)", async () => {
+    await fc.assert(
       fc.property(fc.array(actionArb, { maxLength: 30 }), (actions) => {
         let reg = emptyRegistry();
         actions.forEach((a, i) => { reg = apply(reg, a, i + 1); });

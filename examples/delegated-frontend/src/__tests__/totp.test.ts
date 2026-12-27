@@ -32,8 +32,8 @@ describe("totp", () => {
     for (const [seconds, code] of vectors) expect(totp(RFC_KEY, seconds * 1000, 8)).toBe(code);
   });
 
-  test("every code has exactly the digits asked for", () => {
-    fc.assert(
+  test("every code has exactly the digits asked for", async () => {
+    await fc.assert(
       fc.property(fc.uint8Array({ minLength: 10, maxLength: 32 }), fc.nat({ max: 2 ** 40 }), fc.constantFrom<Digits>(6, 7, 8), (key, now, digits) => {
         expect(totp(key, now, digits)).toMatch(new RegExp(`^\\d{${digits}}$`));
       }),
@@ -58,13 +58,13 @@ describe("base32Bytes", () => {
     expect(decode("MY======")).toBe("f");
   });
 
-  test("decoding is the inverse of encoding, and anything outside the alphabet is refused", () => {
+  test("decoding is the inverse of encoding, and anything outside the alphabet is refused", async () => {
     const encode = (bytes: Uint8Array): string => {
       const bits = [...bytes].map((b) => b.toString(2).padStart(8, "0")).join("");
       const padded = bits.padEnd(Math.ceil(bits.length / 5) * 5, "0");
       return (padded.match(/.{5}/g) ?? []).map((chunk) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"[parseInt(chunk, 2)]).join("");
     };
-    fc.assert(fc.property(fc.uint8Array({ minLength: 1, maxLength: 40 }), (bytes) => expect(base32Bytes(encode(bytes))).toEqual(bytes)));
+    await fc.assert(fc.property(fc.uint8Array({ minLength: 1, maxLength: 40 }), (bytes) => expect(base32Bytes(encode(bytes))).toEqual(bytes)));
     for (const bad of ["", "0189", "ab!c", "===="]) expect(base32Bytes(bad)).toBeUndefined();
   });
 });

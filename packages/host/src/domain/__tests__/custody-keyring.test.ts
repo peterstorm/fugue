@@ -35,8 +35,8 @@ describe("parseCustodyKeyring — the keyring grammar", () => {
     expect(retiredOf(keyring).get("k1")).toEqual(new Uint8Array(32).fill(5));
   });
 
-  it("round trip: any 32 bytes, base64-encoded, parse back to exactly those bytes", () => {
-    fc.assert(
+  it("round trip: any 32 bytes, base64-encoded, parse back to exactly those bytes", async () => {
+    await fc.assert(
       fc.property(fc.uint8Array({ minLength: 32, maxLength: 32 }), (bytes) => {
         const keyring = keyringOf("k", { k: Buffer.from(bytes).toString("base64") });
         expect(keyOf(keyring, "k")).toEqual(bytes);
@@ -78,8 +78,8 @@ const keyringFrom = ({ entries, active }: { readonly entries: readonly (readonly
   keyringOf(active, Object.fromEntries(entries.map(([kid, bytes]) => [kid, Buffer.from(bytes).toString("base64")])));
 
 describe("keyOf — the active key and every retired key, and nothing else", () => {
-  it("finds each configured kid's own bytes, the active kid's being the active key, and nothing for any other kid", () => {
-    fc.assert(
+  it("finds each configured kid's own bytes, the active kid's being the active key, and nothing for any other kid", async () => {
+    await fc.assert(
       fc.property(keyringArb, fc.oneof(kidArb, fc.constantFrom(...PROTOTYPE_NAMES)), ({ entries, active }, other) => {
         const keyring = keyringFrom({ entries, active });
         expect(keyOf(keyring, active)).toEqual(keyring.active.key);
@@ -89,8 +89,8 @@ describe("keyOf — the active key and every retired key, and nothing else", () 
     );
   });
 
-  it("the active kid is never retired: retired holds exactly the other configured kids, so no second copy of the active key exists", () => {
-    fc.assert(
+  it("the active kid is never retired: retired holds exactly the other configured kids, so no second copy of the active key exists", async () => {
+    await fc.assert(
       fc.property(keyringArb, ({ entries, active }) => {
         const keyring = keyringFrom({ entries, active });
         expect(retiredOf(keyring).has(active)).toBe(false);

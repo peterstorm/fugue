@@ -131,7 +131,7 @@ const mintArb = fc.record({ run: fc.nat(), capability: fc.constantFrom(MAIL_SEND
 describe("capability authority under scheduled interleavings", () => {
   it("FR-014, NFR-012: no credential is served across (identity, mode, oid), and each cell key acquires once", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.scheduler(), fc.array(runSpecArb, { minLength: 1, maxLength: 4 }), fc.array(mintArb, { minLength: 1, maxLength: 10 }), async (s, specs, requests) => {
+      fc.property(fc.scheduler(), fc.array(runSpecArb, { minLength: 1, maxLength: 4 }), fc.array(mintArb, { minLength: 1, maxLength: 10 }), async (s, specs, requests) => {
         const counts = { mint: 0, app: 0 };
         let redeems = 0;
         const custodyCellOf: RunCustodyCellOf = (bound) => ({
@@ -176,7 +176,7 @@ describe("capability authority under scheduled interleavings", () => {
     const REFRESH = "sentinel-refresh-credential-9e2b";
     const cipher = createCustodyCipher(custodyKeyringOf());
     await fc.assert(
-      fc.asyncProperty(fc.scheduler(), fc.array(fc.constantFrom(...DELEGATED), { minLength: 1, maxLength: 8 }), async (s, capabilities) => {
+      fc.property(fc.scheduler(), fc.array(fc.constantFrom(...DELEGATED), { minLength: 1, maxLength: 8 }), async (s, capabilities) => {
         const bound = boundOf({ agent: AGENTS[0]!, kind: "user-delegated", user: USERS[0]! }, 0);
         expectDelegatedBound(bound);
         const binding = custodyBindingOf(bound);
@@ -249,8 +249,8 @@ describe("decideAdmitted: the per-requirement decision before any egress", () =>
     lit: fc.boolean(),
   });
 
-  it("FR-013, FR-015: the gate decides first, then the identity, then the serving handle; a refusal is audited exactly when it has a federation subject", () => {
-    fc.assert(
+  it("FR-013, FR-015: the gate decides first, then the identity, then the serving handle; a refusal is audited exactly when it has a federation subject", async () => {
+    await fc.assert(
       fc.property(factsArb, ({ name, assigned, host, lit }) => {
         const identity = identityFor(AGENTS[0]!);
         // The oracle builds plain objects, unbranded: compared structurally.

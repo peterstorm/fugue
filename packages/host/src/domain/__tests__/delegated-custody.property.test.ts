@@ -149,8 +149,8 @@ const establishmentArb = fc.record({
 // ── LC-1: the transition table ───────────────────────────────────────────────
 
 describe("transitionCustody: exactly LC-1's pairs", () => {
-  test("a pair is accepted iff LC-1 declares it; every other pair is undeclared{from, event}", () => {
-    fc.assert(
+  test("a pair is accepted iff LC-1 declares it; every other pair is undeclared{from, event}", async () => {
+    await fc.assert(
       fc.property(fc.constantFrom(...STATES), eventArb, (state, event) => {
         const result = transitionCustody(state, event);
         const declared = DECLARED.has(`${state.kind}/${event.kind}`);
@@ -160,8 +160,8 @@ describe("transitionCustody: exactly LC-1's pairs", () => {
     );
   });
 
-  test("only reestablish leaves revoked; only establish and reestablish leave absent; refuse leaves held alone", () => {
-    fc.assert(
+  test("only reestablish leaves revoked; only establish and reestablish leave absent; refuse leaves held alone", async () => {
+    await fc.assert(
       fc.property(eventArb, (event) => {
         const leaves = (state: CustodyState) => transitionCustody(state, event).ok;
         expect(leaves(REVOKED)).toBe(event.kind === "reestablish");
@@ -179,11 +179,11 @@ describe("transitionCustody: the successors", () => {
     expect(JSON.stringify(result)).not.toContain("Y2lwaGVy");
   });
 
-  test("a guard-passing establish or reestablish from each declared source state is accepted, held over the event's own sealed value, and carries nothing else", () => {
+  test("a guard-passing establish or reestablish from each declared source state is accepted, held over the event's own sealed value, and carries nothing else", async () => {
     const declaredPairArb = fc
       .constantFrom<SealingEvent["kind"]>("establish", "reestablish")
       .chain((kind) => fc.tuple(fc.constantFrom(...declaredSourcesOf(kind)), guardedEventArb(kind)));
-    fc.assert(
+    await fc.assert(
       fc.property(declaredPairArb, ([state, event]) => {
         // A declared pair whose event passes the guards is never refused: a refusal fails the property.
         const successor = unwrap(transitionCustody(state, event));
@@ -220,8 +220,8 @@ describe("transitionCustody: the successors", () => {
 
 describe("transitionCustody: the establish and reestablish guards", () => {
   for (const kind of ["establish", "reestablish"] as const) {
-    test(`${kind}: past-expiry iff under 1 s of TTL, else cap-exceeded iff beyond now + cap, else held`, () => {
-      fc.assert(
+    test(`${kind}: past-expiry iff under 1 s of TTL, else cap-exceeded iff beyond now + cap, else held`, async () => {
+      await fc.assert(
         fc.property(anyExpiryEventArb(kind), ({ now, capSec, expiry }) => {
           const event = { kind, sealed: sealedFor(bindingOf(expiry)), nowMs: epochMsOf(now), cap: capOf(capSec) };
           const result = transitionCustody(ABSENT, event);
@@ -278,8 +278,8 @@ describe("establishFaultOf (IN-19)", () => {
 // ── Time rules ───────────────────────────────────────────────────────────────
 
 describe("custodyTtlSecOf", () => {
-  test("is the whole seconds left: ttl × 1000 ≤ expiry − now < (ttl + 1) × 1000", () => {
-    fc.assert(
+  test("is the whole seconds left: ttl × 1000 ≤ expiry − now < (ttl + 1) × 1000", async () => {
+    await fc.assert(
       fc.property(instantArb, fc.integer({ min: -100_000_000, max: 100_000_000 }), (now, offset) => {
         const expiry = Math.max(0, now + offset);
         const ttl = custodyTtlSecOf(epochMsOf(expiry), epochMsOf(now));
@@ -290,8 +290,8 @@ describe("custodyTtlSecOf", () => {
     );
   });
 
-  test("a record under that TTL never outlives the binding expiry", () => {
-    fc.assert(
+  test("a record under that TTL never outlives the binding expiry", async () => {
+    await fc.assert(
       fc.property(instantArb, fc.integer({ min: 0, max: 100_000_000 }), (now, ahead) => {
         const ttl = custodyTtlSecOf(epochMsOf(now + ahead), epochMsOf(now));
         expect(now + ttl * 1000).toBeLessThanOrEqual(now + ahead);
@@ -307,8 +307,8 @@ describe("custodyTtlSecOf", () => {
 });
 
 describe("reauthorizationOpen: THE window rule", () => {
-  test("open iff at least one whole second remains to the run deadline", () => {
-    fc.assert(
+  test("open iff at least one whole second remains to the run deadline", async () => {
+    await fc.assert(
       fc.property(establishmentArb, fc.integer({ min: -10_000, max: 40 * 24 * 3_600_000 }), ({ t, windowMs, capSec }, elapsed) => {
         const w = openDelegationWindow(epochMsOf(t), durationOfMs(windowMs), capOf(capSec));
         const now = Math.max(0, t + elapsed);
@@ -327,16 +327,16 @@ describe("reauthorizationOpen: THE window rule", () => {
 });
 
 describe("reauthorizationReasonOf", () => {
-  test("revoked → refused, whatever the time", () => {
-    fc.assert(
+  test("revoked → refused, whatever the time", async () => {
+    await fc.assert(
       fc.property(instantArb, instantArb, (expiry, now) => {
         expect(reauthorizationReasonOf({ kind: "revoked", reason: "refused" }, bindingOf(expiry), epochMsOf(now))).toBe("refused");
       }),
     );
   });
 
-  test("absent → custody-expired iff now ≥ the binding expiry, else custody-absent", () => {
-    fc.assert(
+  test("absent → custody-expired iff now ≥ the binding expiry, else custody-absent", async () => {
+    await fc.assert(
       fc.property(instantArb, fc.integer({ min: -5000, max: 5000 }), (expiry, offset) => {
         const now = expiry + offset;
         expect(reauthorizationReasonOf({ kind: "absent" }, bindingOf(expiry), epochMsOf(now))).toBe(
@@ -348,12 +348,12 @@ describe("reauthorizationReasonOf", () => {
 });
 
 describe("custodyExpiryFor and custodySecondsToMs", () => {
-  test("custodySecondsToMs(s) is s × 1000 ms", () => {
-    fc.assert(fc.property(capSecondsArb, (s) => expect<number>(custodySecondsToMs(capOf(s))).toBe(s * 1000)));
+  test("custodySecondsToMs(s) is s × 1000 ms", async () => {
+    await fc.assert(fc.property(capSecondsArb, (s) => expect<number>(custodySecondsToMs(capOf(s))).toBe(s * 1000)));
   });
 
-  test("the expiry is never past the run deadline nor past now + max, and is one of the two", () => {
-    fc.assert(
+  test("the expiry is never past the run deadline nor past now + max, and is one of the two", async () => {
+    await fc.assert(
       fc.property(instantArb, capArb, fc.integer({ min: -1_000_000, max: 2 * DEFAULT_HITL_RUN_TTL_SEC * 1000 }), (now, cap, ahead) => {
         const deadline = epochMsOf(Math.max(0, now + ahead));
         const capBound = addDuration(epochMsOf(now), custodySecondsToMs(cap));
@@ -365,10 +365,10 @@ describe("custodyExpiryFor and custodySecondsToMs", () => {
     );
   });
 
-  test("FR-017: under the default HITL_RUN_TTL_SEC and an unset custody max, the expiry lands 604800000 ms after now", () => {
+  test("FR-017: under the default HITL_RUN_TTL_SEC and an unset custody max, the expiry lands 604800000 ms after now", async () => {
     expect(DEFAULT_HITL_RUN_TTL_SEC).toBe(604_800);
     const max = unwrap(parseCustodySeconds(undefined, DEFAULT_HITL_RUN_TTL_SEC));
-    fc.assert(
+    await fc.assert(
       fc.property(instantArb, (now) => {
         const t = epochMsOf(now);
         const deadline = addDuration(t, durationOfSeconds(DEFAULT_HITL_RUN_TTL_SEC));
@@ -380,8 +380,8 @@ describe("custodyExpiryFor and custodySecondsToMs", () => {
 });
 
 describe("parseCustodySeconds", () => {
-  test("accepts exactly the whole seconds 0 < s ≤ HITL_RUN_TTL_SEC, unchanged", () => {
-    fc.assert(
+  test("accepts exactly the whole seconds 0 < s ≤ HITL_RUN_TTL_SEC, unchanged", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 60, max: 10 * 604_800 }), fc.integer({ min: -10, max: 11 * 604_800 }), (runTtlSec, s) => {
         const parsed = parseCustodySeconds(s, runTtlSec);
         expect(parsed.ok).toBe(s > 0 && s <= runTtlSec);
@@ -403,8 +403,8 @@ describe("parseCustodySeconds", () => {
     }
   });
 
-  test("unset → min(604800, HITL_RUN_TTL_SEC)", () => {
-    fc.assert(
+  test("unset → min(604800, HITL_RUN_TTL_SEC)", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 60, max: 10 * 604_800 }), (runTtlSec) => {
         expect<number>(unwrap(parseCustodySeconds(undefined, runTtlSec))).toBe(Math.min(604_800, runTtlSec));
       }),
@@ -413,8 +413,8 @@ describe("parseCustodySeconds", () => {
 });
 
 describe("parseRecordTtlSeconds", () => {
-  test("accepts exactly the whole seconds > 0, unchanged", () => {
-    fc.assert(
+  test("accepts exactly the whole seconds > 0, unchanged", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: -10, max: 10 * 604_800 }), (s) => {
         const parsed = parseRecordTtlSeconds(s);
         expect(parsed.ok).toBe(s > 0);
@@ -423,8 +423,8 @@ describe("parseRecordTtlSeconds", () => {
     );
   });
 
-  test("any number: accepted iff whole, finite and > 0", () => {
-    fc.assert(
+  test("any number: accepted iff whole, finite and > 0", async () => {
+    await fc.assert(
       fc.property(fc.oneof(fc.double(), fc.integer()), (s) => {
         expect(parseRecordTtlSeconds(s).ok).toBe(Number.isInteger(s) && s > 0);
       }),
@@ -445,8 +445,8 @@ describe("parseRecordTtlSeconds", () => {
 // ── The delegation window (INV-8 builders) ───────────────────────────────────
 
 describe("the delegation window", () => {
-  test("openDelegationWindow: the deadline is t + window, and the custody expiry is custodyExpiryFor(t, max, deadline)", () => {
-    fc.assert(
+  test("openDelegationWindow: the deadline is t + window, and the custody expiry is custodyExpiryFor(t, max, deadline)", async () => {
+    await fc.assert(
       fc.property(establishmentArb, ({ t, windowMs, capSec }) => {
         const w = openDelegationWindow(epochMsOf(t), durationOfMs(windowMs), capOf(capSec));
         expect<number>(w.runDeadlineMs).toBe(t + windowMs);
@@ -456,8 +456,8 @@ describe("the delegation window", () => {
     );
   });
 
-  test("renewDelegationWindow keeps the deadline and re-derives the expiry from the renewal instant", () => {
-    fc.assert(
+  test("renewDelegationWindow keeps the deadline and re-derives the expiry from the renewal instant", async () => {
+    await fc.assert(
       fc.property(establishmentArb, fc.integer({ min: 0, max: 40 * 24 * 3_600_000 }), capArb, ({ t, windowMs, capSec }, later, max) => {
         const w = openDelegationWindow(epochMsOf(t), durationOfMs(windowMs), capOf(capSec));
         const now = epochMsOf(t + later);
@@ -468,12 +468,12 @@ describe("the delegation window", () => {
     );
   });
 
-  test("INV-8 by construction: open, any renewals and parse round-trips interleaved keep the deadline and never let the expiry pass it", () => {
+  test("INV-8 by construction: open, any renewals and parse round-trips interleaved keep the deadline and never let the expiry pass it", async () => {
     const stepArb = fc.oneof(
       fc.record({ kind: fc.constant("renew" as const), elapsed: fc.integer({ min: 0, max: 40 * 24 * 3_600_000 }), max: capArb }),
       fc.record({ kind: fc.constant("round-trip" as const) }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(establishmentArb, fc.array(stepArb, { maxLength: 8 }), ({ t, windowMs, capSec }, steps) => {
         const deadline = t + windowMs;
         let w = openDelegationWindow(epochMsOf(t), durationOfMs(windowMs), capOf(capSec));
@@ -499,8 +499,8 @@ describe("the delegation window", () => {
     );
   });
 
-  test("INV-8 clamp: a custody max reaching past the deadline yields exactly the deadline, at establishment and at renewal", () => {
-    fc.assert(
+  test("INV-8 clamp: a custody max reaching past the deadline yields exactly the deadline, at establishment and at renewal", async () => {
+    await fc.assert(
       fc.property(instantArb, capArb, fc.integer({ min: 0, max: 3_600_000 }), fc.integer({ min: 0, max: 40 * 24 * 3_600_000 }), (t, max, short, later) => {
         // A run window shorter than the custody max: the deadline is the nearer bound.
         const windowMs = Math.max(0, max * 1000 - 1 - short);
@@ -512,8 +512,8 @@ describe("the delegation window", () => {
     );
   });
 
-  test("parseDelegationWindow round-trips every built window through JSON", () => {
-    fc.assert(
+  test("parseDelegationWindow round-trips every built window through JSON", async () => {
+    await fc.assert(
       fc.property(establishmentArb, ({ t, windowMs, capSec }) => {
         const w = openDelegationWindow(epochMsOf(t), durationOfMs(windowMs), capOf(capSec));
         const raw: unknown = JSON.parse(JSON.stringify(w));
@@ -522,8 +522,8 @@ describe("the delegation window", () => {
     );
   });
 
-  test("parseDelegationWindow accepts iff both are finite instants and the expiry is not after the deadline", () => {
-    fc.assert(
+  test("parseDelegationWindow accepts iff both are finite instants and the expiry is not after the deadline", async () => {
+    await fc.assert(
       fc.property(instantArb, fc.integer({ min: -10_000, max: 10_000 }), (deadline, offset) => {
         const expiry = deadline + offset;
         expect(parseDelegationWindow({ runDeadlineMs: deadline, custodyExpiresAtMs: expiry }).ok).toBe(expiry <= deadline);
@@ -558,8 +558,8 @@ describe("the delegation window", () => {
 // ── The binding and its AAD ──────────────────────────────────────────────────
 
 describe("custodyBindingOf and custodyAadOf", () => {
-  test("the binding is {runId, agentClientId, initiator.entra, delegation.custodyExpiresAtMs}", () => {
-    fc.assert(
+  test("the binding is {runId, agentClientId, initiator.entra, delegation.custodyExpiresAtMs}", async () => {
+    await fc.assert(
       fc.property(establishmentArb, fc.integer({ min: 1, max: 1000 }), ({ t, windowMs, capSec }, person) => {
         const bound = boundOf({ id: "run-b", agent: "agent-b", person, delegation: openDelegationWindow(epochMsOf(t), durationOfMs(windowMs), capOf(capSec)) });
         expect(custodyBindingOf(bound)).toEqual({
@@ -586,9 +586,9 @@ describe("custodyBindingOf and custodyAadOf", () => {
     for (const variant of variants) expect(aad(variant)).not.toEqual(aad(base));
   });
 
-  test("the AAD is injective over generated bindings", () => {
+  test("the AAD is injective over generated bindings", async () => {
     const fieldArb = fc.stringMatching(/^[A-Za-z0-9_:"\\,-]{1,8}$/);
-    fc.assert(
+    await fc.assert(
       fc.property(fc.tuple(fieldArb, fieldArb, fieldArb, fieldArb, instantArb), fc.tuple(fieldArb, fieldArb, fieldArb, fieldArb, instantArb), (a, b) => {
         // Off-grammar ids on purpose (the encoding's own quote, backslash and comma): forged, never parsed.
         const binding = ([runId, agentClientId, oid, tid, expiresAtMs]: readonly [string, string, string, string, number]) =>
@@ -603,8 +603,8 @@ describe("custodyBindingOf and custodyAadOf", () => {
 // ── boundFromRenewal and planReauthorizedRecord (INV-8 owner) ────────────────
 
 describe("boundFromRenewal", () => {
-  test("keeps every field but the custody expiry, which is custodyExpiryFor(now, max, deadline)", () => {
-    fc.assert(
+  test("keeps every field but the custody expiry, which is custodyExpiryFor(now, max, deadline)", async () => {
+    await fc.assert(
       fc.property(establishmentArb, fc.integer({ min: 0, max: 40 * 24 * 3_600_000 }), capArb, ({ t, windowMs, capSec }, later, max) => {
         const bound = boundOf({ delegation: openDelegationWindow(epochMsOf(t), durationOfMs(windowMs), capOf(capSec)) });
         const now = epochMsOf(t + later);
@@ -646,8 +646,8 @@ describe("parseReestablished: the only Reestablished builder", () => {
       ),
     );
 
-  test("a held sealed under custodyBindingOf(bound) is Reestablished, carrying that bound and that held unchanged", () => {
-    fc.assert(
+  test("a held sealed under custodyBindingOf(bound) is Reestablished, carrying that bound and that held unchanged", async () => {
+    await fc.assert(
       fc.property(renewedArb, (bound) => {
         const held = heldUnder(custodyBindingOf(bound));
         const parsed = parseReestablished(bound, held);
@@ -659,8 +659,8 @@ describe("parseReestablished: the only Reestablished builder", () => {
     );
   });
 
-  test("a held sealed under a binding differing from custodyBindingOf(bound) in any one field: custody-binding-mismatch", () => {
-    fc.assert(
+  test("a held sealed under a binding differing from custodyBindingOf(bound) in any one field: custody-binding-mismatch", async () => {
+    await fc.assert(
       fc.property(renewedArb, fc.constantFrom(...BINDING_FIELDS), fc.integer({ min: 1, max: 3_600_000 }), (bound, field, n) => {
         expect(parseReestablished(bound, heldUnder(perturbed(custodyBindingOf(bound), field, n)))).toEqual({
           ok: false,
@@ -670,8 +670,8 @@ describe("parseReestablished: the only Reestablished builder", () => {
     );
   });
 
-  test("the invariant: Ok iff the held's AAD is the AAD the bound derives, so a Reestablished's custody opens under its own authority", () => {
-    fc.assert(
+  test("the invariant: Ok iff the held's AAD is the AAD the bound derives, so a Reestablished's custody opens under its own authority", async () => {
+    await fc.assert(
       fc.property(renewedArb, renewedArb, (bound, other) => {
         const held = heldUnder(custodyBindingOf(other));
         const sameAad = aadKey(held.sealed.binding) === aadKey(custodyBindingOf(bound));
@@ -715,8 +715,8 @@ describe("planReauthorizedRecord (IN-23)", () => {
     encodeWith: (authority: UserDelegatedAuthority) => JSON.stringify({ authority }),
   });
 
-  test("accepts a re-established authority of the same run with the same deadline, encoding it under the record's TTL", () => {
-    fc.assert(
+  test("accepts a re-established authority of the same run with the same deadline, encoding it under the record's TTL", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 0, max: RECORD_TTL_SEC * 1000 - 1000 }), capArb, (later, max) => {
         const now = epochMsOf(T + later);
         const renewed = boundFromRenewal(recordBound, now, max);
@@ -733,8 +733,8 @@ describe("planReauthorizedRecord (IN-23)", () => {
     );
   });
 
-  test("refuses a re-established authority whose deadline moved (INV-8): deadline-changed", () => {
-    fc.assert(
+  test("refuses a re-established authority whose deadline moved (INV-8): deadline-changed", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 1, max: 3_600_000 }), fc.boolean(), (shift, later) => {
         const moved = epochMsOf(later ? delegation.runDeadlineMs + shift : delegation.runDeadlineMs - shift);
         const shifted = boundOf({ delegation: unwrap(parseDelegationWindow({ runDeadlineMs: moved, custodyExpiresAtMs: delegation.custodyExpiresAtMs - shift })) });

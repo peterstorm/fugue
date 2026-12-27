@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   NO_TOKENS,
   addUsage,
@@ -38,16 +38,16 @@ const arbUsage: fc.Arbitrary<TokenUsage> = fc
   }));
 
 describe("TokenUsage — INV-PC-1: the cache split never exceeds the prompt total", () => {
-  it("holds for every well-formed value", () => {
-    fc.assert(
+  it("holds for every well-formed value", async () => {
+    await fc.assert(
       fc.property(arbUsage, (u) => {
         expect(u.cacheWriteTokens + u.cacheReadTokens).toBeLessThanOrEqual(u.tokensIn);
       }),
     );
   });
 
-  it("is preserved by addUsage", () => {
-    fc.assert(
+  it("is preserved by addUsage", async () => {
+    await fc.assert(
       fc.property(arbUsage, arbUsage, (a, b) => {
         const sum = addUsage(a, b);
         expect(sum.cacheWriteTokens + sum.cacheReadTokens).toBeLessThanOrEqual(sum.tokensIn);
@@ -57,8 +57,8 @@ describe("TokenUsage — INV-PC-1: the cache split never exceeds the prompt tota
 });
 
 describe("TokenUsage — INV-PC-2: addUsage is a monoid over NO_TOKENS", () => {
-  it("has NO_TOKENS as a two-sided identity", () => {
-    fc.assert(
+  it("has NO_TOKENS as a two-sided identity", async () => {
+    await fc.assert(
       fc.property(arbUsage, (u) => {
         expect(addUsage(u, NO_TOKENS)).toEqual(u);
         expect(addUsage(NO_TOKENS, u)).toEqual(u);
@@ -66,24 +66,24 @@ describe("TokenUsage — INV-PC-2: addUsage is a monoid over NO_TOKENS", () => {
     );
   });
 
-  it("is associative", () => {
-    fc.assert(
+  it("is associative", async () => {
+    await fc.assert(
       fc.property(arbUsage, arbUsage, arbUsage, (a, b, c) => {
         expect(addUsage(addUsage(a, b), c)).toEqual(addUsage(a, addUsage(b, c)));
       }),
     );
   });
 
-  it("is commutative, so turn ordering cannot change a run total", () => {
-    fc.assert(
+  it("is commutative, so turn ordering cannot change a run total", async () => {
+    await fc.assert(
       fc.property(arbUsage, arbUsage, (a, b) => {
         expect(addUsage(a, b)).toEqual(addUsage(b, a));
       }),
     );
   });
 
-  it("folds a turn sequence to the same total regardless of fold direction", () => {
-    fc.assert(
+  it("folds a turn sequence to the same total regardless of fold direction", async () => {
+    await fc.assert(
       fc.property(fc.array(arbUsage, { maxLength: 12 }), (turns) => {
         const left = turns.reduce(addUsage, NO_TOKENS);
         const right = [...turns].reverse().reduce(addUsage, NO_TOKENS);
@@ -94,8 +94,8 @@ describe("TokenUsage — INV-PC-2: addUsage is a monoid over NO_TOKENS", () => {
 });
 
 describe("TokenUsage — INV-PC-3: derived figures stay in range", () => {
-  it("never derives a negative uncached remainder, even from an inconsistent provider report", () => {
-    fc.assert(
+  it("never derives a negative uncached remainder, even from an inconsistent provider report", async () => {
+    await fc.assert(
       fc.property(count, count, count, count, (tokensIn, tokensOut, write, read) => {
         // Deliberately UNCONSTRAINED: a provider that reports a cache split
         // exceeding its own total must not produce a negative charge.
@@ -110,16 +110,16 @@ describe("TokenUsage — INV-PC-3: derived figures stay in range", () => {
     );
   });
 
-  it("partitions the prompt total exactly for well-formed values", () => {
-    fc.assert(
+  it("partitions the prompt total exactly for well-formed values", async () => {
+    await fc.assert(
       fc.property(arbUsage, (u) => {
         expect(uncachedInputTokens(u) + u.cacheWriteTokens + u.cacheReadTokens).toBe(u.tokensIn);
       }),
     );
   });
 
-  it("keeps the cache hit ratio in [0, 1]", () => {
-    fc.assert(
+  it("keeps the cache hit ratio in [0, 1]", async () => {
+    await fc.assert(
       fc.property(arbUsage, (u) => {
         const ratio = cacheHitRatio(u);
         expect(ratio).toBeGreaterThanOrEqual(0);
@@ -128,8 +128,8 @@ describe("TokenUsage — INV-PC-3: derived figures stay in range", () => {
     );
   });
 
-  it("totals every token that crossed the wire", () => {
-    fc.assert(
+  it("totals every token that crossed the wire", async () => {
+    await fc.assert(
       fc.property(arbUsage, (u) => {
         expect(totalTokens(u)).toBe(u.tokensIn + u.tokensOut);
       }),
@@ -138,8 +138,8 @@ describe("TokenUsage — INV-PC-3: derived figures stay in range", () => {
 });
 
 describe("TokenUsage — constructors", () => {
-  it("tokensOnly reports no cache activity, so it is always inert", () => {
-    fc.assert(
+  it("tokensOnly reports no cache activity, so it is always inert", async () => {
+    await fc.assert(
       fc.property(count, count, (tIn, tOut) => {
         const u = tokensOnly(tIn, tOut);
         expect(u.cacheWriteTokens).toBe(0);
@@ -150,8 +150,8 @@ describe("TokenUsage — constructors", () => {
     );
   });
 
-  it("flags a call as inert exactly when it neither wrote nor read a cache entry", () => {
-    fc.assert(
+  it("flags a call as inert exactly when it neither wrote nor read a cache entry", async () => {
+    await fc.assert(
       fc.property(arbUsage, (u) => {
         expect(isCacheInert(u)).toBe(u.cacheWriteTokens === 0 && u.cacheReadTokens === 0);
       }),

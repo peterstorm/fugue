@@ -76,8 +76,8 @@ describe("MicroUsd: money as an integer", () => {
     expect(costFloor(repeated.usd)).toBe(micros(10));
   });
 
-  it("maps every generated positive sub-micro-dollar charge to nonzero spend", () => {
-    fc.assert(fc.property(
+  it("maps every generated positive sub-micro-dollar charge to nonzero spend", async () => {
+    await fc.assert(fc.property(
       fc.integer({ min: 1, max: 999 }),
       (nanoUsd) => usdToMicros(nanoUsd / 1_000_000_000) >= micros(1),
     ));
@@ -100,8 +100,8 @@ describe("MicroUsd: money as an integer", () => {
     expect(usdToMicros(Number.MAX_VALUE)).toBe(microUsd(Number.MAX_SAFE_INTEGER));
   });
 
-  it("saturates every generated positive unsafe micro-USD input", () => {
-    fc.assert(fc.property(
+  it("saturates every generated positive unsafe micro-USD input", async () => {
+    await fc.assert(fc.property(
       fc.double({ min: Number.MAX_SAFE_INTEGER, noNaN: true, noDefaultInfinity: true }),
       (value) => microUsd(value) === microUsd(Number.MAX_SAFE_INTEGER),
     ));
@@ -227,8 +227,8 @@ describe("MicroUsd: money as an integer", () => {
 });
 
 describe("UnpricedModels canonicalization", () => {
-  it("sorts, deduplicates, and is idempotent for arbitrary non-empty inputs", () => {
-    fc.assert(fc.property(
+  it("sorts, deduplicates, and is idempotent for arbitrary non-empty inputs", async () => {
+    await fc.assert(fc.property(
       fc.array(fc.string({ minLength: 1, maxLength: 24 }), {
         minLength: 1,
         maxLength: 40,
@@ -245,8 +245,8 @@ describe("UnpricedModels canonicalization", () => {
 });
 
 describe("addSpend: a commutative monoid", () => {
-  it("has NO_SPEND as identity", () => {
-    fc.assert(
+  it("has NO_SPEND as identity", async () => {
+    await fc.assert(
       fc.property(arbSpend, (s) => {
         expect(addSpend(s, NO_SPEND)).toEqual(s);
         expect(addSpend(NO_SPEND, s)).toEqual(s);
@@ -254,27 +254,27 @@ describe("addSpend: a commutative monoid", () => {
     );
   });
 
-  it("is associative", () => {
-    fc.assert(
+  it("is associative", async () => {
+    await fc.assert(
       fc.property(arbSpend, arbSpend, arbSpend, (a, b, c) => {
         expect(addSpend(addSpend(a, b), c)).toEqual(addSpend(a, addSpend(b, c)));
       }),
     );
   });
 
-  it("is commutative — a run's total cannot depend on the order its calls settled", () => {
+  it("is commutative — a run's total cannot depend on the order its calls settled", async () => {
     // This is why `unionModels` produces a canonically SORTED list rather than
     // an append: without it, `a + b` and `b + a` would differ structurally in
     // the model ordering while meaning the same thing.
-    fc.assert(
+    await fc.assert(
       fc.property(arbSpend, arbSpend, (a, b) => {
         expect(addSpend(a, b)).toEqual(addSpend(b, a));
       }),
     );
   });
 
-  it("is monotone on every axis — a provider can only ever add consumption", () => {
-    fc.assert(
+  it("is monotone on every axis — a provider can only ever add consumption", async () => {
+    await fc.assert(
       fc.property(arbSpend, arbSpend, (a, b) => {
         const sum = addSpend(a, b);
         expect(sum.tokens).toBeGreaterThanOrEqual(a.tokens);
@@ -286,8 +286,8 @@ describe("addSpend: a commutative monoid", () => {
 });
 
 describe("addSpend: unknown usage absorbs", () => {
-  it("cannot become known again under either append order", () => {
-    fc.assert(fc.property(arbSpend, (known) => {
+  it("cannot become known again under either append order", async () => {
+    await fc.assert(fc.property(arbSpend, (known) => {
       const unknown = unknownUsageCall({ kind: "priced", micros: NO_MICROS });
       expect(addSpend(known, unknown).usage).toBe("unknown");
       expect(addSpend(unknown, known).usage).toBe("unknown");
@@ -296,8 +296,8 @@ describe("addSpend: unknown usage absorbs", () => {
 });
 
 describe("addSpend: `unpriced` absorbs", () => {
-  it("makes any total containing an unpriced call unpriced", () => {
-    fc.assert(
+  it("makes any total containing an unpriced call unpriced", async () => {
+    await fc.assert(
       fc.property(arbSpend, arbSpend, (a, b) => {
         const eitherUnpriced = a.usd.kind === "unpriced" || b.usd.kind === "unpriced";
         expect(addSpend(a, b).usd.kind).toBe(eitherUnpriced ? "unpriced" : "priced");
@@ -436,8 +436,8 @@ describe("maxSpend: the learned per-call estimate", () => {
     expect([...est.usd.models]).toEqual(["m1", "m2"]);
   });
 
-  it("is commutative and idempotent", () => {
-    fc.assert(
+  it("is commutative and idempotent", async () => {
+    await fc.assert(
       fc.property(arbSpend, arbSpend, (a, b) => {
         expect(maxSpend(a, b)).toEqual(maxSpend(b, a));
         expect(maxSpend(a, a)).toEqual(a);
@@ -445,8 +445,8 @@ describe("maxSpend: the learned per-call estimate", () => {
     );
   });
 
-  it("dominates both inputs on every axis", () => {
-    fc.assert(
+  it("dominates both inputs on every axis", async () => {
+    await fc.assert(
       fc.property(arbSpend, arbSpend, (a, b) => {
         const m = maxSpend(a, b);
         expect(m.tokens).toBeGreaterThanOrEqual(Math.max(a.tokens, b.tokens));

@@ -16,7 +16,7 @@ import { readdirSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { z } from "zod";
 import { InMemoryCheckpointer, type Checkpointer } from "../checkpoint/checkpointer.js";
 import { dagFingerprint } from "../checkpoint/fingerprint.js";
@@ -159,7 +159,7 @@ describe("resume after a refusal, no redeploy (FR-017, FR-026, SC-008)", () => {
   it("AS-014: property — for arbitrary widths, C, cost vectors, ceilings and completion orders, every resume refuses with 0 dispatches", async () => {
     let refusals = 0;
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.integer({ min: 1, max: 4 }).chain((c) => fc.record({
           c: fc.constant(c),
           costs: fc.array(fc.integer({ min: 1, max: 9 }), { minLength: c + 1, maxLength: 12 }),
@@ -393,7 +393,7 @@ describe("resume after a failure or abort drain (AS-024, SC-007, FR-050)", () =>
 
   it("AS-024: property — any failure set and completion order, the resume dispatches exactly the unsaved indices", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.integer({ min: 1, max: 4 }),
         fc.integer({ min: 1, max: 10 }),
         fc.array(fc.nat({ max: 9 }), { maxLength: 3 }),
@@ -694,7 +694,7 @@ describe("FR-018 overshoot bounds under largest-seen (AS-018)", () => {
   });
 
   it("AS-018: property — (a) spend after the refusal decision ≤ (C−1)·M and (c) any overshoot ≤ C·M, for arbitrary costs and orders", async () => {
-    await fc.assert(fc.asyncProperty(fanShape, async ({ c, costs, ceiling, picks }) => {
+    await fc.assert(fc.property(fanShape, async ({ c, costs, ceiling, picks }) => {
       // Non-increasing by index: no post-probe child can spike above the
       // largest window already settled (every settled child has a lower index),
       // so whatever overshoot remains is the probe's own carve-out (c).
@@ -707,7 +707,7 @@ describe("FR-018 overshoot bounds under largest-seen (AS-018)", () => {
 
   it("AS-018: property — (b) a spike-free fan (no child above the estimate in force at its admission) never ends over the ceiling once projection admitted anything", async () => {
     let exercised = 0;
-    await fc.assert(fc.asyncProperty(fanShape, async ({ c, costs, ceiling, picks }) => {
+    await fc.assert(fc.property(fanShape, async ({ c, costs, ceiling, picks }) => {
       // Uniform cost is spike-free by AD-12's definition, probe children
       // included: every estimate in force is a window ≥ that one cost.
       const uniform = costs.map(() => costs[0] ?? 1);

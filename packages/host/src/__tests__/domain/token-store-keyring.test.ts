@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { decodeCanonicalBase64Key } from "../../domain/base64-key.js";
 import { parseTokenStoreKeyring, parseTokenStoreKid } from "../../domain/token-store-keyring.js";
 
@@ -13,16 +13,16 @@ const keyBytes = fc.uint8Array({ minLength: 32, maxLength: 32 });
 const kid = fc.stringMatching(/^[A-Za-z0-9_-]{1,32}$/);
 
 describe("decodeCanonicalBase64Key", () => {
-  it("round trip: canonical base64 of the right length decodes to its bytes", () => {
-    fc.assert(
+  it("round trip: canonical base64 of the right length decodes to its bytes", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 1, max: 64 }).chain((n) => fc.uint8Array({ minLength: n, maxLength: n })), (bytes) => {
         expect(decodeCanonicalBase64Key(base64(bytes), bytes.length)).toEqual(bytes);
       }),
     );
   });
 
-  it("refuses any string that is not the canonical spelling of exactly that many bytes", () => {
-    fc.assert(
+  it("refuses any string that is not the canonical spelling of exactly that many bytes", async () => {
+    await fc.assert(
       fc.property(fc.string({ maxLength: 60 }), fc.integer({ min: 1, max: 40 }), (raw, length) => {
         const decoded = decodeCanonicalBase64Key(raw, length);
         if (decoded !== undefined) {
@@ -44,8 +44,8 @@ describe("decodeCanonicalBase64Key", () => {
 });
 
 describe("parseTokenStoreKid", () => {
-  it("accepts exactly 1 to 32 of A-Z a-z 0-9 _ -", () => {
-    fc.assert(fc.property(kid, (k) => expect(parseTokenStoreKid(k).ok).toBe(true)));
+  it("accepts exactly 1 to 32 of A-Z a-z 0-9 _ -", async () => {
+    await fc.assert(fc.property(kid, (k) => expect(parseTokenStoreKid(k).ok).toBe(true)));
     for (const bad of ["", "a".repeat(33), "has:colon", "has space", "k*", "kid/1", "ké"]) {
       expect(parseTokenStoreKid(bad).ok).toBe(false);
     }
@@ -53,8 +53,8 @@ describe("parseTokenStoreKid", () => {
 });
 
 describe("parseTokenStoreKeyring", () => {
-  it("parses a well-formed keyring: the active kid and every kid's key", () => {
-    fc.assert(
+  it("parses a well-formed keyring: the active kid and every kid's key", async () => {
+    await fc.assert(
       fc.property(
         fc.uniqueArray(fc.tuple(kid, keyBytes), { minLength: 1, maxLength: 4, selector: ([k]) => k }),
         fc.nat(),
@@ -71,8 +71,8 @@ describe("parseTokenStoreKeyring", () => {
     );
   });
 
-  it("no diagnostic echoes key material", () => {
-    fc.assert(
+  it("no diagnostic echoes key material", async () => {
+    await fc.assert(
       fc.property(kid, keyBytes, fc.string({ minLength: 1, maxLength: 50 }), (k, bytes, junk) => {
         const good = base64(bytes);
         const shapes = [

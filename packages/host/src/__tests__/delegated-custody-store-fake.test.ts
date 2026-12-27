@@ -108,7 +108,7 @@ describe("custody store fake: its clock takes fractional milliseconds", () => {
     const fraction = fc.integer({ min: 0, max: 99_999 }).map((n) => n / 100);
     const lead = fc.integer({ min: 1, max: 100_000 }).map((n) => n / 100);
     await fc.assert(
-      fc.asyncProperty(fraction, lead, async (expiryFraction, revokeLead) => {
+      fc.property(fraction, lead, async (expiryFraction, revokeLead) => {
         const world = worldAt();
         const binding = bindingOf(NOW + HOUR_MS + expiryFraction);
         const held = await world.heldFor(binding);

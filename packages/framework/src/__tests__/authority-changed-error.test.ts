@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   asFrameworkError,
   authorityChangedError,
@@ -28,8 +28,8 @@ const changesArb = fc
 describe("authorityChangedError — the one construction of an authority-changed failure", () => {
   const pairOf = ({ capability, change }: AuthorityChangedCapability): string => `${capability} ${change}`;
 
-  it("keeps every change once, takes its scope from the first, and is a well-formed FrameworkError", () => {
-    fc.assert(
+  it("keeps every change once, takes its scope from the first, and is a well-formed FrameworkError", async () => {
+    await fc.assert(
       fc.property(nameArb, changesArb, (agent, changes) => {
         const e = authorityChangedError(agent, changes);
         const pairs = e.cause.changes.map(pairOf);
@@ -44,8 +44,8 @@ describe("authorityChangedError — the one construction of an authority-changed
     );
   });
 
-  it("builds the same failure whatever order the changes were found in, and however often one was named", () => {
-    fc.assert(
+  it("builds the same failure whatever order the changes were found in, and however often one was named", async () => {
+    await fc.assert(
       fc.property(
         changesArb.chain((changes) => fc.tuple(fc.constant(changes), fc.shuffledSubarray([...changes, ...changes], { minLength: changes.length * 2 }))),
         ([changes, [first, ...rest]]) => {
@@ -56,15 +56,15 @@ describe("authorityChangedError — the one construction of an authority-changed
     );
   });
 
-  it("is idempotent: rebuilding from its own changes changes nothing", () => {
-    fc.assert(fc.property(changesArb, (changes) => {
+  it("is idempotent: rebuilding from its own changes changes nothing", async () => {
+    await fc.assert(fc.property(changesArb, (changes) => {
       const e = authorityChangedError("agent", changes);
       expect(authorityChangedError("agent", e.cause.changes)).toEqual(e);
     }));
   });
 
-  it("keeps only the declared fields of a richer change, so extras neither survive nor tell equal drifts apart", () => {
-    fc.assert(fc.property(changesArb, fc.string(), fc.string(), ([first, ...rest], from, to) => {
+  it("keeps only the declared fields of a richer change, so extras neither survive nor tell equal drifts apart", async () => {
+    await fc.assert(fc.property(changesArb, fc.string(), fc.string(), ([first, ...rest], from, to) => {
       const enriched = authorityChangedError("agent", [{ ...first, ...{ from, to } }, ...rest.map((change) => ({ ...change, from }))]);
       expect(enriched).toEqual(authorityChangedError("agent", [first, ...rest]));
       expect(isFrameworkError(enriched)).toBe(true);

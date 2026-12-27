@@ -167,8 +167,8 @@ const hopOf = (response: AnyResponse): "realm" | "entra" => ("app" in response ?
 // ── Transient answers ────────────────────────────────────────────────────────
 
 describe("classifyTokenEndpointError — transient answers", () => {
-  test("429 and every 5xx classify to unreachable{cause: status} carrying that status, for every hop and grant, whatever the codes", () => {
-    fc.assert(
+  test("429 and every 5xx classify to unreachable{cause: status} carrying that status, for every hop and grant, whatever the codes", async () => {
+    await fc.assert(
       fc.property(transientStatus.chain((status) =>
         anyResponse(statusFailure(fc.constant(status))).map((response) => ({ status, response })),
       ), ({ status, response }) => {
@@ -181,8 +181,8 @@ describe("classifyTokenEndpointError — transient answers", () => {
     );
   });
 
-  test("a timeout and a network failure classify to unreachable with that cause, for every hop and grant", () => {
-    fc.assert(
+  test("a timeout and a network failure classify to unreachable with that cause, for every hop and grant", async () => {
+    await fc.assert(
       fc.property(anyResponse(transportFailure), (response) => {
         const failure = "app" in response ? response.app.failure : response.delegated.failure;
         expect<unknown>(classify(response)).toEqual({ kind: "unreachable", hop: hopOf(response), cause: failure });
@@ -190,8 +190,8 @@ describe("classifyTokenEndpointError — transient answers", () => {
     );
   });
 
-  test("IN-2: no settled status (every 4xx but 429 included) ever classifies to unreachable", () => {
-    fc.assert(
+  test("IN-2: no settled status (every 4xx but 429 included) ever classifies to unreachable", async () => {
+    await fc.assert(
       fc.property(anyResponse(statusFailure(settledStatus)), (response) => {
         expect<unknown>(classify(response).kind).not.toBe("unreachable");
       }),
@@ -199,8 +199,8 @@ describe("classifyTokenEndpointError — transient answers", () => {
     );
   });
 
-  test("IN-2: a 4xx with an unlisted error and unlisted AADSTS codes is a settled answer at every hop and grant", () => {
-    fc.assert(
+  test("IN-2: a 4xx with an unlisted error and unlisted AADSTS codes is a settled answer at every hop and grant", async () => {
+    await fc.assert(
       fc.property(
         anyResponse(statusFailure(clientErrorStatus, oauthError, unlistedCodes)),
         (response) => {
@@ -214,8 +214,8 @@ describe("classifyTokenEndpointError — transient answers", () => {
 // ── The realm hop (client_credentials only) ──────────────────────────────────
 
 describe("classifyTokenEndpointError — realm rows", () => {
-  test("realm invalid_scope classifies to grant-missing naming exactly the requested grants, whatever the AADSTS codes", () => {
-    fc.assert(
+  test("realm invalid_scope classifies to grant-missing naming exactly the requested grants, whatever the AADSTS codes", async () => {
+    await fc.assert(
       fc.property(
         requestedArb,
         statusFailure(settledStatus, fc.constant("invalid_scope")),
@@ -229,8 +229,8 @@ describe("classifyTokenEndpointError — realm rows", () => {
     );
   });
 
-  test("every other settled realm answer (invalid_client, 401, unlisted) is unconfigured{KEYCLOAK_AGENT_CLIENT_CREDENTIALS, rejected}", () => {
-    fc.assert(
+  test("every other settled realm answer (invalid_client, 401, unlisted) is unconfigured{KEYCLOAK_AGENT_CLIENT_CREDENTIALS, rejected}", async () => {
+    await fc.assert(
       fc.property(
         requestedArb,
         statusFailure(settledStatus, oauthError.filter((e) => e !== "invalid_scope")),
@@ -261,7 +261,7 @@ describe("classifyTokenEndpointError — realm rows", () => {
 
 describe("classifyTokenEndpointError — Entra rows", () => {
   for (const row of FEDERATION_ROWS) {
-    test(`AADSTS${row.code} classifies to federation-rejected{${row.reason}} carrying the code, for every Entra grant and error string`, () => {
+    test(`AADSTS${row.code} classifies to federation-rejected{${row.reason}} carrying the code, for every Entra grant and error string`, async () => {
       const codes = fc
         .tuple(nonFederationCodes, fc.nat())
         .map(([others, at]) => {
@@ -269,7 +269,7 @@ describe("classifyTokenEndpointError — Entra rows", () => {
           return [...others.slice(0, position), row.code, ...others.slice(position)];
         });
       const failure = statusFailure(settledStatus, oauthError, codes);
-      fc.assert(
+      await fc.assert(
         fc.property(fc.oneof(entraAppResponse(failure).map((app) => ({ app })), delegatedResponse(failure).map((delegated) => ({ delegated }))), (response) => {
           expect<unknown>(classify(response)).toEqual({ kind: "federation-rejected", reason: row.reason, aadsts: row.code });
         }),
@@ -287,8 +287,8 @@ describe("classifyTokenEndpointError — Entra rows", () => {
     ).toEqual({ kind: "federation-rejected", reason: "subject", aadsts: 700213 });
   });
 
-  test("D8 b: AADSTS 65001 and 82014 on on-behalf-of or refresh classify to unconfigured{delegated-permission-consent, rejected} whatever the error string", () => {
-    fc.assert(
+  test("D8 b: AADSTS 65001 and 82014 on on-behalf-of or refresh classify to unconfigured{delegated-permission-consent, rejected} whatever the error string", async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom(...CONSENT_CODES),
         fc.constantFrom<"on-behalf-of" | "refresh">("on-behalf-of", "refresh"),
@@ -332,8 +332,8 @@ describe("classifyTokenEndpointError — Entra rows", () => {
     }
   });
 
-  test("invalid_grant, interaction_required and consent_required on on-behalf-of or refresh classify to reauthorization-required{refused}", () => {
-    fc.assert(
+  test("invalid_grant, interaction_required and consent_required on on-behalf-of or refresh classify to reauthorization-required{refused}", async () => {
+    await fc.assert(
       fc.property(
         delegatedResponse(
           statusFailure(
@@ -349,9 +349,9 @@ describe("classifyTokenEndpointError — Entra rows", () => {
     );
   });
 
-  test("IN-2 default rows: an unlisted settled Entra answer is federation-rejected{unknown} on client_credentials and refused on on-behalf-of and refresh", () => {
+  test("IN-2 default rows: an unlisted settled Entra answer is federation-rejected{unknown} on client_credentials and refused on on-behalf-of and refresh", async () => {
     const unlisted = statusFailure(settledStatus, oauthError, unlistedCodes);
-    fc.assert(
+    await fc.assert(
       fc.property(unlisted, (failure) => {
         const app = classifyTokenEndpointError({ hop: "entra", grant: "client_credentials", failure });
         const [first] = failure.errorCodes;
@@ -362,7 +362,7 @@ describe("classifyTokenEndpointError — Entra rows", () => {
         );
       }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(
         delegatedResponse(
           statusFailure(
@@ -380,8 +380,8 @@ describe("classifyTokenEndpointError — Entra rows", () => {
     );
   });
 
-  test("invalid_client, unauthorized_client, unsupported_grant_type and invalid_resource on on-behalf-of or refresh are the client_credentials Entra answer, federation-rejected{unknown} with the first AADSTS code, never refused", () => {
-    fc.assert(
+  test("invalid_client, unauthorized_client, unsupported_grant_type and invalid_resource on on-behalf-of or refresh are the client_credentials Entra answer, federation-rejected{unknown} with the first AADSTS code, never refused", async () => {
+    await fc.assert(
       fc.property(
         delegatedResponse(statusFailure(settledStatus, fc.constantFrom(...CLIENT_FAULT_ERRORS), unlistedCodes)),
         (response) => {
@@ -423,8 +423,8 @@ describe("classifyTokenEndpointError — Entra rows", () => {
     ).toEqual({ kind: "federation-rejected", reason: "unknown", aadsts: 70003 });
   });
 
-  test("AADSTS codes are parsed: an entry that is no positive safe integer is never copied, and the first code that is rides the default row", () => {
-    fc.assert(
+  test("AADSTS codes are parsed: an entry that is no positive safe integer is never copied, and the first code that is rides the default row", async () => {
+    await fc.assert(
       fc.property(
         settledStatus,
         oauthError,
@@ -468,8 +468,8 @@ const claimsOfFault = (fault: AppAcquisitionFault | DelegatedGrantFault) =>
   fault.kind === "reauthorization-required" && fault.reason === "refused" ? fault.claims : undefined;
 
 describe("classifyTokenEndpointError — claims challenge (ADR-0111)", () => {
-  test("on on-behalf-of and refresh, the challenge reaches the fault exactly when the row is reauthorization-required{refused}, as Entra gave it", () => {
-    fc.assert(
+  test("on on-behalf-of and refresh, the challenge reaches the fault exactly when the row is reauthorization-required{refused}, as Entra gave it", async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom<"on-behalf-of" | "refresh">("on-behalf-of", "refresh"),
         challengedFailure(),
@@ -489,7 +489,7 @@ describe("classifyTokenEndpointError — claims challenge (ADR-0111)", () => {
     );
   });
 
-  test("the challenge never rides a federation, consent or client-fault row on a delegated grant", () => {
+  test("the challenge never rides a federation, consent or client-fault row on a delegated grant", async () => {
     const federation = fc
       .record({ code: fc.constantFrom(...FEDERATION_CODES), challenged: challengedFailure() })
       .map(({ code, challenged }) => ({ ...challenged.failure, errorCodes: [code] }));
@@ -497,7 +497,7 @@ describe("classifyTokenEndpointError — claims challenge (ADR-0111)", () => {
       .record({ code: fc.constantFrom(...CONSENT_CODES), challenged: challengedFailure(fc.constantFrom(...REAUTHORIZATION_ERRORS)) })
       .map(({ code, challenged }) => ({ ...challenged.failure, errorCodes: [code] }));
     const clientFault = challengedFailure(fc.constantFrom(...CLIENT_FAULT_ERRORS)).map(({ failure }) => ({ ...failure, errorCodes: [] }));
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.constantFrom<"on-behalf-of" | "refresh">("on-behalf-of", "refresh"),
         fc.oneof(federation, consent, clientFault),
@@ -510,8 +510,8 @@ describe("classifyTokenEndpointError — claims challenge (ADR-0111)", () => {
     );
   });
 
-  test("a client_credentials response drops the challenge at either hop", () => {
-    fc.assert(
+  test("a client_credentials response drops the challenge at either hop", async () => {
+    await fc.assert(
       fc.property(
         fc.oneof(
           challengedFailure().chain(({ failure }) => realmResponse(fc.constant(failure))),
@@ -524,8 +524,8 @@ describe("classifyTokenEndpointError — claims challenge (ADR-0111)", () => {
     );
   });
 
-  test("a response naming no challenge never classifies to a fault carrying one, nor an own claims key", () => {
-    fc.assert(
+  test("a response naming no challenge never classifies to a fault carrying one, nor an own claims key", async () => {
+    await fc.assert(
       fc.property(anyResponse(anyFailure), (response) => {
         const fault = classify(response);
         expect(claimsOfFault(fault)).toBeUndefined();
@@ -584,8 +584,8 @@ const CLOSED_WORDS: ReadonlySet<string> = new Set([
 ]);
 
 describe("classifyTokenEndpointError — totality and closure", () => {
-  test("a client_credentials response never classifies to reauthorization-required, at either hop", () => {
-    fc.assert(
+  test("a client_credentials response never classifies to reauthorization-required, at either hop", async () => {
+    await fc.assert(
       fc.property(fc.oneof(realmResponse(anyFailure), entraAppResponse(anyFailure)), (response) => {
         expect<unknown>(classifyTokenEndpointError(response).kind).not.toBe("reauthorization-required");
       }),
@@ -593,8 +593,8 @@ describe("classifyTokenEndpointError — totality and closure", () => {
     );
   });
 
-  test("total: every response classifies to a fault of its grant's subset, at the response's hop when unreachable", () => {
-    fc.assert(
+  test("total: every response classifies to a fault of its grant's subset, at the response's hop when unreachable", async () => {
+    await fc.assert(
       fc.property(anyResponse(anyFailure), (response) => {
         const fault = classify(response);
         expect(["grant-missing", "unconfigured", "federation-rejected", "reauthorization-required", "unreachable"]).toContain(fault.kind);
@@ -605,8 +605,8 @@ describe("classifyTokenEndpointError — totality and closure", () => {
     );
   });
 
-  test("no input reaches the fault but closed vocabulary, the requested capability names, the status and the AADSTS codes", () => {
-    fc.assert(
+  test("no input reaches the fault but closed vocabulary, the requested capability names, the status and the AADSTS codes", async () => {
+    await fc.assert(
       fc.property(anyResponse(anyFailure), (response) => {
         const fault = classify(response);
         const requestedNames: readonly string[] =

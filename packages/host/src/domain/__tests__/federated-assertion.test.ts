@@ -129,8 +129,8 @@ const capabilityArb = fc.stringMatching(/^[a-z][a-z0-9-]{0,8}:[A-Za-z0-9][A-Za-z
 const noiseToken = fc.stringMatching(/^[a-z][a-z0-9:._-]{0,12}$/);
 
 describe("inspectFederatedAssertion — properties", () => {
-  test("accepted iff the exchange audience, the entra-exchange scope and the capability scope are all present; refused naming exactly the missing grants", () => {
-    fc.assert(
+  test("accepted iff the exchange audience, the entra-exchange scope and the capability scope are all present; refused naming exactly the missing grants", async () => {
+    await fc.assert(
       fc.property(
         capabilityArb,
         fc.record({ audience: fc.boolean(), exchangeScope: fc.boolean(), capabilityScope: fc.boolean(), audAsString: fc.boolean() }),
@@ -162,8 +162,8 @@ describe("inspectFederatedAssertion — properties", () => {
     );
   });
 
-  test("total over arbitrary text: inspection never throws, and a refusal never carries the presented token", () => {
-    fc.assert(
+  test("total over arbitrary text: inspection never throws, and a refusal never carries the presented token", async () => {
+    await fc.assert(
       fc.property(fc.string({ minLength: 32, maxLength: 120 }), capabilityArb, (jwt, capability) => {
         const inspected = inspectFederatedAssertion(jwt, capability);
         if (!inspected.ok) expect(JSON.stringify(inspected.error)).not.toContain(jwt);

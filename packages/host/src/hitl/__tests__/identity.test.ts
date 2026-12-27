@@ -6,7 +6,7 @@
 // fugue teams the button path authorizes against.
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { canAccessDag, markTeam } from "../../domain/auth.js";
 import type { EntraObjectId } from "../../domain/run-authority-contract.js";
 import { parseApproverTeams, teamsApproverIn } from "../identity.js";
@@ -75,8 +75,8 @@ describe("teamsApproverIn(parseApproverTeams(map)) — HITL approver resolution 
     expect(approverIn({}, ALICE)).toBeUndefined();
   });
 
-  it("∀ approver, dagTeam ∉ teams ⇒ canAccessDag(resolved, dagTeam) === false (SC-006 parity property)", () => {
-    fc.assert(
+  it("∀ approver, dagTeam ∉ teams ⇒ canAccessDag(resolved, dagTeam) === false (SC-006 parity property)", async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.string(), { minLength: 1 }),
         fc.string().map(markTeam),
@@ -91,8 +91,8 @@ describe("teamsApproverIn(parseApproverTeams(map)) — HITL approver resolution 
     );
   });
 
-  it("∀ approver, dagTeam ∈ teams ⇒ canAccessDag(resolved, dagTeam) === true (complement)", () => {
-    fc.assert(
+  it("∀ approver, dagTeam ∈ teams ⇒ canAccessDag(resolved, dagTeam) === true (complement)", async () => {
+    await fc.assert(
       fc.property(fc.array(fc.string(), { minLength: 1 }), fc.nat(), (teams, pick) => {
         const dagTeam = markTeam(teams[pick % teams.length] ?? "");
         const id = approverIn({ [ALICE]: teams }, ALICE);

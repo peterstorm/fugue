@@ -294,9 +294,9 @@ describe("frameworkErrorOf — the projection table, row by row", () => {
 });
 
 describe("frameworkErrorOf — properties", () => {
-  test("every fault of every path's subset projects: app, delegated and custody-cell faults alike", () => {
+  test("every fault of every path's subset projects: app, delegated and custody-cell faults alike", async () => {
     for (const subset of [appFault, delegatedFault, anyAcquisitionFault]) {
-      fc.assert(
+      await fc.assert(
         fc.property(subset, capabilityArb, (fault, capability) => {
           const error = frameworkErrorOf({ kind: "acquisition-failed", capability, fault }, AGENT);
           expect(["authority-unavailable", "infra-unreachable"]).toContain(error.kind);
@@ -305,8 +305,8 @@ describe("frameworkErrorOf — properties", () => {
     }
   });
 
-  test("the scope is the faulting requirement's and the agent client is the one passed", () => {
-    fc.assert(
+  test("the scope is the faulting requirement's and the agent client is the one passed", async () => {
+    await fc.assert(
       fc.property(mintPathFault, (fault) => {
         const error = frameworkErrorOf(fault, AGENT);
         if (error.kind === "infra-unreachable") return;
@@ -317,8 +317,8 @@ describe("frameworkErrorOf — properties", () => {
   });
 
   // The framework retries infra-unreachable and never authority-unavailable (retriabilityOf, not exported).
-  test("unreachable is the only retriable projection: infra-unreachable exactly for unreachable", () => {
-    fc.assert(
+  test("unreachable is the only retriable projection: infra-unreachable exactly for unreachable", async () => {
+    await fc.assert(
       fc.property(mintPathFault, (fault) => {
         const unreachable = fault.kind === "acquisition-failed" && fault.fault.kind === "unreachable";
         expect(frameworkErrorOf(fault, AGENT).kind).toBe(unreachable ? "infra-unreachable" : "authority-unavailable");
@@ -327,8 +327,8 @@ describe("frameworkErrorOf — properties", () => {
     );
   });
 
-  test("an infra-unreachable message is drawn only from the hop, the status digits and fixed lowercase words", () => {
-    fc.assert(
+  test("an infra-unreachable message is drawn only from the hop, the status digits and fixed lowercase words", async () => {
+    await fc.assert(
       fc.property(capabilityArb, fc.constantFrom<Hop>("realm", "entra", "custody-store"), causeArb, (capability, hop, cause) => {
         const error = frameworkErrorOf(failed({ kind: "unreachable", hop, cause }, capability), AGENT);
         if (error.kind !== "infra-unreachable") throw new Error("unreachable must project to infra-unreachable");
@@ -342,8 +342,8 @@ describe("frameworkErrorOf — properties", () => {
     );
   });
 
-  test("the cause names a claims challenge exactly when the fault did, the same challenge (ADR-0111)", () => {
-    fc.assert(
+  test("the cause names a claims challenge exactly when the fault did, the same challenge (ADR-0111)", async () => {
+    await fc.assert(
       fc.property(mintPathFault, (fault) => {
         const error = frameworkErrorOf(fault, AGENT);
         const named = fault.kind === "acquisition-failed" ? claimsNamedBy(fault.fault) : undefined;
@@ -358,8 +358,8 @@ describe("frameworkErrorOf — properties", () => {
     );
   });
 
-  test("every projection renders through formatFrameworkError with no unrendered field", () => {
-    fc.assert(
+  test("every projection renders through formatFrameworkError with no unrendered field", async () => {
+    await fc.assert(
       fc.property(mintPathFault, (fault) => {
         const rendered = formatFrameworkError(frameworkErrorOf(fault, AGENT));
         expect(rendered.length).toBeGreaterThan(0);
@@ -385,8 +385,8 @@ describe("reauthorizationNeedOf — the one projection onto ReauthorizationNeed 
   const carriedArb = fc.tuple(needArb, fc.boolean()).map(([need, kinded]) => (kinded ? { kind: "reauthorization-required" as const, ...need } : need));
   const claimsOf = (need: ReauthorizationNeed) => (need.reason === "refused" ? need.claims : undefined);
 
-  test("refused with claims keeps them, refused without has no own claims key, and nothing else rides along", () => {
-    fc.assert(
+  test("refused with claims keeps them, refused without has no own claims key, and nothing else rides along", async () => {
+    await fc.assert(
       fc.property(carriedArb, (carried) => {
         const need = reauthorizationNeedOf(carried);
         expect(need.reason).toBe(carried.reason);
@@ -396,8 +396,8 @@ describe("reauthorizationNeedOf — the one projection onto ReauthorizationNeed 
     );
   });
 
-  test("a custody reason never carries an own claims key, even from a source that holds one", () => {
-    fc.assert(
+  test("a custody reason never carries an own claims key, even from a source that holds one", async () => {
+    await fc.assert(
       fc.property(custodyNeedArb, claimsChallengeArb, ({ reason }, claims) => {
         const smuggled = { reason, claims };
         expect(Object.keys(reauthorizationNeedOf(smuggled))).toEqual(["reason"]);
@@ -405,8 +405,8 @@ describe("reauthorizationNeedOf — the one projection onto ReauthorizationNeed 
     );
   });
 
-  test("idempotent: a projected need projects to itself", () => {
-    fc.assert(
+  test("idempotent: a projected need projects to itself", async () => {
+    await fc.assert(
       fc.property(carriedArb, (carried) => {
         const need = reauthorizationNeedOf(carried);
         expect(reauthorizationNeedOf(need)).toEqual(need);
@@ -414,8 +414,8 @@ describe("reauthorizationNeedOf — the one projection onto ReauthorizationNeed 
     );
   });
 
-  test("the framework cause frameworkErrorOf builds is the fault's need under its kind, so a parked status and the cause agree", () => {
-    fc.assert(
+  test("the framework cause frameworkErrorOf builds is the fault's need under its kind, so a parked status and the cause agree", async () => {
+    await fc.assert(
       fc.property(needArb, (need) => {
         const error = frameworkErrorOf(failed({ kind: "reauthorization-required", ...need }), AGENT);
         if (error.kind !== "authority-unavailable" || error.cause.kind !== "reauthorization-required") throw new Error("a re-authorization fault projects to its cause");
@@ -462,8 +462,8 @@ describe("runAuthorityRefusalOf — the refusal table, row by row", () => {
 });
 
 describe("runAuthorityRefusalOf — properties", () => {
-  test("every establishment fault refuses delegation-not-established and answers its fault kind's CT-1 status", () => {
-    fc.assert(
+  test("every establishment fault refuses delegation-not-established and answers its fault kind's CT-1 status", async () => {
+    await fc.assert(
       fc.property(establishmentFault, (fault) => {
         expect(runAuthorityRefusalOf(fault).kind).toBe("delegation-not-established");
         expect(statusOf(fault)).toBe(EXPECTED_STATUS[fault.kind]);
@@ -471,16 +471,16 @@ describe("runAuthorityRefusalOf — properties", () => {
     );
   });
 
-  test("unreachable is the only fault refused as unreachable: window-closed and custody-defect never are (IN-19)", () => {
-    fc.assert(
+  test("unreachable is the only fault refused as unreachable: window-closed and custody-defect never are (IN-19)", async () => {
+    await fc.assert(
       fc.property(establishmentFault, (fault) => {
         expect(runAuthorityRefusalOf(fault).reason === "unreachable").toBe(fault.kind === "unreachable");
       }),
     );
   });
 
-  test("a refusal is one closed reason: no fault field (keys, grants, codes, hops) rides along, only Entra's claims challenge", () => {
-    fc.assert(
+  test("a refusal is one closed reason: no fault field (keys, grants, codes, hops) rides along, only Entra's claims challenge", async () => {
+    await fc.assert(
       fc.property(establishmentFault, (fault) => {
         const named = claimsNamedBy(fault);
         expect(Object.keys(runAuthorityRefusalOf(fault)).sort()).toEqual(named === undefined ? ["kind", "reason"] : ["claims", "kind", "reason"]);
@@ -488,8 +488,8 @@ describe("runAuthorityRefusalOf — properties", () => {
     );
   });
 
-  test("the refusal names the challenge exactly when the fault did, on the refused reason only (ADR-0111)", () => {
-    fc.assert(
+  test("the refusal names the challenge exactly when the fault did, on the refused reason only (ADR-0111)", async () => {
+    await fc.assert(
       fc.property(establishmentFault, (fault) => {
         const refusal = runAuthorityRefusalOf(fault);
         const carried = refusal.reason === "refused" ? refusal.claims : undefined;

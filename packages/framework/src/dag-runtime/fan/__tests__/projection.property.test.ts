@@ -10,7 +10,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { project, type AxisCheck } from "../projection.js";
 import type { CeilingHeadroom, Remaining } from "../../../types/budget-capability.js";
 import { remainingFor } from "../../../types/budget-capability.js";
@@ -114,8 +114,8 @@ describe("project — per headroom kind (AD-4 table)", () => {
 });
 
 describe("project — laws across all headroom kinds (SC-005, FR-013)", () => {
-  it("admits iff no axis breaches the AD-4 rule, else reports the first breached axis", () => {
-    fc.assert(fc.property(fc.array(headroomArb, { maxLength: 6 }), children, estimateArb, (headroom, n, e) => {
+  it("admits iff no axis breaches the AD-4 rule, else reports the first breached axis", async () => {
+    await fc.assert(fc.property(fc.array(headroomArb, { maxLength: 6 }), children, estimateArb, (headroom, n, e) => {
       const verdict = project(budgeted(headroom), n, e);
       const firstBreached = headroom.findIndex((h) => oracle(h, n, e).breached);
       if (firstBreached === -1) {
@@ -131,8 +131,8 @@ describe("project — laws across all headroom kinds (SC-005, FR-013)", () => {
     }), RUNS);
   });
 
-  it("every check agrees with its own figures: breached iff projected > allowance", () => {
-    fc.assert(fc.property(fc.array(headroomArb, { maxLength: 6 }), children, estimateArb, (headroom, n, e) => {
+  it("every check agrees with its own figures: breached iff projected > allowance", async () => {
+    await fc.assert(fc.property(fc.array(headroomArb, { maxLength: 6 }), children, estimateArb, (headroom, n, e) => {
       const verdict = project(budgeted(headroom), n, e);
       const checks: readonly AxisCheck[] = verdict.kind === "admit" ? verdict.checks : [verdict];
       for (const c of checks) {
@@ -142,8 +142,8 @@ describe("project — laws across all headroom kinds (SC-005, FR-013)", () => {
     }), RUNS);
   });
 
-  it("is monotone in remaining children: a refusal never turns into an admit with more children", () => {
-    fc.assert(fc.property(fc.array(headroomArb, { maxLength: 6 }), children, children, estimateArb, (headroom, a, b, e) => {
+  it("is monotone in remaining children: a refusal never turns into an admit with more children", async () => {
+    await fc.assert(fc.property(fc.array(headroomArb, { maxLength: 6 }), children, children, estimateArb, (headroom, a, b, e) => {
       const [lo, hi] = a <= b ? [a, b] : [b, a];
       if (project(budgeted(headroom), lo, e).kind === "breach") {
         expect(project(budgeted(headroom), hi, e).kind).toBe("breach");

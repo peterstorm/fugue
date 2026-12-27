@@ -338,6 +338,18 @@ describe("reusable verification workflow", () => {
     expect(stepsOf(oracle).some((step) => step.run === "bun scripts/oracle-driver-smoke.ts")).toBe(true);
   });
 
+  it("runs that smoke again on the oldest oracledb the adapter accepts", () => {
+    const peers = record(jsonMapping("packages/adapter-oracle/package.json").peerDependencies, "adapter-oracle.peerDependencies");
+    const oldest = /^\^(\d+\.\d+\.\d+)/.exec(text(peers.oracledb, "peer oracledb"))?.[1];
+    expect(oldest).toBeDefined();
+    const last = stepsOf(jobOf(workflow("verify.yml"), "original-image-oracle-smoke")).at(-1);
+    expect(text(last?.run, "last Oracle step").split("\n").filter(Boolean)).toEqual([
+      `bun add --dev --exact --cwd packages/adapter-oracle oracledb@${oldest}`,
+      `test "$(cd packages/adapter-oracle && bun -p 'require("oracledb/package.json").version')" = ${oldest}`,
+      "bun scripts/oracle-driver-smoke.ts",
+    ]);
+  });
+
   it("pins every workflow runtime to the production Dockerfile", () => {
     const expected = expectedProductionBunVersion();
     const verify = workflow("verify.yml");

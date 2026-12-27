@@ -2,7 +2,7 @@
 // used by HumanInterventionEvent for approve-with-edit forensics.
 
 import { describe, test, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { computeJsonPatch } from "../shared/json-patch.js";
 
 describe("computeJsonPatch", () => {
@@ -119,8 +119,8 @@ describe("computeJsonPatch", () => {
     ]);
   });
 
-  test("property: computeJsonPatch(x, x) always returns []", () => {
-    fc.assert(
+  test("property: computeJsonPatch(x, x) always returns []", async () => {
+    await fc.assert(
       fc.property(
         fc.oneof(
           fc.integer(),

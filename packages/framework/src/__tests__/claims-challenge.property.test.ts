@@ -10,7 +10,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { CLAIMS_CHALLENGE_MAX_LENGTH, parseClaimsChallenge } from "../types/claims-challenge.js";
 
 const VALUE_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-";
@@ -37,8 +37,8 @@ const claimsRequest = fc
   .filter((request) => request.access_token !== undefined || request.id_token !== undefined);
 
 describe("parseClaimsChallenge", () => {
-  it("accepts every request in the shape and the bounds, as the same request", () => {
-    fc.assert(
+  it("accepts every request in the shape and the bounds, as the same request", async () => {
+    await fc.assert(
       fc.property(claimsRequest, (request) => {
         const text = JSON.stringify(request);
         fc.pre(text.length <= CLAIMS_CHALLENGE_MAX_LENGTH);
@@ -49,8 +49,8 @@ describe("parseClaimsChallenge", () => {
     );
   });
 
-  it("returns a challenge that parses to itself and stays in the bounds", () => {
-    fc.assert(
+  it("returns a challenge that parses to itself and stays in the bounds", async () => {
+    await fc.assert(
       fc.property(fc.oneof(claimsRequest.map((r) => JSON.stringify(r)), fc.string(), fc.json()), (text) => {
         const challenge = parseClaimsChallenge(text);
         if (challenge === undefined) return;
@@ -75,7 +75,7 @@ describe("parseClaimsChallenge", () => {
     for (const text of documented) expect(parseClaimsChallenge(text)).toBe(JSON.stringify(JSON.parse(text)) as never);
   });
 
-  it("refuses anything outside the shape or the bounds, without throwing", () => {
+  it("refuses anything outside the shape or the bounds, without throwing", async () => {
     const longValue = "a".repeat(129);
     const refused = [
       "",
@@ -99,6 +99,6 @@ describe("parseClaimsChallenge", () => {
       `{"access_token":{"nbf":{"value":"x"}}}${" ".repeat(CLAIMS_CHALLENGE_MAX_LENGTH)}`,
     ];
     for (const text of refused) expect(parseClaimsChallenge(text)).toBeUndefined();
-    fc.assert(fc.property(fc.string(), (text) => void parseClaimsChallenge(text)));
+    await fc.assert(fc.property(fc.string(), (text) => void parseClaimsChallenge(text)));
   });
 });

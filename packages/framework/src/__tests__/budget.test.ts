@@ -54,12 +54,12 @@ describe("ceilings: the smart constructor", () => {
     expect([...limitsOf([tokens(400), tokens(1000)])]).toEqual([tokens(400)]);
   });
 
-  it("cannot relax a limit, whatever order the declarations arrive in (FR-B-009)", () => {
+  it("cannot relax a limit, whatever order the declarations arrive in (FR-B-009)", async () => {
     // Composing a DAG's ceilings with a caller-supplied set is just
     // `ceilings([...dag, ...request])`. Because duplicates take a MINIMUM,
     // "raise my budget" is not expressible — deny-by-default is a property of
     // the data structure rather than a check somebody must remember to write.
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.nat({ max: 10_000 }).filter((n) => n > 0),
         fc.nat({ max: 10_000 }).filter((n) => n > 0),
@@ -164,8 +164,8 @@ describe("breachOf: the usd axis fails closed on an unpriced model", () => {
 });
 
 describe("firstBreach: any ceiling refuses", () => {
-  it("returns undefined only when the run is within EVERY declared ceiling", () => {
-    fc.assert(
+  it("returns undefined only when the run is within EVERY declared ceiling", async () => {
+    await fc.assert(
       fc.property(
         fc.nat({ max: 5000 }),
         fc.nat({ max: 20 }),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { z } from "zod";
 import {
   BEHAVIOUR_MANIFEST_VERSION,
@@ -435,16 +435,16 @@ describe("manifest laws", () => {
   );
   const manifestOf = (node: AnyNode) => behaviourManifest(one(node), prompts);
 
-  it("a DAG never differs from itself, and a manifest survives JSON", () => {
-    fc.assert(fc.property(fc.constantFrom(...pool, ...mapPool), (node) => {
+  it("a DAG never differs from itself, and a manifest survives JSON", async () => {
+    await fc.assert(fc.property(fc.constantFrom(...pool, ...mapPool), (node) => {
       const manifest = manifestOf(node);
       expect(diffBehaviour(manifest, manifestOf(node))).toEqual({ refused: [], recorded: [] });
       expect(parseBehaviourManifest(JSON.parse(JSON.stringify(manifest)))).toEqual(ok(manifest));
     }));
   });
 
-  it("a resume is refused exactly when the contract hash differs", () => {
-    fc.assert(fc.property(pair, ([before, after]) => {
+  it("a resume is refused exactly when the contract hash differs", async () => {
+    await fc.assert(fc.property(pair, ([before, after]) => {
       const stored = manifestOf(before); const live = manifestOf(after);
       expect(diffBehaviour(stored, live).refused.length > 0).toBe(manifestContractHash(stored) !== manifestContractHash(live));
     }), { numRuns: 500 });

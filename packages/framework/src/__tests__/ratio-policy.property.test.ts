@@ -26,8 +26,8 @@ const summary = (runId: string, overrides: Partial<RunSummary> = {}): RunSummary
 const share = fc.double({ min: 0, max: 1, noNaN: true });
 
 describe("ratio — one decision per run", () => {
-  it("two evaluations for one run agree, whatever else the summaries carry", () => {
-    fc.assert(
+  it("two evaluations for one run agree, whatever else the summaries carry", async () => {
+    await fc.assert(
       fc.property(fc.string(), share, fc.nat(), fc.nat(), (runId, p, nodesA, nodesB) => {
         const policy = ratio(p);
         // The span path and the event path build different summaries of one run.
@@ -38,8 +38,8 @@ describe("ratio — one decision per run", () => {
     );
   });
 
-  it("a run kept at p is kept at every larger p", () => {
-    fc.assert(
+  it("a run kept at p is kept at every larger p", async () => {
+    await fc.assert(
       fc.property(fc.string(), share, share, (runId, a, b) => {
         const [low, high] = a <= b ? [a, b] : [b, a];
         if (ratio(low).shouldFlush(summary(runId))) {
@@ -49,8 +49,8 @@ describe("ratio — one decision per run", () => {
     );
   });
 
-  it("places every run in [0, 1)", () => {
-    fc.assert(
+  it("places every run in [0, 1)", async () => {
+    await fc.assert(
       fc.property(fc.string(), (runId) => {
         const point = runSamplePoint(runId);
         expect(point).toBeGreaterThanOrEqual(0);

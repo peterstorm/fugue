@@ -15,7 +15,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { dagTransition } from "../dag-runtime/transition.js";
 import type { DagPhase, DagEvent, DagMachineContext } from "../dag-runtime/types.js";
 import type { FrameworkError } from "../types/errors.js";
@@ -224,8 +224,8 @@ const arbDagEvent: fc.Arbitrary<DagEvent> = fc.oneof(
 // ---------------------------------------------------------------------------
 
 describe("dagTransition — property: never throws", () => {
-  it("returns { state, context } for any (phase, event) combination", () => {
-    fc.assert(
+  it("returns { state, context } for any (phase, event) combination", async () => {
+    await fc.assert(
       fc.property(arbDagPhase, arbDagEvent, (phase, event) => {
         const result = dagTransition(phase, event, minimalCtx);
         return (
@@ -242,8 +242,8 @@ describe("dagTransition — property: never throws", () => {
     );
   });
 
-  it("terminal states are absorbing: any event produces the same state", () => {
-    fc.assert(
+  it("terminal states are absorbing: any event produces the same state", async () => {
+    await fc.assert(
       fc.property(arbDagEvent, (event) => {
         const succeeded: DagPhase = { kind: "succeeded", output: "done" };
         const failed: DagPhase = { kind: "failed", error: { kind: "aborted", reason: "x" } };
@@ -258,11 +258,11 @@ describe("dagTransition — property: never throws", () => {
     );
   });
 
-  it("abort from any non-terminal phase yields failed+aborted", () => {
+  it("abort from any non-terminal phase yields failed+aborted", async () => {
     const arbNonTerminalPhase = arbDagPhase.filter(
       (p) => p.kind !== "succeeded" && p.kind !== "failed",
     );
-    fc.assert(
+    await fc.assert(
       fc.property(arbNonTerminalPhase, (phase) => {
         const abortEvent: DagEvent = { type: "abort", reason: "test-abort" };
         const result = dagTransition(phase, abortEvent, minimalCtx);
@@ -345,8 +345,8 @@ const arbHumanSuspend = arbDagEvent.filter(
 );
 
 describe("LC-3 — the DAG run phase machine accepts only its declared transitions", () => {
-  it("an undeclared (phase, event) pair never changes the phase or the context", () => {
-    fc.assert(
+  it("an undeclared (phase, event) pair never changes the phase or the context", async () => {
+    await fc.assert(
       fc.property(arbDagPhase, arbDagEvent, (phase, event) => {
         fc.pre(declaredRow(phase.kind, event.type) === undefined);
         const result = dagTransition(phase, event, minimalCtx);
@@ -356,8 +356,8 @@ describe("LC-3 — the DAG run phase machine accepts only its declared transitio
     );
   });
 
-  it("a declared pair moves only to a declared target, or stays when its node guard does not match", () => {
-    fc.assert(
+  it("a declared pair moves only to a declared target, or stays when its node guard does not match", async () => {
+    await fc.assert(
       fc.property(arbDagPhase, arbDagEvent, (phase, event) => {
         const row = declaredRow(phase.kind, event.type);
         fc.pre(row !== undefined);
@@ -368,14 +368,14 @@ describe("LC-3 — the DAG run phase machine accepts only its declared transitio
     );
   });
 
-  it("parked accepts exactly the running/retrying events, so a resumed parked wave re-runs as a retry does", () => {
+  it("parked accepts exactly the running/retrying events, so a resumed parked wave re-runs as a retry does", async () => {
     // The oracle: the hand-written LC-3 table declares the same rows for all three.
     expect(eventsFrom("parked")).toEqual(eventsFrom("running"));
     expect(eventsFrom("parked")).toEqual(eventsFrom("retrying"));
     // The production transition agrees: on the same wave, for any event, a
     // parked phase moves exactly when a running or retrying one does, to the
     // same phase and context.
-    fc.assert(
+    await fc.assert(
       fc.property(waveTriple, arbDagEvent, ({ parked, peers }, event) => {
         const fromParked = dagTransition(parked, event, minimalCtx);
         const parkedMoves = fromParked.state !== parked;
@@ -392,8 +392,8 @@ describe("LC-3 — the DAG run phase machine accepts only its declared transitio
     );
   });
 
-  it("node-parked from a wave phase parks at the event's node, on the phase's wave, with the event's error, the retry budget untouched", () => {
-    fc.assert(
+  it("node-parked from a wave phase parks at the event's node, on the phase's wave, with the event's error, the retry budget untouched", async () => {
+    await fc.assert(
       fc.property(arbDagPhase.filter(isWavePhase), arbNodeParked, (phase, event) => {
         const { state, context } = dagTransition(phase, event, minimalCtx);
         return (
@@ -408,8 +408,8 @@ describe("LC-3 — the DAG run phase machine accepts only its declared transitio
     );
   });
 
-  it("human-suspend from a gate phase suspends at the same gate, its payload and the context untouched", () => {
-    fc.assert(
+  it("human-suspend from a gate phase suspends at the same gate, its payload and the context untouched", async () => {
+    await fc.assert(
       fc.property(arbDagPhase.filter(isGatePhase), arbHumanSuspend, (phase, event) => {
         // awaiting-human / retrying-hook honour the node guard; a suspended gate
         // re-suspends unconditionally.
@@ -429,8 +429,8 @@ describe("LC-3 — the DAG run phase machine accepts only its declared transitio
     );
   });
 
-  it("node-parked is refused by the pending, every gate and every terminal phase", () => {
-    fc.assert(
+  it("node-parked is refused by the pending, every gate and every terminal phase", async () => {
+    await fc.assert(
       fc.property(
         arbDagPhase.filter((p) => !isWavePhase(p)),
         arbNodeParked,

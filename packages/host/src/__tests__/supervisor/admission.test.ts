@@ -47,8 +47,8 @@ const admitOrThrow = (
 // ── per-tenant ceiling (FR-032 / FR-038) ──────────────────────────────────────
 
 describe("tenantConcurrencyLimit", () => {
-  test("accepts exactly the non-negative safe-integer domain", () => {
-    fc.assert(
+  test("accepts exactly the non-negative safe-integer domain", async () => {
+    await fc.assert(
       fc.property(fc.double(), (value) => {
         const accepted = Number.isSafeInteger(value) && value >= 0;
         if (accepted) {
@@ -285,8 +285,8 @@ describe("forgetTenant", () => {
 // ── SC-011: anti-starvation property ──────────────────────────────────────────
 
 describe("SC-011 anti-starvation", () => {
-  test("a heavy tenant's per-tenant fill NEVER causes a victim's rejection; the victim admits up to its OWN ceiling regardless of the heavy tenant's load", () => {
-    fc.assert(
+  test("a heavy tenant's per-tenant fill NEVER causes a victim's rejection; the victim admits up to its OWN ceiling regardless of the heavy tenant's load", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1, max: 6 }), // heavy tenant ceiling
         fc.integer({ min: 1, max: 6 }), // victim tenant ceiling
@@ -329,8 +329,8 @@ describe("SC-011 anti-starvation", () => {
     );
   });
 
-  test("per-tenant counters stay within [0, max] across arbitrary interleaved admit/release", () => {
-    fc.assert(
+  test("per-tenant counters stay within [0, max] across arbitrary interleaved admit/release", async () => {
+    await fc.assert(
       fc.property(
         fc.array(
           fc.record({

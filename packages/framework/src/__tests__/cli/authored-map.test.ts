@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { parseAuthoredDag, parseAuthoredDagJson, type AuthoredDag } from "../../cli/authored.js";
 import { parseIntent, runCompose, type ComposeTurn } from "../../cli/compose.js";
 import { buildAuthoredScaffold, structuralProjection } from "../../cli/authored-codegen.js";
@@ -794,7 +794,7 @@ describe("AuthoredDag map node (FR-F1-010)", () => {
     }
   });
 
-  it("accepts sampled and boundary positive safe maxWidth values", () => {
+  it("accepts sampled and boundary positive safe maxWidth values", async () => {
     const assertAccepted = (bound: number): void => {
       const value = draft();
       mapOf(value).maxWidth = bound;
@@ -802,7 +802,7 @@ describe("AuthoredDag map node (FR-F1-010)", () => {
       if (map?.kind !== "map") throw new Error("expected map node");
       expect(map.maxWidth).toBe(bound);
     };
-    fc.assert(fc.property(fc.integer({ min: 1, max: 100_000 }), assertAccepted));
+    await fc.assert(fc.property(fc.integer({ min: 1, max: 100_000 }), assertAccepted));
     assertAccepted(Number.MAX_SAFE_INTEGER);
 
     const unsafe = draft();

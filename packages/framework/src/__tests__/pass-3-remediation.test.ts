@@ -852,7 +852,7 @@ describe("Wave 6.10 — computeBackoffMs clamping + monotonicity-when-array-mono
     const fc = await import("fast-check");
     const { computeBackoffMs } = await import("../dag-runtime/retry-policy.js");
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         // Generate a monotone non-decreasing array — the realistic exponential-backoff shape.
         fc

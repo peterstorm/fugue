@@ -121,7 +121,7 @@ describe("createAppRegistrationAuthority — one request per grant, as the agent
   test("FR-012: no grant ever presents a client secret, a certificate, or the user's token as client authentication", async () => {
     const app = fc.uuid({ version: 4 }).map((value) => value as EntraClientId);
     await fc.assert(
-      fc.asyncProperty(app, fc.constantFrom(...GRANT_NAMES), async (agentApp, name) => {
+      fc.property(app, fc.constantFrom(...GRANT_NAMES), async (agentApp, name) => {
         const { http, calls } = scriptedTransport({ status: 200, json: GRANTS[name].answer });
 
         await GRANTS[name].invoke(authorityOver(http), appRef(agentApp));

@@ -258,7 +258,7 @@ const expectMintsThrough = (run: AuthorizedRun, handles: readonly Handle[], auth
 describe("INV-6 owner rows: one handle per brokered sync bracket", () => {
   test("forRun once iff brokered, over the bracket's bound; the body mints only through that handle", async () => {
     await fc.assert(
-      fc.asyncProperty(runKindArb, fc.stringMatching(/^[a-z0-9]{1,12}$/), async (kind, suffix) => {
+      fc.property(runKindArb, fc.stringMatching(/^[a-z0-9]{1,12}$/), async (kind, suffix) => {
         const { lifecycle, handles, ledger } = ownerWith();
         const id = `sync-${suffix}`;
         const runs: AuthorizedRun[] = [];
@@ -325,7 +325,7 @@ describe("INV-6 owner rows: one handle per brokered sync bracket", () => {
 describe("INV-6 owner rows: one handle per brokered HITL slice", () => {
   test("n slices build n handles iff brokered, each over the recorded bound; none on an unbrokered record", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.constantFrom("user-app", "agent", "unbrokered" as const), fc.integer({ min: 1, max: 5 }), async (kind, slices) => {
+      fc.property(fc.constantFrom("user-app", "agent", "unbrokered" as const), fc.integer({ min: 1, max: 5 }), async (kind, slices) => {
         // An unbrokered record resumes on an unbrokered host: on a brokered one its requirements are newly-brokered drift.
         const { lifecycle, handles } = kind === "unbrokered" ? ownerWith({ brokering: { kind: "unbrokered" } }) : ownerWith();
         const bound = recordedBound(kind, `slices-${kind}`);
@@ -357,7 +357,7 @@ describe("INV-6 owner rows: one handle per brokered HITL slice", () => {
 
   test("a drifted slice is refused before any handle: none on drift, for every brokered kind", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.constantFrom("user-app", "agent" as const), async (kind) => {
+      fc.property(fc.constantFrom("user-app", "agent" as const), async (kind) => {
         const { lifecycle, handles } = ownerWith({ brokering: { kind: "unbrokered" } });
         const result = await lifecycle.withRecordedAuthority(recordedBound(kind, `drift-${kind}`), [USERS], async () => "never");
 
@@ -463,7 +463,7 @@ const recordingOwner = () => {
 describe("INV-6 sibling row: createDagExecutor mints only through the bracket's handle", () => {
   test("every node of a brokered bracket mints through its one handle, as its origin; an unbrokered bracket mints nothing", async () => {
     await fc.assert(
-      fc.asyncProperty(runKindArb, fc.integer({ min: 1, max: 4 }), async (kind, length) => {
+      fc.property(runKindArb, fc.integer({ min: 1, max: 4 }), async (kind, length) => {
         const { lifecycle, handles, mints } = recordingOwner();
         const id = runId(`sibling-${kind}-${length}`);
         const executeDag = createDagExecutor(HOST_CONFIG);
@@ -529,7 +529,7 @@ const syncRoute = (kind: RunKind, dag: ReturnType<typeof chainDag>, lifecycle: R
 describe("INV-6 sibling row: the sync route mints only through its one bracket's handle", () => {
   test("every node of a brokered sync run mints through its one handle, as its origin; an unbrokered run mints nothing", async () => {
     await fc.assert(
-      fc.asyncProperty(runKindArb, fc.integer({ min: 1, max: 4 }), async (kind, length) => {
+      fc.property(runKindArb, fc.integer({ min: 1, max: 4 }), async (kind, length) => {
         const { lifecycle, handles, mints } = recordingOwner();
         const id = runId(`route-${kind}-${length}`);
         const route = syncRoute(kind, chainDag(length), lifecycle, id);
@@ -616,7 +616,7 @@ type SliceMint = { readonly handleIndex: number; readonly inv: Invocation };
 describe("INV-6 sibling row: the HITL executor mints each slice only through that slice's handle", () => {
   test("every node of a brokered slice mints through its own handle, as its origin; an unbrokered record mints nothing", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.constantFrom<RecordedKind>("user-app", "agent", "unbrokered"),
         fc.integer({ min: 1, max: 3 }),
         fc.integer({ min: 1, max: 3 }),
@@ -664,7 +664,7 @@ describe("INV-6 sibling row: the HITL executor mints each slice only through tha
 
   test("a slice whose mint needs re-authorization parks at that node through its one handle; any other refusal settles failed, never parked", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.constantFrom<Exclude<RecordedKind, "unbrokered">>("user-app", "agent"),
         fc.integer({ min: 1, max: 3 }),
         fc.boolean(),

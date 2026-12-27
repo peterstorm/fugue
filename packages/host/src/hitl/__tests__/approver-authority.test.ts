@@ -33,16 +33,16 @@ import { decideAttemptOf, guidArb, oidArb, principalArb, realmSubArb, teamArb, u
 // ── The approver an identity names ───────────────────────────────────────────
 
 describe("httpApproverOf — every AuthIdentity variant names its HTTP approver", () => {
-  test("AS-043: a realm user is the realm-user approver with its realm subject and Entra principal, and nothing of its policy or client", () => {
-    fc.assert(fc.property(realmSubArb, principalArb, (sub, entra) => {
+  test("AS-043: a realm user is the realm-user approver with its realm subject and Entra principal, and nothing of its policy or client", async () => {
+    await fc.assert(fc.property(realmSubArb, principalArb, (sub, entra) => {
       const approver = httpApproverOf(userIdentityOf({ realmSub: sub, entra }));
       expect(approver).toEqual({ kind: "realm-user", realmSub: sub, entra });
       expect(Object.keys(approver).sort()).toEqual(["entra", "kind", "realmSub"]);
     }));
   });
 
-  test("a team credential is the team approver of its team; its label is not the approver", () => {
-    fc.assert(fc.property(teamArb, (team) => {
+  test("a team credential is the team approver of its team; its label is not the approver", async () => {
+    await fc.assert(fc.property(teamArb, (team) => {
       expect(httpApproverOf({ kind: "team", team, label: `token:${team}` })).toEqual({ kind: "team", team });
     }));
   });
@@ -53,8 +53,8 @@ describe("httpApproverOf — every AuthIdentity variant names its HTTP approver"
 });
 
 describe("parseApproverTeams / teamsApproverIn — the approver-team map, parsed once", () => {
-  test("AS-043: a mapped Teams user is an approver for exactly its mapped teams, keyed by its parsed object id; mapped to none, it is no approver", () => {
-    fc.assert(fc.property(oidArb, fc.uniqueArray(teamArb), teamArb, (aadObjectId, teams, probe) => {
+  test("AS-043: a mapped Teams user is an approver for exactly its mapped teams, keyed by its parsed object id; mapped to none, it is no approver", async () => {
+    await fc.assert(fc.property(oidArb, fc.uniqueArray(teamArb), teamArb, (aadObjectId, teams, probe) => {
       const { approvers, rejected } = parseApproverTeams({ [aadObjectId]: teams });
       const approver: TeamsApprover | undefined = teamsApproverIn(approvers, aadObjectId);
       expect(rejected).toEqual([]);
@@ -63,8 +63,8 @@ describe("parseApproverTeams / teamsApproverIn — the approver-team map, parsed
     }));
   });
 
-  test("AS-043: an object id the map does not hold is no approver (fail closed)", () => {
-    fc.assert(fc.property(oidArb, oidArb, (mapped, other) => {
+  test("AS-043: an object id the map does not hold is no approver (fail closed)", async () => {
+    await fc.assert(fc.property(oidArb, oidArb, (mapped, other) => {
       fc.pre(mapped !== other);
       expect(teamsApproverIn(parseApproverTeams({ [mapped]: ["sales"] }).approvers, other)).toBeUndefined();
     }));
@@ -87,9 +87,9 @@ describe("parseApproverTeams / teamsApproverIn — the approver-team map, parsed
     ]);
   });
 
-  test("every own key is either an approver or rejected: none is dropped silently", () => {
+  test("every own key is either an approver or rejected: none is dropped silently", async () => {
     const keyArb = fc.oneof(guidArb, guidArb.map((g) => g.toUpperCase()), fc.string());
-    fc.assert(fc.property(fc.dictionary(keyArb, fc.array(fc.string())), (raw) => {
+    await fc.assert(fc.property(fc.dictionary(keyArb, fc.array(fc.string())), (raw) => {
       const { approvers, rejected } = parseApproverTeams(raw);
       expect(approvers.size + rejected.length).toBe(Object.keys(raw).length);
       expect(new Set(rejected.map((r) => r.key)).size).toBe(rejected.length);
@@ -207,8 +207,8 @@ const resolutionArb = (view: RunView): fc.Arbitrary<AttemptResolution> =>
 const withUserView = userViewArb.chain(({ view, initiator }) => resolutionArb(view).map((resolution) => ({ resolution, view, initiator })));
 
 describe("approvalAuditOf — the hitl-decision record names the approver and the initiator", () => {
-  test("AS-043: names the outcome, run, channel, approver and activity id, and a known run's initiator, for every attempt", () => {
-    fc.assert(fc.property(withUserView, ({ resolution, initiator }) => {
+  test("AS-043: names the outcome, run, channel, approver and activity id, and a known run's initiator, for every attempt", async () => {
+    await fc.assert(fc.property(withUserView, ({ resolution, initiator }) => {
       const audit = approvalAuditOf(RUN_ID, AT, resolution);
       const { attempt } = resolution;
       expect(audit.outcome).toBe(resolution.outcome);
@@ -221,19 +221,19 @@ describe("approvalAuditOf — the hitl-decision record names the approver and th
     }));
   });
 
-  test("AS-043: carries the acting principal exactly when the attempt was accepted, the one the run's view states", () => {
-    fc.assert(fc.property(withUserView, ({ resolution, view }) => {
+  test("AS-043: carries the acting principal exactly when the attempt was accepted, the one the run's view states", async () => {
+    await fc.assert(fc.property(withUserView, ({ resolution, view }) => {
       const audit = approvalAuditOf(RUN_ID, AT, resolution);
       if (audit.outcome === "accepted") expect(audit.executesAs).toEqual(view.executesAs);
       else expect("executesAs" in audit).toBe(false);
     }));
   });
 
-  test("a run with no initiator (an agent run), or no run at all, names no initiator", () => {
-    fc.assert(fc.property(resolutionArb(agentView), (resolution) => {
+  test("a run with no initiator (an agent run), or no run at all, names no initiator", async () => {
+    await fc.assert(fc.property(resolutionArb(agentView), (resolution) => {
       expect("initiator" in approvalAuditOf(RUN_ID, AT, resolution)).toBe(false);
     }));
-    fc.assert(fc.property(unnamedClickArb, unknownRunArb, (refused, unknownRun) => {
+    await fc.assert(fc.property(unnamedClickArb, unknownRunArb, (refused, unknownRun) => {
       for (const resolution of [
         { outcome: "unauthorized", attempt: refused, view: undefined },
         { outcome: "not-pending", attempt: unknownRun, view: undefined },
@@ -245,8 +245,8 @@ describe("approvalAuditOf — the hitl-decision record names the approver and th
     }));
   });
 
-  test("names the gate a decided attempt was decided at when one is known, and none on a refused attempt", () => {
-    fc.assert(fc.property(withUserView, ({ resolution }) => {
+  test("names the gate a decided attempt was decided at when one is known, and none on a refused attempt", async () => {
+    await fc.assert(fc.property(withUserView, ({ resolution }) => {
       const audit = approvalAuditOf(RUN_ID, AT, resolution);
       const gate = "nodeId" in resolution ? resolution.nodeId : undefined;
       if (gate === undefined) expect("nodeId" in audit).toBe(false);

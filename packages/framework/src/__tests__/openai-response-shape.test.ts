@@ -11,7 +11,7 @@
 //                     reading like a non-JSON body (PR #53 review finding).
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { z } from "zod";
 import { OpenAILlmClient } from "../llm/openai-client.js";
 import { parseResponsesBody } from "../llm/openai-types.js";
@@ -88,8 +88,8 @@ const malformed: ReadonlyArray<readonly [string, string, string]> = [
 ];
 
 describe("parseResponsesBody — parse, don't validate", () => {
-  it("text that is not JSON is `not-json`", () => {
-    fc.assert(
+  it("text that is not JSON is `not-json`", async () => {
+    await fc.assert(
       fc.property(fc.string(), (text) => {
         let isJson = true;
         try {
@@ -103,8 +103,8 @@ describe("parseResponsesBody — parse, don't validate", () => {
     );
   });
 
-  it("JSON that is not an object is `wrong-shape`, never `not-json`", () => {
-    fc.assert(
+  it("JSON that is not an object is `wrong-shape`, never `not-json`", async () => {
+    await fc.assert(
       fc.property(
         fc.jsonValue().filter((v) => typeof v !== "object" || v === null || Array.isArray(v)),
         (value) => {

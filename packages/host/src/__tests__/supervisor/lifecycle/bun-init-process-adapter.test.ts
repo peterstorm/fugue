@@ -15,7 +15,7 @@ import { describe, test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   muslArchName,
   libcCandidates,
@@ -161,9 +161,9 @@ describe("parseThinInitEnv: the grace covers the workers' drain", () => {
     }
   });
 
-  test("property: whatever the two variables say, the grace is one a timer accepts, and any grace too short for the drain is warned about", () => {
+  test("property: whatever the two variables say, the grace is one a timer accepts, and any grace too short for the drain is warned about", async () => {
     const raw = fc.option(fc.oneof(fc.integer().map(String), fc.double().map(String), fc.string()), { nil: undefined });
-    fc.assert(fc.property(raw, raw, (drain, grace) => {
+    await fc.assert(fc.property(raw, raw, (drain, grace) => {
       const cfg = parseThinInitEnv({ DRAIN_TIMEOUT_MS: drain, THIN_INIT_SHUTDOWN_GRACE_MS: grace });
       const budget = parseThinInitEnv({ DRAIN_TIMEOUT_MS: drain }).shutdownGraceMs;
       expect(cfg.shutdownGraceMs).toBeGreaterThanOrEqual(0);

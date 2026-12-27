@@ -205,7 +205,7 @@ describe("brokerAuditPayload — Entra federation path (FR-021)", () => {
     });
   });
 
-  it("FR-021: for any federation record the field set is exactly the audited one: correlation, subject and outcome, nothing else", () => {
+  it("FR-021: for any federation record the field set is exactly the audited one: correlation, subject and outcome, nothing else", async () => {
     const guid = fc.uuid();
     const identityArb = fc.oneof(
       fc.tuple(guid, guid, guid).map(([tenant, blueprint, identity]) => ({ model: "agent-id", tenant, blueprint, identity }) as EntraIdentityRef),
@@ -228,7 +228,7 @@ describe("brokerAuditPayload — Entra federation path (FR-021)", () => {
         .array(fc.integer({ min: 1, max: 9_999_999 }), { maxLength: 3 })
         .map((codes): BrokerAuditOutcome => ({ result: "refusal", ...mintFailedRefusalOf(entraClientRefusal(codes)) })),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(
         identityArb,
         originArb,
@@ -469,8 +469,8 @@ describe("mintFailedRefusalOf — a failed acquisition's refusal: the fault's ki
     }
   });
 
-  it("for every fault, the refusal's reason is mintFailedReasonOf's", () => {
-    fc.assert(
+  it("for every fault, the refusal's reason is mintFailedReasonOf's", async () => {
+    await fc.assert(
       fc.property(fc.array(fc.integer({ min: 1, max: 9_999_999 }), { maxLength: 3 }), (codes) => {
         const fault = entraClientRefusal(codes);
         const refusal = mintFailedRefusalOf(fault);

@@ -954,7 +954,6 @@
     "packages/framework/src/__tests__/state-machine-runner.test.ts::packages/framework/src/__tests__/state-machine-runner.test.ts@5d099c7c",
     "packages/framework/src/__tests__/tool-use-loop.test.ts::packages/framework/src/__tests__/tool-use-loop.test.ts@34411b07",
     "packages/framework/src/__tests__/wave-resolution.test.ts::packages/framework/src/__tests__/human-resolution.test.ts@0444a231",
-    "packages/host/src/__tests__/concurrency.property.test.ts::packages/host/src/__tests__/concurrency.property.test.ts@eb12613a",
     "packages/host/src/__tests__/integration/isolation-supervisor-secrets.test.ts::packages/host/src/__tests__/integration/isolation-supervisor-secrets.test.ts@d289cf6f",
     "packages/host/src/__tests__/node-context-factory.test.ts::packages/host/src/__tests__/node-context-factory.test.ts@2b5a1136",
     "packages/host/src/__tests__/run-spend-authority.test.ts::packages/host/src/__tests__/run-spend-authority.test.ts@5ef54bff",

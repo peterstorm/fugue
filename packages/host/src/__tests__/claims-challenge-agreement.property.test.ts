@@ -19,7 +19,9 @@
  *     characters, 8 and 9 claims, 16 and 17 values, a claim name of 64 and 65
  *     characters, and text of 2048 and 2049 characters
  *   - challenges within the bounds, texts outside them, any string and any
- *     JSON text, sampled from their arbitraries
+ *     JSON text, sampled from their arbitraries. The seeds give other values in
+ *     another fast-check (version 5 samples plainer JSON than the version 4 that
+ *     wrote the file), so regenerate it when the bounds change, not on an upgrade.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -61,18 +63,19 @@ const BOUND_EDGES = [
 ] as const;
 
 const SAMPLED = 100;
-const sampled = (arb: fc.Arbitrary<string>, seed: number): readonly string[] => fc.sample(arb, { numRuns: SAMPLED, seed });
+const sampled = async (arb: fc.Arbitrary<string>, seed: number): Promise<readonly string[]> =>
+  await fc.sample(arb, { numRuns: SAMPLED, seed });
 
 /** The corpus's texts, by family, each sampled from a fixed seed. */
-const corpusTexts = (): readonly { readonly family: string; readonly text: string }[] => [
+const corpusTexts = async (): Promise<readonly { readonly family: string; readonly text: string }[]> => [
   ...BOUND_EDGES.flatMap(({ edge, past }) => [
     { family: "bound-edge", text: edge },
     { family: "bound-past", text: past },
   ]),
-  ...sampled(claimsChallengeArb, 111).map((text) => ({ family: "challenge", text })),
-  ...sampled(nonChallengeArb, 222).map((text) => ({ family: "non-challenge", text })),
-  ...sampled(fc.string(), 333).map((text) => ({ family: "string", text })),
-  ...sampled(fc.json(), 444).map((text) => ({ family: "json", text })),
+  ...(await sampled(claimsChallengeArb, 111)).map((text) => ({ family: "challenge", text })),
+  ...(await sampled(nonChallengeArb, 222)).map((text) => ({ family: "non-challenge", text })),
+  ...(await sampled(fc.string(), 333)).map((text) => ({ family: "string", text })),
+  ...(await sampled(fc.json(), 444)).map((text) => ({ family: "json", text })),
 ];
 
 /** The framework's reading of `text`, as the corpus records it. */
@@ -90,9 +93,9 @@ describe("the claims-challenge corpus both parsers are held to", () => {
     }
   });
 
-  test("the framework reads every case as the corpus records it", () => {
+  test("the framework reads every case as the corpus records it", async () => {
     if (process.env["UPDATE_WIRE_GOLDEN"] === "1") {
-      const cases = corpusTexts().map(({ family, text }) => ({ family, text, challenge: frameworkReading(text) }));
+      const cases = (await corpusTexts()).map(({ family, text }) => ({ family, text, challenge: frameworkReading(text) }));
       writeFileSync(GOLDEN, `${JSON.stringify({ cases }, null, 2)}\n`);
     }
     const { cases } = corpusSchema.parse(JSON.parse(readFileSync(GOLDEN, "utf8")));

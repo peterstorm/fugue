@@ -381,7 +381,7 @@ describe("any two versions", () => {
     letters(world, { model: name, clean: (text) => (upper ? text.toUpperCase() : text) });
 
   it("never reach outside, and ask the model exactly when its call differs from the recorded one", async () => {
-    await fc.assert(fc.asyncProperty(version, version, async (then, now) => {
+    await fc.assert(fc.property(version, version, async (then, now) => {
       const world = outside();
       const recorded = await record(at(world, then), INPUT, { prompts: promptsOf({ write: then.prompt }) });
       const { asked, result } = await replay(recorded, at(world, now), { prompts: { write: now.prompt } });

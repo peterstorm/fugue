@@ -34,8 +34,8 @@ const arbSnapshotList = fc.uniqueArray(arbSnapshot, {
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 describe("diff property tests", () => {
-  it("added + changed + unchanged == |current| (unique ids)", () => {
-    fc.assert(
+  it("added + changed + unchanged == |current| (unique ids)", async () => {
+    await fc.assert(
       fc.property(arbSnapshotList, arbSnapshotList, (prev, curr) => {
         const diff = diffDags(prev, curr);
         return diff.added.length + diff.changed.length + diff.unchanged.length === curr.length;
@@ -43,8 +43,8 @@ describe("diff property tests", () => {
     );
   });
 
-  it("removed + changed + unchanged == |previous| (unique ids)", () => {
-    fc.assert(
+  it("removed + changed + unchanged == |previous| (unique ids)", async () => {
+    await fc.assert(
       fc.property(arbSnapshotList, arbSnapshotList, (prev, curr) => {
         const diff = diffDags(prev, curr);
         return diff.removed.length + diff.changed.length + diff.unchanged.length === prev.length;
@@ -52,8 +52,8 @@ describe("diff property tests", () => {
     );
   });
 
-  it("every added id is absent from previous", () => {
-    fc.assert(
+  it("every added id is absent from previous", async () => {
+    await fc.assert(
       fc.property(arbSnapshotList, arbSnapshotList, (prev, curr) => {
         const diff = diffDags(prev, curr);
         const prevIds = new Set(prev.map((d) => d.id));
@@ -62,8 +62,8 @@ describe("diff property tests", () => {
     );
   });
 
-  it("every removed id is absent from current", () => {
-    fc.assert(
+  it("every removed id is absent from current", async () => {
+    await fc.assert(
       fc.property(arbSnapshotList, arbSnapshotList, (prev, curr) => {
         const diff = diffDags(prev, curr);
         const currIds = new Set(curr.map((d) => d.id));
@@ -72,8 +72,8 @@ describe("diff property tests", () => {
     );
   });
 
-  it("diffDags(a, a) → all unchanged", () => {
-    fc.assert(
+  it("diffDags(a, a) → all unchanged", async () => {
+    await fc.assert(
       fc.property(arbSnapshotList, (snaps) => {
         const diff = diffDags(snaps, snaps);
         return (
@@ -86,8 +86,8 @@ describe("diff property tests", () => {
     );
   });
 
-  it("diffDags([], b) → all added", () => {
-    fc.assert(
+  it("diffDags([], b) → all added", async () => {
+    await fc.assert(
       fc.property(arbSnapshotList, (curr) => {
         const diff = diffDags([], curr);
         return diff.added.length === curr.length && diff.removed.length === 0;
@@ -95,8 +95,8 @@ describe("diff property tests", () => {
     );
   });
 
-  it("diffDags(a, []) → all removed", () => {
-    fc.assert(
+  it("diffDags(a, []) → all removed", async () => {
+    await fc.assert(
       fc.property(arbSnapshotList, (prev) => {
         const diff = diffDags(prev, []);
         return diff.removed.length === prev.length && diff.added.length === 0;
@@ -104,8 +104,8 @@ describe("diff property tests", () => {
     );
   });
 
-  it("diffSummary returns non-empty string", () => {
-    fc.assert(
+  it("diffSummary returns non-empty string", async () => {
+    await fc.assert(
       fc.property(arbSnapshotList, arbSnapshotList, (prev, curr) => {
         const diff = diffDags(prev, curr);
         const summary = diffSummary(diff);

@@ -398,7 +398,7 @@ const logEventLines = (log: readonly CustodyLogEvent[]): readonly { readonly msg
 describe("run custody cell: exactly decideRedeemStep's effects, in order", () => {
   it("for every store state and effect outcome, the effects, the answer and the custody log are the decision's", async () => {
     await fc.assert(
-      fc.asyncProperty(scenarioArb, async (scenario) => {
+      fc.property(scenarioArb, async (scenario) => {
         const world = await createWorld({
           stored: scenario.stored,
           getFails: scenario.getFails,

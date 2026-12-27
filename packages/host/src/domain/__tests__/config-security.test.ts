@@ -304,8 +304,8 @@ const scopeTokenArb = fc.array(fc.constantFrom(...SCOPE_TOKEN_CHARS), { minLengt
 const anyScopeArb = fc.oneof(fc.string({ unit: "grapheme-ascii", maxLength: 40 }), fc.string({ unit: "binary", maxLength: 20 }), scopeTokenArb);
 
 describe("parseDelegatedScope (RFC 6749 §3.3 scope-token)", () => {
-  it("accepts exactly the non-empty strings of scope-token characters; every refusal is reported with the raw value", () => {
-    fc.assert(
+  it("accepts exactly the non-empty strings of scope-token characters; every refusal is reported with the raw value", async () => {
+    await fc.assert(
       fc.property(anyScopeArb, (raw) => {
         const parsed = parseDelegatedScope(raw);
         const wellFormed = raw.length > 0 && [...raw].every(isScopeTokenChar);
@@ -314,8 +314,8 @@ describe("parseDelegatedScope (RFC 6749 §3.3 scope-token)", () => {
     );
   });
 
-  it("every accepted scope round-trips unchanged, and parsing it again answers the same scope", () => {
-    fc.assert(
+  it("every accepted scope round-trips unchanged, and parsing it again answers the same scope", async () => {
+    await fc.assert(
       fc.property(scopeTokenArb, (raw) => {
         const scope = unwrap(parseDelegatedScope(raw));
         expect<string>(scope).toBe(raw);
@@ -324,8 +324,8 @@ describe("parseDelegatedScope (RFC 6749 §3.3 scope-token)", () => {
     );
   });
 
-  it("a scope token with a space, a quote, a backslash or a control character spliced in is refused", () => {
-    fc.assert(
+  it("a scope token with a space, a quote, a backslash or a control character spliced in is refused", async () => {
+    await fc.assert(
       fc.property(scopeTokenArb, fc.constantFrom(" ", "\"", "\\", "\t", "\n", "\u007f", "\u00a0"), fc.nat(), (token, bad, at) => {
         const i = at % (token.length + 1);
         const raw = `${token.slice(0, i)}${bad}${token.slice(i)}`;

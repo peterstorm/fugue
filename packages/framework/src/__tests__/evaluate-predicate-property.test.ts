@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { decideRoute, evaluatePredicate } from "../dag-runtime/routing.js";
 import { nodeId } from "../types/ids.js";
 import type { EdgeDef } from "../types/dag.js";
@@ -39,8 +39,8 @@ const arbConfidence: fc.Arbitrary<Confidence> = fc.record({
 const arbConfidenceOrNull = fc.option(arbConfidence, { nil: null });
 
 describe("evaluatePredicate — property tests", () => {
-  it("predicateLabel is always preserved in output", () => {
-    fc.assert(
+  it("predicateLabel is always preserved in output", async () => {
+    await fc.assert(
       fc.property(
         fc.string({ minLength: 1 }),
         arbConfidenceOrNull,
@@ -57,8 +57,8 @@ describe("evaluatePredicate — property tests", () => {
     );
   });
 
-  it("null confidence with minConfidence set → outcome: below-min-confidence", () => {
-    fc.assert(
+  it("null confidence with minConfidence set → outcome: below-min-confidence", async () => {
+    await fc.assert(
       fc.property(arbBucket, (minBucket) => {
         const result = evaluatePredicate(
           { label: "test", version: 1, check: () => true, minConfidence: minBucket },
@@ -87,8 +87,8 @@ describe("evaluatePredicate — property tests", () => {
     expect(result2.outcome).toBe("below-min-confidence");
   });
 
-  it("confidence meets minConfidence → check is called and outcome reflects it", () => {
-    fc.assert(
+  it("confidence meets minConfidence → check is called and outcome reflects it", async () => {
+    await fc.assert(
       fc.property(fc.boolean(), (checkResult) => {
         const result = evaluatePredicate(
           { label: "test", version: 1, check: () => checkResult, minConfidence: "low" },
@@ -100,8 +100,8 @@ describe("evaluatePredicate — property tests", () => {
     );
   });
 
-  it("check that throws → outcome: threw with message", () => {
-    fc.assert(
+  it("check that throws → outcome: threw with message", async () => {
+    await fc.assert(
       fc.property(fc.string({ minLength: 1 }), (errorMsg) => {
         const result = evaluatePredicate(
           {
@@ -154,8 +154,8 @@ describe("evaluatePredicate — property tests", () => {
     }
   });
 
-  it("no minConfidence → check always runs regardless of confidence", () => {
-    fc.assert(
+  it("no minConfidence → check always runs regardless of confidence", async () => {
+    await fc.assert(
       fc.property(arbConfidenceOrNull, (confidence) => {
         let called = false;
         evaluatePredicate(
@@ -175,8 +175,8 @@ describe("evaluatePredicate — property tests", () => {
     );
   });
 
-  it("evaluatedConfidence is always the passed-in confidence", () => {
-    fc.assert(
+  it("evaluatedConfidence is always the passed-in confidence", async () => {
+    await fc.assert(
       fc.property(arbConfidenceOrNull, (confidence) => {
         const result = evaluatePredicate(
           { label: "test", version: 1, check: () => true },

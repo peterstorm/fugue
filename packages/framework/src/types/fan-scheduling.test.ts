@@ -59,8 +59,8 @@ describe("ChildConcurrency / FanConcurrencyCap constructors", () => {
     expect(DEFAULT_FAN_CONCURRENCY_CAP as number).toBe(8);
   });
 
-  it("agree with each other and with the parser on every number (property)", () => {
-    fc.assert(
+  it("agree with each other and with the parser on every number (property)", async () => {
+    await fc.assert(
       fc.property(fc.oneof(fc.integer(), fc.double()), (n) => {
         const valid = Number.isSafeInteger(n) && n > 0;
         expect(parseChildConcurrency(NODE, n).ok).toBe(valid);
@@ -196,12 +196,12 @@ describe("parseFanScheduling", () => {
     expect(r).toEqual({ ok: true, value: { childConcurrency: 3 as ChildConcurrency, estimator: "p50" } });
   });
 
-  it("is idempotent over arbitrary valid authored input (property)", () => {
+  it("is idempotent over arbitrary valid authored input (property)", async () => {
     const authoredArb = fc.record({
       childConcurrency: fc.option(fc.integer({ min: 1, max: 1024 }), { nil: undefined }),
       estimator: fc.option(fc.constantFrom(...FAN_ESTIMATORS), { nil: undefined }),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(authoredArb, (authored) => {
         const once = parseFanScheduling(NODE, authored);
         if (!once.ok) throw new Error(`valid authored scheduling rejected: ${once.error.message}`);
@@ -279,7 +279,7 @@ describe("fanRefusal", () => {
     expect(FAN_REFUSAL_HINT).toContain("redeploy the DAG with a larger budget");
   });
 
-  it("is total over arbitrary facts and ceilings (property)", () => {
+  it("is total over arbitrary facts and ceilings (property)", async () => {
     const factsArb = fc.record({
       perChildEstimate: fc.nat(),
       estimatorApplied: fc.constantFrom(...FAN_ESTIMATORS),
@@ -288,7 +288,7 @@ describe("fanRefusal", () => {
       remaining: fc.nat(),
       lowerBound: fc.boolean(),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(factsArb, ceilingArb, (facts, ceiling) => {
         const r = fanRefusal({ ...facts, ceiling });
         expect(r.axis).toBe(ceiling.kind);
@@ -440,7 +440,7 @@ describe("FanRefusalSeedSchema", () => {
     }
   });
 
-  it("round-trips any valid seed through JSON losslessly (property)", () => {
+  it("round-trips any valid seed through JSON losslessly (property)", async () => {
     const ceilingsArb = fc.uniqueArray(ceilingArb, { minLength: 1, maxLength: 3, selector: (c) => c.kind });
     const seedArb = fc
       .record({
@@ -465,7 +465,7 @@ describe("FanRefusalSeedSchema", () => {
         refusal: fanRefusal({ ...facts, ceiling: ceilings[pick % ceilings.length]! }),
       }));
 
-    fc.assert(
+    await fc.assert(
       fc.property(seedArb, (seed) => {
         const parsed = FanRefusalSeedSchema.parse(roundTrip(seed));
         expect(parsed).toEqual(seed);

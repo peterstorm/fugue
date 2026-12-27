@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   classifyLlmError,
   httpFailureToError,
@@ -105,8 +105,8 @@ describe("httpFailureToError", () => {
     }
   });
 
-  test("a detail is named between the status and the body, and never changes the classification", () => {
-    fc.assert(
+  test("a detail is named between the status and the body, and never changes the classification", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 100, max: 599 }), fc.string(), (status, detail) => {
         const plain = httpFailureToError(status, "body", nodeId);
         const detailed = httpFailureToError(status, "body", nodeId, detail);
@@ -146,9 +146,9 @@ describe("httpFailureToError", () => {
     }
   });
 
-  test("property: over 400–599, 408/409/429 are transient, other 4xx non-retriable, 5xx retriable — httpStatus on EVERY arm", () => {
+  test("property: over 400–599, 408/409/429 are transient, other 4xx non-retriable, 5xx retriable — httpStatus on EVERY arm", async () => {
     const transientStatuses = new Set([408, 409, 429]);
-    fc.assert(
+    await fc.assert(
       fc.property(fc.integer({ min: 400, max: 599 }), (status) => {
         const result = httpFailureToError(status, "body", nodeId);
         if (result.ok) return false;

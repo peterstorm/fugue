@@ -4,7 +4,7 @@
  */
 
 import { afterEach, describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { spawn } from "node:child_process";
 import {
   existsSync,
@@ -478,7 +478,7 @@ describe("createFileFreshnessIndex — public surface and durable singleton", ()
     });
 
     await fc.assert(
-      fc.asyncProperty(tieWrite, tieWrite, async (left, right) => {
+      fc.property(tieWrite, tieWrite, async (left, right) => {
         fc.pre(redisMemberOf(left) !== redisMemberOf(right));
         const winner = redisTieWinner(left, right);
         for (const order of [[left, right], [right, left]] as const) {

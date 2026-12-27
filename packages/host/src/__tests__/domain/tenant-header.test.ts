@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   TENANT_HEADER_NAME,
   signTenantHeader,
@@ -101,8 +101,8 @@ describe("tenant-header — verify (fail-closed)", () => {
 describe("tenant-header — HMAC properties (fast-check)", () => {
   // 1. ROUNDTRIP — a header signed by a key always verifies `ok` for that key
   // and the tenant it was signed for, across ALL valid keys and tenant ids.
-  it("PROPERTY roundtrip: verify(key, t, sign(key, t)) === ok", () => {
-    fc.assert(
+  it("PROPERTY roundtrip: verify(key, t, sign(key, t)) === ok", async () => {
+    await fc.assert(
       fc.property(keyArb, tenantIdArb, (key, tenant) => {
         const header = signTenantHeader(key, tenant);
         expect(verifyTenantHeader(key, tenant, header)).toEqual({ kind: "ok" });
@@ -113,8 +113,8 @@ describe("tenant-header — HMAC properties (fast-check)", () => {
   // 2a. SINGLE-CHAR TAMPER (signature) — mutating any one character of the hex
   // HMAC portion must NEVER verify `ok`. The bound tenant id is unchanged, so a
   // tampered signature can only land on `bad-signature` (the id still matches).
-  it("PROPERTY tamper: flipping one signature char never verifies ok", () => {
-    fc.assert(
+  it("PROPERTY tamper: flipping one signature char never verifies ok", async () => {
+    await fc.assert(
       fc.property(keyArb, tenantIdArb, fc.nat(), (key, tenant, idx) => {
         const header = signTenantHeader(key, tenant);
         const dot = header.indexOf(".");
@@ -139,8 +139,8 @@ describe("tenant-header — HMAC properties (fast-check)", () => {
   // id portion of the header, while the worker stays bound to the ORIGINAL
   // tenant, must NEVER verify `ok`. Because the signer signs the id, a changed
   // id no longer matches the worker's bound id → `tenant-mismatch`.
-  it("PROPERTY tamper: flipping one bound-tenant char never verifies ok", () => {
-    fc.assert(
+  it("PROPERTY tamper: flipping one bound-tenant char never verifies ok", async () => {
+    await fc.assert(
       fc.property(keyArb, tenantIdArb, fc.nat(), (key, tenant, idx) => {
         const header = signTenantHeader(key, tenant);
         const dot = header.indexOf(".");
@@ -164,8 +164,8 @@ describe("tenant-header — HMAC properties (fast-check)", () => {
   // 3. WRONG-KEY REJECTION — a header signed under key A must never verify `ok`
   // under a DIFFERENT key B for the same tenant. Generated keys are constrained
   // to be distinct (`fc.pre`) so the property is not vacuous.
-  it("PROPERTY wrong key: header signed with A never verifies ok under B", () => {
-    fc.assert(
+  it("PROPERTY wrong key: header signed with A never verifies ok under B", async () => {
+    await fc.assert(
       fc.property(keyArb, keyArb, tenantIdArb, (keyA, keyB, tenant) => {
         fc.pre(keyA !== keyB);
         const header = signTenantHeader(keyA, tenant);

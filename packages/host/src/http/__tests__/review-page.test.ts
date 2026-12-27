@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { runId } from "@fuguejs/framework";
 import { buildReviewPage, bundleFaultOf, configuredReviewPage, reviewPageDocumentOf, reviewPageSettingsOf } from "../review-page.js";
 
@@ -30,10 +30,10 @@ describe("reviewPageDocumentOf", () => {
     });
   });
 
-  it("property: no script text or client id can close its element, and the client reads back unchanged", () => {
+  it("property: no script text or client id can close its element, and the client reads back unchanged", async () => {
     const hostile = fc.array(fc.constantFrom("</script>", "</SCRIPT ", "<!--", "<script>", '"', "a"), { maxLength: 6 }).map((parts) => parts.join(""));
     const { length } = reviewPageDocumentOf(CLIENT, "", "").html.split(/<\/script/i);
-    fc.assert(fc.property(hostile, hostile, (clientId, script) => {
+    await fc.assert(fc.property(hostile, hostile, (clientId, script) => {
       const { html } = reviewPageDocumentOf({ ...CLIENT, clientId }, script, "");
       expect(html.split(/<\/script/i)).toHaveLength(length);
       expect(JSON.parse(inlineOf(html, 'script type="application/json" id="realm-client"'))).toEqual({ ...CLIENT, clientId });

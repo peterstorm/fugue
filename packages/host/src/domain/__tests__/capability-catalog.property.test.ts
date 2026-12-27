@@ -125,8 +125,8 @@ const serialize = (catalog: CapabilityCatalog): RawCatalog =>
 // ── Properties ───────────────────────────────────────────────────────────────
 
 describe("capability catalog properties", () => {
-  it("round trip: parse(serialize(c)) = c", () => {
-    fc.assert(
+  it("round trip: parse(serialize(c)) = c", async () => {
+    await fc.assert(
       fc.property(rawCatalogArb, (raw) => {
         const catalog = parsedCatalog(raw);
         expect(parsedCatalog(serialize(catalog))).toEqual(catalog);
@@ -135,8 +135,8 @@ describe("capability catalog properties", () => {
     );
   });
 
-  it("authorityOf(scope) equals the parsed entry's mode for every minted scope", () => {
-    fc.assert(
+  it("authorityOf(scope) equals the parsed entry's mode for every minted scope", async () => {
+    await fc.assert(
       fc.property(rawCatalogArb, (raw) => {
         const catalog = parsedCatalog(raw);
         expect(catalog.size).toBe(Object.keys(raw).length);
@@ -150,8 +150,8 @@ describe("capability catalog properties", () => {
     );
   });
 
-  it("no mutation attempt on a parsed catalog, its scopes or their definitions changes any scope, its name, its mode or its resource", () => {
-    fc.assert(
+  it("no mutation attempt on a parsed catalog, its scopes or their definitions changes any scope, its name, its mode or its resource", async () => {
+    await fc.assert(
       fc.property(rawCatalogArb, capabilityNameArb, definitionArb, (raw, name, definition) => {
         const catalog = parsedCatalog(raw);
         const before = [...catalog];
@@ -183,21 +183,21 @@ describe("capability catalog properties", () => {
     );
   });
 
-  it("an object source with a prototype other than Object.prototype or null is refused catalog-not-a-record", () => {
+  it("an object source with a prototype other than Object.prototype or null is refused catalog-not-a-record", async () => {
     const foreignArb = fc.oneof(
       rawCatalogArb.map((raw) => new Map(Object.entries(raw))),
       rawCatalogArb.map((raw) => Object.create(raw)),
       rawCatalogArb.map((raw) => Object.assign(Object.create({ kind: "custom" }), raw)),
       fc.date().map((date) => Object.assign(date, {})),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(foreignArb, (raw) => {
         expect(parseCapabilityCatalog(raw)).toEqual({ ok: false, error: [{ kind: "catalog-not-a-record" }] });
       }),
     );
   });
 
-  it("any entry lacking an authority, or with an unknown one, is refused naming that capability", () => {
+  it("any entry lacking an authority, or with an unknown one, is refused naming that capability", async () => {
     const badAuthorityArb = fc.oneof(
       fc.constant({ kind: "authority-missing" as const, entry: (resource: CapabilityResource) => ({ resource }) }),
       fc
@@ -205,7 +205,7 @@ describe("capability catalog properties", () => {
         .filter((value) => value !== "app" && value !== "delegated")
         .map((authority) => ({ kind: "authority-unknown" as const, entry: (resource: CapabilityResource) => ({ authority, resource }) })),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(rawCatalogArb, capabilityNameArb, badAuthorityArb, resourceArb, (raw, name, bad, resource) => {
         const result = parseCapabilityCatalog({ ...raw, [name]: bad.entry(resource) });
         expect(result.ok).toBe(false);
@@ -214,10 +214,10 @@ describe("capability catalog properties", () => {
     );
   });
 
-  it("classifyCapability: brokered iff a key, unknown iff in a brokered namespace without the key, else not-brokered", () => {
+  it("classifyCapability: brokered iff a key, unknown iff in a brokered namespace without the key, else not-brokered", async () => {
     // Grammar-valid and colon-free names: the spellings whose namespace reads as written.
     const probeArb = fc.oneof(capabilityNameArb, fc.stringMatching(/^[a-z]{1,8}$/), fc.string().filter((s) => !s.includes(":")));
-    fc.assert(
+    await fc.assert(
       fc.property(rawCatalogArb, fc.array(probeArb, { maxLength: 8 }), (raw, probes) => {
         const catalog = parsedCatalog(raw);
         const namespaces = [...brokeredNamespacesOf(catalog)];
@@ -237,7 +237,7 @@ describe("capability catalog properties", () => {
     );
   });
 
-  it("a case or whitespace variant of a brokered namespace classifies unknown, never not-brokered", () => {
+  it("a case or whitespace variant of a brokered namespace classifies unknown, never not-brokered", async () => {
     const whitespaceArb = fc.stringMatching(/^[ \t\n 　]{0,2}$/);
     const variantArb = fc
       .tuple(rawCatalogArb, capabilityNameArb)
@@ -256,7 +256,7 @@ describe("capability catalog properties", () => {
           }));
       })
       .filter(({ original, variant }) => original !== variant);
-    fc.assert(
+    await fc.assert(
       fc.property(variantArb, ({ catalog, brokered, variant }) => {
         expect(classifyCapability(catalog, variant)).toEqual(
           brokered ? { kind: "unknown", capability: variant } : { kind: "not-brokered" },
@@ -265,7 +265,7 @@ describe("capability catalog properties", () => {
     );
   });
 
-  it("invisible characters anywhere in a namespace leave its classification as the visible spelling's", () => {
+  it("invisible characters anywhere in a namespace leave its classification as the visible spelling's", async () => {
     // Format (Cf), control (Cc) and default-ignorable code points: none renders, so none may move a name out of a brokered namespace.
     const invisibleArb = fc
       .oneof(
@@ -293,7 +293,7 @@ describe("capability catalog properties", () => {
             variant: `${[...namespace].map((c, i) => `${gaps[i]!.join("")}${c}`).join("")}${gaps[namespace.length]!.join("")}${name.slice(colon)}`,
           }));
       });
-    fc.assert(
+    await fc.assert(
       fc.property(variantArb, ({ catalog, namespace, variant }) => {
         expect(classifyCapability(catalog, variant)).toEqual(
           brokeredNamespacesOf(catalog).has(namespace) ? { kind: "unknown", capability: variant } : { kind: "not-brokered" },
@@ -302,8 +302,8 @@ describe("capability catalog properties", () => {
     );
   });
 
-  it("no name outside the catalog's keys classifies brokered", () => {
-    fc.assert(
+  it("no name outside the catalog's keys classifies brokered", async () => {
+    await fc.assert(
       fc.property(rawCatalogArb, fc.array(fc.oneof(fc.string(), capabilityNameArb), { maxLength: 8 }), (raw, probes) => {
         const catalog = parsedCatalog(raw);
         for (const name of probes) {
@@ -313,8 +313,8 @@ describe("capability catalog properties", () => {
     );
   });
 
-  it("brokeredNamespacesOf is the built-ins plus every key's prefix", () => {
-    fc.assert(
+  it("brokeredNamespacesOf is the built-ins plus every key's prefix", async () => {
+    await fc.assert(
       fc.property(rawCatalogArb, (raw) => {
         const prefixes = Object.keys(raw).map((key) => key.split(":")[0]!);
         expect([...brokeredNamespacesOf(parsedCatalog(raw))].sort()).toEqual(
@@ -324,8 +324,8 @@ describe("capability catalog properties", () => {
     );
   });
 
-  it("a catalog without any msgraph: (dynamics:) key still classifies msgraph:x (dynamics:x) unknown", () => {
-    fc.assert(
+  it("a catalog without any msgraph: (dynamics:) key still classifies msgraph:x (dynamics:x) unknown", async () => {
+    await fc.assert(
       fc.property(rawCatalogArb, fc.constantFrom(...BUILT_IN_BROKERED_NAMESPACES), operationArb, (raw, builtIn, op) => {
         const without = Object.fromEntries(Object.entries(raw).filter(([key]) => !key.startsWith(`${builtIn}:`)));
         const name = `${builtIn}:${op}`;
@@ -342,8 +342,8 @@ const NAME_ALPHABET = ["a", "z", "Q", "0", "9", ":", ".", "_", "-", " ", String.
 const nameLike = fc.oneof(fc.string({ unit: fc.constantFrom(...NAME_ALPHABET), maxLength: 12 }), fc.string());
 
 describe("parseCapabilityName", () => {
-  it("the catalog refuses a key scope-malformed exactly when parseCapabilityName refuses it", () => {
-    fc.assert(
+  it("the catalog refuses a key scope-malformed exactly when parseCapabilityName refuses it", async () => {
+    await fc.assert(
       fc.property(nameLike, (raw) => {
         const result = parseCapabilityCatalog(Object.fromEntries([[raw, { authority: "app", resource: "graph" }]]));
         const malformed = !result.ok && result.error.some((fault) => fault.kind === "scope-malformed");
@@ -361,8 +361,8 @@ describe("uncataloguedAssignmentsOf", () => {
   const catalogOf = (names: readonly string[]): CapabilityCatalog =>
     parsedCatalog(Object.fromEntries(names.map((name) => [name, { authority: "app", resource: "graph" }])));
 
-  it("is exactly the assigned (agent, scope) pairs the catalog lacks, in assignment order", () => {
-    fc.assert(
+  it("is exactly the assigned (agent, scope) pairs the catalog lacks, in assignment order", async () => {
+    await fc.assert(
       fc.property(
         fc.subarray([...POOL]),
         fc.dictionary(fc.constantFrom("agent-a", "agent-b", "agent-c"), fc.subarray([...POOL])),
@@ -401,8 +401,8 @@ const permissionsOrThrow = (raw: unknown): readonly string[] => {
 };
 
 describe("delegated permissions (ADR-0106)", () => {
-  it("hold exactly the names given, strictly ascending by code unit", () => {
-    fc.assert(
+  it("hold exactly the names given, strictly ascending by code unit", async () => {
+    await fc.assert(
       fc.property(namedPermissionsArb, (named) => {
         const parsed = permissionsOrThrow(named);
         expect(new Set(parsed)).toEqual(new Set(named));
@@ -411,15 +411,15 @@ describe("delegated permissions (ADR-0106)", () => {
     );
   });
 
-  it("the order and repeats the names were given in change nothing", () => {
+  it("the order and repeats the names were given in change nothing", async () => {
     const pairArb = namedPermissionsArb.chain((named) =>
       fc.tuple(fc.constant(named), fc.shuffledSubarray([...named, ...named], { minLength: named.length * 2 })),
     );
-    fc.assert(fc.property(pairArb, ([named, renamed]) => expect(permissionsOrThrow(renamed)).toEqual(permissionsOrThrow(named))));
+    await fc.assert(fc.property(pairArb, ([named, renamed]) => expect(permissionsOrThrow(renamed)).toEqual(permissionsOrThrow(named))));
   });
 
-  it("parsing its own output is the identity, and the output is frozen", () => {
-    fc.assert(
+  it("parsing its own output is the identity, and the output is frozen", async () => {
+    await fc.assert(
       fc.property(namedPermissionsArb, (named) => {
         const once = permissionsOrThrow(named);
         expect(permissionsOrThrow(once)).toEqual(once);
@@ -428,8 +428,8 @@ describe("delegated permissions (ADR-0106)", () => {
     );
   });
 
-  it("any list with a name outside the grammar is refused malformed, wherever the name sits", () => {
-    fc.assert(
+  it("any list with a name outside the grammar is refused malformed, wherever the name sits", async () => {
+    await fc.assert(
       fc.property(namedPermissionsArb, malformedPermissionArb, fc.nat(), (named, bad, at) => {
         const list = [...named];
         list.splice(at % (list.length + 1), 0, bad);
@@ -446,8 +446,8 @@ describe("delegated permissions (ADR-0106)", () => {
     }
   });
 
-  it("a delegated entry without permissions is refused permissions-missing; an app entry with any, permissions-not-delegated", () => {
-    fc.assert(
+  it("a delegated entry without permissions is refused permissions-missing; an app entry with any, permissions-not-delegated", async () => {
+    await fc.assert(
       fc.property(capabilityNameArb, resourceArb, namedPermissionsArb, (name, resource, permissions) => {
         expect(parseCapabilityCatalog({ [name]: { authority: "delegated", resource } })).toEqual({
           ok: false,
@@ -485,8 +485,8 @@ const applied = (catalog: CapabilityCatalog, overrides: Readonly<Record<string, 
   unwrap(overrideAuthority(catalog, overrides));
 
 describe("CAPABILITY_AUTHORITY properties (ADR-0108)", () => {
-  it("keeps every key and resource, gives each named capability the override's grant and leaves the rest unchanged", () => {
-    fc.assert(
+  it("keeps every key and resource, gives each named capability the override's grant and leaves the rest unchanged", async () => {
+    await fc.assert(
       fc.property(overriddenArb, ({ raw, overrides }) => {
         const overridden = serialize(applied(parsedCatalog(raw), overrides));
         expect(Object.keys(overridden)).toEqual(Object.keys(raw));
@@ -498,8 +498,8 @@ describe("CAPABILITY_AUTHORITY properties (ADR-0108)", () => {
     );
   });
 
-  it("applying the same overrides twice is applying them once", () => {
-    fc.assert(
+  it("applying the same overrides twice is applying them once", async () => {
+    await fc.assert(
       fc.property(overriddenArb, ({ raw, overrides }) => {
         const once = applied(parsedCatalog(raw), overrides);
         expect(applied(once, overrides)).toEqual(once);
@@ -507,8 +507,8 @@ describe("CAPABILITY_AUTHORITY properties (ADR-0108)", () => {
     );
   });
 
-  it("the order the overrides are named in changes nothing", () => {
-    fc.assert(
+  it("the order the overrides are named in changes nothing", async () => {
+    await fc.assert(
       fc.property(overriddenArb, ({ raw, overrides }) => {
         const catalog = parsedCatalog(raw);
         const reversed = Object.fromEntries(Object.entries(overrides).reverse());
@@ -517,8 +517,8 @@ describe("CAPABILITY_AUTHORITY properties (ADR-0108)", () => {
     );
   });
 
-  it("a well-formed name outside the catalog is refused override-uncatalogued, whatever else is overridden", () => {
-    fc.assert(
+  it("a well-formed name outside the catalog is refused override-uncatalogued, whatever else is overridden", async () => {
+    await fc.assert(
       fc.property(overriddenArb, capabilityNameArb, grantArb, ({ raw, overrides }, name, grant) => {
         fc.pre(!Object.hasOwn(raw, name));
         const result = overrideAuthority(parsedCatalog(raw), { ...overrides, [name]: grant });
@@ -528,8 +528,8 @@ describe("CAPABILITY_AUTHORITY properties (ADR-0108)", () => {
     );
   });
 
-  it("any override setting a resource is refused override-field-forbidden", () => {
-    fc.assert(
+  it("any override setting a resource is refused override-field-forbidden", async () => {
+    await fc.assert(
       fc.property(overriddenArb, grantArb, resourceArb, ({ raw, overrides }, grant, resource) => {
         const [name] = Object.keys(raw);
         fc.pre(name !== undefined);
@@ -539,8 +539,8 @@ describe("CAPABILITY_AUTHORITY properties (ADR-0108)", () => {
     );
   });
 
-  it("delegatedOverridesOf is exactly the names overridden to delegated, in the order named", () => {
-    fc.assert(
+  it("delegatedOverridesOf is exactly the names overridden to delegated, in the order named", async () => {
+    await fc.assert(
       fc.property(overriddenArb, ({ raw, overrides }) => {
         const overridden = applied(parsedCatalog(raw), overrides);
         expect<readonly string[]>(delegatedOverridesOf(overrides, overridden)).toEqual(
@@ -583,8 +583,8 @@ describe("delegable permissions (ADR-0109)", () => {
     }
   });
 
-  it("delegated with any selection of its permitted permissions, a built-in capability parses to exactly that set, as an entry and as an override", () => {
-    fc.assert(
+  it("delegated with any selection of its permitted permissions, a built-in capability parses to exactly that set, as an entry and as an override", async () => {
+    await fc.assert(
       fc.property(withinBoundArb, ({ name, permissions }) => {
         const expected = [...new Set(permissions)].sort();
         const entry = parsedCatalog({ [name]: { authority: "delegated", resource: CAPABILITY_CATALOG[name].resource, permissions } });
@@ -596,8 +596,8 @@ describe("delegable permissions (ADR-0109)", () => {
     );
   });
 
-  it("any list naming a permission outside a built-in capability's permitted ones is refused permissions-beyond-capability, as an entry and as an override", () => {
-    fc.assert(
+  it("any list naming a permission outside a built-in capability's permitted ones is refused permissions-beyond-capability, as an entry and as an override", async () => {
+    await fc.assert(
       fc.property(beyondBoundArb, ({ name, permissions }) => {
         const refusal = { ok: false, error: [{ kind: "permissions-beyond-capability", capability: name }] } as const;
         expect(parseCapabilityCatalog({ [name]: { authority: "delegated", resource: CAPABILITY_CATALOG[name].resource, permissions } })).toEqual(refusal);

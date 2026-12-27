@@ -345,7 +345,7 @@ describe("admitRunAuthority: statically decided submissions pass through unchang
       choice === "absent" ? { kind: "absent" } : choice === "malformed" ? { kind: "malformed" } : present(token);
     const seen = { refused: 0, decided: 0 };
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.constantFrom<DeploymentChoice>("delegating", "delegation-dark", "unbrokered"),
         fc.constantFrom<DagKey>("app", "delegated", "unknown", "unmapped"),
         fc.constantFrom<RunAuthorityIdentity>(TEAM, ADMIN, USER, userOf(OTHER_OID)),

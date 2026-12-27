@@ -66,9 +66,9 @@ describe("mapped descriptions share the bounded runtime capability inventory", (
     expect(described(dag)).toEqual(result);
   });
 
-  it("deduplicates/sorts independently of child requirement order and leaves ordinary DAGs unchanged", () => {
+  it("deduplicates/sorts independently of child requirement order and leaves ordinary DAGs unchanged", async () => {
     const requirements = fc.array(fc.constantFrom<Capability>("cache", "clock", customCapability));
-    fc.assert(fc.property(requirements, requirements, (first, second) => {
+    await fc.assert(fc.property(requirements, requirements, (first, second) => {
       const { dag, child } = fixture(first, second);
       const expectedChild = [...new Set([...first, ...second])].sort();
       expect(described(child).capabilities).toEqual(expectedChild);

@@ -310,8 +310,8 @@ describe("HostConfigSchema", () => {
         expectRejectedNamingSetting(bad));
     }
 
-    it("property: accepts exactly the positive integers and preserves the value", () => {
-      fc.assert(
+    it("property: accepts exactly the positive integers and preserves the value", async () => {
+      await fc.assert(
         fc.property(fc.integer({ min: 1, max: 1_000_000 }), (n) => {
           const result = parseHostConfig({ ...validEnv, FAN_CHILD_CONCURRENCY_MAX: String(n) });
           return result.ok && result.value.FAN_CHILD_CONCURRENCY_MAX === n;
@@ -319,8 +319,8 @@ describe("HostConfigSchema", () => {
       );
     });
 
-    it("property: rejects every non-positive integer, naming the setting", () => {
-      fc.assert(
+    it("property: rejects every non-positive integer, naming the setting", async () => {
+      await fc.assert(
         fc.property(fc.integer({ min: -1_000_000, max: 0 }), (n) => {
           const result = parseHostConfig({ ...validEnv, FAN_CHILD_CONCURRENCY_MAX: String(n) });
           return (
@@ -332,8 +332,8 @@ describe("HostConfigSchema", () => {
       );
     });
 
-    it("property: rejects every non-integer, naming the setting", () => {
-      fc.assert(
+    it("property: rejects every non-integer, naming the setting", async () => {
+      await fc.assert(
         fc.property(
           fc.double({ min: -1000, max: 1000, noNaN: true, noDefaultInfinity: true }).filter((x) => !Number.isInteger(x)),
           (x) => {
@@ -406,8 +406,8 @@ describe("HostConfigSchema", () => {
       }
     });
 
-    it("property: every integer in [2^31, MAX_SAFE_INTEGER] is accepted and preserved exactly", () => {
-      fc.assert(
+    it("property: every integer in [2^31, MAX_SAFE_INTEGER] is accepted and preserved exactly", async () => {
+      await fc.assert(
         fc.property(fc.integer({ min: 2 ** 31, max: Number.MAX_SAFE_INTEGER }), (n) => {
           const result = parseHostConfig({ ...validEnv, FAN_CHILD_CONCURRENCY_MAX: String(n) });
           return result.ok && result.value.FAN_CHILD_CONCURRENCY_MAX === n;
@@ -419,8 +419,8 @@ describe("HostConfigSchema", () => {
     // operator meant, not of the spelling they used. Every conventional env
     // spelling of the same positive integer — leading zeros, explicit sign,
     // surrounding whitespace, integer-valued decimal — parses to that integer.
-    it("property: the parsed value is a function of the coerced number, not the operator's spelling", () => {
-      fc.assert(
+    it("property: the parsed value is a function of the coerced number, not the operator's spelling", async () => {
+      await fc.assert(
         fc.property(fc.integer({ min: 1, max: 1_000_000 }), (n) => {
           for (const raw of [String(n), `0${n}`, `+${n}`, ` ${n} `, `${n}.0`]) {
             const result = parseHostConfig({ ...validEnv, FAN_CHILD_CONCURRENCY_MAX: raw });
@@ -557,8 +557,8 @@ describe("HostConfigSchema", () => {
     // `config-invalid` and names the setting. Any drift — an artificial
     // ceiling, a decimal-only grammar, silent rounding of unsafe integers, a
     // rejection that loses the setting name — fails this property.
-    it("property: accepts exactly the strings whose Number() coercion is a positive safe integer", () => {
-      fc.assert(
+    it("property: accepts exactly the strings whose Number() coercion is a positive safe integer", async () => {
+      await fc.assert(
         fc.property(fc.string(), (raw) => {
           const coerced = Number(raw);
           const expected = Number.isSafeInteger(coerced) && coerced >= 1;

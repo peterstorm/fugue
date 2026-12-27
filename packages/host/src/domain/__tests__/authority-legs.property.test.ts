@@ -150,8 +150,8 @@ const expectedFaultKinds = (s: Scenario): Set<IdentityConfigFault["kind"]> => {
 const RUNS = { numRuns: 300 };
 
 describe("planAuthorityLegs — total over key presence", () => {
-  it("never throws, and is refused iff the scenario has a fault, naming every fault kind (not the first)", () => {
-    fc.assert(
+  it("never throws, and is refused iff the scenario has a fault, naming every fault kind (not the first)", async () => {
+    await fc.assert(
       fc.property(scenarioArb, (s) => {
         const planned = planAuthorityLegs(configOf(s), ISSUER);
         const expected = expectedFaultKinds(s);
@@ -166,8 +166,8 @@ describe("planAuthorityLegs — total over key presence", () => {
     );
   });
 
-  it("every agent fault names exactly its offenders", () => {
-    fc.assert(
+  it("every agent fault names exactly its offenders", async () => {
+    await fc.assert(
       fc.property(scenarioArb, (s) => {
         const planned = planAuthorityLegs(configOf(s), ISSUER);
         if (planned.ok) return;
@@ -200,8 +200,8 @@ describe("planAuthorityLegs — total over key presence", () => {
     );
   });
 
-  it("ENTRA_CLIENT_ID is refused in every leg state", () => {
-    fc.assert(
+  it("ENTRA_CLIENT_ID is refused in every leg state", async () => {
+    await fc.assert(
       fc.property(scenarioArb, (s) => {
         const planned = planAuthorityLegs(configOf({ ...s, removedClientId: true }), ISSUER);
         expect(!planned.ok && planned.error.some((f) => f.kind === "removed-key" && f.key === "ENTRA_CLIENT_ID")).toBe(true);
@@ -210,8 +210,8 @@ describe("planAuthorityLegs — total over key presence", () => {
     );
   });
 
-  it("an unconfigured Entra leg is dark naming exactly its missing presence keys, and never refused but for ENTRA_CLIENT_ID", () => {
-    fc.assert(
+  it("an unconfigured Entra leg is dark naming exactly its missing presence keys, and never refused but for ENTRA_CLIENT_ID", async () => {
+    await fc.assert(
       fc.property(scenarioArb.filter((s) => !configured(s)), (s) => {
         const planned = planAuthorityLegs(configOf({ ...s, removedClientId: false }), ISSUER);
         if (!planned.ok) throw new Error(`a dark leg was refused: ${JSON.stringify(planned.error)}`);
@@ -230,8 +230,8 @@ describe("planAuthorityLegs — total over key presence", () => {
     );
   });
 
-  it("a configured, consistent leg is wired with every mapped agent in its directory under the declared model", () => {
-    fc.assert(
+  it("a configured, consistent leg is wired with every mapped agent in its directory under the declared model", async () => {
+    await fc.assert(
       fc.property(scenarioArb, (s) => {
         const planned = planAuthorityLegs(configOf(s), ISSUER);
         if (!planned.ok || !configured(s)) return;
@@ -260,8 +260,8 @@ describe("planAuthorityLegs — total over key presence", () => {
 });
 
 describe("delegationOf — delegating iff both legs are wired", () => {
-  it("delegating iff the Entra leg and the delegation leg are wired; otherwise names the missing keys", () => {
-    fc.assert(
+  it("delegating iff the Entra leg and the delegation leg are wired; otherwise names the missing keys", async () => {
+    await fc.assert(
       fc.property(scenarioArb, (s) => {
         const planned = planAuthorityLegs(configOf(s), ISSUER);
         if (!planned.ok) return;
@@ -298,8 +298,8 @@ describe("delegationOf — delegating iff both legs are wired", () => {
 });
 
 describe("mintLegsOf — the dark-leg rule", () => {
-  it("wired iff both legs are wired; dark names the union of both legs' missing keys", () => {
-    fc.assert(
+  it("wired iff both legs are wired; dark names the union of both legs' missing keys", async () => {
+    await fc.assert(
       fc.property(scenarioArb, (s) => {
         const planned = planAuthorityLegs(configOf(s), ISSUER);
         if (!planned.ok) return;
@@ -338,16 +338,16 @@ describe("the Keycloak leg — an unwired leg states each key, and names exactly
     tokenUrl: c.tokenUrl || keys.includes("KEYCLOAK_TOKEN_URL"),
   });
 
-  it("wired iff the credentials are set and a token endpoint resolves (explicit, or derived from the realm issuer)", () => {
-    fc.assert(
+  it("wired iff the credentials are set and a token endpoint resolves (explicit, or derived from the realm issuer)", async () => {
+    await fc.assert(
       fc.property(keycloakCaseArb, (c) => {
         expect(keycloakLegOf(c).kind === "wired").toBe(c.credentials && (c.tokenUrl || c.issuer));
       }),
     );
   });
 
-  it("an unwired leg states each key as the case has it: the credentials as given, the endpoint set iff explicit or derived", () => {
-    fc.assert(
+  it("an unwired leg states each key as the case has it: the credentials as given, the endpoint set iff explicit or derived", async () => {
+    await fc.assert(
       fc.property(keycloakCaseArb, (c) => {
         const leg = keycloakLegOf(c);
         if (leg.kind === "wired") return;
@@ -357,8 +357,8 @@ describe("the Keycloak leg — an unwired leg states each key, and names exactly
     );
   });
 
-  it("keycloakMissingOf never names a key that is set nor one twice, and setting the keys it names wires the leg", () => {
-    fc.assert(
+  it("keycloakMissingOf never names a key that is set nor one twice, and setting the keys it names wires the leg", async () => {
+    await fc.assert(
       fc.property(keycloakCaseArb, (c) => {
         const leg = keycloakLegOf(c);
         if (leg.kind === "wired") return;
@@ -371,8 +371,8 @@ describe("the Keycloak leg — an unwired leg states each key, and names exactly
     );
   });
 
-  it("set credentials are never named missing: their absence alone names KEYCLOAK_AGENT_CLIENT_CREDENTIALS", () => {
-    fc.assert(
+  it("set credentials are never named missing: their absence alone names KEYCLOAK_AGENT_CLIENT_CREDENTIALS", async () => {
+    await fc.assert(
       fc.property(keycloakCaseArb, (c) => {
         const leg = keycloakLegOf(c);
         const named = leg.kind === "unwired" && keycloakMissingOf(leg).includes("KEYCLOAK_AGENT_CLIENT_CREDENTIALS");
@@ -381,8 +381,8 @@ describe("the Keycloak leg — an unwired leg states each key, and names exactly
     );
   });
 
-  it("mintLegsOf's dark answer leads with exactly the Keycloak leg's missing keys", () => {
-    fc.assert(
+  it("mintLegsOf's dark answer leads with exactly the Keycloak leg's missing keys", async () => {
+    await fc.assert(
       fc.property(keycloakCaseArb, (c) => {
         const legs = unwrap(planAuthorityLegs(hostConfigOf(keycloakEnvOf(c)), c.issuer ? ISSUER : undefined));
         const mint = mintLegsOf(legs);
@@ -404,8 +404,8 @@ describe("planEntraDirectory — onboarding reads the host's directory (ADR-0109
     return kinds;
   };
 
-  it("over the onboarding config, answers the directory the host wires, and refuses exactly its directory faults", () => {
-    fc.assert(
+  it("over the onboarding config, answers the directory the host wires, and refuses exactly its directory faults", async () => {
+    await fc.assert(
       fc.property(scenarioArb.filter(configured), (s) => {
         const config = unwrap(parseOnboardingConfig(envOf(s)));
         const { ENTRA_TENANT_ID: tenant, ENTRA_AGENT_IDENTITIES: identities } = config;

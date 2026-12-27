@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { ceilingsOfRemaining, ceilingsRaised } from "../seed.js";
 import { remainingFor, type Remaining } from "../../../types/budget-capability.js";
 import { ceilings, type Ceiling, type CeilingKind } from "../../../types/budget.js";
@@ -81,8 +81,8 @@ describe("ceilingsRaised — laws (FR-017)", () => {
   const toCeilings = (l: { readonly [K in CeilingKind]?: number | undefined }): Ceiling[] =>
     KINDS.flatMap((k) => (l[k] === undefined ? [] : [ceiling(k, l[k])]));
 
-  it("is false for any current budget pointwise ≤ the seeded ceilings on every seeded axis", () => {
-    fc.assert(fc.property(limitsArb, fc.array(fc.nat(1_000_000), { minLength: 3, maxLength: 3 }), fc.boolean(), spendArb,
+  it("is false for any current budget pointwise ≤ the seeded ceilings on every seeded axis", async () => {
+    await fc.assert(fc.property(limitsArb, fc.array(fc.nat(1_000_000), { minLength: 3, maxLength: 3 }), fc.boolean(), spendArb,
       (limits, cuts, addAxes, spend) => {
         const seeded = toCeilings(limits);
         const lowered = seeded.map((c, i) => ceiling(c.kind, Math.max(0, c.limit - cuts[i]!)));
@@ -91,8 +91,8 @@ describe("ceilingsRaised — laws (FR-017)", () => {
       }), RUNS);
   });
 
-  it("is true whenever some seeded axis's limit increases", () => {
-    fc.assert(fc.property(limitsArb, fc.nat(2), fc.integer({ min: 1, max: 1_000 }), spendArb, (limits, pick, by, spend) => {
+  it("is true whenever some seeded axis's limit increases", async () => {
+    await fc.assert(fc.property(limitsArb, fc.nat(2), fc.integer({ min: 1, max: 1_000 }), spendArb, (limits, pick, by, spend) => {
       const seeded = toCeilings(limits);
       const raisedAt = pick % seeded.length;
       const next = seeded.map((c, i) => (i === raisedAt ? ceiling(c.kind, c.limit + by) : c));
@@ -100,8 +100,8 @@ describe("ceilingsRaised — laws (FR-017)", () => {
     }), RUNS);
   });
 
-  it("round-trips: a snapshot's own ceilings never count as raised against it", () => {
-    fc.assert(fc.property(limitsArb, spendArb, (limits, spend) => {
+  it("round-trips: a snapshot's own ceilings never count as raised against it", async () => {
+    await fc.assert(fc.property(limitsArb, spendArb, (limits, spend) => {
       const now = current(toCeilings(limits), spend);
       expect(ceilingsRaised(ceilingsOfRemaining(now), now)).toBe(false);
     }), RUNS);

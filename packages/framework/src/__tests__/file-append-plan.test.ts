@@ -126,18 +126,18 @@ describe("planAppend — sequence, record, canonical bytes and durable name", ()
 describe("stampRecordedAt — the clock-validation core, total over any clock", () => {
   const PREFIX = "clock failed while stamping the append: ";
 
-  it("a finite reading becomes the stamp verbatim (no rounding, no clamp)", () => {
-    fc.assert(
+  it("a finite reading becomes the stamp verbatim (no rounding, no clamp)", async () => {
+    await fc.assert(
       fc.property(fc.double({ noNaN: true, noDefaultInfinity: true }), (ms) => {
         expect(stampRecordedAt(() => ms)).toEqual({ ok: true, value: stamp(ms) });
       }),
     );
   });
 
-  it("a non-finite or non-number reading is an err naming the clock, never a throw", () => {
+  it("a non-finite or non-number reading is an err naming the clock, never a throw", async () => {
     const nonFinite = fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY);
     const nonNumber = fc.anything().filter((v) => typeof v !== "number");
-    fc.assert(
+    await fc.assert(
       fc.property(fc.oneof(nonFinite, nonNumber), (reading) => {
         const stamped = stampRecordedAt(() => reading);
         expect(stamped.ok).toBe(false);
@@ -149,8 +149,8 @@ describe("stampRecordedAt — the clock-validation core, total over any clock", 
     );
   });
 
-  it("a clock that throws any value is an err naming the clock, never a throw", () => {
-    fc.assert(
+  it("a clock that throws any value is an err naming the clock, never a throw", async () => {
+    await fc.assert(
       fc.property(fc.anything(), (thrown) => {
         const stamped = stampRecordedAt(() => {
           throw thrown;

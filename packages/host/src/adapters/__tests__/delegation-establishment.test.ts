@@ -544,7 +544,7 @@ describe("establishDelegation: one clock read after the exchange, the LC-1 guard
 
   test("cap-exceeded and undeclared are unreachable through it: over any window, cap and exchange time, Ok or window-closed", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.integer({ min: 0, max: 2 * RUN_TTL_SEC * 1000 }),
         fc.integer({ min: 1, max: RUN_TTL_SEC }),
         fc.integer({ min: 0, max: 30_000 }),

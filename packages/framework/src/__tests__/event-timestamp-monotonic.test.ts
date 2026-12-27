@@ -4,7 +4,7 @@
 // through `DagRunOpts.now` makes event ordering reproducible across replays.
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { z } from "zod";
 
 import { defineDag, runDag } from "../executor/index.js";
@@ -46,7 +46,7 @@ const buildChain = (count: number): {
 describe("§4.1 — observer-event timestamps respect the injected nowFn", () => {
   it("node-start.timestamp <= node-end.timestamp for every node across chain lengths", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.integer({ min: 1, max: 6 }), async (count) => {
+      fc.property(fc.integer({ min: 1, max: 6 }), async (count) => {
         const { nodes, edges, outputId } = buildChain(count);
         const dag = defineDag({
           id: "monotone-chain",

@@ -195,7 +195,7 @@ describe("TokenCell.obtain — total over a throwing clock (never throws, never 
 describe("TokenCell.obtain — single-flight and no lost update under any interleaving (SC-008, I1)", () => {
   it("for any set of concurrent obtains settling in any order: one acquisition per key, one 'minted' per key, every key cached", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.scheduler(),
         fc.array(fc.constantFrom("a", "b", "c", "d"), { minLength: 1, maxLength: 12 }),
         async (s, keys) => {

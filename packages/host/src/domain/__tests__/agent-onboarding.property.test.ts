@@ -199,7 +199,7 @@ const RUNS = { numRuns: 300 };
 describe("planOnboarding over arbitrary directories", () => {
   test("convergence: Entra accepts every change, and planning again plans nothing", async () => {
     await fc.assert(
-      fc.asyncProperty(worldArb, async ({ target, seed }) => {
+      fc.property(worldArb, async ({ target, seed }) => {
         const { after } = await converge(target, seed);
         expect(after).toEqual([]);
       }),
@@ -209,7 +209,7 @@ describe("planOnboarding over arbitrary directories", () => {
 
   test("exactness: Entra then holds exactly the target", async () => {
     await fc.assert(
-      fc.asyncProperty(worldArb, async ({ target, expected: wanted, seed }) => {
+      fc.property(worldArb, async ({ target, expected: wanted, seed }) => {
         const { entra } = await converge(target, seed);
         const app = entra.applications.get(target.audience)!;
         const delegating = target.delegation.kind === "delegate";
@@ -246,7 +246,7 @@ describe("planOnboarding over arbitrary directories", () => {
 
   test("preservation: what onboarding does not manage is as it was", async () => {
     await fc.assert(
-      fc.asyncProperty(worldArb, async ({ target, seed }) => {
+      fc.property(worldArb, async ({ target, seed }) => {
         const { entra, before } = await converge(target, seed);
         const app = entra.applications.get(target.audience)!;
         const targetScopeId = before.app.scopes.find((s) => s.value === SCOPE)?.id;
@@ -277,7 +277,7 @@ describe("planOnboarding over arbitrary directories", () => {
 
   test("a delegating target whose audience has no service principal is refused, never planned", async () => {
     await fc.assert(
-      fc.asyncProperty(worldArb, async ({ target, seed }) => {
+      fc.property(worldArb, async ({ target, seed }) => {
         const entra = inMemoryEntra({ ...seed, principals: {}, consents: {} });
         const plan = await planOf(entra, target);
         if (target.delegation.kind === "delegate") {
