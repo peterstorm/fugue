@@ -22,7 +22,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
 import { ok, err } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
-import { createRedisConnectivity } from "../../adapters/redis-connectivity.js";
+import { createRedisConnectivity, defaultIoredisFactory } from "../../adapters/redis-connectivity.js";
 import { createRedisTokenStore, tokenStoreRedisOf } from "../../adapters/token-store.js";
 import { markTeam } from "../../domain/auth.js";
 import { UNKEYED_POSTURE, type TokenDigestPosture } from "../../domain/token-digest.js";
@@ -75,8 +75,6 @@ describe.skipIf(!redisConfigured)(
   "REAL Redis honors buildAclSpec — cross-tenant NOPERM (SC-001, ADR-0067)",
   () => {
     // ioredis is imported lazily so the module load doesn't require it when skipped.
-    type RedisCtor = typeof import("ioredis").Redis;
-    let RedisClass: RedisCtor;
     let admin: import("ioredis").Redis;
     let scoped: import("ioredis").Redis | undefined;
     let scopedPort: RedisPort | undefined;
@@ -100,7 +98,6 @@ describe.skipIf(!redisConfigured)(
         probe.disconnect();
       }
 
-      RedisClass = Redis;
       admin = new Redis(REDIS_URL!, { maxRetriesPerRequest: 1, lazyConnect: true });
       await admin.connect();
 
@@ -128,11 +125,12 @@ describe.skipIf(!redisConfigured)(
       // seam. This is load-bearing when REDIS_URL contains privileged admin
       // userinfo: ioredis URL credentials outrank option credentials, so the seam
       // must replace the URL userinfo rather than merely supplying options.
+      const dial = await defaultIoredisFactory();
       const connected = await createRedisConnectivity(
         REDIS_URL!,
         applied.value,
         (scopedUrl, options) => {
-          scoped = new RedisClass(scopedUrl, { ...options, replyMapping: "legacy" });
+          scoped = dial(scopedUrl, options);
           return scoped;
         },
       );

@@ -22,16 +22,18 @@ Declared Repair Group `group.both-ioredis-versions`:
 
 Lint, typecheck and affected tests passed; mutation was not owed. One declared exception, `fix-proof`: The defect is a type error that appears only with BullMQ 5.76.6 or ioredis 5.10.1 installed, so no test at run time can fail without the fix. The last step of verify.yml compiles both pairs: it failed in CI run 52090505019 before the fix, and the same commands pass with it.
 
+The five optional fixes passed their own gate, with all 6 mutants killed. One declared exception, `typecheck`: no tsconfig.json compiles `scripts/__tests__/verification-workflows.test.ts`. Strict `tsc` run on that file by hand passes.
+
 ## Advisories
 
-The branch is stacked on PR #172, so this is its second fix round.
+The branch is stacked on PR #172, so this is its second fix round. The first publication, `pr173-p2`, deferred the eight open ones. The operator then accepted all of them: "yes, add all five". `pr173-p3` records that.
 
 | code-reviewer-1 | dismissed | Dependabot has no security updates for Bun, as the file's header says, so the entry suppresses none. audit.yml reports high and critical advisories for every package, these included. |
-| pr-test-analyzer-2 | deferred | Second fix round, so it waits for the operator. Proposed fix: run the checkpointer, cache and freshness-index tests on the oldest versions in CI too. |
-| pr-test-analyzer-3 | deferred | Second fix round, so it waits for the operator. Proposed fix: dial through defaultIoredisFactory in the ACL test. |
-| type-design-analyzer-1 | deferred | Second fix round, so it waits for the operator. Proposed fix: take replyMapping out of the factory's option type. |
-| comment-analyzer-1 | deferred | Second fix round, so it waits for the operator. Proposed fix: refuse a Redis URL that sets another reply mapping. |
-| comment-analyzer-2 | deferred | Second fix round, so it waits for the operator. Proposed fix: say in the comment what happens to an unknown profile name. |
-| architecture-tech-lead-1 | deferred | Second fix round, so it waits for the operator. Proposed fix: same as comment-analyzer-1. |
-| architecture-tech-lead-2 | deferred | Second fix round, so it waits for the operator. Proposed fix: same as type-design-analyzer-1. |
-| code-simplifier-1 | deferred | Second fix round, so it waits for the operator. Proposed fix: same as pr-test-analyzer-3. |
+| pr-test-analyzer-2 | accepted | Fixed: run the checkpointer, cache and freshness-index tests on the oldest versions in CI too. |
+| pr-test-analyzer-3 | accepted | Fixed: dial through defaultIoredisFactory in the ACL test. |
+| type-design-analyzer-1 | accepted | Fixed: take replyMapping out of the factory's option type. |
+| comment-analyzer-1 | accepted | Fixed: refuse a Redis URL that sets another reply mapping. |
+| comment-analyzer-2 | accepted | Fixed: say in the comment what happens to an unknown profile name. |
+| architecture-tech-lead-1 | accepted | Fixed: same as comment-analyzer-1. |
+| architecture-tech-lead-2 | accepted | Fixed: same as type-design-analyzer-1. |
+| code-simplifier-1 | accepted | Fixed: same as pr-test-analyzer-3. |

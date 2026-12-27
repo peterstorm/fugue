@@ -4,9 +4,38 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { readRedisTarget } from "../../adapters/redis-connectivity.js";
+import { defaultIoredisFactory, readRedisTarget } from "../../adapters/redis-connectivity.js";
 
 const network = (host: string, presentsPassword: boolean) => ({ kind: "network" as const, host, presentsPassword });
+
+/** Connections a local server receives while `run` uses its port, and for a moment after. */
+const connectionsDuring = async (run: (port: number) => unknown): Promise<number> => {
+  let connections = 0;
+  const server = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open: () => { connections += 1; }, data: () => {} } });
+  try {
+    await run(server.port);
+    await Bun.sleep(100);
+    return connections;
+  } finally {
+    server.stop(true);
+  }
+};
+
+describe("defaultIoredisFactory", () => {
+  it("answers in the legacy shapes", async () => {
+    const dial = await defaultIoredisFactory();
+    for (const url of ["redis://redis.internal", "redis://redis.internal?replyMapping=legacy"]) {
+      expect([url, dial(url, { lazyConnect: true }).options.replyMapping]).toEqual([url, "legacy"]);
+    }
+  });
+
+  it("refuses a URL that asks for other shapes, without dialling it or repeating it", async () => {
+    const dial = await defaultIoredisFactory();
+    expect(await connectionsDuring((port) => {
+      expect(() => dial(`redis://user:secret@127.0.0.1:${port}?replyMapping=resp3`, {})).toThrow(/^the Redis URL must not set replyMapping$/);
+    })).toBe(0);
+  });
+});
 
 describe("readRedisTarget", () => {
   it("reads the host and whether a password is presented", async () => {
@@ -41,15 +70,7 @@ describe("readRedisTarget", () => {
   });
 
   it("opens no connection", async () => {
-    let connections = 0;
-    const server = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open: () => { connections += 1; }, data: () => {} } });
-    try {
-      await readRedisTarget(`redis://127.0.0.1:${server.port}`);
-      await Bun.sleep(100);
-      expect(connections).toBe(0);
-    } finally {
-      server.stop(true);
-    }
+    expect(await connectionsDuring((port) => readRedisTarget(`redis://127.0.0.1:${port}`))).toBe(0);
   });
 
   it("has no target for a string the driver rejects", async () => {

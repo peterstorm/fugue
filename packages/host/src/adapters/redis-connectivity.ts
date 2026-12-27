@@ -436,8 +436,12 @@ export const createIoredisRedisPort = (
   };
 };
 
-/** Test seam: a fake client can inspect the options it receives, without a live Redis. */
-export type RedisClientFactory = (redisUrl: string, options: RedisOptions) => IoRedis;
+/**
+ * Test seam: a fake client can inspect the options it receives, without a live
+ * Redis. How replies are shaped is no caller's choice: every command here reads
+ * the legacy shapes.
+ */
+export type RedisClientFactory = (redisUrl: string, options: Omit<RedisOptions, "replyMapping">) => IoRedis;
 
 export const requireHitlRedisPort = (redis: RedisPort): HitlRedisPort => {
   const missing = (["compareAndExpire", "setIfValue", "setAllIfValues", "setNxIfPresent"] as const)
@@ -490,8 +494,13 @@ export const ensureConnected = async (client: ConnectableRedis): Promise<void> =
 /** The one `import("ioredis")`, dynamic so an injected factory never loads the driver. */
 export const defaultIoredisFactory = async (): Promise<RedisClientFactory> => {
   const { Redis } = await import("ioredis");
-  // Replies keep the shape every caller here reads, whatever protocol the connection speaks.
-  return (redisUrl, options) => new Redis(redisUrl, { ...options, replyMapping: "legacy" });
+  return (redisUrl, options) => {
+    const client = new Redis(redisUrl, options);
+    // Legacy is the default, but a parameter in the URL outranks every option.
+    if (client.options.replyMapping === "legacy") return client;
+    client.disconnect();
+    throw new Error("the Redis URL must not set replyMapping");
+  };
 };
 
 /**

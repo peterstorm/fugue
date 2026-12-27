@@ -326,7 +326,9 @@ describe("reusable verification workflow", () => {
     }
     // Once beside the newest ioredis, once beside the oldest.
     expect(run.match(/^queue_checks$/gm)).toHaveLength(2);
-    expect(run).toContain("packages/framework/src/queue-bullmq ");
+    for (const tests of ["packages/framework/src/queue-bullmq", "redis-checkpointer", "redis-cache", "redis-freshness-index"]) {
+      expect(run).toContain(` ${tests} `);
+    }
   });
 
   it("preserves the original production-image Oracle smoke", () => {
