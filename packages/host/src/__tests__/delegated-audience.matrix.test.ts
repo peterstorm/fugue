@@ -599,12 +599,7 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
 
   /** The wiring's answer for a mapped agent: the owner's audience, with the deployment's tenant and delegated scope (the manifest's `required` values). */
   const namedAudienceOf = (owner: ReturnType<typeof audienceOrThrow>) =>
-    (({
-      kind: "audience",
-      audience: owner,
-      tenant: entraTenantOf(TENANT),
-      scope: DELEGATED_SCOPE as never
-    }) as const);
+    ({ kind: "audience", audience: owner, tenant: entraTenantOf(TENANT), scope: DELEGATED_SCOPE as never }) as const;
 
   test("a mapped agent is {audience: owner answer, the leg's tenant and scope} under both models; an outsider is agent-unmapped from the owner's Err", async () => {
     await fc.assert(
@@ -752,9 +747,7 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
     });
 
     test("a parked run with no delegation has no run deadline to show: the poll refuses it as an invariant breach, no audience, header or endpoint, nothing asked of the wiring", async () => {
-      const [directory] = await fc.sample(directoryArb, {
-        numRuns: 1
-      });
+      const [directory] = await fc.sample(directoryArb, { numRuns: 1 });
       if (directory === undefined) throw new Error("a generated directory expected");
       const { wiring } = wiredFrom(envOf(directory, DELEGATION_KEYS));
       const asked: string[] = [];

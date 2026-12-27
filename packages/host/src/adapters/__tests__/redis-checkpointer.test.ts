@@ -571,6 +571,8 @@ describe("createNamespacedCheckpointer — totality", () => {
       }
       const loaded = await checkpointer.load(RUN);
       if (!loaded.ok || loaded.value === null) throw new Error("expected a stored run");
+      // Bun calls a Map with two alike keys, as [[], 0] and [[], 1], unequal to its own copy.
+      fc.pre(Bun.deepEquals(output, structuredClone(output)));
       expect(loaded.value.nodes[NODE]?.output).toStrictEqual(output);
     }), { numRuns: 500 });
   });

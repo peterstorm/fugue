@@ -19,7 +19,9 @@
  *     characters, 8 and 9 claims, 16 and 17 values, a claim name of 64 and 65
  *     characters, and text of 2048 and 2049 characters
  *   - challenges within the bounds, texts outside them, any string and any
- *     JSON text, sampled from their arbitraries
+ *     JSON text, sampled from their arbitraries. The seeds give other values in
+ *     another fast-check (version 5 samples plainer JSON than the version 4 that
+ *     wrote the file), so regenerate it when the bounds change, not on an upgrade.
  */
 
 import { describe, expect, test } from "bun:test";

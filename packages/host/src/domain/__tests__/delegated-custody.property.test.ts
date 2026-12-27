@@ -698,11 +698,7 @@ describe("planReauthorizedRecord (IN-23)", () => {
   const recordBound = boundOf({ delegation });
 
   const versionOf = (id = "run-1"): RecordVersion =>
-    (({
-      runId: runIdOf(id),
-      key: `fugue:t:run:${id}`,
-      raw: '{"status":"awaiting-reauthorization"}'
-    }) as RecordVersion);
+    ({ runId: runIdOf(id), key: `fugue:t:run:${id}`, raw: '{"status":"awaiting-reauthorization"}' }) as RecordVersion;
 
   /**
    * Stands in for reestablishDelegation's Reestablished: boundFromRenewal's

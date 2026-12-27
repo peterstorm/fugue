@@ -14,7 +14,7 @@ const localDate = (iso: string): number[] => {
   return [d.getMonth() + 1, d.getDate()];
 };
 
-/** Run `body` with the process in `zone`, then put the zone back. */
+/** Run `body` with the process in `zone`, then put the zone back. The zone is the whole process's: await one call before the next. */
 const inZone = async <T>(zone: string, body: () => T | Promise<T>): Promise<T> => {
   const before = Intl.DateTimeFormat().resolvedOptions().timeZone;
   process.env.TZ = zone;

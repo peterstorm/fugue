@@ -104,12 +104,7 @@ const MINT_AGENT = "agent-authority";
 
 /** A mint-path failure for MINT_SCOPE under MINT_AGENT, for `cause`. */
 const authorityUnavailableOf = (cause: AuthorityUnavailableCause): FrameworkError =>
-  (({
-    kind: "authority-unavailable",
-    scope: MINT_SCOPE,
-    agentClientId: MINT_AGENT,
-    cause
-  }) as FrameworkError);
+  ({ kind: "authority-unavailable", scope: MINT_SCOPE, agentClientId: MINT_AGENT, cause }) as FrameworkError;
 
 const USER = userIdentityOf(
   initiatorOf("realm-user-authority", "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f", "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9"),

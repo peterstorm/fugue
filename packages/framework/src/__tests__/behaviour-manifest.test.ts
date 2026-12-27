@@ -37,10 +37,10 @@ const one = (node: AnyNode): DagDef =>
   defineDagFromArray({ id: "d", nodes: [node], edges: [{ from: DAG_INPUT, to: node.id }], outputNodeId: node.id });
 
 const text = z.object({ text: z.string() });
-const transform = (over: Partial<Record<string, unknown>> = {}, id = "n"): AnyNode => (({
+const transform = (over: Partial<Record<string, unknown>> = {}, id = "n"): AnyNode => ({
   ...createTransformNode({ id, inputSchema: text, outputSchema: text, transform: (v) => ok(v) }),
-  ...over
-}) as AnyNode);
+  ...over,
+}) as AnyNode;
 
 const promptsOf = (entries: Readonly<Record<string, string>>): PromptAccess => ({ get: (name) => entries[name] ?? null });
 const prompts = promptsOf({ p: "template v1" });

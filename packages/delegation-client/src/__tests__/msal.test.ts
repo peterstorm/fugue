@@ -51,10 +51,7 @@ const REQUEST: UserTokenRequest = {
 const account = (oid: string): AccountInfo => ({ homeAccountId: `${oid}.${TENANT}`, environment: "login.microsoftonline.com", tenantId: TENANT, username: "u", localAccountId: oid });
 const MINE = account(OID);
 const THEIRS = account(OTHER_OID);
-const resultFor = (who: AccountInfo, token: string): AuthenticationResult => (({
-  accessToken: token,
-  account: who
-}) as AuthenticationResult);
+const resultFor = (who: AccountInfo, token: string): AuthenticationResult => ({ accessToken: token, account: who }) as AuthenticationResult;
 
 type Step = "silent" | "sso" | "popup" | "redirect";
 /** What one step does: answer for an account, need the user, or fail with a code. */

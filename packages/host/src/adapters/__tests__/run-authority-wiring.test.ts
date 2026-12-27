@@ -608,12 +608,7 @@ describe("composeRunAuthorityWiring: IN-21, the boot BrokeringNow", () => {
 describe("composeRunAuthorityWiring: delegatedAudience (INV-5) and verifyReauthorization", () => {
   /** The owner's named audience, with the deployment's tenant and delegated scope (DELEGATION_KEYS). */
   const audienceAnswer = (audience: string) =>
-    (({
-      kind: "audience",
-      audience: audience as EntraClientId,
-      tenant: TENANT as EntraTenantId,
-      scope: "access_agent" as DelegatedScope
-    }) as const);
+    ({ kind: "audience", audience: audience as EntraClientId, tenant: TENANT as EntraTenantId, scope: "access_agent" as DelegatedScope }) as const;
 
   test("INV-5: the audience is the owner's answer for the wired directory: the agent's own blueprint, its own app, agent-unmapped, or delegation-unconfigured", () => {
     const agentId = wiringOf(worldOf(envOf("agent-id")));

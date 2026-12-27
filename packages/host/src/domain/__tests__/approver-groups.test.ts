@@ -54,7 +54,7 @@ describe("teamsOfGroups", () => {
   });
 
   it("never takes a team away when a person joins another group", async () => {
-    await fc.assert(fc.property(mapArb, fc.iterator(fc.boolean()), (raw, coins) => {
+    await fc.assert(fc.property(mapArb, fc.iterator(fc.boolean(), { minLength: Number.POSITIVE_INFINITY }), (raw, coins) => {
       const groups = parsed(raw);
       const some = new Set([...groups.keys()].filter(() => coins.next().value));
       const more = teamsOfGroups(groups, new Set(groups.keys()));

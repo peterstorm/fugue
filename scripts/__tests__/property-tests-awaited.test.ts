@@ -6,9 +6,14 @@ import { resolve } from "node:path";
 
 const repoRoot = resolve(import.meta.dir, "../..");
 
-/** The lines of `source` that start a fast-check run without `await` directly before it. */
+/** A fast-check run. */
+const RUN = /(?<!\bawait\s+)\bfc\s*\.\s*(?:assert|sample|statistics)\s*[(<]/g;
+/** A helper handed a callback that starts with a run: it gives the run's promise back. `it` and `test` wait for theirs. */
+const HELPER_AROUND_RUN = /(?<!\bawait\s+|[\w.])(?!(?:it|test)\b)[\w.]+\((?:[^;{}()]*,\s*)?async \([^)]*\) => (?:\{\s*)?await fc\b/g;
+
+/** The lines of `source` that start either without `await` directly before it. */
 const notAwaitedIn = (source: string): readonly number[] =>
-  [...source.matchAll(/(?<!\bawait\s+)\bfc\.(?:assert|sample|statistics)\s*[(<]/g)]
+  [...source.matchAll(RUN), ...source.matchAll(HELPER_AROUND_RUN)]
     .map(({ index }) => source.slice(0, index).split("\n").length);
 
 /** Kept apart from `import`: the boundary lint reads an import written out in a string as a real one. */
@@ -41,6 +46,10 @@ describe("property tests", () => {
     ["a bare run", "fc.assert(p);", [1]],
     ["a run handed to a caller that may drop it", "\nconst run = () => fc.assert(p);", [2]],
     ["a sample", "const [v] = fc.sample(arb, 1);", [1]],
+    ["a run split over lines", "fc\n  .assert(p);", [1]],
+    ["a helper around a run", 'inZone("UTC", async () => {\n  await fc.assert(p);\n});', [1]],
+    ["an awaited helper around a run", 'await inZone("UTC", async () => {\n  await fc.assert(p);\n});', []],
+    ["a test around a run", 'it("holds", async () => {\n  await fc.assert(p);\n});', []],
     ["an awaited run", "await fc.assert(p);", []],
     ["an awaited sample inside an expression", "(await fc.sample<string>(arb, 1))[0]", []],
   ])("the check reads %s", (_case, source, lines) => {

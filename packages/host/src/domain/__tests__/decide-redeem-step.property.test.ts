@@ -92,31 +92,19 @@ const OUTCOMES_OF: { readonly [P in RedeemProgressKind]: (binding: CustodyBindin
     { kind: "absent" },
     { kind: "revoked", reason: "refused" },
     heldReadOf(binding),
-    ...CAUSES.map((cause) => (({
-      kind: "store-failed",
-      cause
-    }) as const)),
+    ...CAUSES.map((cause) => ({ kind: "store-failed", cause }) as const),
   ],
   open: () => [{ kind: "opened" }, { kind: "unopenable" }],
   redeem: () => [
     { kind: "redeemed" },
-    ...REFUSALS.map((fault) => (({
-      kind: "redeem-failed",
-      fault
-    }) as const)),
-    ...OTHER_GRANT_FAULTS.map((fault) => (({
-      kind: "redeem-failed",
-      fault
-    }) as const)),
+    ...REFUSALS.map((fault) => ({ kind: "redeem-failed", fault }) as const),
+    ...OTHER_GRANT_FAULTS.map((fault) => ({ kind: "redeem-failed", fault }) as const),
   ],
   revoke: () => [
     { kind: "revoked" },
     { kind: "not-current" },
     { kind: "skipped-aborted" },
-    ...REVOKE_WRITE_ERRORS.map((error) => (({
-      kind: "store-failed",
-      error
-    }) as const)),
+    ...REVOKE_WRITE_ERRORS.map((error) => ({ kind: "store-failed", error }) as const),
   ],
 };
 
@@ -126,11 +114,7 @@ const outcomesOf = (progress: RedeemProgress, binding: CustodyBinding): readonly
 
 /** The awaiting value for a performed step: the step's own context and progress, plus one of its outcomes. */
 const awaitingOf = (perform: RedeemPerform, outcome: RedeemAwaiting["outcome"]): RedeemAwaiting =>
-  (({
-    context: perform.context,
-    progress: perform.progress,
-    outcome
-  }) as RedeemAwaiting);
+  ({ context: perform.context, progress: perform.progress, outcome }) as RedeemAwaiting;
 
 type Path = { readonly performed: readonly RedeemAwaiting[]; readonly finish: Extract<RedeemStep, { kind: "finish" }> };
 
@@ -325,10 +309,7 @@ describe("decideRedeemStep: the revoke rows", () => {
       { kind: "revoked" },
       { kind: "not-current" },
       { kind: "skipped-aborted" },
-      ...REVOKE_WRITE_ERRORS.map((error) => (({
-        kind: "store-failed",
-        error
-      }) as const)),
+      ...REVOKE_WRITE_ERRORS.map((error) => ({ kind: "store-failed", error }) as const),
     ];
     for (const outcome of outcomes) {
       expect(finishOf(decideRedeemStep({ ...revokeWithClaims, outcome })).result).toEqual({ kind: "fault", fault: REFUSED_WITH_CLAIMS });
@@ -457,10 +438,7 @@ describe("every redeem path", () => {
         const refusal: DelegatedGrantRefusal = { kind: "reauthorization-required", reason: "refused", claims };
         const outcomesWith = (progress: RedeemProgress): readonly RedeemAwaiting["outcome"][] =>
           progress.kind === "redeem"
-            ? [{ kind: "redeemed" }, { kind: "redeem-failed", fault: refusal }, ...OTHER_GRANT_FAULTS.map((fault) => (({
-            kind: "redeem-failed",
-            fault
-          }) as const))]
+            ? [{ kind: "redeemed" }, { kind: "redeem-failed", fault: refusal }, ...OTHER_GRANT_FAULTS.map((fault) => ({ kind: "redeem-failed", fault }) as const)]
             : outcomesOf(progress, context.binding);
         const walk = (step: RedeemStep, named: boolean): void => {
           if (step.kind === "finish") {

@@ -1826,7 +1826,7 @@ describe("hostile free-text properties", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Identifier-collision property (mirrors the hostile-text asyncProperty):
+// Identifier-collision property (mirrors the hostile-text property):
 // every set of lexically-valid (KEBAB_IDENT) node ids either fails
 // parseAuthoredDag with a precise collision/reserved message, or generates a
 // module that survives the real gauntlet — there is no third outcome where

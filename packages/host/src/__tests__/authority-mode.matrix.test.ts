@@ -641,10 +641,7 @@ const mintCatalogArb: fc.Arbitrary<RawCatalog> = fc
 
 const ENTRA_IDENTITY = { model: "app-registration", tenant: TENANT, identity: "a1a1a1a1-0000-4000-8000-000000000002" as EntraClientId } as EntraIdentityRef;
 
-const credential = (): AcquiredCredential => (({
-  accessToken: redactSecret("credential"),
-  expiresInSec: 3600 as ExpiresInSec
-}) as AcquiredCredential);
+const credential = (): AcquiredCredential => ({ accessToken: redactSecret("credential"), expiresInSec: 3600 as ExpiresInSec }) as AcquiredCredential;
 
 /** The user run the real admission admitted for `names`: user-delegated exactly when its access is delegating. */
 const admittedRun = (raw: RawCatalog, names: readonly string[]): BoundAuthority<BrokeredRunAuthority> => {

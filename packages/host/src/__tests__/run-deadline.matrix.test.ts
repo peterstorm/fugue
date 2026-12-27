@@ -356,11 +356,7 @@ describe("INV-8 owner: the run-store boundary", () => {
   });
 
   /** The record version planReauthorizedRecord writes over: run `id`'s key, as read. */
-  const versionOf = (id: string) => (({
-    runId: runIdOf(id),
-    key: `fugue:t:run:${id}`,
-    raw: "{}"
-  }) as RecordVersion);
+  const versionOf = (id: string) => ({ runId: runIdOf(id), key: `fugue:t:run:${id}`, raw: "{}" }) as RecordVersion;
   /** The record encoder the plans here write with: the delegation window alone, so the persisted deadline reads back. */
   const encodeDelegation = (authority: UserDelegatedAuthority) => JSON.stringify(authority.delegation);
 
