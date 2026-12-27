@@ -23,6 +23,11 @@ updates:
       - dependency-name: "@peterstorm/loom"
       # Moves with the Bun version (ADR-0084).
       - dependency-name: "@types/bun"
+      # These move together by hand, once Azure's distribution
+      # (@azure/monitor-opentelemetry, under applicationinsights) moves too.
+      # Ahead of it, two OpenTelemetry versions are installed side by side.
+      - dependency-name: "@opentelemetry/*"
+      - dependency-name: "@azure/monitor-opentelemetry-exporter"
 
   # No docker entry: the host image's Bun version must equal the one CI runs
   # (scripts/verify-prerequisites.ts), which Dependabot cannot change with it.
