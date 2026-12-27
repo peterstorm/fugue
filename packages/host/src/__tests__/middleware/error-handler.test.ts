@@ -1078,6 +1078,18 @@ describe("error-handler middleware", () => {
       expect(logs[0]?.data?.causeStack).toBeUndefined();
     });
 
+    it("logs the kind of a framework error thrown as a value, and of nothing else", async () => {
+      const kindLoggedFor = async (thrown: unknown) => {
+        const { logger, logs } = createTestLogger();
+        const res = await createApp(logger, () => { throw thrown; }).request("/throw");
+        expect(await res.json()).toMatchObject({ error: "internal-error" });
+        return logs.map(({ data }) => data?.causeKind);
+      };
+      expect(await kindLoggedFor({ kind: "aborted", reason: "shutdown" })).toEqual(["aborted"]);
+      expect(await kindLoggedFor({ kind: "cpr-0101011234" })).toEqual([undefined]);
+      expect(await kindLoggedFor("out of paper")).toEqual([undefined]);
+    });
+
     it("logs cause chain when present", async () => {
       const { logger, logs } = createTestLogger();
       const cause = new Error("root cause");
