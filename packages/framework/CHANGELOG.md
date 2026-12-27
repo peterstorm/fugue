@@ -17,6 +17,11 @@ pre-1.0, so a minor bump may carry breaking changes.
   failure. Before, it passed the host's error handler by. The log names the kind of a framework
   error thrown that way.
 
+### Fixed
+
+- On pod shutdown the thin-init reports a supervisor that stopped with a failure every time.
+  Before, it could exit first, and the line was missing from the log.
+
 ## [0.14.0] — 2026-12-27
 
 ### Changed

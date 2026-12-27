@@ -470,6 +470,7 @@ describe("createShutdownHandler (drain, grace and idempotency)", () => {
   const fakePod = (logger: LogPort = noopLogger) => {
     const pod = {
       outcome: "still-running" as ReapOutcome,
+      supervisionEnded: true,
       begun: [] as string[],
       exits: [] as number[],
       graceTimers: [] as { fn: () => void; ms: number }[],
@@ -479,6 +480,7 @@ describe("createShutdownHandler (drain, grace and idempotency)", () => {
       beginTermination: (sig) => { pod.begun.push(sig); },
       isTerminating: () => pod.begun.length > 0,
       reapZombies: () => pod.outcome,
+      supervisionEnded: () => pod.supervisionEnded,
       graceMs: 7000,
       logger,
       exit: (code) => { pod.exits.push(code); },
@@ -506,6 +508,16 @@ describe("createShutdownHandler (drain, grace and idempotency)", () => {
     pod.drainPolls[0]?.fn();
     expect(pod.exits).toEqual([0]);
     expect(logs.at(-1)).toMatchObject({ level: "info", msg: "[thin-init] supervisor + workers have exited — exiting pod" });
+  });
+
+  test("no child left is not enough while the supervisor's exit is unreported; a report that never comes is bounded by the grace", () => {
+    const { pod, onSignal } = fakePod();
+    Object.assign(pod, { outcome: "none-left", supervisionEnded: false });
+    onSignal("SIGTERM");
+    pod.drainPolls[0]?.fn();
+    expect(pod.exits).toEqual([]);
+    pod.graceTimers[0]?.fn();
+    expect(pod.exits).toEqual([0]);
   });
 
   test("a broken waitpid never reads as drained: only the grace ends the pod", () => {
