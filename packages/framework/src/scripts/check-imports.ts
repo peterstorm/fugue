@@ -11,12 +11,14 @@
  * the TypeScript AST and imported bindings, so comments, strings and renamed
  * imports cannot create a false pass or a substring false positive.
  * The gate runs in `__tests__/boundary-imports.test.ts` (SC-006).
+ *
+ * It parses with TypeScript 6: TypeScript 7 has no parser that runs under Bun.
  */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, join, normalize, relative } from "node:path";
-import ts from "typescript";
+import ts from "@typescript/typescript6";
 
 export interface Violation {
   readonly file: string;
