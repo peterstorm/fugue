@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.15.0] — 2026-12-27
+
 ### Changed
 
 - The host moves to Hono 5 and to oracledb 26. `@fuguejs/oracle` accepts oracledb 7 or 26 as
