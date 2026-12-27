@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-12-27
+
 ### Changed
 
 - The host moves to ioredis 6. It speaks RESP3 to Redis, or RESP2 where the server knows no
