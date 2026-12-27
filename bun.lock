@@ -151,7 +151,7 @@
       },
       "peerDependencies": {
         "@azure/msal-browser": "^5.30.0",
-        "ts-pattern": "^5.9.2",
+        "ts-pattern": "^5.9.0",
         "zod": "^4.6.6",
       },
       "optionalPeers": [
