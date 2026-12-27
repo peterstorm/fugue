@@ -68,7 +68,7 @@ describe("dropWhenSilent", () => {
 
 describe("silenceDetecting", () => {
   /** The first byte of each connection to a server that never answers. */
-  const firstBytes = async (options: RedisOptions, dials: number): Promise<readonly (number | undefined)[]> => {
+  const firstBytes = async (options: Pick<RedisOptions, "tls">, dials: number): Promise<readonly (number | undefined)[]> => {
     const bytes: (number | undefined)[] = [];
     const enough = Promise.withResolvers<void>();
     const server = createServer((socket) => {

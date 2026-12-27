@@ -1,6 +1,7 @@
 // createBullMQBackend — QueueBackend adapter over BullMQ Queue/Worker.
 // bullmq is imported only by queue-bullmq/** (check-imports.ts).
 
+import type { ConnectionOptions as TlsOptions } from "node:tls";
 import { Queue, Worker } from "bullmq";
 import type { ConnectionOptions, RedisOptions as BullRedisOptions } from "bullmq";
 import Redis from "ioredis";
@@ -28,7 +29,9 @@ type ConnectionInput = string | { readonly host: string; readonly port: number }
  * Only what a connection input can hold. BullMQ and ioredis type some of the
  * other options differently, and consumers compile this source with their versions.
  */
-type ParsedConnection = { readonly host: string; readonly port: number } & Pick<RedisOptions, "username" | "password" | "db" | "tls">;
+type ParsedConnection = { readonly host: string; readonly port: number } & Pick<RedisOptions, "username" | "password" | "db"> & {
+  readonly tls?: TlsOptions;
+};
 
 /** Parse a Redis URL, keeping credentials, database and TLS. */
 export const __parseConnection = (connection: ConnectionInput): ParsedConnection => {

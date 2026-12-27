@@ -61,7 +61,9 @@ export const silenceDetecting = (checks: SilenceChecks): NonNullable<RedisOption
       this.connecting = true;
       const { host = "localhost", port = 6379, family, path, tls } = this.#options;
       const target = path ? { path } : { host, port, family };
-      const socket = tls === undefined ? connectTcp(target) : connectTls({ ...target, ...tls });
+      // ioredis has replaced the name of a TLS profile it knows with that profile's settings.
+      // Another name means TLS with the default settings, as in ioredis's own connector.
+      const socket = tls === undefined ? connectTcp(target) : connectTls({ ...target, ...(typeof tls === "string" ? {} : tls) });
       this.stream = socket;
       socket.once("error", (error) => { this.firstError = error; });
       dropWhenSilent(socket, checks);
