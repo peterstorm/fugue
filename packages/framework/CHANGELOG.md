@@ -9,6 +9,13 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- The host moves to Hono 5 and to oracledb 26. `@fuguejs/oracle` accepts oracledb 7 or 26 as
+  its peer.
+- A value thrown in a request handler that is not an `Error` is answered as JSON like any other
+  failure. Before, it passed the host's error handler by.
+
 ## [0.14.0] — 2026-12-27
 
 ### Changed

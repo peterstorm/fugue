@@ -88,6 +88,18 @@ describe("error-handler middleware", () => {
       expect(body.details).toBeDefined();
       expect(body.details.issues).toHaveLength(1);
     });
+
+    it("answers a value thrown without an Error like any other: a HostError by its kind, anything else as a 500", async () => {
+      const { logger, logs } = createTestLogger();
+      const answerTo = async (thrown: unknown) => {
+        const res = await createApp(logger, () => { throw thrown; }).request("/throw");
+        return [res.status, (await res.json()).error];
+      };
+      const hostErr: HostError = teamAlreadyExists("sales");
+      expect(await answerTo(hostErr)).toEqual([409, "team-already-exists"]);
+      expect(await answerTo("out of paper")).toEqual([500, "internal-error"]);
+      expect(logs).toEqual([{ msg: "Unhandled error in request handler", data: expect.objectContaining({ error: "out of paper" }) }]);
+    });
   });
 
   // ── Per-kind detail fields, asserted through a real dispatched response ────
