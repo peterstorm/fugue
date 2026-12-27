@@ -61,8 +61,8 @@ const admittedArb: fc.Arbitrary<AdmittedCapability> = fc
 // ── gateAdmitted ─────────────────────────────────────────────────────────────
 
 describe("gateAdmitted — properties", () => {
-  it("gates exactly an assigned capability whose resource has an audience", () => {
-    fc.assert(
+  it("gates exactly an assigned capability whose resource has an audience", async () => {
+    await fc.assert(
       fc.property(admittedArb, assignedArb, orgHostArb, (capability, assigned, host) => {
         const gated = gateAdmitted(capability, assigned, host).kind === "gated";
         expect(gated).toBe(assigned.has(capability.name) && expectedAudience(capability.resource, host) !== undefined);
@@ -70,8 +70,8 @@ describe("gateAdmitted — properties", () => {
     );
   });
 
-  it("a gated capability is the admitted one, narrowed to the audience its resource names", () => {
-    fc.assert(
+  it("a gated capability is the admitted one, narrowed to the audience its resource names", async () => {
+    await fc.assert(
       fc.property(admittedArb, assignedArb, orgHostArb, (capability, assigned, host) => {
         const decision = gateAdmitted(capability, assigned, host);
         if (decision.kind !== "gated") return;
@@ -81,8 +81,8 @@ describe("gateAdmitted — properties", () => {
     );
   });
 
-  it("a refusal names the admitted capability, and scope-not-assigned outranks dynamics-org-host-unset", () => {
-    fc.assert(
+  it("a refusal names the admitted capability, and scope-not-assigned outranks dynamics-org-host-unset", async () => {
+    await fc.assert(
       fc.property(admittedArb, assignedArb, orgHostArb, (capability, assigned, host) => {
         const decision = gateAdmitted(capability, assigned, host);
         if (decision.kind !== "refused") return;
@@ -92,8 +92,8 @@ describe("gateAdmitted — properties", () => {
     );
   });
 
-  it("granting more scopes never turns a gated capability into a refusal (monotone)", () => {
-    fc.assert(
+  it("granting more scopes never turns a gated capability into a refusal (monotone)", async () => {
+    await fc.assert(
       fc.property(admittedArb, assignedArb, assignedArb, orgHostArb, (capability, assigned, extra, host) => {
         if (gateAdmitted(capability, assigned, host).kind !== "gated") return;
         expect(gateAdmitted(capability, new Set([...assigned, ...extra]), host).kind).toBe("gated");
@@ -101,8 +101,8 @@ describe("gateAdmitted — properties", () => {
     );
   });
 
-  it("a graph-resource capability never depends on the Dynamics org host", () => {
-    fc.assert(
+  it("a graph-resource capability never depends on the Dynamics org host", async () => {
+    await fc.assert(
       fc.property(admittedArb, assignedArb, orgHostArb, (capability, assigned, host) => {
         if (capability.resource !== "graph") return;
         expect(gateAdmitted(capability, assigned, host)).toEqual(gateAdmitted(capability, assigned, undefined));

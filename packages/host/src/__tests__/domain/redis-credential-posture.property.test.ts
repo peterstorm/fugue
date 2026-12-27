@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { isLoopbackHost, redisCredentialWarning } from "../../domain/redis-credential-posture.js";
 
 const octet = fc.integer({ min: 0, max: 255 });
@@ -23,8 +23,8 @@ const remoteHost = fc.oneof(
 );
 
 describe("redisCredentialWarning", () => {
-  it("names a remote host reached without a password", () => {
-    fc.assert(
+  it("names a remote host reached without a password", async () => {
+    await fc.assert(
       fc.property(remoteHost, (host) => {
         expect(isLoopbackHost(host)).toBe(false);
         expect(redisCredentialWarning({ kind: "network", host, presentsPassword: false })).toStartWith(
@@ -34,16 +34,16 @@ describe("redisCredentialWarning", () => {
     );
   });
 
-  it("is silent when the host presents a password, wherever Redis is", () => {
-    fc.assert(
+  it("is silent when the host presents a password, wherever Redis is", async () => {
+    await fc.assert(
       fc.property(fc.oneof(loopbackHost, remoteHost), (host) => {
         expect(redisCredentialWarning({ kind: "network", host, presentsPassword: true })).toBeUndefined();
       }),
     );
   });
 
-  it("is silent when only this machine can reach Redis", () => {
-    fc.assert(
+  it("is silent when only this machine can reach Redis", async () => {
+    await fc.assert(
       fc.property(loopbackHost, (host) => {
         expect(redisCredentialWarning({ kind: "network", host, presentsPassword: false })).toBeUndefined();
       }),

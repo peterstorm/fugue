@@ -19,8 +19,8 @@ import claimsAgreement from "./fixtures/claims-agreement.json" with { type: "jso
 import { claimsRequestArb } from "./fixtures/claims-challenge.js";
 
 describe("claimsChallengeOf", () => {
-  test("a request in the shape reads as itself, and its reading parses to itself", () => {
-    fc.assert(
+  test("a request in the shape reads as itself, and its reading parses to itself", async () => {
+    await fc.assert(
       fc.property(claimsRequestArb, (r) => {
         const text = JSON.stringify(r);
         fc.pre(text.length <= 2048);
@@ -32,11 +32,11 @@ describe("claimsChallengeOf", () => {
     );
   });
 
-  test("anything outside the shape or the bounds is no challenge, never a throw", () => {
+  test("anything outside the shape or the bounds is no challenge, never a throw", async () => {
     for (const text of ["", "x", "{}", "[]", '{"access_token":{}}', '{"refresh_token":{"nbf":null}}', '{"access_token":{"nbf":{"description":"d"}}}', `{"access_token":{"nbf":{"value":"${"a".repeat(129)}"}}}`]) {
       expect(claimsChallengeOf(text)).toBeUndefined();
     }
-    fc.assert(fc.property(fc.string(), (text) => void claimsChallengeOf(text)));
+    await fc.assert(fc.property(fc.string(), (text) => void claimsChallengeOf(text)));
   });
 
   test("on the wire, a value that is not a challenge is refused", () => {

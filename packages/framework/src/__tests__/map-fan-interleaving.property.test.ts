@@ -10,7 +10,7 @@
 // reused with 0 re-dispatch.
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { InMemoryCheckpointer } from "../checkpoint/checkpointer.js";
 import type { FrameworkError } from "../types/errors.js";
 import type { Result } from "../types/result.js";
@@ -85,7 +85,7 @@ const assertOutcome = (result: Result<unknown, FrameworkError>, h: FanHarness, w
 
 describe("fan shell over arbitrary interleavings", () => {
   it("SC-003/SC-006/SC-007: bounded, ordered, lowest-index primary, every saved output reused", async () => {
-    await fc.assert(fc.asyncProperty(caseArb, async ({ width, c, presaved, fails, choices }) => {
+    await fc.assert(fc.property(caseArb, async ({ width, c, presaved, fails, choices }) => {
       const cp = new InMemoryCheckpointer();
       const saved = new Set(presaved.filter((i) => i < width));
       const failing = new Set(fails);
@@ -115,7 +115,7 @@ describe("fan shell over arbitrary interleavings", () => {
       costs: fc.array(fc.integer({ min: 0, max: 6 }), { minLength: 10, maxLength: 10 }),
       choices: fc.array(fc.nat(), { minLength: 1, maxLength: 16 }),
     });
-    await fc.assert(fc.asyncProperty(budgetedArb, async ({ width, c, limit, costs, choices }) => {
+    await fc.assert(fc.property(budgetedArb, async ({ width, c, limit, costs, choices }) => {
       const cp = new InMemoryCheckpointer();
       const budget = scriptedBudget([callsCeiling(limit)]);
       const h = fanHarness({ width, childConcurrency: c, checkpointer: cp, budget });

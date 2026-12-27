@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { outputTextOf, rejectionOf, reviewOf, typedReasonOf } from "../answers.js";
 
 describe("outputTextOf", () => {
@@ -15,8 +15,8 @@ describe("rejectionOf", () => {
     expect(rejectionOf(typed)).toBeUndefined();
   });
 
-  it("property: a rejection's reason is what was typed, without the space around it, and parses to itself", () => {
-    fc.assert(fc.property(fc.string(), (typed) => {
+  it("property: a rejection's reason is what was typed, without the space around it, and parses to itself", async () => {
+    await fc.assert(fc.property(fc.string(), (typed) => {
       const rejection = rejectionOf(typed);
       fc.pre(rejection !== undefined);
       expect(typed).toContain(typedReasonOf(rejection));

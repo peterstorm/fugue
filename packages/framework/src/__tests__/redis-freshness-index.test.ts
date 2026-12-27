@@ -11,7 +11,7 @@
  */
 
 import { afterEach, describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { D, N, R } from "./_id-helpers.js";
 import { FE } from "./_freshness-helpers.js";
 import { __resetFrameworkLogger, setFrameworkLogger } from "../logger.js";
@@ -100,8 +100,8 @@ describe("RedisFreshnessIndex encoding", () => {
     expect(decode(epoch10)?.executionEpoch).toBe(FE(10));
   });
 
-  it("property: member byte order agrees with numeric execution-epoch order", () => {
-    fc.assert(
+  it("property: member byte order agrees with numeric execution-epoch order", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 0, max: Number.MAX_SAFE_INTEGER }),
         fc.integer({ min: 0, max: Number.MAX_SAFE_INTEGER }),

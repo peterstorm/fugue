@@ -9,7 +9,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { rm, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { parse as parseYaml } from "yaml";
 import { runLint } from "../../cli/lint.js";
 import { runPromptsCheck } from "../../cli/prompts.js";
@@ -248,13 +248,13 @@ describe("runNew file layout", () => {
 // --------------------------------------------------------------------------
 
 describe("yamlScalar", () => {
-  it("round-trips ANY string through `owner: <scalar>` to the original value", () => {
+  it("round-trips ANY string through `owner: <scalar>` to the original value", async () => {
     // The invariant: whatever `s` is — a `:`-injection, a newline, a leading `#`,
     // a trailing space, a YAML indicator — emitting it as a scalar and parsing
     // `owner: <scalar>` yields exactly `{ owner: s }`. This subsumes the single
     // hostile-owner example above and covers the trailing-space / leading-`#`
     // branches the example never exercised.
-    fc.assert(
+    await fc.assert(
       fc.property(fc.string(), (s) => {
         const parsed = parseYaml(`owner: ${yamlScalar(s)}`) as { owner: unknown };
         expect(parsed.owner).toBe(s);

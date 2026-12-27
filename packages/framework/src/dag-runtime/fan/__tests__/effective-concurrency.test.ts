@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { effectiveConcurrency } from "../effective-concurrency.js";
 import {
   childConcurrency,
@@ -29,9 +29,9 @@ describe("effectiveConcurrency", () => {
     expect(effectiveConcurrency(childConcurrency(4), fanConcurrencyCap(1))).toEqual({ effective: childConcurrency(1), clamped: true });
   });
 
-  it("is min(authored, cap), at least 1, and clamped iff authored > cap", () => {
+  it("is min(authored, cap), at least 1, and clamped iff authored > cap", async () => {
     const positive = fc.integer({ min: 1, max: 10_000 });
-    fc.assert(fc.property(positive, positive, (authored, cap) => {
+    await fc.assert(fc.property(positive, positive, (authored, cap) => {
       const { effective, clamped } = effectiveConcurrency(childConcurrency(authored), fanConcurrencyCap(cap));
       expect(effective).toBe(childConcurrency(Math.min(authored, cap)));
       expect(effective).toBeGreaterThanOrEqual(1);

@@ -37,7 +37,7 @@ import { ok } from "../types/result.js";
 import type { NodeContext } from "../types/node.js";
 import { DAG_INPUT } from "../types/ids.js";
 
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { N, R } from "./_id-helpers.js";
 import { testNodeContext, testRuntimeContext } from "./_context-factories.js";
 
@@ -653,8 +653,8 @@ describe("Wave 7 — handleNodeFailed pre-increments co-failed siblings", () => 
 // ===========================================================================
 
 describe("Wave 7 — property tests", () => {
-  it("applyJitter result lies in [base*(1 - ratio), base*(1 + ratio)]", () => {
-    fc.assert(
+  it("applyJitter result lies in [base*(1 - ratio), base*(1 + ratio)]", async () => {
+    await fc.assert(
       fc.property(
         fc.float({ min: 0, max: 1_000_000, noNaN: true }),
         fc.float({ min: 0, max: 1, noNaN: true }),
@@ -671,8 +671,8 @@ describe("Wave 7 — property tests", () => {
     );
   });
 
-  it("diffRegistry(d, d) is idempotent (no add/remove/update)", () => {
-    fc.assert(
+  it("diffRegistry(d, d) is idempotent (no add/remove/update)", async () => {
+    await fc.assert(
       fc.property(
         fc.array(
           fc.record({

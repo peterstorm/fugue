@@ -66,8 +66,8 @@ const parseOrThrow = (hash: Readonly<Record<string, string>>): Spend => {
 };
 
 describe("spend-record: one-hash round trip", () => {
-  it("is the identity for every Spend", () => {
-    fc.assert(fc.property(arbSpend, (spend) => {
+  it("is the identity for every Spend", async () => {
+    await fc.assert(fc.property(arbSpend, (spend) => {
       expect(parseOrThrow(hashOf(spend))).toEqual(spend);
     }));
   });
@@ -76,8 +76,8 @@ describe("spend-record: one-hash round trip", () => {
     expect(parseOrThrow({})).toEqual(NO_SPEND);
   });
 
-  it("sorts marker fields canonically and decodes arbitrary UTF-16 model names", () => {
-    fc.assert(fc.property(modelName, (model) => {
+  it("sorts marker fields canonically and decodes arbitrary UTF-16 model names", async () => {
+    await fc.assert(fc.property(modelName, (model) => {
       const parsed = parseOrThrow({ [unpricedModelHashField(model)]: "1" });
       if (parsed.usd.kind !== "unpriced") throw new Error("expected unpriced");
       expect([...parsed.usd.models]).toEqual([model]);
@@ -113,8 +113,8 @@ describe("spend-record: strict controlled-field grammar", () => {
 });
 
 describe("spend-record: append algebra", () => {
-  it("numeric sums and model-field union encode addSpend", () => {
-    fc.assert(fc.property(arbSpend, arbSpend, (a, b) => {
+  it("numeric sums and model-field union encode addSpend", async () => {
+    await fc.assert(fc.property(arbSpend, arbSpend, (a, b) => {
       const summed = recordOf(addSpend(a, b));
       const ra = recordOf(a);
       const rb = recordOf(b);

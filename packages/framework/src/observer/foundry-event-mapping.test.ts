@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   mapEventToFoundry,
   mapRunSummaryToFoundry,
@@ -499,8 +499,8 @@ describe("isCacheHit (single source of truth for the cache-hit rule)", () => {
 });
 
 describe("mapEventToFoundry property", () => {
-  it("never throws and all numeric outputs are finite", () => {
-    fc.assert(
+  it("never throws and all numeric outputs are finite", async () => {
+    await fc.assert(
       fc.property(arbEvent, (event) => {
         const out = mapEventToFoundry(event);
         for (const em of out) {

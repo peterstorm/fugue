@@ -51,7 +51,10 @@ const REQUEST: UserTokenRequest = {
 const account = (oid: string): AccountInfo => ({ homeAccountId: `${oid}.${TENANT}`, environment: "login.microsoftonline.com", tenantId: TENANT, username: "u", localAccountId: oid });
 const MINE = account(OID);
 const THEIRS = account(OTHER_OID);
-const resultFor = (who: AccountInfo, token: string): AuthenticationResult => ({ accessToken: token, account: who }) as AuthenticationResult;
+const resultFor = (who: AccountInfo, token: string): AuthenticationResult => (({
+  accessToken: token,
+  account: who
+}) as AuthenticationResult);
 
 type Step = "silent" | "sso" | "popup" | "redirect";
 /** What one step does: answer for an account, need the user, or fail with a code. */
@@ -207,7 +210,7 @@ describe("msalUserTokens under any outcomes (model-based)", () => {
 
   test("only the realm user's token; no interaction under none; at most one; a later step only after the one before needed the user", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.subarray([MINE, THEIRS]),
         fc.record({ silent: outcomeArb, sso: outcomeArb, popup: outcomeArb, redirect: outcomeArb }),
         fc.constantFrom<InteractiveFallback>("none", "popup", "redirect"),

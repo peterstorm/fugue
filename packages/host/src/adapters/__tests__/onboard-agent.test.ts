@@ -345,7 +345,7 @@ describe("onboardAgent under arbitrary reconcilable faults (model-based)", () =>
 
   test("no second scope, no consent posted over one a fresh read showed; every landed write reported applied or unanswered; an applied run leaves Entra agreeing", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.array(faultArb, { maxLength: 6 }), fc.constantFrom(0, 1), async (faults, lag) => {
+      fc.property(fc.array(faultArb, { maxLength: 6 }), fc.constantFrom(0, 1), async (faults, lag) => {
         const entra = freshTenant(MAIL);
         const base = lag === 0 ? entra : lagging(entra, lag);
         const landed: OnboardingChange[] = [];

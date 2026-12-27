@@ -82,8 +82,8 @@ describe("parseRunAuthorityRefusal", () => {
 describe("parseRunAuthorityRefusal — Entra's claims challenge on a refused delegation (ADR-0111)", () => {
   const refused = { kind: "delegation-not-established", reason: "refused" } as const;
 
-  it("round-trips the refusal runAuthorityRefusalOf builds for a challenged fault, frozen", () => {
-    fc.assert(
+  it("round-trips the refusal runAuthorityRefusalOf builds for a challenged fault, frozen", async () => {
+    await fc.assert(
       fc.property(claimsChallengeArb, (claims) => {
         const refusal = runAuthorityRefusalOf({ kind: "reauthorization-required", reason: "refused", claims });
         const parsed = parseRunAuthorityRefusal(JSON.parse(JSON.stringify(refusal)));
@@ -97,9 +97,9 @@ describe("parseRunAuthorityRefusal — Entra's claims challenge on a refused del
     expect<unknown>(parseRunAuthorityRefusal({ ...refused, claims: CA_CLAIMS_TEXT })).toEqual({ ...refused, claims: CA_CLAIMS });
   });
 
-  it("refuses a snapshot whose claims no longer parse: no claims request, a non-string, or past the bound", () => {
+  it("refuses a snapshot whose claims no longer parse: no claims request, a non-string, or past the bound", async () => {
     expect(parseRunAuthorityRefusal({ ...refused, claims: ACRS_CLAIMS })).toBeDefined();
-    fc.assert(
+    await fc.assert(
       fc.property(nonChallengeArb, (claims) => {
         expect(parseRunAuthorityRefusal({ ...refused, claims })).toBeUndefined();
       }),

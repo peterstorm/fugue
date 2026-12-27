@@ -41,8 +41,8 @@ describe("parseApproverGroups", () => {
 });
 
 describe("teamsOfGroups", () => {
-  it("gives each member exactly the teams of their own groups, and a stranger's group nothing", () => {
-    fc.assert(fc.property(mapArb, fc.array(guidArb), fc.context(), (raw, strangers, ctx) => {
+  it("gives each member exactly the teams of their own groups, and a stranger's group nothing", async () => {
+    await fc.assert(fc.property(mapArb, fc.array(guidArb), fc.context(), (raw, strangers, ctx) => {
       const groups = parsed(raw);
       for (const [group, teams] of groups) {
         ctx.log(group);
@@ -53,8 +53,8 @@ describe("teamsOfGroups", () => {
     }));
   });
 
-  it("never takes a team away when a person joins another group", () => {
-    fc.assert(fc.property(mapArb, fc.infiniteStream(fc.boolean()), (raw, coins) => {
+  it("never takes a team away when a person joins another group", async () => {
+    await fc.assert(fc.property(mapArb, fc.iterator(fc.boolean()), (raw, coins) => {
       const groups = parsed(raw);
       const some = new Set([...groups.keys()].filter(() => coins.next().value));
       const more = teamsOfGroups(groups, new Set(groups.keys()));

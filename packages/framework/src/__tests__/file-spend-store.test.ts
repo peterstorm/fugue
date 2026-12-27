@@ -45,13 +45,13 @@ const digest = (value: string): string => createHash("sha256").update(value).dig
 const recordPath = (root: string, value: string): string => join(root, `${digest(value)}.json`);
 
 describe("file spend codec", () => {
-  it("round-trips valid spend structurally (property)", () => {
+  it("round-trips valid spend structurally (property)", async () => {
     // `usage` is generated over BOTH values: "unknown" is the absorbing signal
     // that disables ceiling evaluation, so silently losing it across a durable
     // round trip (a process restart) would reopen a ceiling that must keep
     // refusing. The USD shape is generated too — an unpriced spend's model list
     // is the other half of the same fail-closed signal.
-    fc.assert(fc.property(
+    await fc.assert(fc.property(
       fc.integer({ min: 0, max: 100_000 }),
       fc.integer({ min: 0, max: 100_000 }),
       fc.integer({ min: 0, max: 100_000 }),
@@ -107,8 +107,8 @@ describe("file spend codec", () => {
     }
   });
 
-  it("round-trips arbitrary UTF-16 unpriced model names", () => {
-    fc.assert(fc.property(
+  it("round-trips arbitrary UTF-16 unpriced model names", async () => {
+    await fc.assert(fc.property(
       fc.uniqueArray(modelName, { minLength: 1, maxLength: 4 }),
       (models) => {
         const canonicalModels = unpricedModels(models);

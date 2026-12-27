@@ -38,8 +38,8 @@ const NOT_HOSTS: string[] = [
 ];
 
 describe("parseDynamicsOrgHost", () => {
-  it("admits every DNS host name, unchanged", () => {
-    fc.assert(
+  it("admits every DNS host name, unchanged", async () => {
+    await fc.assert(
       fc.property(fc.domain(), (host) => {
         expect<unknown>(parseDynamicsOrgHost(host)).toEqual({ ok: true, value: host });
       }),
@@ -56,8 +56,8 @@ describe("parseDynamicsOrgHost", () => {
     expect(parseDynamicsOrgHost(long).ok).toBe(false);
   });
 
-  it("is idempotent: a parsed host parses to itself", () => {
-    fc.assert(
+  it("is idempotent: a parsed host parses to itself", async () => {
+    await fc.assert(
       fc.property(fc.domain(), (host) => {
         const parsed = parseDynamicsOrgHost(host);
         if (!parsed.ok) throw new Error("fc.domain() yields host names");
@@ -66,8 +66,8 @@ describe("parseDynamicsOrgHost", () => {
     );
   });
 
-  it("a parsed host's dynamics audience is exactly https://<host>", () => {
-    fc.assert(
+  it("a parsed host's dynamics audience is exactly https://<host>", async () => {
+    await fc.assert(
       fc.property(fc.domain(), (raw) => {
         expect<string | undefined>(audienceOfResource("dynamics", orgHostOf(raw))).toBe(`https://${raw}`);
       }),

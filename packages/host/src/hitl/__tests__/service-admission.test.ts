@@ -37,8 +37,8 @@ const countArb = fc.nat({ max: 10_000 });
 const retryArb = fc.integer({ min: 1, max: 3_600 });
 
 describe("queuedRunAdmission — defaults resolved once at construction", () => {
-  it("an unset ceiling is `unlimited`, whatever Retry-After is configured", () => {
-    fc.assert(
+  it("an unset ceiling is `unlimited`, whatever Retry-After is configured", async () => {
+    await fc.assert(
       fc.property(tenantArb, fc.option(retryArb, { nil: undefined }), (tenant, retryAfterSeconds) => {
         const policy = queuedRunAdmission({
           tenant,
@@ -49,8 +49,8 @@ describe("queuedRunAdmission — defaults resolved once at construction", () => 
     );
   });
 
-  it("a set ceiling is `bounded` with the configured Retry-After, or the default when unset", () => {
-    fc.assert(
+  it("a set ceiling is `bounded` with the configured Retry-After, or the default when unset", async () => {
+    await fc.assert(
       fc.property(tenantArb, countArb, fc.option(retryArb, { nil: undefined }), (tenant, maxQueuedRuns, retryAfterSeconds) => {
         const policy = queuedRunAdmission({
           tenant,
@@ -82,8 +82,8 @@ describe("queuedRunAdmission — defaults resolved once at construction", () => 
     }
   });
 
-  it("property: a ceiling is accepted exactly when it is a non-negative safe integer", () => {
-    fc.assert(
+  it("property: a ceiling is accepted exactly when it is a non-negative safe integer", async () => {
+    await fc.assert(
       fc.property(fc.oneof(fc.integer(), fc.double()), (raw) => {
         const parse = () => queuedRunAdmission({ tenant: TENANT, maxQueuedRuns: raw });
         if (Number.isSafeInteger(raw) && raw >= 0) {
@@ -100,8 +100,8 @@ describe("decideQueuedRunAdmission — the bounded gate", () => {
   const parsedRetryArb = retryArb.map(parseRetryAfter);
   const ceilingArb = countArb.map(parseMaxQueuedRuns);
 
-  it("admits exactly while the active count is below the ceiling", () => {
-    fc.assert(
+  it("admits exactly while the active count is below the ceiling", async () => {
+    await fc.assert(
       fc.property(tenantArb, ceilingArb, countArb, parsedRetryArb, (tenant, maxQueuedRuns, active, retryAfterSeconds) => {
         const decision = decideQueuedRunAdmission({ kind: "bounded", tenant, maxQueuedRuns, retryAfterSeconds }, active);
         expect(decision.ok).toBe(active < maxQueuedRuns);
@@ -109,8 +109,8 @@ describe("decideQueuedRunAdmission — the bounded gate", () => {
     );
   });
 
-  it("a refusal is the tenant's OWN tenant-over-quota carrying the policy's Retry-After", () => {
-    fc.assert(
+  it("a refusal is the tenant's OWN tenant-over-quota carrying the policy's Retry-After", async () => {
+    await fc.assert(
       fc.property(tenantArb, ceilingArb, fc.nat({ max: 100 }), parsedRetryArb, (tenant, maxQueuedRuns, over, retryAfterSeconds) => {
         const decision = decideQueuedRunAdmission(
           { kind: "bounded", tenant, maxQueuedRuns, retryAfterSeconds },

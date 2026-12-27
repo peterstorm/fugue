@@ -677,8 +677,8 @@ describe("run-authority-refused (CT-1)", () => {
     expect(parseHostError(candidate)).toBeUndefined();
   });
 
-  test("property: every refusal round-trips the throwing seam and answers at its status, client-safe", () => {
-    fc.assert(
+  test("property: every refusal round-trips the throwing seam and answers at its status, client-safe", async () => {
+    await fc.assert(
       fc.property(refusalArb, (refusal) => {
         const error = refused(refusal);
         expect(parseHostError(error)).toEqual(error);

@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   CONFIDENCE_ORDER,
   meetsConfidence,
@@ -153,8 +153,8 @@ describe("bucketFromProbability — edge inputs", () => {
 describe("CONFIDENCE_ORDER — total order (property test)", () => {
   const buckets = ["high", "medium", "low", "unknown"] as const;
 
-  it("reflexive, transitive, antisymmetric", () => {
-    fc.assert(
+  it("reflexive, transitive, antisymmetric", async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom(...buckets),
         fc.constantFrom(...buckets),

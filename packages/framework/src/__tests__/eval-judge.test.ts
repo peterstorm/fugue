@@ -3,7 +3,7 @@ import { testNodeContext } from "./_context-factories.js";
 import { N } from "./_id-helpers.js";
 import type { NodeId } from "../types/ids.js";
 import { describe, test, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { judgePassed } from "../types/eval-judge.js";
 import {
   createEvalJudgeNode,
@@ -165,8 +165,8 @@ describe("toEvalJudgeResult", () => {
     expect(result.reason).toContain("contradicts");
   });
 
-  test("property: omitting any configured criterion can never pass", () => {
-    fc.assert(fc.property(
+  test("property: omitting any configured criterion can never pass", async () => {
+    await fc.assert(fc.property(
       fc.uniqueArray(fc.integer({ min: 0, max: 1_000 }), { minLength: 1, maxLength: 12 }),
       (ids) => {
         const criteria = ids.map((id) => `criterion-${id}`);
@@ -251,8 +251,8 @@ describe("createEvalJudgeNode", () => {
     }
   });
 
-  test("accepts every finite threshold in the inclusive [0, 1] domain", () => {
-    fc.assert(fc.property(
+  test("accepts every finite threshold in the inclusive [0, 1] domain", async () => {
+    await fc.assert(fc.property(
       fc.double({ min: 0, max: 1, noNaN: true, noDefaultInfinity: true }),
       (threshold) => {
         const node = createEvalJudgeNode({ id: N("judge"), criteria: ["x"], threshold });

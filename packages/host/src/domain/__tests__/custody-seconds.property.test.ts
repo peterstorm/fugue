@@ -31,8 +31,8 @@ const notWholePositive = fc.oneof(
 const rawMax = fc.option(fc.oneof(fc.integer({ min: 1, max: 10 * DEFAULT_CUSTODY_MAX_SEC }), notWholePositive), { nil: undefined });
 
 describe("parseCustodySeconds — the run TTL is parsed, never trusted", () => {
-  test("a run TTL that is not whole seconds > 0 is refused record-ttl-invalid, whatever the max", () => {
-    fc.assert(
+  test("a run TTL that is not whole seconds > 0 is refused record-ttl-invalid, whatever the max", async () => {
+    await fc.assert(
       fc.property(rawMax, notWholePositive, (raw, runTtlSec) => {
         expect(parseCustodySeconds(raw, runTtlSec)).toEqual({ ok: false, error: { kind: "record-ttl-invalid", ttlSec: runTtlSec } });
       }),
@@ -46,8 +46,8 @@ describe("parseCustodySeconds — the run TTL is parsed, never trusted", () => {
     }
   });
 
-  test("over a valid run TTL it is parseRecordTtlSeconds, parseCustodyMaxSeconds, then custodySecondsOf", () => {
-    fc.assert(
+  test("over a valid run TTL it is parseRecordTtlSeconds, parseCustodyMaxSeconds, then custodySecondsOf", async () => {
+    await fc.assert(
       fc.property(rawMax, fc.integer({ min: 1, max: 4 * DEFAULT_CUSTODY_MAX_SEC }), (raw, runTtlSec) => {
         const runTtl = unwrap(parseRecordTtlSeconds(runTtlSec));
         const max = raw === undefined ? undefined : parseCustodyMaxSeconds(raw);
@@ -57,8 +57,8 @@ describe("parseCustodySeconds — the run TTL is parsed, never trusted", () => {
     );
   });
 
-  test("the unset default is min(604800, run TTL) on both entry points, and always within the run TTL", () => {
-    fc.assert(
+  test("the unset default is min(604800, run TTL) on both entry points, and always within the run TTL", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 1, max: 4 * DEFAULT_CUSTODY_MAX_SEC }), (runTtlSec) => {
         const fromRaw = unwrap(parseCustodySeconds(undefined, runTtlSec));
         const fromParsed = unwrap(custodySecondsOf(undefined, unwrap(parseRecordTtlSeconds(runTtlSec))));

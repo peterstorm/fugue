@@ -156,8 +156,8 @@ const expectClassified = (
 // ── Owner rows ───────────────────────────────────────────────────────────────
 
 describe("INV-2 owner: authorityOf is the one source of a capability's mode", () => {
-  it("every scope classification hands out reports its parsed entry's mode and resource", () => {
-    fc.assert(
+  it("every scope classification hands out reports its parsed entry's mode and resource", async () => {
+    await fc.assert(
       fc.property(catalogArb, (raw) => {
         const catalog = parsed(raw);
         for (const [name, entry] of Object.entries(raw)) {
@@ -175,8 +175,8 @@ describe("INV-2 owner: authorityOf is the one source of a capability's mode", ()
     );
   });
 
-  it("classifyCapabilities admits exactly the catalog's keys, each under the owner's mode", () => {
-    fc.assert(
+  it("classifyCapabilities admits exactly the catalog's keys, each under the owner's mode", async () => {
+    await fc.assert(
       fc.property(catalogArb, (raw) => {
         const catalog = parsed(raw);
         const names = [...Object.keys(raw), "http", "llm", "mycorp:widget"];
@@ -190,8 +190,8 @@ describe("INV-2 owner: authorityOf is the one source of a capability's mode", ()
     );
   });
 
-  it("a catalog omitting a built-in namespace refuses that namespace's requirements capability-unknown, never passes them through", () => {
-    fc.assert(
+  it("a catalog omitting a built-in namespace refuses that namespace's requirements capability-unknown, never passes them through", async () => {
+    await fc.assert(
       fc.property(catalogOmittingArb, operationArb, ({ raw, omitted }, op) => {
         const catalog = parsed(raw);
         const missing = `${omitted}:${op}`;
@@ -286,8 +286,8 @@ describe("INV-2 owner: no scope exists without a declared mode", () => {
 });
 
 describe("INV-2 owner: a parsed catalog's modes cannot be rewritten", () => {
-  it("set, delete and clear throw, nothing can be written on the catalog, a scope or a definition, and authorityOf is unchanged", () => {
-    fc.assert(
+  it("set, delete and clear throw, nothing can be written on the catalog, a scope or a definition, and authorityOf is unchanged", async () => {
+    await fc.assert(
       fc.property(catalogArb, nameArb, modeArb, (raw, name, mode) => {
         const catalog = parsed(raw);
         const writable = catalog as unknown as Map<string, unknown>;
@@ -375,11 +375,11 @@ describe("INV-2 owner: the one brokered-namespace rule", () => {
     ]);
   });
 
-  it("over generated catalogs, a built-in namespace carrying invisible characters is refused capability-unknown", () => {
+  it("over generated catalogs, a built-in namespace carrying invisible characters is refused capability-unknown", async () => {
     const invisibleArb = fc
       .constantFrom(0xad, 0x200b, 0x200d, 0x2060, 0x202e, 0xfeff, 0x600, 0x34f, 0xfe0f, 0x3164, 0x0, 0x85, 0xe0041)
       .map((point) => cp(point));
-    fc.assert(
+    await fc.assert(
       fc.property(
         catalogOmittingArb,
         fc.constantFrom(...BUILT_IN_BROKERED_NAMESPACES),
@@ -395,9 +395,9 @@ describe("INV-2 owner: the one brokered-namespace rule", () => {
     );
   });
 
-  it("over generated catalogs, an upper-cased or padded brokered namespace never classifies brokered or not-brokered", () => {
+  it("over generated catalogs, an upper-cased or padded brokered namespace never classifies brokered or not-brokered", async () => {
     const paddingArb = fc.constantFrom("", " ", "\t", "  ", "　");
-    fc.assert(
+    await fc.assert(
       fc.property(catalogOmittingArb, fc.constantFrom(...BUILT_IN_BROKERED_NAMESPACES), operationArb, paddingArb, paddingArb, ({ raw }, builtIn, op, before, after) => {
         const catalog = parsed(raw);
         for (const variant of [`${before}${builtIn.toUpperCase()}${after}:${op}`, `${before} ${builtIn}${after}:${op}`]) {
@@ -473,8 +473,8 @@ const entriesOf = (access: RunAccess): ReadonlyMap<string, { readonly mode: Auth
   );
 
 describe("INV-2 sibling: run-start admission resolves every mode through the owner", () => {
-  it("admission's access holds every brokered requirement under the owner's mode, delegating exactly when the owner answers delegated for one", () => {
-    fc.assert(
+  it("admission's access holds every brokered requirement under the owner's mode, delegating exactly when the owner answers delegated for one", async () => {
+    await fc.assert(
       fc.property(catalogOmittingArb, ({ raw }) => {
         const catalog = parsed(raw);
         const names = [...Object.keys(raw), "http", "mycorp:widget"];
@@ -492,8 +492,8 @@ describe("INV-2 sibling: run-start admission resolves every mode through the own
     );
   });
 
-  it("a requirement in a built-in namespace the catalog omits is refused capability-unknown at admission, never admitted or passed through", () => {
-    fc.assert(
+  it("a requirement in a built-in namespace the catalog omits is refused capability-unknown at admission, never admitted or passed through", async () => {
+    await fc.assert(
       fc.property(catalogOmittingArb, operationArb, ({ raw, omitted }, op) => {
         const missing = `${omitted}:${op}`;
         const requirements = requirementsOf([...Object.keys(raw), missing, "http"]);
@@ -510,8 +510,8 @@ describe("INV-2 sibling: run-start admission resolves every mode through the own
     );
   });
 
-  it("accessOf over the owner's classification keys each scope under the owner's mode", () => {
-    fc.assert(
+  it("accessOf over the owner's classification keys each scope under the owner's mode", async () => {
+    await fc.assert(
       fc.property(catalogArb, (raw) => {
         const catalog = parsed(raw);
         const classified = classifyCapabilities(catalog, requirementsOf(Object.keys(raw)));
@@ -525,8 +525,8 @@ describe("INV-2 sibling: run-start admission resolves every mode through the own
     );
   });
 
-  it("routeRequirement routes each admitted capability by the mode the owner answered at admission, and refuses a brokered name outside the access", () => {
-    fc.assert(
+  it("routeRequirement routes each admitted capability by the mode the owner answered at admission, and refuses a brokered name outside the access", async () => {
+    await fc.assert(
       fc.property(catalogOmittingArb, operationArb, ({ raw, omitted }, op) => {
         const catalog = parsed(raw);
         const access = admittedAccess(raw, Object.keys(raw));
@@ -574,8 +574,8 @@ describe("INV-2 sibling: the drift check reads every current mode through the ow
     return grant.mode === "delegated" ? grant.permissions : undefined;
   };
 
-  it("admitted under one catalog, a second flipping modes reports mode-changed for exactly the entries whose owner answer changed; resource-changed (IN-22) and permissions-changed (ADR-0106) likewise", () => {
-    fc.assert(
+  it("admitted under one catalog, a second flipping modes reports mode-changed for exactly the entries whose owner answer changed; resource-changed (IN-22) and permissions-changed (ADR-0106) likewise", async () => {
+    await fc.assert(
       fc.property(driftArb, ({ raw, flipped, field }) => {
         const names = [...Object.keys(raw), "http"];
         const access = admittedAccess(raw, names);
@@ -641,7 +641,10 @@ const mintCatalogArb: fc.Arbitrary<RawCatalog> = fc
 
 const ENTRA_IDENTITY = { model: "app-registration", tenant: TENANT, identity: "a1a1a1a1-0000-4000-8000-000000000002" as EntraClientId } as EntraIdentityRef;
 
-const credential = (): AcquiredCredential => ({ accessToken: redactSecret("credential"), expiresInSec: 3600 as ExpiresInSec }) as AcquiredCredential;
+const credential = (): AcquiredCredential => (({
+  accessToken: redactSecret("credential"),
+  expiresInSec: 3600 as ExpiresInSec
+}) as AcquiredCredential);
 
 /** The user run the real admission admitted for `names`: user-delegated exactly when its access is delegating. */
 const admittedRun = (raw: RawCatalog, names: readonly string[]): BoundAuthority<BrokeredRunAuthority> => {
@@ -657,7 +660,7 @@ const admittedRun = (raw: RawCatalog, names: readonly string[]): BoundAuthority<
 describe("INV-2 sibling: the mint path acquires under the mode the owner answered at admission", () => {
   it("every admitted capability is acquired on the owner's mode's path and audited under the owner's mode, over a run the real admission admitted", async () => {
     await fc.assert(
-      fc.asyncProperty(mintCatalogArb, async (raw) => {
+      fc.property(mintCatalogArb, async (raw) => {
         const catalog = parsed(raw);
         const names = Object.keys(raw);
         const paths = new Map<string, AuthorityMode>();
@@ -707,8 +710,8 @@ describe("INV-2 sibling: the manifest publishes the owner's mode for every scope
   const publishedFor = (raw: RawCatalog, names: readonly string[]) =>
     manifestAuthorityOf({ brokering: brokeringOf(ISSUER, LEGS, parsed(raw)), agentClientMap: { [DAG]: AGENT } }, DAG, requirementsOf(names));
 
-  it("every brokered requirement is published under the owner's mode, in inventory order, not-brokered names left out", () => {
-    fc.assert(
+  it("every brokered requirement is published under the owner's mode, in inventory order, not-brokered names left out", async () => {
+    await fc.assert(
       fc.property(catalogOmittingArb, ({ raw }) => {
         const catalog = parsed(raw);
         const block = publishedFor(raw, [...Object.keys(raw), "http", "mycorp:widget"]);
@@ -721,8 +724,8 @@ describe("INV-2 sibling: the manifest publishes the owner's mode for every scope
     );
   });
 
-  it("the delegated header is required exactly when the owner answers delegated for one requirement, as admission decides", () => {
-    fc.assert(
+  it("the delegated header is required exactly when the owner answers delegated for one requirement, as admission decides", async () => {
+    await fc.assert(
       fc.property(catalogOmittingArb, ({ raw }) => {
         const names = [...Object.keys(raw), "http"];
         const block = publishedFor(raw, names);
@@ -734,8 +737,8 @@ describe("INV-2 sibling: the manifest publishes the owner's mode for every scope
     );
   });
 
-  it("the published modes are exactly the modes the real admission admits", () => {
-    fc.assert(
+  it("the published modes are exactly the modes the real admission admits", async () => {
+    await fc.assert(
       fc.property(catalogArb, (raw) => {
         const names = Object.keys(raw);
         const block = publishedFor(raw, names);
@@ -748,8 +751,8 @@ describe("INV-2 sibling: the manifest publishes the owner's mode for every scope
     );
   });
 
-  it("a requirement in a built-in namespace the catalog omits is published capability-unknown, never a mode or a pass-through", () => {
-    fc.assert(
+  it("a requirement in a built-in namespace the catalog omits is published capability-unknown, never a mode or a pass-through", async () => {
+    await fc.assert(
       fc.property(catalogOmittingArb, operationArb, ({ raw, omitted }, op) => {
         const missing = `${omitted}:${op}`;
         const names = [...Object.keys(raw), missing, "http"];
@@ -761,8 +764,8 @@ describe("INV-2 sibling: the manifest publishes the owner's mode for every scope
     );
   });
 
-  it("an unbrokered host publishes no mode for any requirement", () => {
-    fc.assert(
+  it("an unbrokered host publishes no mode for any requirement", async () => {
+    await fc.assert(
       fc.property(catalogArb, (raw) => {
         const block = manifestAuthorityOf({ brokering: brokeringOf(undefined, LEGS, parsed(raw)), agentClientMap: { [DAG]: AGENT } }, DAG, requirementsOf(Object.keys(raw)));
         expect(block).toEqual({ kind: "unbrokered", delegatedHeader: { kind: "refused" } });

@@ -46,8 +46,8 @@ describe("tenant error smart constructors", () => {
     });
   });
 
-  it("Retry-After accepts exactly the non-negative safe-integer domain", () => {
-    fc.assert(
+  it("Retry-After accepts exactly the non-negative safe-integer domain", async () => {
+    await fc.assert(
       fc.property(fc.double(), (value) => {
         const accepted = Number.isSafeInteger(value) && value >= 0;
         if (accepted) {
@@ -215,8 +215,8 @@ describe("formatHostError (non-leakage, FR-040/FR-041)", () => {
     expect(formatHostError(workerUnavailable(tid("acme")))).toContain("acme");
   });
 
-  it("property: a tenant error's message never mentions any OTHER tenant", () => {
-    fc.assert(
+  it("property: a tenant error's message never mentions any OTHER tenant", async () => {
+    await fc.assert(
       fc.property(
         fc.stringMatching(/^[a-z]{3,8}$/),
         fc.stringMatching(/^[a-z]{3,8}$/),
@@ -294,8 +294,8 @@ describe("classifyHostError (breaker classification, AD-10)", () => {
     expect(classifyHostError(e).retryAfterSeconds).toBe(retryAfterSecondsFor(e));
   });
 
-  it("property: a tenant's quota/unknown refusal NEVER trips a breaker", () => {
-    fc.assert(
+  it("property: a tenant's quota/unknown refusal NEVER trips a breaker", async () => {
+    await fc.assert(
       fc.property(fc.stringMatching(/^[a-z]{3,8}$/), fc.integer({ min: 1, max: 3600 }), (t, r) => {
         expect(classifyHostError(tenantUnknown()).countsAsCircuitFailure).toBe(false);
         expect(classifyHostError(tenantOverQuota(tid(t), r)).countsAsCircuitFailure).toBe(false);

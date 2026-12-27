@@ -31,8 +31,8 @@ import { catalogScope, gatedCapability, parsedCatalog } from "./fixtures.js";
 const CATALOG_KEYS = Object.keys(CAPABILITY_CATALOG) as readonly CatalogScope[];
 
 describe("parseScope — derived from the code catalog's keys", () => {
-  it("recognises exactly the code catalog's keys", () => {
-    fc.assert(
+  it("recognises exactly the code catalog's keys", async () => {
+    await fc.assert(
       fc.property(fc.oneof(fc.constantFrom(...CATALOG_KEYS), fc.string()), (name) => {
         expect(parseScope(name) !== undefined).toBe(Object.hasOwn(CAPABILITY_CATALOG, name));
       }),
@@ -64,8 +64,8 @@ const servedAt = (name: string, resource: CapabilityResource): boolean =>
 const DYN_HOST = "org.crm4.dynamics.com";
 
 describe("servingScopeOf — the narrowed handle a gated capability is served by", () => {
-  it("is the parsed scope exactly when the name is a code-catalog key whose handle calls the admitted resource", () => {
-    fc.assert(
+  it("is the parsed scope exactly when the name is a code-catalog key whose handle calls the admitted resource", async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom(...NAME_POOL),
         fc.constantFrom<CapabilityResource>("graph", "dynamics"),
@@ -103,8 +103,8 @@ describe("servingScopeOf — the narrowed handle a gated capability is served by
 });
 
 describe("handleScopeOf — the narrowed handle a catalog scope can be served by", () => {
-  it("is the parsed scope exactly when the name is a code-catalog key whose handle calls the scope's resource", () => {
-    fc.assert(
+  it("is the parsed scope exactly when the name is a code-catalog key whose handle calls the scope's resource", async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom(...NAME_POOL),
         fc.constantFrom<CapabilityResource>("graph", "dynamics"),

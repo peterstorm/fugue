@@ -62,8 +62,8 @@ const pathCauseKind = (ending: RunBracketEnding): CustodyReleaseCause["kind"] =>
 // ── Properties ───────────────────────────────────────────────────────────────
 
 describe("releaseCauseOf: total over RunBracketEnding", () => {
-  test("every ending yields one cause of its path's kind", () => {
-    fc.assert(
+  test("every ending yields one cause of its path's kind", async () => {
+    await fc.assert(
       fc.property(endingArb, (ending) => {
         const cause = releaseCauseOf(ending);
         expect(cause.kind).toBe(pathCauseKind(ending));
@@ -71,8 +71,8 @@ describe("releaseCauseOf: total over RunBracketEnding", () => {
     );
   });
 
-  test("a cause is deterministic and carries only its own fields: no ending wrapper, no extra key", () => {
-    fc.assert(
+  test("a cause is deterministic and carries only its own fields: no ending wrapper, no extra key", async () => {
+    await fc.assert(
       fc.property(endingArb, (ending) => {
         const cause = releaseCauseOf(ending);
         expect(releaseCauseOf(ending)).toEqual(cause);
@@ -92,24 +92,24 @@ describe("releaseCauseOf: what each path keeps", () => {
     expect(releaseCauseOf({ kind: "sync-rejected" })).toEqual({ kind: "sync-ended", outcome: "failed" });
   });
 
-  test("a settled sync run keeps its outcome", () => {
-    fc.assert(
+  test("a settled sync run keeps its outcome", async () => {
+    await fc.assert(
       fc.property(fc.constantFrom(...SYNC_OUTCOMES), (outcome) => {
         expect(releaseCauseOf({ kind: "sync-settled", ending: { outcome } })).toEqual({ kind: "sync-ended", outcome });
       }),
     );
   });
 
-  test("an ended HITL run keeps its outcome", () => {
-    fc.assert(
+  test("an ended HITL run keeps its outcome", async () => {
+    await fc.assert(
       fc.property(fc.constantFrom(...HITL_OUTCOMES), (outcome) => {
         expect(releaseCauseOf({ kind: "hitl-ended", ending: { outcome } })).toEqual({ kind: "hitl-ended", outcome });
       }),
     );
   });
 
-  test("an abandonment keeps its path and its step", () => {
-    fc.assert(
+  test("an abandonment keeps its path and its step", async () => {
+    await fc.assert(
       fc.property(abandonedArb, (ending) => {
         const cause = releaseCauseOf(ending);
         expect(cause.kind).toBe("establishment-abandoned");

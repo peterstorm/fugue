@@ -122,8 +122,8 @@ describe("token path", () => {
   const stepArb = fc.stringMatching(/^[a-z-]{1,10}$/);
   const outcomeArb = fc.stringMatching(/^[a-z_]{1,16}$/);
 
-  test("steps append in order, space-separated, from an absent or empty path", () => {
-    fc.assert(
+  test("steps append in order, space-separated, from an absent or empty path", async () => {
+    await fc.assert(
       fc.property(fc.constantFrom(null, ""), fc.array(fc.tuple(stepArb, outcomeArb), { minLength: 1, maxLength: 6 }), (start, steps) => {
         const path = steps.reduce<string | null>((sofar, [step, outcome]) => appendStep(sofar, step, outcome), start);
         expect(path).toBe(steps.map(([step, outcome]) => `${step}:${outcome}`).join(" "));

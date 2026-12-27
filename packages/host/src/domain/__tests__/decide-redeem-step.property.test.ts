@@ -92,19 +92,31 @@ const OUTCOMES_OF: { readonly [P in RedeemProgressKind]: (binding: CustodyBindin
     { kind: "absent" },
     { kind: "revoked", reason: "refused" },
     heldReadOf(binding),
-    ...CAUSES.map((cause) => ({ kind: "store-failed", cause }) as const),
+    ...CAUSES.map((cause) => (({
+      kind: "store-failed",
+      cause
+    }) as const)),
   ],
   open: () => [{ kind: "opened" }, { kind: "unopenable" }],
   redeem: () => [
     { kind: "redeemed" },
-    ...REFUSALS.map((fault) => ({ kind: "redeem-failed", fault }) as const),
-    ...OTHER_GRANT_FAULTS.map((fault) => ({ kind: "redeem-failed", fault }) as const),
+    ...REFUSALS.map((fault) => (({
+      kind: "redeem-failed",
+      fault
+    }) as const)),
+    ...OTHER_GRANT_FAULTS.map((fault) => (({
+      kind: "redeem-failed",
+      fault
+    }) as const)),
   ],
   revoke: () => [
     { kind: "revoked" },
     { kind: "not-current" },
     { kind: "skipped-aborted" },
-    ...REVOKE_WRITE_ERRORS.map((error) => ({ kind: "store-failed", error }) as const),
+    ...REVOKE_WRITE_ERRORS.map((error) => (({
+      kind: "store-failed",
+      error
+    }) as const)),
   ],
 };
 
@@ -114,7 +126,11 @@ const outcomesOf = (progress: RedeemProgress, binding: CustodyBinding): readonly
 
 /** The awaiting value for a performed step: the step's own context and progress, plus one of its outcomes. */
 const awaitingOf = (perform: RedeemPerform, outcome: RedeemAwaiting["outcome"]): RedeemAwaiting =>
-  ({ context: perform.context, progress: perform.progress, outcome }) as RedeemAwaiting;
+  (({
+    context: perform.context,
+    progress: perform.progress,
+    outcome
+  }) as RedeemAwaiting);
 
 type Path = { readonly performed: readonly RedeemAwaiting[]; readonly finish: Extract<RedeemStep, { kind: "finish" }> };
 
@@ -153,8 +169,8 @@ const liveContextArb = contextArb.filter((c) => c.nowMs < c.binding.expiresAtMs)
 // ── The begin rows ───────────────────────────────────────────────────────────
 
 describe("beginRedeem", () => {
-  test("at or past the binding expiry the redeem finishes custody-expired with no effect at all", () => {
-    fc.assert(
+  test("at or past the binding expiry the redeem finishes custody-expired with no effect at all", async () => {
+    await fc.assert(
       fc.property(instantArb, fc.integer({ min: 0, max: 10_000_000 }), (expiry, late) => {
         const context = { binding: bindingOf(expiry, "run-x"), nowMs: epochMsOf(expiry + late) };
         const step = beginRedeem(context);
@@ -165,8 +181,8 @@ describe("beginRedeem", () => {
     );
   });
 
-  test("before the binding expiry the one next effect is the store read, under the redeem's own context", () => {
-    fc.assert(
+  test("before the binding expiry the one next effect is the store read, under the redeem's own context", async () => {
+    await fc.assert(
       fc.property(liveContextArb, (context) => {
         expect(beginRedeem(context)).toEqual({ kind: "perform", context, progress: { kind: "read" } });
       }),
@@ -309,7 +325,10 @@ describe("decideRedeemStep: the revoke rows", () => {
       { kind: "revoked" },
       { kind: "not-current" },
       { kind: "skipped-aborted" },
-      ...REVOKE_WRITE_ERRORS.map((error) => ({ kind: "store-failed", error }) as const),
+      ...REVOKE_WRITE_ERRORS.map((error) => (({
+        kind: "store-failed",
+        error
+      }) as const)),
     ];
     for (const outcome of outcomes) {
       expect(finishOf(decideRedeemStep({ ...revokeWithClaims, outcome })).result).toEqual({ kind: "fault", fault: REFUSED_WITH_CLAIMS });
@@ -332,8 +351,8 @@ describe("decideRedeemStep: the revoke rows", () => {
 // ── The whole protocol, over every path ──────────────────────────────────────
 
 describe("every redeem path", () => {
-  test("finishes within four performed steps, from any context", () => {
-    fc.assert(
+  test("finishes within four performed steps, from any context", async () => {
+    await fc.assert(
       fc.property(contextArb, (context) => {
         for (const path of pathsFrom(context)) expect(path.performed.length).toBeLessThanOrEqual(4);
       }),
@@ -350,8 +369,8 @@ describe("every redeem path", () => {
     }
   });
 
-  test("a store read fault only ever finishes unreachable{custody-store}", () => {
-    fc.assert(
+  test("a store read fault only ever finishes unreachable{custody-store}", async () => {
+    await fc.assert(
       fc.property(liveContextArb, (context) => {
         for (const path of pathsFrom(context)) {
           const readFailed = path.performed.some((a) => a.progress.kind === "read" && a.outcome.kind === "store-failed");
@@ -366,8 +385,8 @@ describe("every redeem path", () => {
     );
   });
 
-  test("held → open (opened) → redeem (redeemed) is the only granting path", () => {
-    fc.assert(
+  test("held → open (opened) → redeem (redeemed) is the only granting path", async () => {
+    await fc.assert(
       fc.property(liveContextArb, (context) => {
         const granting = pathsFrom(context).filter((p) => p.finish.result.kind === "grant");
         expect(granting).toHaveLength(1);
@@ -380,8 +399,8 @@ describe("every redeem path", () => {
     );
   });
 
-  test("a refused redeem never grants, and the revoke is its only write, performed once", () => {
-    fc.assert(
+  test("a refused redeem never grants, and the revoke is its only write, performed once", async () => {
+    await fc.assert(
       fc.property(liveContextArb, (context) => {
         const refused = pathsFrom(context).flatMap((path) =>
           path.performed.flatMap((a) =>
@@ -400,8 +419,8 @@ describe("every redeem path", () => {
     );
   });
 
-  test("no step ever writes a credential: the revoke is the only write, and it follows only Entra's refusal", () => {
-    fc.assert(
+  test("no step ever writes a credential: the revoke is the only write, and it follows only Entra's refusal", async () => {
+    await fc.assert(
       fc.property(contextArb, (context) => {
         for (const path of pathsFrom(context)) {
           path.performed.forEach((a, i) => {
@@ -416,8 +435,8 @@ describe("every redeem path", () => {
     );
   });
 
-  test("every later progress keeps the HeldRead the read returned: one binding source per redeem", () => {
-    fc.assert(
+  test("every later progress keeps the HeldRead the read returned: one binding source per redeem", async () => {
+    await fc.assert(
       fc.property(liveContextArb, (context) => {
         for (const path of pathsFrom(context)) {
           const [first, ...rest] = path.performed;
@@ -432,13 +451,16 @@ describe("every redeem path", () => {
     );
   });
 
-  test("a claims challenge finishes a redeem only when Entra's refusal named it: every other finish carries none", () => {
-    fc.assert(
+  test("a claims challenge finishes a redeem only when Entra's refusal named it: every other finish carries none", async () => {
+    await fc.assert(
       fc.property(liveContextArb, claimsChallengeArb, (context, claims) => {
         const refusal: DelegatedGrantRefusal = { kind: "reauthorization-required", reason: "refused", claims };
         const outcomesWith = (progress: RedeemProgress): readonly RedeemAwaiting["outcome"][] =>
           progress.kind === "redeem"
-            ? [{ kind: "redeemed" }, { kind: "redeem-failed", fault: refusal }, ...OTHER_GRANT_FAULTS.map((fault) => ({ kind: "redeem-failed", fault }) as const)]
+            ? [{ kind: "redeemed" }, { kind: "redeem-failed", fault: refusal }, ...OTHER_GRANT_FAULTS.map((fault) => (({
+            kind: "redeem-failed",
+            fault
+          }) as const))]
             : outcomesOf(progress, context.binding);
         const walk = (step: RedeemStep, named: boolean): void => {
           if (step.kind === "finish") {

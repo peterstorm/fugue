@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { z } from "zod";
 import {
   BEHAVIOUR_MANIFEST_VERSION,
@@ -37,10 +37,10 @@ const one = (node: AnyNode): DagDef =>
   defineDagFromArray({ id: "d", nodes: [node], edges: [{ from: DAG_INPUT, to: node.id }], outputNodeId: node.id });
 
 const text = z.object({ text: z.string() });
-const transform = (over: Partial<Record<string, unknown>> = {}, id = "n"): AnyNode => ({
+const transform = (over: Partial<Record<string, unknown>> = {}, id = "n"): AnyNode => (({
   ...createTransformNode({ id, inputSchema: text, outputSchema: text, transform: (v) => ok(v) }),
-  ...over,
-}) as AnyNode;
+  ...over
+}) as AnyNode);
 
 const promptsOf = (entries: Readonly<Record<string, string>>): PromptAccess => ({ get: (name) => entries[name] ?? null });
 const prompts = promptsOf({ p: "template v1" });
@@ -435,16 +435,16 @@ describe("manifest laws", () => {
   );
   const manifestOf = (node: AnyNode) => behaviourManifest(one(node), prompts);
 
-  it("a DAG never differs from itself, and a manifest survives JSON", () => {
-    fc.assert(fc.property(fc.constantFrom(...pool, ...mapPool), (node) => {
+  it("a DAG never differs from itself, and a manifest survives JSON", async () => {
+    await fc.assert(fc.property(fc.constantFrom(...pool, ...mapPool), (node) => {
       const manifest = manifestOf(node);
       expect(diffBehaviour(manifest, manifestOf(node))).toEqual({ refused: [], recorded: [] });
       expect(parseBehaviourManifest(JSON.parse(JSON.stringify(manifest)))).toEqual(ok(manifest));
     }));
   });
 
-  it("a resume is refused exactly when the contract hash differs", () => {
-    fc.assert(fc.property(pair, ([before, after]) => {
+  it("a resume is refused exactly when the contract hash differs", async () => {
+    await fc.assert(fc.property(pair, ([before, after]) => {
       const stored = manifestOf(before); const live = manifestOf(after);
       expect(diffBehaviour(stored, live).refused.length > 0).toBe(manifestContractHash(stored) !== manifestContractHash(live));
     }), { numRuns: 500 });

@@ -3,7 +3,7 @@
 // (approve/reject buttons, bot-added capture, auth). The handler runs over the
 // production run service (fixtures/approval-service.ts); only the edges are fakes.
 
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, it, expect } from "bun:test";
 import { nonEmptyString, ok, err } from "@fuguejs/framework";
 import type { DagId, RunId, NodeId, Result } from "@fuguejs/framework";
@@ -1100,7 +1100,7 @@ describe("createRedisConversationStore", () => {
       fc.record({ kind: fc.constant("remove" as const), channel }),
       fc.constant({ kind: "uninstall" as const }),
     );
-    await fc.assert(fc.asyncProperty(fc.array(step, { maxLength: 12 }), async (steps) => {
+    await fc.assert(fc.property(fc.array(step, { maxLength: 12 }), async (steps) => {
       const store = createStore();
       let holder: string | undefined;
       for (const s of steps) {

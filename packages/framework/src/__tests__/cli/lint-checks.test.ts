@@ -235,8 +235,8 @@ describe("B3 — shape-helper-hint", () => {
     });
   const orderKeys = fc.array(fc.integer(), { minLength: 16, maxLength: 16 });
 
-  it("hints a manual chain of any length as linear, whatever the declaration order", () => {
-    fc.assert(
+  it("hints a manual chain of any length as linear, whatever the declaration order", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 2, max: 8 }), orderKeys, orderKeys, (length, nodeKeys, edgeKeys) => {
         const ids = Array.from({ length }, (_, i) => `n${i}`);
         const edges = ids.slice(1).map((to, i) => ({ from: ids[i]!, to }));
@@ -246,8 +246,8 @@ describe("B3 — shape-helper-hint", () => {
     );
   });
 
-  it("hints a manual fan-out of any width as a diamond with a join and a fan-out without, whatever the order", () => {
-    fc.assert(
+  it("hints a manual fan-out of any width as a diamond with a join and a fan-out without, whatever the order", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 2, max: 6 }),
         fc.boolean(),

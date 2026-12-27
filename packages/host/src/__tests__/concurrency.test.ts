@@ -223,8 +223,8 @@ describe("Concurrency Limiter", () => {
     // Arbitrary valid DagId (using the ID_PATTERN pattern)
     const arbDagId = fc.stringMatching(/^[a-z][a-z0-9_-]{0,15}$/).map((s) => dagId(s));
 
-    test("N acquires followed by N releases returns to initial global count", () => {
-      fc.assert(
+    test("N acquires followed by N releases returns to initial global count", async () => {
+      await fc.assert(
         fc.property(
           fc.integer({ min: 1, max: 20 }),
           arbDagId,
@@ -244,8 +244,8 @@ describe("Concurrency Limiter", () => {
       );
     });
 
-    test("N acquires followed by N releases returns to initial per-DAG count", () => {
-      fc.assert(
+    test("N acquires followed by N releases returns to initial per-DAG count", async () => {
+      await fc.assert(
         fc.property(
           fc.integer({ min: 1, max: 20 }),
           arbDagId,
@@ -267,8 +267,8 @@ describe("Concurrency Limiter", () => {
       );
     });
 
-    test("acquire never exceeds global max", () => {
-      fc.assert(
+    test("acquire never exceeds global max", async () => {
+      await fc.assert(
         fc.property(
           fc.integer({ min: 1, max: 10 }),
           fc.integer({ min: 1, max: 50 }),
@@ -293,8 +293,8 @@ describe("Concurrency Limiter", () => {
       );
     });
 
-    test("acquire never exceeds per-DAG max", () => {
-      fc.assert(
+    test("acquire never exceeds per-DAG max", async () => {
+      await fc.assert(
         fc.property(
           fc.integer({ min: 1, max: 10 }),
           fc.integer({ min: 1, max: 50 }),
@@ -322,8 +322,8 @@ describe("Concurrency Limiter", () => {
       );
     });
 
-    test("release is idempotent at zero (clamps, never goes negative)", () => {
-      fc.assert(
+    test("release is idempotent at zero (clamps, never goes negative)", async () => {
+      await fc.assert(
         fc.property(
           fc.integer({ min: 1, max: 10 }),
           arbDagId,
@@ -343,8 +343,8 @@ describe("Concurrency Limiter", () => {
       );
     });
 
-    test("interleaved acquires/releases across multiple DAGs maintain consistency", () => {
-      fc.assert(
+    test("interleaved acquires/releases across multiple DAGs maintain consistency", async () => {
+      await fc.assert(
         fc.property(
           fc.array(
             fc.record({

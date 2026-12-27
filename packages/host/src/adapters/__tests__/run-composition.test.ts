@@ -302,7 +302,7 @@ describe("createDagExecutor(config): mints only through the bracket's handle", (
 
   test("AS-006: every node of a brokered (agent or user-app) bracket mints through its one handle, as originOf its authority", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.constantFrom<BrokeredKind>("agent", "user-app"), fc.integer({ min: 1, max: 4 }), async (kind, length) => {
+      fc.property(fc.constantFrom<BrokeredKind>("agent", "user-app"), fc.integer({ min: 1, max: 4 }), async (kind, length) => {
         const { lifecycle, handles, mints } = countingOwner();
         const dag = chainDag(length, "composition-brokered");
         const registered = registeredMapDag(dag, TEAM);

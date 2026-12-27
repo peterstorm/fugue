@@ -1866,7 +1866,7 @@ describe("fast-check properties", () => {
     event: eventArb,
   });
 
-  it("rejects EVERY generated malformed record, naming the source (FR-009)", () => {
+  it("rejects EVERY generated malformed record, naming the source (FR-009)", async () => {
     const invalidSchemaVersion = fc.oneof(
       fc.constant(0), fc.constant(2), fc.constant(-1), fc.constant(1.5),
       fc.constant("1"), fc.constant(null), fc.constant(true),
@@ -1905,7 +1905,7 @@ describe("fast-check properties", () => {
       fc.record({ schemaVersion: fc.constant(1), sequence: fc.constant(0), dedupKey: fc.constant(""), recordedAtMs: fc.constant(0), event: fc.constant(null), data: fc.constant({}) }),
     );
 
-    fc.assert(
+    await fc.assert(
       fc.property(malformedRecordArb, (raw) => {
         const r = parseFileEventRecord(raw, SOURCE);
         if (r.ok) {
@@ -1920,8 +1920,8 @@ describe("fast-check properties", () => {
     );
   });
 
-  it("round-trips every generated valid record: serialize → tryFromJson → parse → serialize", () => {
-    fc.assert(
+  it("round-trips every generated valid record: serialize → tryFromJson → parse → serialize", async () => {
+    await fc.assert(
       fc.property(validRecordArb, (rec) => {
         const json = serializeFileEventRecord(rec.sequence, rec.dedupKey, rec.recordedAtMs, rec.event);
 

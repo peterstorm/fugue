@@ -93,8 +93,8 @@ describe("readOwnDataProperty", () => {
     expect(readOwnDataProperty({ [key]: 7 }, key)).toEqual({ value: 7 });
   });
 
-  it("agrees with ownDataValue on every input", () => {
-    fc.assert(
+  it("agrees with ownDataValue on every input", async () => {
+    await fc.assert(
       fc.property(fc.object(), fc.string(), (object, key) => {
         const read = readOwnDataProperty(object, key);
         const result = ownDataValue(object, key);
@@ -120,8 +120,8 @@ describe("ownDescriptors", () => {
     if (!result.ok) expect(result.error.kind).toBe("uninspectable");
   });
 
-  it("never throws, for any input", () => {
-    fc.assert(
+  it("never throws, for any input", async () => {
+    await fc.assert(
       fc.property(fc.anything(), (value) => {
         expect(() => ownDescriptors(value)).not.toThrow();
       }),
@@ -193,8 +193,8 @@ describe("snapshotOwnDataObject", () => {
     if (!result.ok) expect(result.error.kind).toBe("uninspectable");
   });
 
-  it("never throws and never returns a mutable value, for any input", () => {
-    fc.assert(
+  it("never throws and never returns a mutable value, for any input", async () => {
+    await fc.assert(
       fc.property(fc.anything(), (value) => {
         const result = snapshotOwnDataObject(value);
         if (result.ok) expect(Object.isFrozen(result.value)).toBe(true);
@@ -202,8 +202,8 @@ describe("snapshotOwnDataObject", () => {
     );
   });
 
-  it("round-trips any plain object's own enumerable data", () => {
-    fc.assert(
+  it("round-trips any plain object's own enumerable data", async () => {
+    await fc.assert(
       fc.property(fc.dictionary(fc.string(), fc.integer()), (source) => {
         const result = snapshotOwnDataObject(source);
         expect(result.ok).toBe(true);
@@ -302,16 +302,16 @@ describe("snapshotOwnDataArray", () => {
     if (!result.ok) expect(result.error.kind).toBe("uninspectable");
   });
 
-  it("never throws, for any input", () => {
-    fc.assert(
+  it("never throws, for any input", async () => {
+    await fc.assert(
       fc.property(fc.anything(), fc.nat({ max: 4 }), (value, minLength) => {
         expect(() => snapshotOwnDataArray(value, minLength)).not.toThrow();
       }),
     );
   });
 
-  it("accepts exactly the dense arrays meeting the minimum, and copies them faithfully", () => {
-    fc.assert(
+  it("accepts exactly the dense arrays meeting the minimum, and copies them faithfully", async () => {
+    await fc.assert(
       fc.property(fc.array(fc.integer(), { maxLength: 8 }), fc.nat({ max: 4 }), (source, min) => {
         const result = snapshotOwnDataArray(source, min);
         expect(result.ok).toBe(source.length >= min);
@@ -381,8 +381,8 @@ describe("readOptionalOwnDataProperty", () => {
     expect(readOptionalOwnDataProperty(inherited, "thinking")).toEqual({ kind: "absent" });
   });
 
-  it("agrees with readOwnDataProperty on every value, modulo the split it preserves", () => {
-    fc.assert(
+  it("agrees with readOwnDataProperty on every value, modulo the split it preserves", async () => {
+    await fc.assert(
       fc.property(fc.anything(), (value) => {
         const holder = { field: value };
         const required = readOwnDataProperty(holder, "field");

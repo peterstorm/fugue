@@ -539,8 +539,8 @@ describe("fast-check properties", () => {
   const isValidAddress = (a: { readonly namespace?: string | undefined; readonly index?: number | undefined; readonly attempt?: number | undefined }): boolean =>
     !isCanonical(a) || a.namespace === undefined;
 
-  it("parse(encode(a)) = a for every generated valid address", () => {
-    fc.assert(
+  it("parse(encode(a)) = a for every generated valid address", async () => {
+    await fc.assert(
       fc.property(addressArb, (a) => {
         fc.pre(isValidAddress(a));
         const key = compositeNodeKey(N(a.nodeId), toOpts(a));
@@ -585,8 +585,8 @@ describe("fast-check properties", () => {
     expect(compositeNodeKey(N("read-node"))).not.toBe(compositeNodeKey(N("read-node"), { index: 0, attempt: 0 }));
   });
 
-  it("distinct composite addresses modulo default normalization ⇒ distinct keys (injectivity)", () => {
-    fc.assert(
+  it("distinct composite addresses modulo default normalization ⇒ distinct keys (injectivity)", async () => {
+    await fc.assert(
       fc.property(fc.array(addressArb, { minLength: 1, maxLength: 80 }), (addresses) => {
         // Scope: composite-form addresses only (index or attempt present).
         // The canonical form folds to the bare nodeId with the WHOLE opts
@@ -623,8 +623,8 @@ describe("fast-check properties", () => {
     );
   });
 
-  it("canonical keys never contain '@'", () => {
-    fc.assert(
+  it("canonical keys never contain '@'", async () => {
+    await fc.assert(
       fc.property(addressArb, (a) => {
         if (!isCanonical(a)) return; // property scope: canonical (folded) addresses only
         fc.pre(isValidAddress(a)); // namespace-alone is not a valid address
@@ -636,8 +636,8 @@ describe("fast-check properties", () => {
     );
   });
 
-  it("any composite key is unparseable as canonical and vice versa (form disjointness)", () => {
-    fc.assert(
+  it("any composite key is unparseable as canonical and vice versa (form disjointness)", async () => {
+    await fc.assert(
       fc.property(addressArb, (a) => {
         fc.pre(isValidAddress(a));
         const key = compositeNodeKey(N(a.nodeId), toOpts(a));

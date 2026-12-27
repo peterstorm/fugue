@@ -24,7 +24,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { parseTenantConfigBody } from "../../../supervisor/registry/parse-tenant-config.js";
 import { canonicalizeTeamName } from "../../../domain/auth.js";
 import { hostErrorMessage } from "../../fixtures/host-error-message.js";
@@ -456,8 +456,8 @@ const validBodyArb = fc.record({
 }));
 
 describe("parseTenantConfigBody — property: SC-009 idempotent / deterministic parse", () => {
-  it("re-parsing the SAME valid body yields a deeply-equal ActiveTenantConfig", () => {
-    fc.assert(
+  it("re-parsing the SAME valid body yields a deeply-equal ActiveTenantConfig", async () => {
+    await fc.assert(
       fc.property(validBodyArb, (body) => {
         const a = parseTenantConfigBody(ALPHA, body);
         const b = parseTenantConfigBody(ALPHA, body);
@@ -482,8 +482,8 @@ describe("parseTenantConfigBody — property: team canonicalization is stable", 
   // rule ever changes, the test moves with it instead of silently drifting.
   const canonicalize = canonicalizeTeamName;
 
-  it("parse(team) equals parse(canonicalize(team)) for arbitrary casing/whitespace variants", () => {
-    fc.assert(
+  it("parse(team) equals parse(canonicalize(team)) for arbitrary casing/whitespace variants", async () => {
+    await fc.assert(
       fc.property(
         fc.stringMatching(/^[a-z][a-z0-9-]{0,20}$/),
         fc.array(fc.constantFrom(" ", "\t", "\n"), { maxLength: 4 }),

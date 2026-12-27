@@ -17,7 +17,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   asFrameworkError,
   authorityChangedError,
@@ -150,14 +150,14 @@ describe("authority-unavailable: the kinds list", () => {
 });
 
 describe("authority-unavailable: retriability", () => {
-  it("is non-retriable for every cause (a settled authority answer; replay re-derives it)", () => {
-    fc.assert(fc.property(errorArb, (e) => retriabilityOf(e) === "non-retriable"));
+  it("is non-retriable for every cause (a settled authority answer; replay re-derives it)", async () => {
+    await fc.assert(fc.property(errorArb, (e) => retriabilityOf(e) === "non-retriable"));
   });
 });
 
 describe("authority-unavailable: persisted wire schema", () => {
-  it("every cause round-trips through JSON and the persisted schema unchanged", () => {
-    fc.assert(
+  it("every cause round-trips through JSON and the persisted schema unchanged", async () => {
+    await fc.assert(
       fc.property(errorArb, (e) => {
         const parsed = PersistedFrameworkErrorSchema.safeParse(viaWire(e));
         expect(parsed.success).toBe(true);
@@ -264,8 +264,8 @@ describe("authority-unavailable: persisted wire schema", () => {
     });
   }
 
-  it("drops a credential field smuggled onto a cause, so recovery never carries it forward", () => {
-    fc.assert(
+  it("drops a credential field smuggled onto a cause, so recovery never carries it forward", async () => {
+    await fc.assert(
       fc.property(errorArb, fc.constantFrom(...CREDENTIAL_FIELDS), (e, field) => {
         const smuggled = { ...e, cause: Object.assign({}, e.cause, { [field]: SENTINEL }) };
         const recovered = asFrameworkError(viaWire(smuggled));
@@ -297,8 +297,8 @@ describe("authority-unavailable: formatFrameworkError", () => {
     expect(changed).toContain("msgraph:sites.read (removed)");
   });
 
-  it("never renders an injected sentinel or a credential field name, whatever the cause (INV-3)", () => {
-    fc.assert(
+  it("never renders an injected sentinel or a credential field name, whatever the cause (INV-3)", async () => {
+    await fc.assert(
       fc.property(errorArb, fc.constantFrom(...CREDENTIAL_FIELDS), (e, field) => {
         const smuggled: FrameworkError = Object.assign({}, e, {
           [field]: SENTINEL,
@@ -378,8 +378,8 @@ describe("authority-unavailable: a refusal's claims challenge (ADR-0111)", () =>
 });
 
 describe("parseAadstsCode — the one AadstsCode builder (#73)", () => {
-  it("a positive safe integer is a code, and parses to itself", () => {
-    fc.assert(
+  it("a positive safe integer is a code, and parses to itself", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 1, max: Number.MAX_SAFE_INTEGER }), (code) => {
         const parsed = parseAadstsCode(code);
         expect<number | undefined>(parsed).toBe(code);
@@ -396,8 +396,8 @@ describe("parseAadstsCode — the one AadstsCode builder (#73)", () => {
 });
 
 describe("federationRejectedCause — the one builder of a federation-rejected cause (#73)", () => {
-  it("writes an own aadsts key exactly when there is a code, and every cause it builds is canonical", () => {
-    fc.assert(
+  it("writes an own aadsts key exactly when there is a code, and every cause it builds is canonical", async () => {
+    await fc.assert(
       fc.property(federationArgsArb, ({ reason, aadsts }) => {
         const cause = federationRejectedCause(reason, aadsts);
         expect(Object.hasOwn(cause, "aadsts")).toBe(aadsts !== undefined);
@@ -411,8 +411,8 @@ describe("federationRejectedCause — the one builder of a federation-rejected c
 });
 
 describe("callerSafeAuthorityUnavailable — the caller-safe view, by omission (#73)", () => {
-  it("drops exactly a federation rejection's aadsts and keeps every other field of every cause as it is", () => {
-    fc.assert(
+  it("drops exactly a federation rejection's aadsts and keeps every other field of every cause as it is", async () => {
+    await fc.assert(
       fc.property(errorArb, (e) => {
         const safe = callerSafeAuthorityUnavailable(e);
         const expected = e.cause.kind === "federation-rejected" ? { ...e, cause: { kind: e.cause.kind, reason: e.cause.reason } } : e;
@@ -424,8 +424,8 @@ describe("callerSafeAuthorityUnavailable — the caller-safe view, by omission (
     );
   });
 
-  it("drops aadsts from every cause, whatever its kind: a code smuggled onto a cause that never carries one never reaches a caller", () => {
-    fc.assert(
+  it("drops aadsts from every cause, whatever its kind: a code smuggled onto a cause that never carries one never reaches a caller", async () => {
+    await fc.assert(
       fc.property(errorArb, aadstsArb, (e, code) => {
         const smuggled = { ...e, cause: Object.assign({}, e.cause, { aadsts: code }) } as AuthorityUnavailableError;
         for (const source of [e, smuggled]) {

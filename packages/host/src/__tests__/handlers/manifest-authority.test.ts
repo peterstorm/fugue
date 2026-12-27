@@ -221,12 +221,12 @@ describe("publishedRefusalOf — the manifest publishes the refusal admission de
     });
   });
 
-  test("over generated DAGs and both models, an admin's admission and the manifest agree: its pre-caller refusal is published, every other run publishes the brokered block", () => {
+  test("over generated DAGs and both models, an admin's admission and the manifest agree: its pre-caller refusal is published, every other run publishes the brokered block", async () => {
     const publications = {
       "agent-id": publicationOf({ ...DIRECTORY["agent-id"], ...DELEGATION }),
       "app-registration": publicationOf({ ...DIRECTORY["app-registration"], ...DELEGATION }),
     } as const;
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.constantFrom("agent-id", "app-registration"),
         fc.boolean(),

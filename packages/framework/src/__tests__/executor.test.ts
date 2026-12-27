@@ -10,7 +10,7 @@ import { compileDagToMachine } from "../dag-runtime/machine.js";
 import { persistDagContext } from "../dag-runtime/persistence.js";
 import { createInMemoryJob } from "../queue/in-memory-job.js";
 import type { MintingAuthority } from "../types/capability-broker.js";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { runDag, type RunOptions } from "../executor/run-dag.js";
 import { topoSort } from "../shared/topo.js";
 import { createTransformNode } from "../nodes/transform.js";
@@ -579,7 +579,7 @@ describe("runDag with resume", () => {
 
   it("resuming from any checkpointed prefix of a run gives that run's output, re-running only what follows", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.integer({ min: -1_000, max: 1_000 }), fc.integer({ min: 0, max: 3 }), async (value, prefix) => {
+      fc.property(fc.integer({ min: -1_000, max: 1_000 }), fc.integer({ min: 0, max: 3 }), async (value, prefix) => {
         const written: Array<{ nodeId: string; output: unknown }> = [];
         const checkpointWriter = { write: async (_runId: string, nodeId: string, output: unknown) => { written.push({ nodeId, output }); } };
         const fresh = await runDag(linearDag("resume-input", []), { value }, mkCtx({ checkpointWriter }));

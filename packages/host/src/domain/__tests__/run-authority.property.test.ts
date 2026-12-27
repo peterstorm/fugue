@@ -484,8 +484,8 @@ const roundTrip = (value: unknown): unknown => JSON.parse(JSON.stringify(value))
 // ── Pass 1 ───────────────────────────────────────────────────────────────────
 
 describe("planRunAuthority (pass 1)", () => {
-  test("FR-006, FR-007: pass 1 is total and its outcome is exactly the first applicable refusal in the precedence", () => {
-    fc.assert(
+  test("FR-006, FR-007: pass 1 is total and its outcome is exactly the first applicable refusal in the precedence", async () => {
+    await fc.assert(
       fc.property(scenarioArb, (s) => {
         const actual = planRunAuthority(inputOf(s, redactSecret("token")));
         expect(outcomeOf(actual)).toEqual(expectedPass1(s));
@@ -494,8 +494,8 @@ describe("planRunAuthority (pass 1)", () => {
     );
   });
 
-  test("capability-unknown outranks every other refusal, naming every unknown requirement in inventory order", () => {
-    fc.assert(
+  test("capability-unknown outranks every other refusal, naming every unknown requirement in inventory order", async () => {
+    await fc.assert(
       fc.property(scenarioArb, fc.constantFrom("msgraph:nope", "dynamics:nope"), (s, unknown) => {
         const requirements = [...s.requirements, { nodeId: nodeId("late"), capability: unknown }];
         const actual = planRunAuthority(inputOf({ ...s, requirements, brokered: true }, redactSecret("token")));
@@ -508,8 +508,8 @@ describe("planRunAuthority (pass 1)", () => {
     );
   });
 
-  test("every decided brokered plan and verify step carries pass 1's access: each brokered name under the catalog's mode, passThrough exactly the not-brokered names, disjoint", () => {
-    fc.assert(
+  test("every decided brokered plan and verify step carries pass 1's access: each brokered name under the catalog's mode, passThrough exactly the not-brokered names, disjoint", async () => {
+    await fc.assert(
       fc.property(scenarioArb, (s) => {
         const actual = planRunAuthority(inputOf({ ...s, brokered: true }, redactSecret("token")));
         if (!actual.ok) return;
@@ -527,8 +527,8 @@ describe("planRunAuthority (pass 1)", () => {
     );
   });
 
-  test("FR-007: verify-delegated only with a wired directory, a mapped agent, the owner's audience, no unknown capability and the step's own token", () => {
-    fc.assert(
+  test("FR-007: verify-delegated only with a wired directory, a mapped agent, the owner's audience, no unknown capability and the step's own token", async () => {
+    await fc.assert(
       fc.property(scenarioArb, (s) => {
         const token = redactSecret("compact.jwt.value");
         const actual = planRunAuthority(inputOf(s, token));
@@ -546,8 +546,8 @@ describe("planRunAuthority (pass 1)", () => {
     );
   });
 
-  test("FR-018: on an unbrokered host every requirement passes through and the principal follows the identity", () => {
-    fc.assert(
+  test("FR-018: on an unbrokered host every requirement passes through and the principal follows the identity", async () => {
+    await fc.assert(
       fc.property(scenarioArb, (s) => {
         const actual = planRunAuthority(inputOf({ ...s, brokered: false, header: "absent" }, redactSecret("t")));
         const plan = unwrap(actual);
@@ -614,8 +614,8 @@ const descriptionTag = (described: ReturnType<typeof describeRunAuthority>): str
 };
 
 describe("describeRunAuthority (pass 1's decision order, before the caller)", () => {
-  test("its outcome follows admission's order: classify, the agent mapping, the access, the delegation leg, the audience", () => {
-    fc.assert(
+  test("its outcome follows admission's order: classify, the agent mapping, the access, the delegation leg, the audience", async () => {
+    await fc.assert(
       fc.property(scenarioArb, (s) => {
         const { input, brokering } = brokeredInputOf(s, redactSecret("t"));
         expect(descriptionTag(describeRunAuthority(input, brokering))).toBe(expectedDescription(s));
@@ -624,8 +624,8 @@ describe("describeRunAuthority (pass 1's decision order, before the caller)", ()
     );
   });
 
-  test("a caller doing what the description says (a user, a token exactly when it delegates) is refused exactly its refusal, else admitted to the described access", () => {
-    fc.assert(
+  test("a caller doing what the description says (a user, a token exactly when it delegates) is refused exactly its refusal, else admitted to the described access", async () => {
+    await fc.assert(
       fc.property(scenarioArb, (s) => {
         const token = redactSecret("compact.jwt.value");
         const { input, brokering } = brokeredInputOf(s, token);
@@ -650,8 +650,8 @@ describe("describeRunAuthority (pass 1's decision order, before the caller)", ()
     );
   });
 
-  test("for every caller, a refusal admission decides from the DAG and the boot values alone is the description's refusal", () => {
-    fc.assert(
+  test("for every caller, a refusal admission decides from the DAG and the boot values alone is the description's refusal", async () => {
+    await fc.assert(
       fc.property(scenarioArb, (s) => {
         const { input, brokering } = brokeredInputOf(s, redactSecret("t"));
         const described = describeRunAuthority(input, brokering);
@@ -663,8 +663,8 @@ describe("describeRunAuthority (pass 1's decision order, before the caller)", ()
     );
   });
 
-  test("the described requirements are the brokered ones in inventory order, each under its catalog scope; the delegation names the leg's tenant and scope and the owner's audience", () => {
-    fc.assert(
+  test("the described requirements are the brokered ones in inventory order, each under its catalog scope; the delegation names the leg's tenant and scope and the owner's audience", async () => {
+    await fc.assert(
       fc.property(scenarioArb, (s) => {
         const { input, brokering } = brokeredInputOf(s, redactSecret("t"));
         const described = describeRunAuthority(input, brokering);
@@ -695,8 +695,8 @@ const DAG_NAME = fc.stringMatching(/^[a-z][a-z0-9-]{0,11}$/);
 const PROTOTYPE_NAMES = ["__proto__", "constructor", "toString", "hasOwnProperty", "valueOf"] as const;
 
 describe("agentMappingOf (AGENT_CLIENT_MAP read for one DAG)", () => {
-  test("a DAG with its own entry is mapped to exactly that agent client", () => {
-    fc.assert(
+  test("a DAG with its own entry is mapped to exactly that agent client", async () => {
+    await fc.assert(
       fc.property(fc.dictionary(DAG_NAME, DAG_NAME), DAG_NAME, DAG_NAME, (others, dag, client) => {
         const map = { ...others, [dag]: client };
         expect(agentMappingOf(map, dagId(dag))).toEqual({ kind: "mapped", agentClientId: agentClientIdOf(client) });
@@ -705,8 +705,8 @@ describe("agentMappingOf (AGENT_CLIENT_MAP read for one DAG)", () => {
     );
   });
 
-  test("a DAG without its own entry is unmapped, never defaulted to another DAG's agent or its own id", () => {
-    fc.assert(
+  test("a DAG without its own entry is unmapped, never defaulted to another DAG's agent or its own id", async () => {
+    await fc.assert(
       fc.property(fc.dictionary(DAG_NAME, DAG_NAME), DAG_NAME, (entries, dag) => {
         const { [dag]: _dropped, ...map } = entries;
         expect(agentMappingOf(map, dagId(dag))).toEqual({ kind: "unmapped" });
@@ -719,8 +719,8 @@ describe("agentMappingOf (AGENT_CLIENT_MAP read for one DAG)", () => {
     for (const name of PROTOTYPE_NAMES) expect(agentMappingOf({}, dagId(name))).toEqual({ kind: "unmapped" });
   });
 
-  test("the mapping describeRunAuthority reads from it refuses an unmapped DAG agent-client-unmapped, app-only or delegating", () => {
-    fc.assert(
+  test("the mapping describeRunAuthority reads from it refuses an unmapped DAG agent-client-unmapped, app-only or delegating", async () => {
+    await fc.assert(
       fc.property(scenarioArb, (s) => {
         const { input, brokering } = brokeredInputOf(s, redactSecret("t"));
         const map = s.agent === "unmapped" ? {} : { [DAG]: s.agent === "ghost" ? GHOST : AGENT };
@@ -734,8 +734,8 @@ describe("agentMappingOf (AGENT_CLIENT_MAP read for one DAG)", () => {
 // ── accessOf and unbrokeredAccessOf ──────────────────────────────────────────
 
 describe("accessOf and unbrokeredAccessOf", () => {
-  test("accessOf keys every brokered requirement by name under its catalog mode, delegating iff any is delegated, with nothing passed through", () => {
-    fc.assert(
+  test("accessOf keys every brokered requirement by name under its catalog mode, delegating iff any is delegated, with nothing passed through", async () => {
+    await fc.assert(
       fc.property(rawCatalogArb, fc.array(fc.nat(), { maxLength: 8 }), (raw, picks) => {
         const keys = Object.keys(raw);
         const requirements = requirementsFrom(keys.length === 0 ? [] : picks.map((p) => keys[p % keys.length]!));
@@ -759,8 +759,8 @@ describe("accessOf and unbrokeredAccessOf", () => {
     expect(() => accessOf([...under("app"), ...under("delegated")])).toThrow("invariant");
   });
 
-  test("unbrokeredAccessOf passes every requirement name through", () => {
-    fc.assert(
+  test("unbrokeredAccessOf passes every requirement name through", async () => {
+    await fc.assert(
       fc.property(requirementsArb([...ALL_NAMES, "anything", "MSGRAPH:x"]), (requirements) => {
         const access = unbrokeredAccessOf(requirements);
         expect(access.kind).toBe("unbrokered");
@@ -788,7 +788,7 @@ describe("the composed admission (pass 1, verifier, pass 2)", () => {
 
   test("FR-007, AS-023: no verifier call on any static refusal, and pass 2 decides signature, then claims, then binding", async () => {
     await fc.assert(
-      fc.asyncProperty(scenarioArb, presentationArb, async (s, choice) => {
+      fc.property(scenarioArb, presentationArb, async (s, choice) => {
         const token = redactSecret("compact.jwt.value");
         const input = inputOf(s, token);
         const { result, verified } = await admit(input, (step) => presentationOf(choice, step.expect));
@@ -830,10 +830,10 @@ describe("the composed admission (pass 1, verifier, pass 2)", () => {
 });
 
 describe("bindDelegatedPrincipal", () => {
-  test("FR-009, AS-021: the realm and verified principals bind iff oid and tid are both equal; oid is checked first", () => {
+  test("FR-009, AS-021: the realm and verified principals bind iff oid and tid are both equal; oid is checked first", async () => {
     const oids = [USER_OID, OTHER_OID];
     const tids = [TENANT, OTHER_TENANT];
-    fc.assert(
+    await fc.assert(
       fc.property(fc.constantFrom(...oids), fc.constantFrom(...tids), fc.constantFrom(...oids), fc.constantFrom(...tids), (ro, rt, vo, vt) => {
         const realm = principal(ro, rt);
         const expect_ = delegatedTokenExpectation({ tenant: vt, audience: AGENT_APP, clients: [CLIENT_APP], scope: SCOPE });
@@ -850,8 +850,8 @@ describe("bindDelegatedPrincipal", () => {
 // ── originOf, executesAsOf ───────────────────────────────────────────────────
 
 describe("originOf and executesAsOf", () => {
-  test("CT-4: originOf is {agent} for an agent run and {user, initiator's realm sub} for a user run, both naming the agent", () => {
-    fc.assert(
+  test("CT-4: originOf is {agent} for an agent run and {user, initiator's realm sub} for a user run, both naming the agent", async () => {
+    await fc.assert(
       fc.property(admittedArb, ({ authority }) => {
         if (authority.kind === "unbrokered") return;
         expect(originOf(authority)).toEqual(
@@ -863,8 +863,8 @@ describe("originOf and executesAsOf", () => {
     );
   });
 
-  test("AD-9: executesAsOf names the agent for every app capability and the initiator exactly for the delegated ones", () => {
-    fc.assert(
+  test("AD-9: executesAsOf names the agent for every app capability and the initiator exactly for the delegated ones", async () => {
+    await fc.assert(
       fc.property(admittedArb, ({ raw, requirements, authority }) => {
         const shown = executesAsOf(authority);
         if (authority.kind === "unbrokered") {
@@ -918,8 +918,8 @@ describe("a run's access is immutable in fact", () => {
     ...(access.kind === "delegating" ? [access.delegated as unknown as Map<string, unknown>] : []),
   ];
 
-  test("every RunAccess accessOf or parseRunAccess builds is frozen, and its maps and set refuse every mutation", () => {
-    fc.assert(
+  test("every RunAccess accessOf or parseRunAccess builds is frozen, and its maps and set refuse every mutation", async () => {
+    await fc.assert(
       fc.property(admittedArb, ({ authority }) => {
         if (authority.access.kind === "unbrokered") return;
         const parsed = parseRunAccess(roundTrip(serializeRunAccess(authority.access)));
@@ -941,16 +941,16 @@ describe("a run's access is immutable in fact", () => {
 });
 
 describe("parseRunAccess", () => {
-  test("parseRunAccess(serialize(a)) = a for every access pass 1 builds, unbrokered included", () => {
-    fc.assert(
+  test("parseRunAccess(serialize(a)) = a for every access pass 1 builds, unbrokered included", async () => {
+    await fc.assert(
       fc.property(admittedArb, ({ authority }) => {
         expect(parseRunAccess(roundTrip(serializeRunAccess(authority.access)))).toEqual({ ok: true, value: authority.access });
       }),
     );
   });
 
-  test("IN-4: a record whose map key differs from its capability's name is corrupt", () => {
-    fc.assert(
+  test("IN-4: a record whose map key differs from its capability's name is corrupt", async () => {
+    await fc.assert(
       fc.property(admittedArb, fc.nat(), ({ authority }, pick) => {
         const wire = wireOf(authority.access);
         const lists = (["app", "delegated"] as const).filter((key) => Array.isArray(wire[key]) && (wire[key] as unknown[]).length > 0);
@@ -964,8 +964,8 @@ describe("parseRunAccess", () => {
     );
   });
 
-  test("a duplicate name, in one map, across maps or with passThrough, is corrupt", () => {
-    fc.assert(
+  test("a duplicate name, in one map, across maps or with passThrough, is corrupt", async () => {
+    await fc.assert(
       fc.property(delegatingAccessArb, (access) => {
         const wire = wireOf(access);
         const delegated = wire["delegated"] as [string, WireRecord][];
@@ -978,8 +978,8 @@ describe("parseRunAccess", () => {
     );
   });
 
-  test("an empty delegated map, a wrong mode, an unknown mode or resource and a wrong kind are corrupt", () => {
-    fc.assert(
+  test("an empty delegated map, a wrong mode, an unknown mode or resource and a wrong kind are corrupt", async () => {
+    await fc.assert(
       fc.property(delegatingAccessArb, (access) => {
         const wire = wireOf(access);
         const delegated = wire["delegated"] as [string, WireRecord][];
@@ -1004,8 +1004,8 @@ describe("parseRunAccess", () => {
     );
   });
 
-  test("a capability name outside the catalog's <namespace>:<operation> grammar is corrupt, though its key matches it", () => {
-    fc.assert(
+  test("a capability name outside the catalog's <namespace>:<operation> grammar is corrupt, though its key matches it", async () => {
+    await fc.assert(
       fc.property(admittedArb, fc.constantFrom("no-colon", "MSGRAPH:mail.send", "msgraph:", ":send", "a:b:c", ""), ({ authority }, bad) => {
         const wire = wireOf(authority.access);
         const list = (["app", "delegated"] as const).find((key) => Array.isArray(wire[key]) && (wire[key] as unknown[]).length > 0);
@@ -1020,16 +1020,16 @@ describe("parseRunAccess", () => {
 });
 
 describe("parseRunAuthority", () => {
-  test("parseRunAuthority(serialize(a)) = a for every kind", () => {
-    fc.assert(
+  test("parseRunAuthority(serialize(a)) = a for every kind", async () => {
+    await fc.assert(
       fc.property(admittedArb, ({ authority }) => {
         expect(parseRunAuthority(roundTrip(serializeRunAuthority(authority)))).toEqual({ ok: true, value: authority });
       }),
     );
   });
 
-  test("a corrupt access is refused naming the access check that failed, never a bare authority-corrupt", () => {
-    fc.assert(
+  test("a corrupt access is refused naming the access check that failed, never a bare authority-corrupt", async () => {
+    await fc.assert(
       fc.property(delegatingAccessArb, (access) => {
         const authorityWire = (accessWire: unknown): WireRecord => ({
           kind: "user-delegated",
@@ -1070,14 +1070,14 @@ describe("parseRunAuthority", () => {
     );
   });
 
-  test("every authority kind is read: unbrokered, agent, user-app and user-delegated", () => {
+  test("every authority kind is read: unbrokered, agent, user-app and user-delegated", async () => {
     const kinds = new Set<string>();
-    fc.assert(fc.property(admittedArb, ({ authority }) => void kinds.add(authority.kind)), { numRuns: 300 });
+    await fc.assert(fc.property(admittedArb, ({ authority }) => void kinds.add(authority.kind)), { numRuns: 300 });
     expect([...kinds].sort()).toEqual(["agent", "unbrokered", "user-app", "user-delegated"]);
   });
 
-  test("an authority over the wrong access kind, a custody expiry beyond the run deadline, a bad initiator or a duplicate name is corrupt", () => {
-    fc.assert(
+  test("an authority over the wrong access kind, a custody expiry beyond the run deadline, a bad initiator or a duplicate name is corrupt", async () => {
+    await fc.assert(
       fc.property(admittedArb, admittedArb, ({ authority }, other) => {
         const wire = roundTrip(serializeRunAuthority(authority)) as WireRecord;
         const otherAccess = wireOf(other.authority.access);
@@ -1109,9 +1109,9 @@ describe("parseRunAuthority", () => {
     );
   });
 
-  test("a persisted agent client id parseAgentClientId refuses is corrupt, for every brokered authority kind", () => {
+  test("a persisted agent client id parseAgentClientId refuses is corrupt, for every brokered authority kind", async () => {
     const brokered = admittedArb.filter(({ authority }) => authority.kind !== "unbrokered");
-    fc.assert(
+    await fc.assert(
       fc.property(brokered, fc.constantFrom<unknown>("", 0, null), ({ authority }, agentClientId) => {
         const wire = roundTrip(serializeRunAuthority(authority)) as WireRecord;
         // A string the brand's parser refuses is the agent client id's refusal; a non-string, the record's shape.
@@ -1123,13 +1123,13 @@ describe("parseRunAuthority", () => {
     );
   });
 
-  test("a persisted initiator whose realm subject is empty or not a string is corrupt, wherever the initiator sits", () => {
+  test("a persisted initiator whose realm subject is empty or not a string is corrupt, wherever the initiator sits", async () => {
     const userAuthorities = admittedArb.filter(
       ({ authority }) =>
         authority.kind === "user-app" || authority.kind === "user-delegated" || (authority.kind === "unbrokered" && authority.principal.kind === "user"),
     );
     const withRealmSub = (initiator: unknown, realmSub: unknown): WireRecord => ({ ...(initiator as WireRecord), realmSub });
-    fc.assert(
+    await fc.assert(
       fc.property(userAuthorities, fc.constantFrom<unknown>("", 0, null, ["realm-user-1"]), ({ authority }, realmSub) => {
         const wire = roundTrip(serializeRunAuthority(authority)) as WireRecord;
         const principal = wire["principal"] as WireRecord | undefined;
@@ -1145,9 +1145,9 @@ describe("parseRunAuthority", () => {
     );
   });
 
-  test("an unbrokered user run's persisted initiator with a bad Entra id is corrupt", () => {
+  test("an unbrokered user run's persisted initiator with a bad Entra id is corrupt", async () => {
     const userUnbrokered = admittedArb.filter(({ authority }) => authority.kind === "unbrokered" && authority.principal.kind === "user");
-    fc.assert(
+    await fc.assert(
       fc.property(userUnbrokered, ({ authority }) => {
         const wire = roundTrip(serializeRunAuthority(authority)) as WireRecord;
         const principal = wire["principal"] as WireRecord;
@@ -1166,8 +1166,8 @@ describe("parseRunAuthority", () => {
 describe("bindAdmission, the binders and delegatedBoundOf", () => {
   const REGISTERED = { id: DAG, team: TEAM };
 
-  test("bindAdmission binds a decided plan to the admitted run id and hands a pending plan on whole", () => {
-    fc.assert(
+  test("bindAdmission binds a decided plan to the admitted run id and hands a pending plan on whole", async () => {
+    await fc.assert(
       fc.property(admittedArb, ({ authority }) => {
         if (authority.kind === "user-delegated") {
           const pending: PendingPlan = {
@@ -1190,8 +1190,8 @@ describe("bindAdmission, the binders and delegatedBoundOf", () => {
     );
   });
 
-  test("boundFromEstablishment binds the pending plan's agent, initiator and access under the window it opens from its own inputs, and leaves the grant behind", () => {
-    fc.assert(
+  test("boundFromEstablishment binds the pending plan's agent, initiator and access under the window it opens from its own inputs, and leaves the grant behind", async () => {
+    await fc.assert(
       fc.property(pendingArb, fc.integer({ min: 1, max: 86_400 }), (pending, runSec) => {
         const bound = boundFromEstablishment(admittedWith(REGISTERED, RUN, pending), T0, durationOfSeconds(runSec), CUSTODY_MAX);
         expect<object>(bound).toEqual({ runId: RUN, authority: delegatedAuthorityOf(pending, runSec) });
@@ -1205,8 +1205,8 @@ describe("bindAdmission, the binders and delegatedBoundOf", () => {
     );
   });
 
-  test("boundFromRenewal keeps the run id, every authority field and the deadline, re-deriving only the custody expiry from the renewal instant", () => {
-    fc.assert(
+  test("boundFromRenewal keeps the run id, every authority field and the deadline, re-deriving only the custody expiry from the renewal instant", async () => {
+    await fc.assert(
       fc.property(pendingArb, fc.integer({ min: 1, max: 86_400 }), fc.integer({ min: 0, max: 86_400_000 }), (pending, runSec, elapsedMs) => {
         const bound = boundFromEstablishment(admittedWith(REGISTERED, RUN, pending), T0, durationOfSeconds(runSec), CUSTODY_MAX);
         const nowMs = epochMsOf(T0 + elapsedMs);
@@ -1224,8 +1224,8 @@ describe("bindAdmission, the binders and delegatedBoundOf", () => {
     );
   });
 
-  test("IN-6: boundFromRecord(record).runId is the record's own run id; delegatedBoundOf is Ok iff the authority is user-delegated", () => {
-    fc.assert(
+  test("IN-6: boundFromRecord(record).runId is the record's own run id; delegatedBoundOf is Ok iff the authority is user-delegated", async () => {
+    await fc.assert(
       fc.property(admittedArb, fc.stringMatching(/^[a-z0-9-]{1,12}$/), ({ authority }, id) => {
         const record = recordedAs({ runId: runId(`r-${id}`), dagId: DAG, ownerTeam: TEAM, authority });
         const bound = boundFromRecord(record);
@@ -1247,8 +1247,8 @@ describe("bindAdmission, the binders and delegatedBoundOf", () => {
 // ── routeRequirement ─────────────────────────────────────────────────────────
 
 describe("routeRequirement", () => {
-  test("app or delegated exactly for an admitted name, refused-not-admitted for a brokered-namespace name outside the access, pass-through otherwise", () => {
-    fc.assert(
+  test("app or delegated exactly for an admitted name, refused-not-admitted for a brokered-namespace name outside the access, pass-through otherwise", async () => {
+    await fc.assert(
       fc.property(admittedArb.filter(({ brokered }) => brokered), fc.constantFrom(...ALL_NAMES, "msgraph:other", "MSGRAPH:mail.send", "x"), ({ raw, authority }, name) => {
         if (authority.kind === "unbrokered") return;
         const route = routeRequirement(authority.access, brokeredNamespacesOf(catalogOf(raw)), name);
@@ -1322,8 +1322,8 @@ const expectedChanges = (d: Drift): AuthorityChange[] =>
   });
 
 describe("checkAdmittedAuthority (AD-12)", () => {
-  test("FR-026, AS-042: Ok iff every requirement classifies as at admission; each change kind exactly in its case, sorted, never for a name neither admitted nor passed through", () => {
-    fc.assert(
+  test("FR-026, AS-042: Ok iff every requirement classifies as at admission; each change kind exactly in its case, sorted, never for a name neither admitted nor passed through", async () => {
+    await fc.assert(
       fc.property(driftArb, (d) => {
         const authority = admitUnder(d.then, d.thenBrokered, "agent-id", d.admitted, "user");
         const now = brokeringOf(d.nowBrokered ? ISSUER : undefined, legsFor("delegating", "agent-id"), catalogOf(d.now));
@@ -1335,8 +1335,8 @@ describe("checkAdmittedAuthority (AD-12)", () => {
     );
   });
 
-  test("an unbrokered run under a brokered host is newly-brokered exactly for its brokered-namespace names; a brokered run under an unbrokered host is removed for every map name", () => {
-    fc.assert(
+  test("an unbrokered run under a brokered host is newly-brokered exactly for its brokered-namespace names; a brokered run under an unbrokered host is removed for every map name", async () => {
+    await fc.assert(
       fc.property(driftArb, (d) => {
         const unbrokeredRun = admitUnder(d.then, false, "agent-id", d.admitted, "agent");
         const brokeredNow = brokeringOf(ISSUER, legsFor("delegating", "agent-id"), catalogOf(d.now));
@@ -1419,8 +1419,8 @@ const establishedOf = (model: Model) => {
 const reauthLegsOf = (r: Reauth): AuthorityLegs => (r.legs === "agent-removed" ? legsWithoutAgent(r.model) : legsFor(r.legs, r.model));
 
 describe("planReauthorization (AD-13)", () => {
-  test("AS-041, FR-027: each static refusal in its declared order, else the verify step with pass 1's expectation for the recorded agent", () => {
-    fc.assert(
+  test("AS-041, FR-027: each static refusal in its declared order, else the verify step with pass 1's expectation for the recorded agent", async () => {
+    await fc.assert(
       fc.property(reauthArb, (r) => {
         const { step, bound, authority } = establishedOf(r.model);
         const token = redactSecret("reauthorization-token");

@@ -22,7 +22,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { TENANT_ID_REGEX, type TenantId } from "../../../domain/tenant.js";
 import { buildAclSpec, aclUsername } from "../../../supervisor/secrets/redis-acl.js";
 import {
@@ -244,8 +244,8 @@ describe("buildAclSpec — cross-tenant scope is non-overlapping (FR-010, US2)",
 // ── PURE spec: property tests ────────────────────────────────────────────────
 
 describe("buildAclSpec — properties (any valid TenantId)", () => {
-  it("key pattern always equals ~fugue:${tenant}:* and is the ONLY pattern", () => {
-    fc.assert(
+  it("key pattern always equals ~fugue:${tenant}:* and is the ONLY pattern", async () => {
+    await fc.assert(
       fc.property(tenantIdArb, (t) => {
         const spec = buildAclSpec(t);
         expect(spec.keyPattern).toBe(`~fugue:${t}:*`);
@@ -255,8 +255,8 @@ describe("buildAclSpec — properties (any valid TenantId)", () => {
     );
   });
 
-  it("never grants ~* / allkeys for any valid tenant", () => {
-    fc.assert(
+  it("never grants ~* / allkeys for any valid tenant", async () => {
+    await fc.assert(
       fc.property(tenantIdArb, (t) => {
         const spec = buildAclSpec(t);
         expect(spec.rules.includes("~*")).toBe(false);
@@ -265,14 +265,14 @@ describe("buildAclSpec — properties (any valid TenantId)", () => {
     );
   });
 
-  it("two distinct tenants always produce GLOB-DISJOINT key patterns (not mere string inequality)", () => {
+  it("two distinct tenants always produce GLOB-DISJOINT key patterns (not mere string inequality)", async () => {
     // SC-001 needs more than `patternA !== patternB`: it needs that NO key B can
     // legitimately name (`fugue:<b>:…`) falls under A's grantable glob prefix
     // (`fugue:<a>:`), and vice-versa. We model glob-disjointness with the
     // `startsWith` prefix check — the actual containment test a `:`-delimited
     // prefix glob performs. This catches the prefix-collision hazard (e.g.
     // `acme` vs acme2) that plain string inequality silently passes.
-    fc.assert(
+    await fc.assert(
       fc.property(tenantIdArb, tenantIdArb, fc.string(), (a, b, suffix) => {
         fc.pre(a !== b);
         const sa = buildAclSpec(a);
@@ -296,8 +296,8 @@ describe("buildAclSpec — properties (any valid TenantId)", () => {
     );
   });
 
-  it("always denies @admin/@dangerous/@scripting for any valid tenant", () => {
-    fc.assert(
+  it("always denies @admin/@dangerous/@scripting for any valid tenant", async () => {
+    await fc.assert(
       fc.property(tenantIdArb, (t) => {
         const spec = buildAclSpec(t);
         expect(spec.rules).toContain("-@admin");

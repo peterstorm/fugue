@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { Hono } from "hono";
 import {
   canAccessDag,
@@ -154,8 +154,8 @@ describe("canAccessDag", () => {
     expect(canAccessDag(approver, markTeam(""))).toBe(false);
   });
 
-  it("∀ approver, dagTeam: canAccessDag(approver, dagTeam) ⇔ dagTeam ∈ teams", () => {
-    fc.assert(
+  it("∀ approver, dagTeam: canAccessDag(approver, dagTeam) ⇔ dagTeam ∈ teams", async () => {
+    await fc.assert(
       fc.property(fc.array(fc.string()), fc.string(), (teams, dagTeam) =>
         canAccessDag(teamsApprover(teams), markTeam(dagTeam)) === teams.includes(dagTeam),
       ),
@@ -225,8 +225,8 @@ describe("authorizeUserRun (user-run authorization policy)", () => {
 // `canAccessDag` is false. `canAccessDag` is called BEFORE concurrency/slot
 // acquisition in the run path (run-dag.ts), so this denial precedes admission.
 describe("SC-005 — non-member is denied (property)", () => {
-  it("∀ user, dagTeam: dagTeam ∉ user.teams ⇒ canAccessDag(user, dagTeam) === false", () => {
-    fc.assert(
+  it("∀ user, dagTeam: dagTeam ∉ user.teams ⇒ canAccessDag(user, dagTeam) === false", async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.string()),
         fc.string(),
@@ -239,8 +239,8 @@ describe("SC-005 — non-member is denied (property)", () => {
     );
   });
 
-  it("∀ user, dagTeam: dagTeam ∈ user.teams ⇒ canAccessDag(user, dagTeam) === true (complement)", () => {
-    fc.assert(
+  it("∀ user, dagTeam: dagTeam ∈ user.teams ⇒ canAccessDag(user, dagTeam) === true (complement)", async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.string(), { minLength: 1 }),
         (teams) => {

@@ -34,8 +34,8 @@ const agentIdArb = fc.stringMatching(/^[a-z][a-z0-9-]{0,20}$/);
 const flagArb = fc.constantFrom("--apply", "--offboard");
 
 describe("parseOnboardArgs", () => {
-  test("an agent list selects exactly those agents, in order; the flags set mode and intent wherever they appear", () => {
-    fc.assert(
+  test("an agent list selects exactly those agents, in order; the flags set mode and intent wherever they appear", async () => {
+    await fc.assert(
       fc.property(fc.array(agentIdArb, { minLength: 1, maxLength: 4 }), fc.array(flagArb, { maxLength: 3 }), fc.boolean(), (agents, flags, inline) => {
         const agentArgs = agents.flatMap((a) => (inline ? [`--agent=${a}`] : ["--agent", a]));
         const argv = [...flags.slice(0, 1), ...agentArgs, ...flags.slice(1)];
@@ -57,12 +57,12 @@ describe("parseOnboardArgs", () => {
     expect(parseOnboardArgs(["--all", "--agent", "a"])).toEqual({ ok: false, error: { kind: "selection-conflict" } });
   });
 
-  test("no selection, a missing or empty id, and any unknown argument are refused", () => {
+  test("no selection, a missing or empty id, and any unknown argument are refused", async () => {
     expect(parseOnboardArgs([])).toEqual({ ok: false, error: { kind: "selection-missing" } });
     expect(parseOnboardArgs(["--agent"])).toEqual({ ok: false, error: { kind: "agent-id-missing" } });
     expect(parseOnboardArgs(["--agent", "--apply"])).toEqual({ ok: false, error: { kind: "agent-id-missing" } });
     expect(parseOnboardArgs(["--agent= "])).toEqual({ ok: false, error: { kind: "agent-id-missing" } });
-    fc.assert(
+    await fc.assert(
       fc.property(fc.string().filter((s) => !["--all", "--apply", "--offboard", "--help", "-h", "--agent"].includes(s) && !s.startsWith("--agent=")), (arg) => {
         expect(parseOnboardArgs(["--all", arg])).toEqual({ ok: false, error: { kind: "unknown-argument", argument: arg } });
         expect(describeArgsRefusal({ kind: "unknown-argument", argument: arg })).toBe(`unknown argument '${arg}'`);
@@ -180,9 +180,9 @@ describe("the report and the exit code", () => {
     }
   });
 
-  test("failure outranks disagreement, which outranks agreement, whatever the order", () => {
+  test("failure outranks disagreement, which outranks agreement, whatever the order", async () => {
     const rank = { converged: 0, applied: 0, drifted: 3, unsettled: 1, faulted: 1, failed: 1 } as const;
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(fc.constantFrom(...(Object.keys(OUTCOMES) as OnboardingOutcome["kind"][]))), (kinds) => {
         const codes = kinds.map((k) => rank[k]);
         const expected = codes.includes(1) ? 1 : codes.includes(3) ? 3 : 0;

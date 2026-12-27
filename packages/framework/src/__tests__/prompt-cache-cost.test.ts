@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   CACHE_READ_MULTIPLIER,
   CACHE_WRITE_MULTIPLIER,
@@ -62,8 +62,8 @@ describe("cache multipliers", () => {
     expect(computeCostUsd(MODEL, write)).toBe(computeCostUsd(MODEL, write, "5m"));
   });
 
-  it("charges an uncached call exactly what it charged before caching existed", () => {
-    fc.assert(
+  it("charges an uncached call exactly what it charged before caching existed", async () => {
+    await fc.assert(
       fc.property(count, count, (tIn, tOut) => {
         const legacy = (tIn * RATES.inputPer1M + tOut * RATES.outputPer1M) / 1_000_000;
         expect(computeCostUsd(MODEL, tokensOnly(tIn, tOut))).toBeCloseTo(legacy, 10);
@@ -73,8 +73,8 @@ describe("cache multipliers", () => {
 });
 
 describe("INV-PC-4 — cost is monotonic and cache reads are strictly cheaper", () => {
-  it("charges strictly less for a cached prompt token than an uncached one", () => {
-    fc.assert(
+  it("charges strictly less for a cached prompt token than an uncached one", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 1, max: 100_000 }), (n) => {
         const uncached = computeCostUsd(MODEL, tokensOnly(n, 0));
         const cachedRead = computeCostUsd(MODEL, usageOf({ tokensIn: n, cacheReadTokens: n }));
@@ -83,8 +83,8 @@ describe("INV-PC-4 — cost is monotonic and cache reads are strictly cheaper", 
     );
   });
 
-  it("charges strictly MORE for a cache write than an uncached token — the opt-in's price", () => {
-    fc.assert(
+  it("charges strictly MORE for a cache write than an uncached token — the opt-in's price", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 1, max: 100_000 }), (n) => {
         const uncached = computeCostUsd(MODEL, tokensOnly(n, 0));
         const written = computeCostUsd(MODEL, usageOf({ tokensIn: n, cacheWriteTokens: n }));
@@ -93,8 +93,8 @@ describe("INV-PC-4 — cost is monotonic and cache reads are strictly cheaper", 
     );
   });
 
-  it("never returns a negative cost, even for an inconsistent provider report", () => {
-    fc.assert(
+  it("never returns a negative cost, even for an inconsistent provider report", async () => {
+    await fc.assert(
       fc.property(count, count, count, count, (tokensIn, tokensOut, w, r) => {
         const hostile: TokenUsage = {
           tokensIn,
@@ -107,8 +107,8 @@ describe("INV-PC-4 — cost is monotonic and cache reads are strictly cheaper", 
     );
   });
 
-  it("is monotonic in every token field", () => {
-    fc.assert(
+  it("is monotonic in every token field", async () => {
+    await fc.assert(
       fc.property(count, fc.integer({ min: 1, max: 1000 }), (base, delta) => {
         const start = usageOf({ tokensIn: base, tokensOut: base });
         const moreOutput = { ...start, tokensOut: start.tokensOut + delta };
@@ -125,9 +125,9 @@ describe("INV-PC-4 — cost is monotonic and cache reads are strictly cheaper", 
 });
 
 describe("costUsd / computeCostUsd share one implementation", () => {
-  it("agrees for every priced model and TTL", () => {
+  it("agrees for every priced model and TTL", async () => {
     const ttls: readonly CacheTtl[] = ["5m", "1h"];
-    fc.assert(
+    await fc.assert(
       fc.property(count, count, count, fc.constantFrom(...ttls), (uncached, w, r, ttl) => {
         const usage = usageOf({ tokensIn: uncached + w + r, cacheWriteTokens: w, cacheReadTokens: r });
         expect(costUsd(costRatesFor(MODEL), usage, ttl)).toBe(computeCostUsd(MODEL, usage, ttl));
@@ -194,9 +194,9 @@ describe("spendOfCall: the budget-facing bridge from tokens to money", () => {
     expect(spend.tokens).toBe(1100);
   });
 
-  it("agrees with computeCostUsd for every priced model and TTL", () => {
+  it("agrees with computeCostUsd for every priced model and TTL", async () => {
     const ttls: readonly CacheTtl[] = ["5m", "1h"];
-    fc.assert(
+    await fc.assert(
       fc.property(count, count, count, fc.constantFrom(...ttls), (uncached, w, r, ttl) => {
         const usage = usageOf({ tokensIn: uncached + w + r, cacheWriteTokens: w, cacheReadTokens: r });
         const spend = spendOfCall(MODEL, usage, ttl);

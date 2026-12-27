@@ -46,24 +46,24 @@ const expectImmutable = (access: AdmittedAccess, names: readonly string[]): void
 const namesArb = fc.uniqueArray(fc.string({ minLength: 1 }), { minLength: 1, maxLength: 8 });
 
 describe("UnbrokeredAccess is immutable in fact", () => {
-  it("unbrokeredAccessOf builds a frozen access over a frozen passThrough", () => {
-    fc.assert(
+  it("unbrokeredAccessOf builds a frozen access over a frozen passThrough", async () => {
+    await fc.assert(
       fc.property(namesArb, (names) => {
         expectImmutable(unbrokeredAccessOf(requirementsOf(names)), names);
       }),
     );
   });
 
-  it("parseRunAccess restores an unbrokered record as a frozen access over a frozen passThrough", () => {
-    fc.assert(
+  it("parseRunAccess restores an unbrokered record as a frozen access over a frozen passThrough", async () => {
+    await fc.assert(
       fc.property(namesArb, (names) => {
         expectImmutable(unbrokeredFromStore(names), names);
       }),
     );
   });
 
-  it("the stored form still round-trips, by value", () => {
-    fc.assert(
+  it("the stored form still round-trips, by value", async () => {
+    await fc.assert(
       fc.property(namesArb, (names) => {
         const access = unbrokeredAccessOf(requirementsOf(names));
         expect(parseRunAccess(serializeRunAccess(access))).toEqual({ ok: true, value: access });

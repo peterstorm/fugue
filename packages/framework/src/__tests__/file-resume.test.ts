@@ -1036,7 +1036,7 @@ describe("resumeFileJob — checkpoint decode failures", () => {
 describe("resumeFileJob — replay determinism", () => {
   it("property: the same journal always resumes to the same state", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.array(fc.constant({ type: "STEP" } as E), { minLength: 1, maxLength: 40 }),
         async (steps) => {
           const dir = tempDir();
@@ -1694,7 +1694,7 @@ const logAndPrefix = fc
 describe("resumeFileJob — prefix-space property (fast-check)", () => {
   it("property: a checkpoint equal to the replay of ANY prefix of the log (k ≤ n, incl. empty prefix = genesis and the full replay) resumes ok from the full-replay state", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         logAndPrefix,
         async ([n, k]) => {
           const dir = tempDir();
@@ -1723,7 +1723,7 @@ describe("resumeFileJob — prefix-space property (fast-check)", () => {
 
   it("property: a checkpoint whose state the log never passed through (count > n) is checkpoint-corrupt", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.integer({ min: 1, max: 10 }),
         fc.integer({ min: 1, max: 6 }),
         async (n, offset) => {

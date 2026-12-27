@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { toJson, fromJson } from "../state-machine/serialize.js";
 import { parsePersistedDagContext } from "../dag-runtime/persistence.js";
 import { N } from "./_id-helpers.js";
@@ -98,8 +98,8 @@ function deepEqual(a: unknown, b: unknown): boolean {
 }
 
 describe("toJson/fromJson roundtrip property", () => {
-  it("preserves arbitrary serializable values", () => {
-    fc.assert(
+  it("preserves arbitrary serializable values", async () => {
+    await fc.assert(
       fc.property(serializableValue, (value) => {
         const json = toJson(value);
         const restored = fromJson(json);
@@ -109,7 +109,7 @@ describe("toJson/fromJson roundtrip property", () => {
     );
   });
 
-  it("preserves Map<NodeId, unknown> — the DagMachineContextPersisted.outputs shape", () => {
+  it("preserves Map<NodeId, unknown> — the DagMachineContextPersisted.outputs shape", async () => {
     const nodeIdMapArb = fc.array(
       fc.tuple(
         fc.stringMatching(/^[a-z][a-z0-9-]{0,10}$/),
@@ -118,7 +118,7 @@ describe("toJson/fromJson roundtrip property", () => {
       { maxLength: 10 },
     ).map((entries) => new Map(entries.map(([k, v]) => [N(k), v])));
 
-    fc.assert(
+    await fc.assert(
       fc.property(nodeIdMapArb, (map) => {
         const json = toJson(map);
         const restored = fromJson(json) as Map<NodeId, unknown>;
@@ -132,13 +132,13 @@ describe("toJson/fromJson roundtrip property", () => {
     );
   });
 
-  it("preserves Set<NodeId> — the DagMachineContextPersisted.activeNodeIds shape", () => {
+  it("preserves Set<NodeId> — the DagMachineContextPersisted.activeNodeIds shape", async () => {
     const nodeIdSetArb = fc.array(
       fc.stringMatching(/^[a-z][a-z0-9-]{0,10}$/),
       { maxLength: 10 },
     ).map((ids) => new Set(ids.map(N)));
 
-    fc.assert(
+    await fc.assert(
       fc.property(nodeIdSetArb, (set) => {
         const json = toJson(set);
         const restored = fromJson(json) as Set<NodeId>;
@@ -152,7 +152,7 @@ describe("toJson/fromJson roundtrip property", () => {
     );
   });
 
-  it("preserves nested Map<NodeId, Map<string, Date>> — deep nesting", () => {
+  it("preserves nested Map<NodeId, Map<string, Date>> — deep nesting", async () => {
     const nestedArb = fc.array(
       fc.tuple(
         fc.stringMatching(/^[a-z][a-z0-9-]{0,8}$/),
@@ -164,7 +164,7 @@ describe("toJson/fromJson roundtrip property", () => {
       { maxLength: 5 },
     ).map((entries) => new Map(entries.map(([k, v]) => [N(k), v])));
 
-    fc.assert(
+    await fc.assert(
       fc.property(nestedArb, (map) => {
         const json = toJson(map);
         const restored = fromJson(json) as Map<NodeId, Map<string, Date>>;
@@ -279,8 +279,8 @@ describe("parsePersistedDagContext", () => {
     }
   });
 
-  it("property: removing any required field is always rejected", () => {
-    fc.assert(fc.property(fc.constantFrom(...REQUIRED_CONTEXT_FIELDS), (field) => {
+  it("property: removing any required field is always rejected", async () => {
+    await fc.assert(fc.property(fc.constantFrom(...REQUIRED_CONTEXT_FIELDS), (field) => {
       const candidate: Record<string, unknown> = { ...VALID_PERSISTED_CONTEXT };
       delete candidate[field];
       expect(parsePersistedDagContext(candidate).ok).toBe(false);

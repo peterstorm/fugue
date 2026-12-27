@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { authorizationUrl, newSignInAttempt, parseSignInAttempt, realmCallbackOf, realmSessionOf, tokenRequestOf } from "../sign-in.js";
 
 const CLIENT = { issuer: "https://kc.example/realms/fugue/", clientId: "review-page" };
@@ -33,8 +33,8 @@ describe("authorizationUrl", () => {
 describe("newSignInAttempt and parseSignInAttempt", () => {
   const bytesArb = fc.uint8Array({ minLength: 32, maxLength: 32 });
 
-  it("property: an attempt survives the tab's storage, and its verifier is one RFC 7636 allows", () => {
-    fc.assert(fc.property(bytesArb, fc.string(), (bytes, runId) => {
+  it("property: an attempt survives the tab's storage, and its verifier is one RFC 7636 allows", async () => {
+    await fc.assert(fc.property(bytesArb, fc.string(), (bytes, runId) => {
       const attempt = newSignInAttempt(runId, () => bytes);
       expect(attempt.verifier).toMatch(/^[A-Za-z0-9_-]{43,128}$/);
       expect(parseSignInAttempt(JSON.stringify(attempt))).toEqual(attempt);
@@ -47,8 +47,8 @@ describe("newSignInAttempt and parseSignInAttempt", () => {
 });
 
 describe("realmCallbackOf", () => {
-  it("property: any state and code come back as they were sent", () => {
-    fc.assert(fc.property(fc.string(), fc.string(), (state, code) => {
+  it("property: any state and code come back as they were sent", async () => {
+    await fc.assert(fc.property(fc.string(), fc.string(), (state, code) => {
       expect(realmCallbackOf(`#${new URLSearchParams({ state, code, session_state: "x" })}`)).toEqual({ kind: "code", state, code });
     }));
   });

@@ -172,8 +172,8 @@ const audienceOrThrow = (directory: EntraDirectory, id: string) => {
 const RUNS = { numRuns: 150 };
 
 describe("INV-5 owner: delegatedAudienceFor over generated directories of both models", () => {
-  test("every mapped agent's audience is its own blueprint under agent-id and its own app id under app-registration", () => {
-    fc.assert(
+  test("every mapped agent's audience is its own blueprint under agent-id and its own app id under app-registration", async () => {
+    await fc.assert(
       fc.property(directoryArb, (d) => {
         const directory = directoryOf(legsOf(envOf(d)));
         expect(directory.model).toBe(d.model);
@@ -188,8 +188,8 @@ describe("INV-5 owner: delegatedAudienceFor over generated directories of both m
     );
   });
 
-  test("under either model no two mapped agents share an audience (NFR-011): a user token for one agent is never another's", () => {
-    fc.assert(
+  test("under either model no two mapped agents share an audience (NFR-011): a user token for one agent is never another's", async () => {
+    await fc.assert(
       fc.property(directoryArb, (d) => {
         const directory = directoryOf(legsOf(envOf(d)));
         const audiences = [...d.identities.keys()].map((a) => audienceOrThrow(directory, a));
@@ -199,8 +199,8 @@ describe("INV-5 owner: delegatedAudienceFor over generated directories of both m
     );
   });
 
-  test("under app-registration no agent is audienced to a blueprint; under agent-id none to an agent identity", () => {
-    fc.assert(
+  test("under app-registration no agent is audienced to a blueprint; under agent-id none to an agent identity", async () => {
+    await fc.assert(
       fc.property(directoryArb, (d) => {
         const directory = directoryOf(legsOf(envOf(d)));
         const audiences = [...d.identities.keys()].map((a) => audienceOrThrow(directory, a));
@@ -211,8 +211,8 @@ describe("INV-5 owner: delegatedAudienceFor over generated directories of both m
     );
   });
 
-  test("an agent outside the directory is Err(agent-unmapped) under either model, never an audience", () => {
-    fc.assert(
+  test("an agent outside the directory is Err(agent-unmapped) under either model, never an audience", async () => {
+    await fc.assert(
       fc.property(directoryArb, (d) => {
         const directory = directoryOf(legsOf(envOf(d)));
         for (const outsider of d.outsiders) {
@@ -226,8 +226,8 @@ describe("INV-5 owner: delegatedAudienceFor over generated directories of both m
     );
   });
 
-  test("a parked run's agent removed by a configuration change is Err(agent-unmapped) under the new directory", () => {
-    fc.assert(
+  test("a parked run's agent removed by a configuration change is Err(agent-unmapped) under the new directory", async () => {
+    await fc.assert(
       fc.property(directoryArb.filter((d) => d.identities.size > 1), (d) => {
         const [removed] = [...d.identities.keys()];
         if (removed === undefined) return;
@@ -245,8 +245,8 @@ describe("INV-5 owner: delegatedAudienceFor over generated directories of both m
     );
   });
 
-  test("switching the model is configuration only: the same agents answer their own blueprints, then their own app ids", () => {
-    fc.assert(
+  test("switching the model is configuration only: the same agents answer their own blueprints, then their own app ids", async () => {
+    await fc.assert(
       fc.property(directoryArb, (d) => {
         const agentId = directoryOf(legsOf(envOf({ ...d, model: "agent-id" })));
         const appRegistration = directoryOf(legsOf(envOf({ ...d, model: "app-registration" })));
@@ -261,8 +261,8 @@ describe("INV-5 owner: delegatedAudienceFor over generated directories of both m
 });
 
 describe("INV-5: the directory the owner reads is the one the boot legs carry", () => {
-  test("the brokered state, the delegation leg and the mint legs all carry the very directory the owner answers from", () => {
-    fc.assert(
+  test("the brokered state, the delegation leg and the mint legs all carry the very directory the owner answers from", async () => {
+    await fc.assert(
       fc.property(directoryArb, (d) => {
         const legs = legsOf(envOf(d, { KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDS, ...DELEGATION_KEYS }));
         const directory = directoryOf(legs);
@@ -285,8 +285,8 @@ describe("INV-5: the directory the owner reads is the one the boot legs carry", 
     );
   });
 
-  test("the mint legs carry the directory only when the Keycloak leg is wired too: dark names every missing key", () => {
-    fc.assert(
+  test("the mint legs carry the directory only when the Keycloak leg is wired too: dark names every missing key", async () => {
+    await fc.assert(
       fc.property(directoryArb, (d) => {
         expect(mintLegsOf(legsOf(envOf(d)))).toEqual({ kind: "dark", missing: ["KEYCLOAK_AGENT_CLIENT_CREDENTIALS"] });
         expect(mintLegsOf(legsOf({ ...BASE_ENV, KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDS, ENTRA_TENANT_ID: TENANT }))).toEqual({
@@ -302,8 +302,8 @@ describe("INV-5: the directory the owner reads is the one the boot legs carry", 
     );
   });
 
-  test("the boot warning names the dark part of the directory's legs, and nothing when every leg is wired", () => {
-    fc.assert(
+  test("the boot warning names the dark part of the directory's legs, and nothing when every leg is wired", async () => {
+    await fc.assert(
       fc.property(directoryArb, (d) => {
         expect(unwiredLegsWarning(legsOf(envOf(d, { KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDS, ...DELEGATION_KEYS })))).toBeUndefined();
         const delegationDark = unwiredLegsWarning(legsOf(envOf(d, { KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDS })));
@@ -317,13 +317,13 @@ describe("INV-5: the directory the owner reads is the one the boot legs carry", 
     );
   });
 
-  test("an inconsistent deployment has no directory at all, so no agent of it has an audience", () => {
+  test("an inconsistent deployment has no directory at all, so no agent of it has an audience", async () => {
     const refusedKinds = (env: Readonly<Record<string, string>>): readonly string[] => {
       const legs = planAuthorityLegs(configOf(env), ISSUER);
       if (legs.ok) throw new Error("expected the deployment to be refused, not given a directory");
       return legs.error.map((fault) => fault.kind);
     };
-    fc.assert(
+    await fc.assert(
       fc.property(directoryArb, (d) => {
         expect(refusedKinds(envOf(d, { ENTRA_IDENTITY_MODEL: "per-tenant" }))).toEqual(["identity-model-unknown"]);
         // Under agent-id the unmapped agents' blueprints are orphans too.
@@ -343,8 +343,8 @@ describe("INV-5: the directory the owner reads is the one the boot legs carry", 
     );
   });
 
-  test("an unbrokered host carries no directory to audience: its one warning names the directory's keys, never an id", () => {
-    fc.assert(
+  test("an unbrokered host carries no directory to audience: its one warning names the directory's keys, never an id", async () => {
+    await fc.assert(
       fc.property(directoryArb, (d) => {
         const env = envOf(d);
         expect(brokeringOf(undefined, legsOf(env), CODE_CATALOG)).toEqual({ kind: "unbrokered" });
@@ -415,8 +415,8 @@ describe("INV-5 sibling: run-start admission verifies against the owner's audien
     },
   });
 
-  test("for every mapped agent pass 1 expects the owner's audience; admission accepts a token audienced to it and refuses any other delegated-token-invalid{audience}", () => {
-    fc.assert(
+  test("for every mapped agent pass 1 expects the owner's audience; admission accepts a token audienced to it and refuses any other delegated-token-invalid{audience}", async () => {
+    await fc.assert(
       fc.property(directoryArb, fc.uuid(), (d, stranger) => {
         const legs = delegatingLegsOf(d);
         const directory = directoryOf(legs);
@@ -447,8 +447,8 @@ describe("INV-5 sibling: run-start admission verifies against the owner's audien
     );
   });
 
-  test("an agent the DAG does not map, or one outside the directory, is refused agent-client-unmapped with no audience", () => {
-    fc.assert(
+  test("an agent the DAG does not map, or one outside the directory, is refused agent-client-unmapped with no audience", async () => {
+    await fc.assert(
       fc.property(directoryArb, (d) => {
         const legs = delegatingLegsOf(d);
         const unmapped = { ok: false, error: { kind: "agent-client-unmapped", dagId: DAG } };
@@ -464,9 +464,9 @@ describe("INV-5 sibling: run-start admission verifies against the owner's audien
     );
   });
 
-  test("re-authorization expects exactly pass 1's audience for the recorded agent, and refuses reauthorization-agent-unmapped once the directory dropped it", () => {
+  test("re-authorization expects exactly pass 1's audience for the recorded agent, and refuses reauthorization-agent-unmapped once the directory dropped it", async () => {
     const custodyMax = required(parseCustodySeconds(300, 3600), "custody max");
-    fc.assert(
+    await fc.assert(
       fc.property(directoryArb.filter((dir) => dir.identities.size > 1), (d) => {
         const legs = delegatingLegsOf(d);
         const [recorded] = [...d.identities.keys()];
@@ -512,8 +512,8 @@ describe("INV-5 sibling: the manifest tells run-starting callers the owner's aud
     return block.delegatedHeader;
   };
 
-  test("for every mapped agent of either model the manifest publishes the owner's audience, with the tenant and the scope, never the client allowlist", () => {
-    fc.assert(
+  test("for every mapped agent of either model the manifest publishes the owner's audience, with the tenant and the scope, never the client allowlist", async () => {
+    await fc.assert(
       fc.property(directoryArb, (d) => {
         const env = envOf(d, DELEGATION_KEYS);
         const directory = directoryOf(legsOf(env));
@@ -535,8 +535,8 @@ describe("INV-5 sibling: the manifest tells run-starting callers the owner's aud
     );
   });
 
-  test("an agent outside the directory (a removed one included) is published agent-unmapped, never an audience of the directory", () => {
-    fc.assert(
+  test("an agent outside the directory (a removed one included) is published agent-unmapped, never an audience of the directory", async () => {
+    await fc.assert(
       fc.property(directoryArb, (d) => {
         const env = envOf(d, DELEGATION_KEYS);
         const directory = directoryOf(legsOf(env));
@@ -552,8 +552,8 @@ describe("INV-5 sibling: the manifest tells run-starting callers the owner's aud
     );
   });
 
-  test("a dark delegation leg publishes delegation-unconfigured for every agent, never an audience", () => {
-    fc.assert(
+  test("a dark delegation leg publishes delegation-unconfigured for every agent, never an audience", async () => {
+    await fc.assert(
       fc.property(directoryArb, fc.subarray(Object.keys(DELEGATION_KEYS), { minLength: 1 }), (d, unset) => {
         const env = envOf(d, withoutKeys(DELEGATION_KEYS, unset));
         for (const mapped of d.identities.keys()) {
@@ -599,10 +599,15 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
 
   /** The wiring's answer for a mapped agent: the owner's audience, with the deployment's tenant and delegated scope (the manifest's `required` values). */
   const namedAudienceOf = (owner: ReturnType<typeof audienceOrThrow>) =>
-    ({ kind: "audience", audience: owner, tenant: entraTenantOf(TENANT), scope: DELEGATED_SCOPE as never }) as const;
+    (({
+      kind: "audience",
+      audience: owner,
+      tenant: entraTenantOf(TENANT),
+      scope: DELEGATED_SCOPE as never
+    }) as const);
 
-  test("a mapped agent is {audience: owner answer, the leg's tenant and scope} under both models; an outsider is agent-unmapped from the owner's Err", () => {
-    fc.assert(
+  test("a mapped agent is {audience: owner answer, the leg's tenant and scope} under both models; an outsider is agent-unmapped from the owner's Err", async () => {
+    await fc.assert(
       fc.property(directoryArb, (d) => {
         const { wiring, legs } = wiredFrom(envOf(d, DELEGATION_KEYS));
         const directory = directoryOf(legs);
@@ -622,8 +627,8 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
     );
   });
 
-  test("a dark delegation leg answers delegation-unconfigured for every agent, mapped or not, under both models", () => {
-    fc.assert(
+  test("a dark delegation leg answers delegation-unconfigured for every agent, mapped or not, under both models", async () => {
+    await fc.assert(
       fc.property(
         directoryArb,
         fc.subarray(Object.keys(DELEGATION_KEYS), { minLength: 1 }),
@@ -690,7 +695,7 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
 
     test("for every agent of either model, mapped or not, a parked delegated run's open view names exactly the wiring's answer: the owner's audience, or its gap, and no other id of the directory", async () => {
       await fc.assert(
-        fc.asyncProperty(directoryArb, async (d) => {
+        fc.property(directoryArb, async (d) => {
           const { wiring, legs } = wiredFrom(envOf(d, DELEGATION_KEYS));
           const directory = directoryOf(legs);
           for (const owner of [...d.identities.keys(), ...d.outsiders]) {
@@ -731,7 +736,7 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
 
     test("a dark delegation leg: the open view's audience is the wiring's delegation-unconfigured gap for every agent", async () => {
       await fc.assert(
-        fc.asyncProperty(directoryArb, async (d) => {
+        fc.property(directoryArb, async (d) => {
           const { wiring } = wiredFrom(envOf(d));
           for (const owner of [...d.identities.keys(), ...d.outsiders]) {
             const res = await (await parkedRunServed(owner, wiring, delegatedAuthorityOf(owner))).get();
@@ -747,7 +752,9 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
     });
 
     test("a parked run with no delegation has no run deadline to show: the poll refuses it as an invariant breach, no audience, header or endpoint, nothing asked of the wiring", async () => {
-      const [directory] = fc.sample(directoryArb, 1);
+      const [directory] = await fc.sample(directoryArb, {
+        numRuns: 1
+      });
       if (directory === undefined) throw new Error("a generated directory expected");
       const { wiring } = wiredFrom(envOf(directory, DELEGATION_KEYS));
       const asked: string[] = [];

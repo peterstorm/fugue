@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { owned } from "../../lifecycle/owned.js";
 
 describe("owned", () => {
@@ -46,8 +46,8 @@ describe("owned", () => {
     expect(cell.take()).toBe(second);
   });
 
-  it("a value is handed out by at most one take, however many takes follow", () => {
-    fc.assert(
+  it("a value is handed out by at most one take, however many takes follow", async () => {
+    await fc.assert(
       fc.property(fc.array(fc.integer()), fc.nat({ max: 10 }), (ids, takes) => {
         const cell = owned<{ readonly ids: readonly number[] }>();
         const resource = { ids };

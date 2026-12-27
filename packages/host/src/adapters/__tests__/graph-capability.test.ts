@@ -280,8 +280,8 @@ describe("readGraphError — caller reason vs operator record (#59)", () => {
   const anyMessage = fc.oneof(fc.string(), codeLike(1));
   const bodyOf = (code: unknown, message?: unknown) => ({ error: message === undefined ? { code } : { code, message } });
 
-  it("property: the upstream message never changes the reason, whatever it holds", () => {
-    fc.assert(
+  it("property: the upstream message never changes the reason, whatever it holds", async () => {
+    await fc.assert(
       fc.property(status, fc.option(fc.oneof(fc.string(), codeLike(1))), anyMessage, anyMessage, (s, code, m1, m2) => {
         const withM1 = readGraphError(s, bodyOf(code ?? undefined, m1)).reason;
         expect(readGraphError(s, bodyOf(code ?? undefined, m2)).reason).toBe(withM1);
@@ -290,10 +290,10 @@ describe("readGraphError — caller reason vs operator record (#59)", () => {
     );
   });
 
-  it("property: a code-charset message appears in the reason only as (part of) the code", () => {
+  it("property: a code-charset message appears in the reason only as (part of) the code", async () => {
     // 7+ characters: longer than any code-charset run in the fixed text ("denied"
     // is 6), so the message can only be found inside the code.
-    fc.assert(
+    await fc.assert(
       fc.property(status, codeLike(1), codeLike(7), (s, code, message) => {
         const { reason } = readGraphError(s, bodyOf(code, message));
         if (reason.includes(message)) expect(code.includes(message)).toBe(true);
@@ -305,16 +305,16 @@ describe("readGraphError — caller reason vs operator record (#59)", () => {
     expect(readGraphError(403, bodyOf("ErrorAccessDenied", "ErrorAccessDenied")).reason).toBe("Graph denied (HTTP 403, ErrorAccessDenied)");
   });
 
-  it("property: total over any body, and the reason is always status plus an optional bounded code", () => {
-    fc.assert(
+  it("property: total over any body, and the reason is always status plus an optional bounded code", async () => {
+    await fc.assert(
       fc.property(status, fc.anything(), (s, body) => {
         expect(readGraphError(s, body).reason).toMatch(REASON_SHAPE);
       }),
     );
   });
 
-  it("property: the operator record keeps the message, cut to its first 500 characters", () => {
-    fc.assert(
+  it("property: the operator record keeps the message, cut to its first 500 characters", async () => {
+    await fc.assert(
       fc.property(status, fc.string({ maxLength: 1_200 }), (s, message) => {
         const kept = readGraphError(s, bodyOf("code", message)).upstream.message ?? "";
         expect(kept.startsWith(message.slice(0, 500))).toBe(true);

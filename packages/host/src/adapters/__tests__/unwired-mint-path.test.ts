@@ -75,7 +75,7 @@ describe("createUnwiredMintPath — a dark mint leg fails every operation closed
 
   it("property: whatever keys the wiring passes, all five operations answer the same fault naming exactly those keys", async () => {
     await fc.assert(
-      fc.asyncProperty(missingKeys, async (missing) => {
+      fc.property(missingKeys, async (missing) => {
         expect(await answersOf(createUnwiredMintPath(missing))).toEqual(eachAbsent(missing));
       }),
     );

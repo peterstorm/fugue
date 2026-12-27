@@ -271,8 +271,8 @@ const permissionListArb = fc
 const scopeTokens = (scope: string): string[] => scope.split(" ");
 
 describe("delegated scopes (ADR-0106)", () => {
-  test("delegatedScopeOf: every token is a requested permission at the audience, every requested permission appears once, never .default", () => {
-    fc.assert(
+  test("delegatedScopeOf: every token is a requested permission at the audience, every requested permission appears once, never .default", async () => {
+    await fc.assert(
       fc.property(permissionListArb, ([first, ...rest]) => {
         const scope = delegatedScopeOf({ audience: GRAPH, permissions: permissionsOf(first, ...rest) });
         const tokens = scopeTokens(scope);
@@ -288,12 +288,12 @@ describe("delegated scopes (ADR-0106)", () => {
     );
   });
 
-  test("delegatedScopeOf: the order and repeats the permissions were named with do not change the scope", () => {
+  test("delegatedScopeOf: the order and repeats the permissions were named with do not change the scope", async () => {
     // The same names, each twice, in an arbitrary order.
     const renamedArb = permissionListArb.chain((named) =>
       fc.tuple(fc.constant(named), fc.shuffledSubarray([...named, ...named], { minLength: named.length * 2 })),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(renamedArb, ([[first, ...rest], [head, ...tail]]) => {
         if (first === undefined || head === undefined) throw new Error("unreachable: both lists are non-empty");
         expect(delegatedScopeOf({ audience: GRAPH, permissions: permissionsOf(head, ...tail) })).toBe(
@@ -305,7 +305,7 @@ describe("delegated scopes (ADR-0106)", () => {
 
   test("on-behalf-of adds offline_access exactly once; refresh never asks for it", async () => {
     await fc.assert(
-      fc.asyncProperty(permissionListArb, async ([first, ...rest]) => {
+      fc.property(permissionListArb, async ([first, ...rest]) => {
         const delegated = { audience: GRAPH, permissions: permissionsOf(first, ...rest) };
         const { http, calls } = scriptedTransport(issued({ ...ACCESS_BODY, refresh_token: REFRESH_TOKEN }), issued(ACCESS_BODY));
         await requestOnBehalfOf(over(http), APP_CLIENT, USER, delegated, liveSignal());
@@ -378,7 +378,7 @@ describe("2xx answers", () => {
 
   test("every 2xx status is an issued answer", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.integer({ min: 200, max: 299 }), fc.constantFrom(...GRANT_NAMES), async (status, grant) => {
+      fc.property(fc.integer({ min: 200, max: 299 }), fc.constantFrom(...GRANT_NAMES), async (status, grant) => {
         const { http } = scriptedTransport({ status, json: { ...ACCESS_BODY, refresh_token: REFRESH_TOKEN } });
         const result = await GRANTS[grant](over(http), liveSignal());
         expect(result.ok).toBe(true);
@@ -475,7 +475,7 @@ const expectedFailure = (status: number, error: unknown, errorCodes: unknown): T
 describe("non-2xx answers", () => {
   test("every non-2xx answer of every grant is the classifier's fault for its status, error and AADSTS codes", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.constantFrom(...GRANT_NAMES),
         nonSuccessStatus,
         errorField,
@@ -569,7 +569,7 @@ describe("an error body's claims challenge", () => {
 
   test("every grant hands the classifier the parsed challenge beside the status, error and codes", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.constantFrom(...GRANT_NAMES), nonSuccessStatus, errorField, claimsChallengeArb, async (grant, status, error, claims) => {
+      fc.property(fc.constantFrom(...GRANT_NAMES), nonSuccessStatus, errorField, claimsChallengeArb, async (grant, status, error, claims) => {
         const { http } = scriptedTransport({ status, json: { error, error_codes: [50076], claims } });
         const result = await GRANTS[grant](over(http), liveSignal());
         const code = OAUTH_ERRORS.find((known) => known === error);
@@ -589,7 +589,7 @@ describe("an error body's claims challenge", () => {
       fc.constantFrom<unknown>(null, 42, true, [CA_CLAIMS_TEXT], { access_token: { capolids: { essential: true } } }),
     );
     await fc.assert(
-      fc.asyncProperty(fc.constantFrom(...GRANT_NAMES), nonSuccessStatus, errorField, refusedClaims, async (grant, status, error, claims) => {
+      fc.property(fc.constantFrom(...GRANT_NAMES), nonSuccessStatus, errorField, refusedClaims, async (grant, status, error, claims) => {
         const { http } = scriptedTransport({ status, json: { error, error_codes: [50076], claims } });
         const result = await GRANTS[grant](over(http), liveSignal());
         expect(result).toEqual({ ok: false, error: classified(grant, expectedFailure(status, error, [50076])) });

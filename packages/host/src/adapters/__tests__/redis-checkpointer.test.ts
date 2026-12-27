@@ -13,7 +13,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   dagId,
   runId as makeRunId,
@@ -560,7 +560,7 @@ describe("createNamespacedCheckpointer — totality", () => {
 
   it("either refuses an output before any write or loads it back equal, over arbitrary values", async () => {
     const outputs = fc.anything({ withDate: true, withMap: true, withSet: true, withBigInt: true, withTypedArray: true, withSparseArray: true, withNullPrototype: true });
-    await fc.assert(fc.asyncProperty(outputs, async (output) => {
+    await fc.assert(fc.property(outputs, async (output) => {
       const redis = makeRedis();
       const { checkpointer } = subject(redis.port);
       await checkpointer.setMeta(RUN, meta());

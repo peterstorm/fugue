@@ -410,7 +410,7 @@ describe("composeRunAuthorityWiring: the mint path's adapters, selected from one
 
   test("FR-015, NFR-010: with either mint leg dark every app acquisition fails authority-unconfigured naming every missing key, with zero realm and Entra requests", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.record({ credentials: fc.boolean(), tenant: fc.boolean(), identities: fc.boolean(), model: fc.constantFrom<Model>("agent-id", "app-registration") }),
         async ({ credentials, tenant, identities, model }) => {
           fc.pre(!(credentials && tenant && identities));
@@ -503,7 +503,7 @@ describe("composeRunAuthorityWiring: delegated custody", () => {
   test("FR-008: a non-delegating leg refuses every delegated run delegation-unconfigured naming each unset key, and its establishment is unwired: zero egress, zero custody writes", async () => {
     const delegating = worldOf(envOf("agent-id"));
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.subarray<DelegationKey>(["DELEGATED_CUSTODY_KEYS", "DELEGATED_CLIENT_APPS", "DELEGATED_SCOPE"], { minLength: 1 }),
         async (unset) => {
           const dark = worldOf(without(envOf("agent-id"), unset));
@@ -608,7 +608,12 @@ describe("composeRunAuthorityWiring: IN-21, the boot BrokeringNow", () => {
 describe("composeRunAuthorityWiring: delegatedAudience (INV-5) and verifyReauthorization", () => {
   /** The owner's named audience, with the deployment's tenant and delegated scope (DELEGATION_KEYS). */
   const audienceAnswer = (audience: string) =>
-    ({ kind: "audience", audience: audience as EntraClientId, tenant: TENANT as EntraTenantId, scope: "access_agent" as DelegatedScope }) as const;
+    (({
+      kind: "audience",
+      audience: audience as EntraClientId,
+      tenant: TENANT as EntraTenantId,
+      scope: "access_agent" as DelegatedScope
+    }) as const);
 
   test("INV-5: the audience is the owner's answer for the wired directory: the agent's own blueprint, its own app, agent-unmapped, or delegation-unconfigured", () => {
     const agentId = wiringOf(worldOf(envOf("agent-id")));
@@ -721,9 +726,9 @@ describe("composeRunAuthorityWiring: assigned scopes the boot catalog does not d
     }
   });
 
-  test("the boot warning names exactly the catalog's uncataloguedAssignmentsOf pairs, in assignment order, or is absent", () => {
+  test("the boot warning names exactly the catalog's uncataloguedAssignmentsOf pairs, in assignment order, or is absent", async () => {
     const POOL = [MAIL_SEND, SITES_READ, DYNAMICS_READ, "msgraph:calendar.read", "crm:contacts.read"] as const;
-    fc.assert(
+    await fc.assert(
       fc.property(fc.dictionary(fc.constantFrom(AGENT, IDLE, "fugue-agent-other"), fc.subarray([...POOL])), (raw) => {
         const env = envOf("agent-id", { AGENT_CLIENT_SCOPES: JSON.stringify(raw) });
         const w = worldOf(env);

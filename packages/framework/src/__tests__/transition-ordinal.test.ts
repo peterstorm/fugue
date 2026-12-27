@@ -4,7 +4,7 @@
 // and the dedup-key preimage's injectivity.
 
 import { describe, it, expect } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   GENESIS_TRANSITIONS,
   nextTransitionOrdinal,
@@ -93,8 +93,8 @@ describe("transitionDedupPreimage", () => {
   const awkward = fc.string({ unit: fc.constantFrom("|", ":", "1", "a", "0", "<", ">"), maxLength: 8 });
   const eventArb = fc.oneof(awkward.map((type) => ({ type })), fc.constant({}), fc.constant(null));
 
-  it("property: distinct (ordinal, prevStateKey, event type) triples never share a preimage", () => {
-    fc.assert(
+  it("property: distinct (ordinal, prevStateKey, event type) triples never share a preimage", async () => {
+    await fc.assert(
       fc.property(ordinalArb, awkward, eventArb, ordinalArb, awkward, eventArb, (o1, k1, e1, o2, k2, e2) => {
         const typeOf = (e: unknown): string =>
           typeof e === "object" && e !== null && "type" in e && typeof e.type === "string" ? e.type : "<event>";

@@ -35,7 +35,9 @@ const model = () => {
 };
 
 const checkpointOf = async (dag: DagDef, input: unknown, capabilities: object): Promise<string> => {
-  const scenario = { dag, input, capabilities, onHumanReview: () => ({ kind: "approve" }) as const };
+  const scenario = { dag, input, capabilities, onHumanReview: () => (({
+    kind: "approve"
+  }) as const) };
   const store = createDurableStore(scenario);
   if (!store.ok) throw new Error(store.error.kind);
   const { result } = await runProcess(scenario, store.value);
@@ -182,7 +184,7 @@ describe("replayRun", () => {
     const world = outside();
     const recorded = await record(letters(world));
     const alone = defineLinearDag({ id: "one", nodes: [createLlmNode({ id: "write", inputSchema: Text, outputSchema: Text, model: "m1", promptName: "write", buildInput: (input) => input })] });
-    expect((await replay({ ...await record(alone), manifest: undefined }, alone)).asked).toEqual(["m1"]);
+    expect((await replay({ ...(await record(alone)), manifest: undefined }, alone)).asked).toEqual(["m1"]);
     expect((await replay({ ...recorded, changedMidRun: new Set(["write"]) }, letters(world))).asked).toEqual(["m1"]);
     // A prompt that neither run could resolve is not the same prompt.
     const unresolved = { ...recorded.manifest!, nodes: recorded.manifest!.nodes.map((node) => ({ ...node, llm: node.llm && { ...node.llm, prompt: null } })) };
@@ -381,7 +383,7 @@ describe("any two versions", () => {
     letters(world, { model: name, clean: (text) => (upper ? text.toUpperCase() : text) });
 
   it("never reach outside, and ask the model exactly when its call differs from the recorded one", async () => {
-    await fc.assert(fc.asyncProperty(version, version, async (then, now) => {
+    await fc.assert(fc.property(version, version, async (then, now) => {
       const world = outside();
       const recorded = await record(at(world, then), INPUT, { prompts: promptsOf({ write: then.prompt }) });
       const { asked, result } = await replay(recorded, at(world, now), { prompts: { write: now.prompt } });

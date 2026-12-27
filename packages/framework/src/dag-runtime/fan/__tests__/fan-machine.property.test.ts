@@ -21,7 +21,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { fanStep, initFan, isFanDone, type FanCommand, type FanConfig, type FanEvent, type FanState } from "../fan-machine.js";
 import { ceilingsOfRemaining } from "../seed.js";
 import { remainingFor, type Remaining } from "../../../types/budget-capability.js";
@@ -220,8 +220,8 @@ const dispatchSites = (t: Trace) =>
 const anySeed = fc.option(seedArb, { nil: null, freq: 2 });
 
 describe("LC-1 laws over arbitrary interleavings", () => {
-  it("in-flight ≤ C at every step; fan-done only at in-flight 0; never stalls (FR-003)", () => {
-    fc.assert(fc.property(configArb(anySeed), planArb(), (config, plan) => {
+  it("in-flight ≤ C at every step; fan-done only at in-flight 0; never stalls (FR-003)", async () => {
+    await fc.assert(fc.property(configArb(anySeed), planArb(), (config, plan) => {
       const t = drive(config, plan);
       expect(t.stalled).toBe(false);
       for (const s of t.steps) expect(s.outstanding).toBeLessThanOrEqual(config.effective);
@@ -231,8 +231,8 @@ describe("LC-1 laws over arbitrary interleavings", () => {
     }), RUNS);
   });
 
-  it("starts are strictly ascending, each index once; replayed indices are replayed, never dispatched", () => {
-    fc.assert(fc.property(configArb(anySeed), planArb(), (config, plan) => {
+  it("starts are strictly ascending, each index once; replayed indices are replayed, never dispatched", async () => {
+    await fc.assert(fc.property(configArb(anySeed), planArb(), (config, plan) => {
       const starts = startsOf(allCommands(drive(config, plan)));
       const indices = starts.map((c) => c.index as number);
       expect(indices).toEqual([...indices].sort((a, b) => a - b));
@@ -244,8 +244,8 @@ describe("LC-1 laws over arbitrary interleavings", () => {
     }), RUNS);
   });
 
-  it("unseeded: the first min(C, unreplayed) dispatches are unprojected; every later budgeted dispatch is projected (AS-009, AS-010)", () => {
-    fc.assert(fc.property(configArb(fc.constant(null)), planArb(), (config, plan) => {
+  it("unseeded: the first min(C, unreplayed) dispatches are unprojected; every later budgeted dispatch is projected (AS-009, AS-010)", async () => {
+    await fc.assert(fc.property(configArb(fc.constant(null)), planArb(), (config, plan) => {
       const t = drive(config, plan);
       const probe = Math.min(config.effective, unreplayedOf(config));
       const cs = allCommands(t);
@@ -262,12 +262,12 @@ describe("LC-1 laws over arbitrary interleavings", () => {
     }), RUNS);
   });
 
-  it("seeded and raised: no unprojected dispatch — projection precedes every budgeted dispatch, the first included (AS-056)", () => {
+  it("seeded and raised: no unprojected dispatch — projection precedes every budgeted dispatch, the first included (AS-056)", async () => {
     const arb = seedArb.chain((seed) => fc.tuple(
       configArb(fc.constant(seed)),
       raisedArb(seed).chain((first) => planArb(raisedArb(seed)).map((p) => ({ ...p, admissions: [first, ...p.admissions] }))),
     ));
-    fc.assert(fc.property(arb, ([config, plan]) => {
+    await fc.assert(fc.property(arb, ([config, plan]) => {
       for (const site of dispatchSites(drive(config, plan))) {
         if (isBudgeted(site.admission)) {
           expect(site.previous?.type === "emit-projection" && site.previous.record.verdict).toBe("admit");
@@ -276,8 +276,8 @@ describe("LC-1 laws over arbitrary interleavings", () => {
     }), RUNS);
   });
 
-  it("no start once a drain began: after a failure, an abort or a refusal verdict (AS-019, AS-010)", () => {
-    fc.assert(fc.property(configArb(anySeed), planArb(), (config, plan) => {
+  it("no start once a drain began: after a failure, an abort or a refusal verdict (AS-019, AS-010)", async () => {
+    await fc.assert(fc.property(configArb(anySeed), planArb(), (config, plan) => {
       let draining = false;
       for (const s of drive(config, plan).steps) {
         if (s.event.type === "abort") draining = true;
@@ -290,8 +290,8 @@ describe("LC-1 laws over arbitrary interleavings", () => {
     }), RUNS);
   });
 
-  it("reduces in index order iff no failure, refusal or abort occurred (SC-003, FR-005, FR-016)", () => {
-    fc.assert(fc.property(configArb(anySeed), planArb(), (config, plan) => {
+  it("reduces in index order iff no failure, refusal or abort occurred (SC-003, FR-005, FR-016)", async () => {
+    await fc.assert(fc.property(configArb(anySeed), planArb(), (config, plan) => {
       const t = drive(config, plan);
       const cs = allCommands(t);
       const [finish] = finishesOf(cs);
@@ -305,8 +305,8 @@ describe("LC-1 laws over arbitrary interleavings", () => {
     }), RUNS);
   });
 
-  it("primary = lowest failed index, secondaries complete and ascending, refusal attached when present (SC-006, FR-021, FR-025)", () => {
-    fc.assert(fc.property(configArb(anySeed), planArb(), (config, plan) => {
+  it("primary = lowest failed index, secondaries complete and ascending, refusal attached when present (SC-006, FR-021, FR-025)", async () => {
+    await fc.assert(fc.property(configArb(anySeed), planArb(), (config, plan) => {
       const t = drive(config, plan);
       const cs = allCommands(t);
       const failedIdx = t.steps.flatMap((s) => (s.event.type === "slot-settled" && s.event.outcome.kind === "failed"
@@ -329,8 +329,8 @@ describe("LC-1 laws over arbitrary interleavings", () => {
     }), RUNS);
   });
 
-  it("a refusal counts every saved child, drain completions included (FR-022), and is persisted before finish (FR-026)", () => {
-    fc.assert(fc.property(configArb(anySeed), planArb(), (config, plan) => {
+  it("a refusal counts every saved child, drain completions included (FR-022), and is persisted before finish (FR-026)", async () => {
+    await fc.assert(fc.property(configArb(anySeed), planArb(), (config, plan) => {
       const t = drive(config, plan);
       const cs = allCommands(t);
       const tail = cs.slice(-3).map((c) => c.type);
@@ -356,14 +356,14 @@ describe("LC-1 laws over arbitrary interleavings", () => {
     }), RUNS);
   });
 
-  it("fan-done is absorbing: every later event returns the same state and no commands", () => {
+  it("fan-done is absorbing: every later event returns the same state and no commands", async () => {
     const eventArb: fc.Arbitrary<FanEvent> = fc.oneof(
       remainingArb.map((admission): FanEvent => ({ type: "start", admission })),
       fc.constant<FanEvent>({ type: "abort" }),
       fc.tuple(fc.nat(20), remainingArb, sampleArb).map(([i, admission, sample]): FanEvent =>
         ({ type: "slot-settled", index: mapIndex(i), admission, outcome: { kind: "completed", value: i, sample } })),
     );
-    fc.assert(fc.property(configArb(anySeed), planArb(), fc.array(eventArb, { maxLength: 6 }), (config, plan, extra) => {
+    await fc.assert(fc.property(configArb(anySeed), planArb(), fc.array(eventArb, { maxLength: 6 }), (config, plan, extra) => {
       const t = drive(config, plan);
       const done = t.steps[t.steps.length - 1]?.after;
       if (done === undefined) throw new Error("empty trace");
@@ -377,12 +377,12 @@ describe("LC-1 laws over arbitrary interleavings", () => {
 });
 
 describe("sticky refusal (AD-11, SC-008 core, FR-017)", () => {
-  it("seed + ceilings not raised + unreplayed > 0 ⇒ 0 dispatches and fan-budget-refused, for any remainder and samples", () => {
+  it("seed + ceilings not raised + unreplayed > 0 ⇒ 0 dispatches and fan-budget-refused, for any remainder and samples", async () => {
     const arb = seedArb.chain((seed) => fc.tuple(
       configArb(fc.constant(seed)).filter((c) => unreplayedOf(c) > 0),
       notRaisedArb(seed),
     ));
-    fc.assert(fc.property(arb, ([config, admission]) => {
+    await fc.assert(fc.property(arb, ([config, admission]) => {
       const { state, commands } = fanStep(initFan(config), { type: "start", admission });
       expect(commands.map((c) => c.type)).toEqual(["emit-refused", "persist-seed", "finish"]);
       expect(isFanDone(state)).toBe(true);
@@ -403,12 +403,12 @@ describe("sticky refusal (AD-11, SC-008 core, FR-017)", () => {
     }), RUNS);
   });
 
-  it("is deterministic: the same seed and snapshot refuse identically on every resume", () => {
+  it("is deterministic: the same seed and snapshot refuse identically on every resume", async () => {
     const arb = seedArb.chain((seed) => fc.tuple(
       configArb(fc.constant(seed)).filter((c) => unreplayedOf(c) > 0),
       notRaisedArb(seed),
     ));
-    fc.assert(fc.property(arb, ([config, admission]) => {
+    await fc.assert(fc.property(arb, ([config, admission]) => {
       const a = fanStep(initFan(config), { type: "start", admission }).commands;
       const b = fanStep(initFan(config), { type: "start", admission }).commands;
       expect(a).toEqual(b);
@@ -417,9 +417,9 @@ describe("sticky refusal (AD-11, SC-008 core, FR-017)", () => {
 });
 
 describe("C = 1 is the sequential fan (FR-004)", () => {
-  it("starts 0, 1, 2, … one at a time and stops at the first failure", () => {
+  it("starts 0, 1, 2, … one at a time and stops at the first failure", async () => {
     const arb = configArb(fc.constant(null)).map((c) => ({ ...c, effective: childConcurrency(1) }));
-    fc.assert(fc.property(arb, planArb(fc.constant<Remaining>(UNBUDGETED)).map((p) => ({ ...p, abortAt: null })), (config, plan) => {
+    await fc.assert(fc.property(arb, planArb(fc.constant<Remaining>(UNBUDGETED)).map((p) => ({ ...p, abortAt: null })), (config, plan) => {
       const t = drive(config, plan);
       for (const s of t.steps) expect(s.outstanding).toBeLessThanOrEqual(1);
       const indices = startsOf(allCommands(t)).map((c) => c.index as number);

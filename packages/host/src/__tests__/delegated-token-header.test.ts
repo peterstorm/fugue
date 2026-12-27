@@ -79,8 +79,8 @@ describe("parseDelegatedTokenHeader", () => {
     }
   });
 
-  test("FR-036: property — Bearer over any compact JWS shape is present with that token", () => {
-    fc.assert(
+  test("FR-036: property — Bearer over any compact JWS shape is present with that token", async () => {
+    await fc.assert(
       fc.property(compactJwt, (token) => {
         const parsed = parseDelegatedTokenHeader(`Bearer ${token}`);
         return parsed.kind === "present" && revealSecret(parsed.token) === token;
@@ -88,8 +88,8 @@ describe("parseDelegatedTokenHeader", () => {
     );
   });
 
-  test("AS-023: property — a value without the Bearer scheme is malformed, carrying nothing of it", () => {
-    fc.assert(
+  test("AS-023: property — a value without the Bearer scheme is malformed, carrying nothing of it", async () => {
+    await fc.assert(
       fc.property(
         fc.string().filter((value) => !/^bearer /i.test(value)),
         (value) => {
@@ -99,8 +99,8 @@ describe("parseDelegatedTokenHeader", () => {
     );
   });
 
-  test("AS-023: property — a Bearer value that is not a compact JWS shape is malformed", () => {
-    fc.assert(
+  test("AS-023: property — a Bearer value that is not a compact JWS shape is malformed", async () => {
+    await fc.assert(
       fc.property(
         fc.string().filter((token) => !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)),
         (token) => {

@@ -2,7 +2,7 @@
 // Asserts `fromJson(toJson(x))` structurally equals `x` for all supported types.
 
 import { describe, expect, test } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { toJson, fromJson } from "../state-machine/serialize.js";
 
 // ---------------------------------------------------------------------------
@@ -87,8 +87,8 @@ function deepEqual(a: unknown, b: unknown): boolean {
 // ---------------------------------------------------------------------------
 
 describe("serialize/deserialize round-trip (property)", () => {
-  test("fromJson(toJson(x)) === x for arbitrary nested structures", () => {
-    fc.assert(
+  test("fromJson(toJson(x)) === x for arbitrary nested structures", async () => {
+    await fc.assert(
       fc.property(nestedArb, (value) => {
         const json = toJson(value);
         const restored = fromJson(json);
@@ -98,8 +98,8 @@ describe("serialize/deserialize round-trip (property)", () => {
     );
   });
 
-  test("toJson produces valid JSON", () => {
-    fc.assert(
+  test("toJson produces valid JSON", async () => {
+    await fc.assert(
       fc.property(nestedArb, (value) => {
         const json = toJson(value);
         expect(() => JSON.parse(json)).not.toThrow();
@@ -108,8 +108,8 @@ describe("serialize/deserialize round-trip (property)", () => {
     );
   });
 
-  test("nested Maps within Sets are preserved", () => {
-    fc.assert(
+  test("nested Maps within Sets are preserved", async () => {
+    await fc.assert(
       fc.property(
         fc.array(
           fc.tuple(fc.string({ minLength: 1, maxLength: 5 }), fc.integer()),

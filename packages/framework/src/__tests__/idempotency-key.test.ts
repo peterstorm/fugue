@@ -240,7 +240,7 @@ describe("idempotencyKeyFor", () => {
     return result.value;
   };
 
-  it("gives two commands the same key exactly when scope and author's key are the same", () => {
+  it("gives two commands the same key exactly when scope and author's key are the same", async () => {
     const text = fc.constantFrom("a", "b", "null", "a\",\"b", "[\"a\"]");
     const id = fc.constantFrom("a", "b", "null", "child", "map");
     type Command = Readonly<{ namespace: string | undefined; dag: string; node: string; item: number | undefined; key: string }>;
@@ -260,7 +260,7 @@ describe("idempotencyKeyFor", () => {
         node, key,
       );
     };
-    fc.assert(fc.property(command, command, (one, other) => {
+    await fc.assert(fc.property(command, command, (one, other) => {
       expect(keyOf(one) === keyOf(other)).toBe(Bun.deepEquals(one, other));
     }), { numRuns: 2000 });
   });

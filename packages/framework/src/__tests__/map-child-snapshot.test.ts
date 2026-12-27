@@ -150,8 +150,8 @@ describe("mapped evaluator definitions are owned execution snapshots", () => {
     expect(requests[0]!.user).toContain("original rubric");
   });
 
-  it("owns both rubric variants and arbitrary criteria values without freezing caller data", () => {
-    fc.assert(fc.property(fc.array(fc.string()), fc.string(), fc.boolean(), (criteria, text, template) => {
+  it("owns both rubric variants and arbitrary criteria values without freezing caller data", async () => {
+    await fc.assert(fc.property(fc.array(fc.string()), fc.string(), fc.boolean(), (criteria, text, template) => {
       const f = fixture();
       const rubric: EvalJudgeRubric = template ? { source: "template", templateId: text } : { source: "inline", text };
       const { judge } = judgeFixture(rubric);
@@ -277,8 +277,8 @@ describe("mapped child eligibility covers the owned execution snapshot", () => {
     expect(extractorCalls).toBe(0);
   });
 
-  it("never brands an owned profile containing an unsupported accessor-supplied extractor", () => {
-    fc.assert(fc.property(fc.integer({ min: 0, max: 6 }), (safeReads) => {
+  it("never brands an owned profile containing an unsupported accessor-supplied extractor", async () => {
+    await fc.assert(fc.property(fc.integer({ min: 0, max: 6 }), (safeReads) => {
       const f = fixture();
       let reads = 0;
       const extract = () => witnessValue("version", "v1");

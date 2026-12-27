@@ -7,7 +7,7 @@
 // being the very value on the proven object, and the rejections.
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { parseNodeStateRecord } from "../checkpoint/checkpointer.js";
 import { ID_PATTERN } from "../types/ids.js";
 
@@ -16,8 +16,8 @@ const completedAtArb = fc
   .date({ min: new Date("1970-01-01T00:00:00.000Z"), max: new Date("9999-12-31T23:59:59.999Z"), noInvalidDate: true });
 
 describe("parseNodeStateRecord — returns the proven record, output included", () => {
-  it("round-trips every valid stored record, pass-through output included", () => {
-    fc.assert(
+  it("round-trips every valid stored record, pass-through output included", async () => {
+    await fc.assert(
       fc.property(nodeIdArb, completedAtArb, fc.jsonValue(), (nodeId, completedAt, output) => {
         const stored: unknown = JSON.parse(
           JSON.stringify({ nodeId, output, completedAt: completedAt.toISOString() }),
@@ -49,8 +49,8 @@ describe("parseNodeStateRecord — returns the proven record, output included", 
     if (parsed.ok) expect(parsed.value.output).toBeUndefined();
   });
 
-  it("rejects every non-object record before reading any field", () => {
-    fc.assert(
+  it("rejects every non-object record before reading any field", async () => {
+    await fc.assert(
       fc.property(
         fc.oneof(fc.constant(null), fc.string(), fc.double(), fc.boolean(), fc.array(fc.jsonValue())),
         (raw) => {

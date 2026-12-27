@@ -103,8 +103,8 @@ const sameEntry = (a: CredentialCacheKey, b: CredentialCacheKey): boolean => {
 };
 
 describe("cacheKeyOf — the credential cache key ADT (FR-014)", () => {
-  it("FR-014: is injective across (identity, mode, oid, capability): two keys encode equal iff they name the same entry", () => {
-    fc.assert(
+  it("FR-014: is injective across (identity, mode, oid, capability): two keys encode equal iff they name the same entry", async () => {
+    await fc.assert(
       fc.property(credentialKeyArb, credentialKeyArb, (a, b) => {
         expect(cacheKeyOf(a) === cacheKeyOf(b)).toBe(sameEntry(a, b));
       }),
@@ -112,8 +112,8 @@ describe("cacheKeyOf — the credential cache key ADT (FR-014)", () => {
     );
   });
 
-  it("FR-014: is deterministic: the same key always encodes to the same string, so the cell dedupes on it", () => {
-    fc.assert(
+  it("FR-014: is deterministic: the same key always encodes to the same string, so the cell dedupes on it", async () => {
+    await fc.assert(
       fc.property(credentialKeyArb, (k) => {
         expect(cacheKeyOf(k)).toBe(cacheKeyOf(structuredClone(k)));
       }),
@@ -185,8 +185,8 @@ describe("cacheKeyOf — injective whatever its components contain", () => {
           { mode: "delegated", identity, oid: oid as EntraObjectId, capability };
     });
 
-  it("FR-014: two keys encode equal iff they name the same entry, even when components carry U+001F, digits or ':'", () => {
-    fc.assert(
+  it("FR-014: two keys encode equal iff they name the same entry, even when components carry U+001F, digits or ':'", async () => {
+    await fc.assert(
       fc.property(confusableKeyArb, confusableKeyArb, (a, b) => {
         expect(cacheKeyOf(a) === cacheKeyOf(b)).toBe(sameEntry(a, b));
       }),
@@ -338,8 +338,8 @@ describe("store — sweeps stale entries at store time (A2: bounded growth, no e
 // ───────────────────────────────────────────────────────────────────────────
 
 describe("SC-008 property: a key is reused (not re-minted) within its TTL window", () => {
-  it("any two lookups inside [storedAt, storedAt+ttl) see the same fresh entry", () => {
-    fc.assert(
+  it("any two lookups inside [storedAt, storedAt+ttl) see the same fresh entry", async () => {
+    await fc.assert(
       fc.property(
         credentialKeyArb, // the credential cache key
         fc.string(), // token value
@@ -368,8 +368,8 @@ describe("SC-008 property: a key is reused (not re-minted) within its TTL window
     );
   });
 
-  it("at or beyond the window boundary the entry is a miss (mint is then required)", () => {
-    fc.assert(
+  it("at or beyond the window boundary the entry is a miss (mint is then required)", async () => {
+    await fc.assert(
       fc.property(
         credentialKeyArb,
         fc.string(),
@@ -398,8 +398,8 @@ describe("SC-008 property: a key is reused (not re-minted) within its TTL window
 describe("effectiveTtlMs — early-refresh margin with a half-lifetime floor", () => {
   const expiresInSec = fc.integer({ min: 1, max: 86_400 });
 
-  it("caches strictly inside the real lifetime and never below half of it", () => {
-    fc.assert(
+  it("caches strictly inside the real lifetime and never below half of it", async () => {
+    await fc.assert(
       fc.property(expiresInSec, (sec) => {
         const lifetimeMs = sec * 1000;
         const ttl = effectiveTtlMs(sec);
@@ -409,16 +409,16 @@ describe("effectiveTtlMs — early-refresh margin with a half-lifetime floor", (
     );
   });
 
-  it("refreshes exactly TOKEN_REFRESH_SKEW_MS early once the lifetime affords the full margin", () => {
-    fc.assert(
+  it("refreshes exactly TOKEN_REFRESH_SKEW_MS early once the lifetime affords the full margin", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: (2 * TOKEN_REFRESH_SKEW_MS) / 1000, max: 86_400 }), (sec) => {
         expect(sec * 1000 - effectiveTtlMs(sec)).toBe(TOKEN_REFRESH_SKEW_MS);
       }),
     );
   });
 
-  it("is monotone: a longer-lived token is never cached for less time", () => {
-    fc.assert(
+  it("is monotone: a longer-lived token is never cached for less time", async () => {
+    await fc.assert(
       fc.property(expiresInSec, expiresInSec, (a, b) => {
         const [shorter, longer] = a <= b ? [a, b] : [b, a];
         expect(effectiveTtlMs(shorter)).toBeLessThanOrEqual(effectiveTtlMs(longer));
@@ -426,8 +426,8 @@ describe("effectiveTtlMs — early-refresh margin with a half-lifetime floor", (
     );
   });
 
-  it("is total over every double: always a finite number >= 0, and 0 exactly for a non-finite or non-positive lifetime", () => {
-    fc.assert(
+  it("is total over every double: always a finite number >= 0, and 0 exactly for a non-finite or non-positive lifetime", async () => {
+    await fc.assert(
       fc.property(fc.double(), (sec) => {
         const ttl = effectiveTtlMs(sec);
         expect(Number.isFinite(ttl)).toBe(true);
@@ -446,8 +446,8 @@ describe("effectiveTtlMs — early-refresh margin with a half-lifetime floor", (
 });
 
 describe("store — an uncacheable (0 TTL) token is never bound", () => {
-  it("for any lifetime effectiveTtlMs reads as uncacheable, the stored key is a miss at the store instant and the input entry for the key is superseded", () => {
-    fc.assert(
+  it("for any lifetime effectiveTtlMs reads as uncacheable, the stored key is a miss at the store instant and the input entry for the key is superseded", async () => {
+    await fc.assert(
       fc.property(
         fc.oneof(fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY, 0), fc.double({ max: 0 })),
         fc.nat({ max: 1_000_000 }),

@@ -41,16 +41,16 @@ describe("decodeWaitStatus (pure)", () => {
     expect(decodeWaitStatus(0xffff)).toEqual({ kind: "unrecognized", rawStatus: 0xffff }); // continued
   });
 
-  test("round trip: every exit code the kernel encodes decodes back to that exit", () => {
-    fc.assert(
+  test("round trip: every exit code the kernel encodes decodes back to that exit", async () => {
+    await fc.assert(
       fc.property(exitCodeArb, (code) => {
         expect(decodeWaitStatus(kernelStatusOf({ kind: "exited", code }))).toEqual({ kind: "exited", code });
       }),
     );
   });
 
-  test("round trip: every signal death decodes back to its signal, core dump or not", () => {
-    fc.assert(
+  test("round trip: every signal death decodes back to its signal, core dump or not", async () => {
+    await fc.assert(
       fc.property(signalArb, fc.boolean(), (signal, core) => {
         expect(decodeWaitStatus(kernelStatusOf({ kind: "signaled", signal, core }))).toEqual({ kind: "signaled", signal });
       }),
@@ -65,8 +65,8 @@ describe("exitCodeOf (pure — mirrors what Bun's proc.exited resolves)", () => 
     expect(exitCodeOf({ kind: "unrecognized", rawStatus: 0xffff })).toBe(ABNORMAL_SUPERVISOR_EXIT);
   });
 
-  test("invariant: any 16-bit wait status maps to an exit code in [-1, 255] — the loop always gets a usable code", () => {
-    fc.assert(
+  test("invariant: any 16-bit wait status maps to an exit code in [-1, 255] — the loop always gets a usable code", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 0, max: 0xffff }), (raw) => {
         const code = exitCodeOf(decodeWaitStatus(raw));
         expect(code).toBeGreaterThanOrEqual(ABNORMAL_SUPERVISOR_EXIT);
@@ -75,8 +75,8 @@ describe("exitCodeOf (pure — mirrors what Bun's proc.exited resolves)", () => 
     );
   });
 
-  test("exit codes and signal deaths never collide: a signal death is always > 128", () => {
-    fc.assert(
+  test("exit codes and signal deaths never collide: a signal death is always > 128", async () => {
+    await fc.assert(
       fc.property(signalArb, fc.boolean(), (signal, core) => {
         expect(exitCodeOf(decodeWaitStatus(kernelStatusOf({ kind: "signaled", signal, core })))).toBeGreaterThan(128);
       }),
@@ -150,7 +150,7 @@ describe("resolveSupervisorExit (pure — who collected the supervisor?)", () =>
     expect(supervisorExitCode(exit)).toBe(ABNORMAL_SUPERVISOR_EXIT);
   });
 
-  test("precedence: for ANY owner outcome and reap record, the code is the owner's resolved one, else the recorded one, else abnormal", () => {
+  test("precedence: for ANY owner outcome and reap record, the code is the owner's resolved one, else the recorded one, else abnormal", async () => {
     const outcomeArb: fc.Arbitrary<OwnerWaitOutcome> = fc.oneof(
       fc.record({ kind: fc.constant("resolved" as const), exitCode: fc.option(exitCodeArb, { nil: null }) }),
       fc.constant({ kind: "already-reaped" as const }),
@@ -160,7 +160,7 @@ describe("resolveSupervisorExit (pure — who collected the supervisor?)", () =>
       fc.integer({ min: 0, max: 0xffff }).map((raw) => decodeWaitStatus(raw)),
       { nil: undefined },
     );
-    fc.assert(
+    await fc.assert(
       fc.property(outcomeArb, reapedArb, (outcome, reaped) => {
         // A reap record wins over ANY rejection of the owner's wait; only a
         // resolved owner wait outranks it (the reaper cannot have collected then).

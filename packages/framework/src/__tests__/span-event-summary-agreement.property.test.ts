@@ -93,8 +93,8 @@ describe("span-side and event-side run summaries agree on what the policy reads"
   // The generated runs attempt every node they touch. A node skipped on a
   // checkpoint has an event but no span, so nodeCount differs for it by design
   // (RunSummary.nodeCount); the shared policies read status and retries.
-  it("retries and status are equal for every run, and node count for runs of attempted nodes", () => {
-    fc.assert(
+  it("retries and status are equal for every run, and node count for runs of attempted nodes", async () => {
+    await fc.assert(
       fc.property(runArb, (run) => {
         const fromSpans = spanSummaryOf(run);
         const fromEvents = eventSummaryOf(run);
@@ -106,9 +106,9 @@ describe("span-side and event-side run summaries agree on what the policy reads"
     );
   });
 
-  it("the host's errors-and-retries policy decides alike on both sides", () => {
+  it("the host's errors-and-retries policy decides alike on both sides", async () => {
     const policy = anyOf(errorOnly(), hadRetry());
-    fc.assert(
+    await fc.assert(
       fc.property(runArb, (run) => {
         expect(policy.shouldFlush(spanSummaryOf(run))).toBe(policy.shouldFlush(eventSummaryOf(run)));
       }),

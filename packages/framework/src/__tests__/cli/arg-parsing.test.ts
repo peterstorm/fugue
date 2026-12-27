@@ -23,8 +23,8 @@ const checkedNumber: fc.Arbitrary<Checked<number>> = fc.oneof(
 const problemsOf = (c: Checked<unknown>): readonly string[] => (c.ok ? [] : c.problems);
 
 describe("Checked combinators", () => {
-  it("all: passes with every value in order exactly when every check passes", () => {
-    fc.assert(
+  it("all: passes with every value in order exactly when every check passes", async () => {
+    await fc.assert(
       fc.property(fc.array(checkedNumber, { maxLength: 6 }), (checks) => {
         const combined = all(...checks);
         if (checks.every((c) => c.ok)) {
@@ -36,8 +36,8 @@ describe("Checked combinators", () => {
     );
   });
 
-  it("all: a failure carries every failed check's problems, in argument order, and is never empty", () => {
-    fc.assert(
+  it("all: a failure carries every failed check's problems, in argument order, and is never empty", async () => {
+    await fc.assert(
       fc.property(fc.array(checkedNumber, { maxLength: 6 }), (checks) => {
         const combined = all(...checks);
         if (!combined.ok) {
@@ -48,8 +48,8 @@ describe("Checked combinators", () => {
     );
   });
 
-  it("all: concatenation is associative — grouping checks never changes the problems", () => {
-    fc.assert(
+  it("all: concatenation is associative — grouping checks never changes the problems", async () => {
+    await fc.assert(
       fc.property(checkedNumber, checkedNumber, checkedNumber, (a, b, c) => {
         expect(problemsOf(all(all(a, b), c))).toEqual(problemsOf(all(a, all(b, c))));
       }),
@@ -103,8 +103,8 @@ describe("scanArgs", () => {
     expect(scanArgs(["--team", "a", "--team"], SPEC).value("--team")).toBeUndefined();
   });
 
-  it("any argument list without flags yields its first element as the positional and one problem per extra", () => {
-    fc.assert(
+  it("any argument list without flags yields its first element as the positional and one problem per extra", async () => {
+    await fc.assert(
       fc.property(fc.array(problem, { maxLength: 6 }), (args) => {
         const scanned = scanArgs(args, SPEC);
         expect(scanned.positional).toBe(args[0]);

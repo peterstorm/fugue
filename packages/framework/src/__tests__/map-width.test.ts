@@ -422,8 +422,8 @@ describe("resolveMappedItems — the three arms (FR-F1-003/004/005)", () => {
 });
 
 describe("resolveMappedItems — properties", () => {
-  it("width always equals items.length on every success", () => {
-    fc.assert(
+  it("width always equals items.length on every success", async () => {
+    await fc.assert(
       fc.property(fc.array(fc.anything(), { maxLength: 25 }), (items) => {
         const result = resolveMappedItems(NODE, { items }, FROM, MAX);
         expect(result.ok).toBe(true);
@@ -433,8 +433,8 @@ describe("resolveMappedItems — properties", () => {
     );
   });
 
-  it("admits exactly the arrays within bound and refuses exactly those beyond it", () => {
-    fc.assert(
+  it("admits exactly the arrays within bound and refuses exactly those beyond it", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1, max: 40 }),
         fc.integer({ min: 0, max: 60 }),
@@ -451,10 +451,10 @@ describe("resolveMappedItems — properties", () => {
     );
   });
 
-  it("items.length never exceeds max on ANY success", () => {
+  it("items.length never exceeds max on ANY success", async () => {
     // The bound stated as a property of the RETURNED value rather than of the
     // number that was checked. C1 satisfied the latter and violated the former.
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1, max: 30 }),
         fc.array(fc.integer(), { maxLength: 60 }),
@@ -470,8 +470,8 @@ describe("resolveMappedItems — properties", () => {
     );
   });
 
-  it("never returns items the caller did not supply", () => {
-    fc.assert(
+  it("never returns items the caller did not supply", async () => {
+    await fc.assert(
       fc.property(fc.array(fc.integer(), { maxLength: 25 }), (items) => {
         const result = resolveMappedItems(NODE, { items }, FROM, MAX);
         if (result.ok) expect(result.value.items).toEqual(items);

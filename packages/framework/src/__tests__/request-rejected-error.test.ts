@@ -17,7 +17,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { z } from "zod";
 import {
   asFrameworkError,
@@ -74,16 +74,16 @@ describe("request-rejected: the factory", () => {
     expect(() => frameworkError.requestRejected("score-one-lead", " \t\n", "CVR 123 not found")).toThrow();
   });
 
-  it("refuses every blank field, empty or all whitespace", () => {
-    fc.assert(
+  it("refuses every blank field, empty or all whitespace", async () => {
+    await fc.assert(
       fc.property(blankArb, (field) => {
         expect(() => frameworkError.requestRejected("score-one-lead", field, "m")).toThrow();
       }),
     );
   });
 
-  it("keeps the field byte for byte, surrounding whitespace included", () => {
-    fc.assert(
+  it("keeps the field byte for byte, surrounding whitespace included", async () => {
+    await fc.assert(
       fc.property(fieldArb, (field) => {
         const e = frameworkError.requestRejected("score-one-lead", field, "m");
         expect(e.kind === "request-rejected" && e.field).toBe(field);
@@ -98,8 +98,8 @@ describe("request-rejected: the factory", () => {
 });
 
 describe("request-rejected: persisted wire schema", () => {
-  it("round-trips through JSON and the persisted schema unchanged, for any node id, field and message", () => {
-    fc.assert(
+  it("round-trips through JSON and the persisted schema unchanged, for any node id, field and message", async () => {
+    await fc.assert(
       fc.property(rejectionArb, (e) => {
         const parsed = PersistedFrameworkErrorSchema.safeParse(viaWire(e));
         expect(parsed.success).toBe(true);
@@ -124,8 +124,8 @@ describe("request-rejected: persisted wire schema", () => {
     });
   }
 
-  it("refuses every blank field, empty or all whitespace", () => {
-    fc.assert(
+  it("refuses every blank field, empty or all whitespace", async () => {
+    await fc.assert(
       fc.property(blankArb, (field) => {
         const record = { kind: "request-rejected", nodeId: "n", field, message: "m" };
         expect(PersistedFrameworkErrorSchema.safeParse(record).success).toBe(false);
@@ -136,8 +136,8 @@ describe("request-rejected: persisted wire schema", () => {
 });
 
 describe("request-rejected: retriability", () => {
-  it("is non-retriable for any rejection (the same request gets the same answer)", () => {
-    fc.assert(fc.property(rejectionArb, (e) => retriabilityOf(e) === "non-retriable"));
+  it("is non-retriable for any rejection (the same request gets the same answer)", async () => {
+    await fc.assert(fc.property(rejectionArb, (e) => retriabilityOf(e) === "non-retriable"));
   });
 });
 
