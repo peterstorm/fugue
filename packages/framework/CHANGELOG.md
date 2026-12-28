@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-28
+
 ### Added
 
 - A tenant can be registered with `teamsBotAppId`, the application id of its own Teams bot

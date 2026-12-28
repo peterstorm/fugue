@@ -122,6 +122,15 @@ The same day on a multi-tenant host (ADR-0132), with the bot's settings only in 
 | Kill the worker with `kill -9`, then click Approve | completed |
 | Remove the app from the team, then add it again | the review channel is given up, then captured again; the next card arrives there and its buttons work |
 
+The multi-tenant cases again on the 0.18.0 release, where the supervisor verifies a message before it looks up the tenant, with `BOT_APP_ID` written in capitals:
+
+| Case | Result |
+|---|---|
+| Approve; reject after the worker was stopped for being idle; a click from outside the approver group | as above |
+| No token, a token that is no JWT, and a forged one for a registered and for an unregistered bot | the same 401 for all four; the supervisor's log names each reason |
+| The tenant is registered with another bot | a genuine click is answered 401; both logs name `teamsBotAppId`; the run stays parked |
+| Register the right bot, restart the host, click the same card | completed |
+
 After the bot's endpoint was changed, a click a minute later still did not reach the new address; the next one did.
 
 Right after the browser signed in, its open channel showed neither the edits nor a new card until it was reloaded; every later case updated by itself.
