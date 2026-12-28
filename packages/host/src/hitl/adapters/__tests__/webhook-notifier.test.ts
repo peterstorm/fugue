@@ -7,13 +7,13 @@ import { describe, it, expect } from "bun:test";
 import type { AgentClientId } from "../../../domain/auth.js";
 import type { DelegatedAudienceAnswer } from "../../../domain/delegated-custody-contract.js";
 import type { DelegatedScope, EntraClientId, EntraObjectId, EntraTenantId, RealmSubject } from "../../../domain/run-authority-contract.js";
-import type { ReauthorizationNotice, ReviewNotification } from "../../types.js";
+import type { ReauthorizationNotice, ReviewNotification, RunFailedNotice } from "../../types.js";
 import {
   buildAdaptiveCardPayload,
   createWebhookNotifier,
   type WebhookHttp,
 } from "../webhook-notifier.js";
-import { REAUTHORIZATION_UNTIL, reauthorizationNoticeOf, reviewNotificationOf } from "./fixtures/run-notifications.js";
+import { REAUTHORIZATION_UNTIL, reauthorizationNoticeOf, reviewNotificationOf, RUN_FAILED_NOTICE } from "./fixtures/run-notifications.js";
 
 const notification = reviewNotificationOf();
 
@@ -131,7 +131,7 @@ describe("webhook notifier — POST + status mapping", () => {
 
 // ── The re-authorization notice (AD-13, AS-034): what to present, where, until when ──
 
-const noticeCard = (n: ReauthorizationNotice) => {
+const noticeCard = (n: ReauthorizationNotice | RunFailedNotice) => {
   const payload = buildAdaptiveCardPayload(n, { approvalBaseUrl: "https://fugue.example.com" }) as {
     attachments: { content: { body: { text?: string }[]; actions: { type: string; title: string; url: string }[] } }[];
   };
@@ -160,6 +160,10 @@ describe("webhook notifier — the re-authorization notice (AS-034)", () => {
   it("AS-034: the notice links to the run's status, never to an approval: one OpenUrl action titled View run", () => {
     const { actions } = noticeCard(reauthorizationNoticeOf(NAMED_AUDIENCE));
     expect(actions).toEqual([{ type: "Action.OpenUrl", title: "View run", url: "https://fugue.example.com/runs/run-77" }]);
+  });
+
+  it("ADR-0131: a failed run's notice links to the run's status too", () => {
+    expect(noticeCard(RUN_FAILED_NOTICE).actions).toEqual([{ type: "Action.OpenUrl", title: "View run", url: "https://fugue.example.com/runs/run-9" }]);
   });
 
   it("AS-034: an unmapped agent or a dark delegation leg is named as the gap it is, never a default audience", () => {

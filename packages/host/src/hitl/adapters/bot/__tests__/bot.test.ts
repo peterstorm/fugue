@@ -21,7 +21,7 @@ import type { FindTeamsApprover } from "../../../ports.js";
 import type { LogPort } from "../../../../ports.js";
 import { buildResolvedCard, buildReviewCard, REVIEW_VERB } from "../card.js";
 import type { ResolvedReview } from "../card.js";
-import { buildReauthorizationMessage, buildReviewMessage, createBotFrameworkNotifier } from "../notifier.js";
+import { buildNoticeMessage, buildReviewMessage, createBotFrameworkNotifier } from "../notifier.js";
 import { createInMemoryConversationStore, createRedisConversationStore } from "../conversation-store.js";
 import type { BotConnectorPort, ConversationStorePort, VerifyBotToken } from "../ports.js";
 import { handleBotActivity } from "../messages-handler.js";
@@ -33,7 +33,7 @@ import { recordedAs } from "../../../../domain/__tests__/fixtures/admitted-run.j
 import { createMemoryRedis } from "../../../../adapters/__tests__/fixtures/memory-redis.js";
 import type { HostError } from "../../../../domain/host-error.js";
 import { postedMessage, recordingEdits, reviewCardsOver, tenantOf, warningLogger } from "./fixtures/review-cards.js";
-import { REAUTHORIZATION_UNTIL, reauthorizationNoticeOf, reviewNotificationOf } from "../../__tests__/fixtures/run-notifications.js";
+import { REAUTHORIZATION_UNTIL, reauthorizationNoticeOf, reviewNotificationOf, RUN_FAILED_NOTICE } from "../../__tests__/fixtures/run-notifications.js";
 
 const TENANT = tenantOf("tenant-a");
 const OTHER_TENANT = tenantOf("tenant-b");
@@ -165,7 +165,7 @@ describe("bot notifier", () => {
 
     expect(res.ok).toBe(true);
     expect(sent.map((s) => s.ref.conversationId)).toEqual(["19:sales"]);
-    expect(sent[0]!.activity).toEqual(buildReauthorizationMessage(notice));
+    expect(sent[0]!.activity).toEqual(buildNoticeMessage(notice));
     const message = sent[0]!.activity as { type: string; summary: string; attachments: { contentType: string; content: { body: { type: string; text?: string }[]; actions?: unknown } }[] };
     expect(message.type).toBe("message");
     expect(message).not.toHaveProperty("text");
@@ -228,13 +228,15 @@ describe("bot notifier", () => {
     expect(JSON.stringify(edits)).toContain(`Approved by teams user ${ALICE_OID}.`);
   });
 
-  it("a delivery stands though Teams named no message; a refused one, and a re-authorization notice, keep nothing", async () => {
+  it("a delivery stands though Teams named no message; a refused one, and a notice, keep nothing", async () => {
     expect(await (await notifierPosting(ok(undefined))).notifier.notify(notification)).toEqual(ok(undefined));
     const refusal = err<HostError>({ kind: "notification-failed", operation: "bot send HTTP 403" });
     const refused = await notifierPosting(refusal);
     expect(await refused.notifier.notify(notification)).toEqual(refusal);
     const notice = await notifierPosting(ok(postedMessage("message-1")));
     expect(await notice.notifier.notify(reauthorizationNoticeOf())).toEqual(ok(undefined));
+    expect(await notice.notifier.notify(RUN_FAILED_NOTICE)).toEqual(ok(undefined));
+    expect(JSON.stringify(buildNoticeMessage(RUN_FAILED_NOTICE))).not.toContain("Action.");
     expect([...refused.redis.keys(), ...notice.redis.keys()]).toEqual([]);
   });
 });

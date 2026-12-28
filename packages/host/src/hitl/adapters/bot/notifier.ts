@@ -1,7 +1,7 @@
 /**
  * Bot Framework review notifier (ADR-0060): posts the interactive review card,
- * or a re-authorization notice (AD-13) without buttons, proactively into the
- * owning team's Teams conversation. Same `HumanReviewNotifierPort` as the
+ * or a notice without buttons (AD-13, ADR-0131), proactively into the owning
+ * team's Teams conversation. Same `HumanReviewNotifierPort` as the
  * webhook transport.
  *
  * A missing team reference is `notification-failed` (FR-041, confidentiality):
@@ -16,9 +16,10 @@
 
 import { err, ok, safeErrorMessage } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
+import { match } from "ts-pattern";
 import type { HostError } from "../../../domain/host-error.js";
 import type { HumanReviewNotifierPort } from "../../ports.js";
-import type { ReauthorizationNotice, ReviewNotification, RunNotification } from "../../types.js";
+import type { ReauthorizationNotice, ReviewNotification, RunFailedNotice, RunNotification } from "../../types.js";
 import { approverDisplayOf } from "../../approval-display.js";
 import { adaptiveCard, cardMessage, notificationContentOf, notificationSummaryOf } from "../notification-content.js";
 import type { ReviewPageLink } from "../notification-content.js";
@@ -32,13 +33,17 @@ const proactiveMessage = (summary: string, card: unknown): unknown => ({ ...card
 export const buildReviewMessage = (n: ReviewNotification, page?: ReviewPageLink): unknown =>
   proactiveMessage(notificationSummaryOf(n), buildReviewCard(n, page));
 
-export const buildReauthorizationMessage = (n: ReauthorizationNotice): unknown => {
+/** A notice's card has no buttons: nothing on it is decided in Teams. */
+export const buildNoticeMessage = (n: ReauthorizationNotice | RunFailedNotice): unknown => {
   const { summary, body } = notificationContentOf(n);
   return proactiveMessage(summary, adaptiveCard(body));
 };
 
 export const buildRunMessage = (n: RunNotification, page?: ReviewPageLink): unknown =>
-  n.kind === "reauthorization-required" ? buildReauthorizationMessage(n) : buildReviewMessage(n, page);
+  match(n)
+    .with({ kind: "review" }, (review) => buildReviewMessage(review, page))
+    .with({ kind: "reauthorization-required" }, { kind: "run-failed" }, buildNoticeMessage)
+    .exhaustive();
 
 export const createBotFrameworkNotifier = (deps: {
   readonly connector: BotConnectorPort;

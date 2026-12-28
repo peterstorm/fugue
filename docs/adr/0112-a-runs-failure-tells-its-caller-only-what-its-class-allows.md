@@ -39,7 +39,7 @@ Option 4 for the kind, option 3 for disclosure, and one authority for every surf
 
 | Class | Kinds | Status | Counts against the breaker | Retry-After | The caller reads |
 |---|---|---|---|---|---|
-| Settled denial | `policy-refusal`, `downstream-denied` | 403 | No | — | The formatted line |
+| Settled denial | `policy-refusal`, `downstream-denied`; since [ADR-0131](0131-the-owner-team-hears-of-a-run-that-failed-after-review.md) also `rejected` | 403 | No | — | The formatted line; for `rejected`, the reviewer's reason |
 | Rejected request | `request-rejected` | 422 | No | — | The author's `message` alone, no node name; `details: {field}` |
 | Identity cause | `authority-unavailable`, by cause: `federation-grant-missing` and `capability-not-admitted` 403, `reauthorization-required` 401, `authority-changed` 409, `federation-rejected` 502, `authority-unconfigured` 503 | As listed | No | — | The formatted line; `details: {scope, agentClientId, cause}` |
 | Budget limit | `llm-budget-exceeded`, `fan-budget-refused` | 429 | No | 60 | The formatted line, which names the node |

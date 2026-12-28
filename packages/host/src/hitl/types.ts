@@ -15,6 +15,7 @@ import type {
   RecordedRun,
   RecordedRunFields,
 } from "../domain/run-authority-contract.js";
+import type { FailedRunAnswer } from "../domain/framework-error-http.js";
 import type { EpochMs } from "../domain/primitives.js";
 import type { NoticedReauthorizationStatus, ReauthorizationView } from "../domain/delegated-custody-contract.js";
 import type { RunStatus } from "./run-status.js";
@@ -194,4 +195,16 @@ export type ReauthorizationNotice = {
   readonly view: Extract<ReauthorizationView, { readonly window: "open" }>;
 };
 
-export type RunNotification = ReviewNotification | ReauthorizationNotice;
+/**
+ * The owner team's notice that a run which went to review has failed
+ * (ADR-0131). `error` is what the run's status poll says, no more.
+ */
+export type RunFailedNotice = {
+  readonly kind: "run-failed";
+  readonly runId: RunId;
+  readonly dagId: DagId;
+  readonly ownerTeam: Team;
+  readonly error: Pick<FailedRunAnswer, "kind" | "message">;
+};
+
+export type RunNotification = ReviewNotification | ReauthorizationNotice | RunFailedNotice;

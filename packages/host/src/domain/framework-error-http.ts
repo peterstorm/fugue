@@ -7,6 +7,7 @@
  * of refusals open the breaker for every caller of the DAG.
  *
  * - `policy-refusal` / `downstream-denied` → 403, never retried (ADR-0059).
+ * - `rejected` → 403: a reviewer said no, and their reason is the answer (ADR-0131).
  * - `authority-unavailable` (AD-8, FR-015) → by cause (see
  *   `AUTHORITY_UNAVAILABLE_CLASS`); a transient identity failure is
  *   `infra-unreachable`, never this kind.
@@ -131,7 +132,6 @@ const EXECUTION_FAILURE_KINDS = [
   "node-crash",
   "cycle-detected",
   "aborted",
-  "rejected",
   "invalid-reroute",
   "transient",
   "missing-default-edge",
@@ -154,7 +154,7 @@ const EXECUTION_FAILURE_KINDS = [
  */
 const classifyRootKind = ({ rootErrorKind, lastError }: RetryExhausted): FrameworkErrorClass =>
   match(rootErrorKind)
-    .with("policy-refusal", "downstream-denied", () => SETTLED_DENIAL)
+    .with("policy-refusal", "downstream-denied", "rejected", () => SETTLED_DENIAL)
     .with("request-rejected", () => REQUEST_REJECTED)
     .with("authority-unavailable", () => classifyWrappedAuthorityUnavailable(lastError))
     .with("llm-budget-exceeded", "fan-budget-refused", () => BUDGET_LIMIT)
@@ -188,7 +188,7 @@ export const classifyHostError = (error: HostError & { readonly kind: Supervisor
 
 export const classifyFrameworkError = (error: FrameworkError): FrameworkErrorClass =>
   match(error)
-    .with({ kind: P.union("policy-refusal", "downstream-denied") }, () => SETTLED_DENIAL)
+    .with({ kind: P.union("policy-refusal", "downstream-denied", "rejected") }, () => SETTLED_DENIAL)
     .with({ kind: "request-rejected" }, () => REQUEST_REJECTED)
     .with({ kind: "authority-unavailable" }, (e) => AUTHORITY_UNAVAILABLE_CLASS[e.cause.kind])
     .with({ kind: P.union("llm-budget-exceeded", "fan-budget-refused") }, () => BUDGET_LIMIT)
@@ -251,6 +251,7 @@ const curatedAnswerOf = (error: FrameworkError): CuratedAnswer =>
     }))
     .with({ kind: "authority-unavailable" }, (e) => callerAnswerOfAuthorityUnavailable(callerSafeAuthorityUnavailable(e)))
     .with({ kind: "request-rejected" }, (e) => ({ message: e.message, details: { field: e.field } }))
+    .with({ kind: "rejected" }, (e) => ({ message: `A reviewer rejected this run: ${e.reason}` }))
     // A `downstream-denied` reason is caller-facing by contract (ADR-0059's amendment).
     .with({ kind: P.union("policy-refusal", "downstream-denied") }, (e) => ({ message: formatFrameworkError(e) }))
     // Names the node and the caller's own run id (accepted in ADR-0112).
@@ -268,4 +269,20 @@ export const discloseFrameworkError = (error: FrameworkError): FrameworkErrorDis
   return cls.disclosure === "curated"
     ? { kind: "client-safe", status: cls.status, ...curatedAnswerOf(error) }
     : { kind: "server-fault", status: cls.status, message: GENERIC_SERVER_FAULT_MESSAGE, detail: formatFrameworkError(error) };
+};
+
+/** What a run settled `failed` answers, wherever it is told: its status poll and its owner team's notice. */
+export type FailedRunAnswer = {
+  readonly kind: FrameworkError["kind"];
+  readonly message: string;
+  readonly details?: FrameworkErrorDetails;
+};
+
+/**
+ * Disclosed as the sync run response would: a server fault reads the generic
+ * message with no details (its detail was logged when the run settled failed).
+ */
+export const failedRunAnswerOf = (error: FrameworkError): FailedRunAnswer => {
+  const { message, details } = discloseFrameworkError(error);
+  return { kind: error.kind, message, ...(details !== undefined ? { details } : {}) };
 };

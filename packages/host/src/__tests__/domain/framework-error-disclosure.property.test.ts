@@ -56,6 +56,7 @@ const settled: fc.Arbitrary<FrameworkError> = fc.oneof(
   }),
   fc.record({ nodeId: internalNodeId, field: fc.constantFrom("cvr", "email", "items"), message: callerText })
     .map(({ nodeId, field, message }) => frameworkError.requestRejected(nodeId, field, message)),
+  fc.record({ nodeId: internalNodeId, reason: callerText }).map(({ nodeId, reason }): FrameworkError => ({ kind: "rejected", nodeId, reason })),
 );
 
 /** A fan whose lowest-index child failed with `primary`, beside a failed secondary. */
@@ -143,6 +144,18 @@ describe("discloseFrameworkError (#59)", () => {
         message,
         details: { field: "cvr" },
       });
+    }));
+  });
+
+  it("a run its reviewer rejected answers 403 with their reason, not its node, and never counts against the breaker (ADR-0131)", async () => {
+    await fc.assert(fc.property(internalNodeId, callerText, (node, reason) => {
+      const rejected: FrameworkError = { kind: "rejected", nodeId: node, reason };
+      expect<unknown>(discloseFrameworkError(rejected)).toEqual({
+        kind: "client-safe",
+        status: 403,
+        message: `A reviewer rejected this run: ${reason}`,
+      });
+      expect(classifyFrameworkError(rejected).countsAsCircuitFailure).toBe(false);
     }));
   });
 

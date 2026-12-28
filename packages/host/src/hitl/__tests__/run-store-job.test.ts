@@ -16,20 +16,14 @@ import {
   err,
   toJson,
   fromJson,
-  freshnessExecutionEpoch,
-  nonEmptyString,
   parseTransitionOrdinal,
   GENESIS_TRANSITIONS,
-  isNonRetriable,
 } from "@fuguejs/framework";
 import type {
   RunId,
   NodeId,
   DagPhase,
   DagMachineContextPersisted,
-  FrameworkError,
-  KernelCheckpoint,
-  NonRetriableError,
   Result,
   TransitionOrdinal,
 } from "@fuguejs/framework";
@@ -42,6 +36,8 @@ import type { RunStoreJob } from "../run-store-job.js";
 import { approvalRecordOf, outcomeOf } from "../decision.js";
 import { parseEntraObjectId } from "../../domain/entra-guid.js";
 import { epochMsOf } from "../../domain/duration.js";
+import { checkpointAt as envelope, GATE, VALID_CONTEXT, VALID_PHASES } from "./fixtures/checkpoints.js";
+import type { Checkpoint as Envelope } from "./fixtures/checkpoints.js";
 import { unwrap } from "./fixtures/identity-generators.js";
 
 const RUN = "run-1" as RunId;
@@ -51,63 +47,7 @@ const LEASE = createRunLeaseAuthority().issuer.issue(
   "test-owner",
   new AbortController().signal,
 );
-type Envelope = KernelCheckpoint<DagPhase, DagMachineContextPersisted>;
 const ordinal = (n: number): TransitionOrdinal => unwrap(parseTransitionOrdinal(n));
-const GATE = {
-  nodeId: "review" as NodeId,
-  output: null,
-  prompt: nonEmptyString("Approve?"),
-  pendingReviews: [],
-  wave: 1,
-} as const;
-const VALID_CONTEXT: DagMachineContextPersisted = {
-  waves: [[GATE.nodeId]],
-  edges: [],
-  unconditionalAdj: new Map(),
-  outputNodeId: GATE.nodeId,
-  retries: new Map(),
-  retryConfigs: new Map(),
-  defaultRetryLimit: undefined,
-  retryLimits: undefined,
-  humanReviewNodeIds: new Set([GATE.nodeId]),
-  humanReviewPrompts: new Map([[GATE.nodeId, GATE.prompt]]),
-  activeNodeIds: new Set([GATE.nodeId]),
-  confidenceByNode: new Map(),
-  outputs: new Map(),
-  initialInput: null,
-  priorWitnesses: new Map(),
-  freshnessCompletedNodeIds: new Set(),
-  freshnessExecutionEpoch: freshnessExecutionEpoch(0),
-};
-const refused: FrameworkError = {
-  kind: "authority-unavailable",
-  scope: "dynamics:accounts.read",
-  agentClientId: "agent-park",
-  cause: { kind: "reauthorization-required", reason: "refused" },
-};
-if (!isNonRetriable(refused)) throw new Error("a re-authorization is never retriable");
-const REFUSED: NonRetriableError = refused;
-const VALID_PHASES: Record<DagPhase["kind"], DagPhase> = {
-  pending: { kind: "pending" },
-  running: { kind: "running", wave: 0 },
-  "awaiting-human": { kind: "awaiting-human", ...GATE },
-  suspended: { kind: "suspended", ...GATE },
-  retrying: { kind: "retrying", wave: 0, nodeId: GATE.nodeId, attempt: 1, nextDelayMs: 10 },
-  "retrying-hook": { kind: "retrying-hook", ...GATE, attempt: 1, nextDelayMs: 10 },
-  parked: {
-    kind: "parked",
-    wave: 0,
-    nodeId: GATE.nodeId,
-    error: REFUSED,
-  },
-  succeeded: { kind: "succeeded", output: null },
-  failed: { kind: "failed", error: { kind: "aborted", reason: "test" } },
-};
-const envelope = (kind: DagPhase["kind"], transitions: TransitionOrdinal = GENESIS_TRANSITIONS): Envelope => ({
-  state: { ...VALID_PHASES[kind] } as DagPhase,
-  context: VALID_CONTEXT,
-  transitions,
-});
 const initial = toJson(envelope("pending"));
 
 /** Unwrap a successful construction, failing the test loudly otherwise. */

@@ -403,6 +403,12 @@ describe("GET /runs/:runId", () => {
     expect(polled.data.error.message).toBe("CVR 12345678 was not found");
   });
 
+  it("ADR-0131: a rejected run polls the reviewer's reason", async () => {
+    const polled = await pollFailed({ kind: "rejected", nodeId: "review" as NodeId, reason: "wrong customer" });
+
+    expect(polled.data.error).toEqual({ kind: "rejected", message: "A reviewer rejected this run: wrong customer" });
+  });
+
   it("404 for an unknown run", async () => {
     const hitl = hitlHolding(null);
     const res = await app(baseRunDagDeps({ hitl }), state).request("/runs/ghost");

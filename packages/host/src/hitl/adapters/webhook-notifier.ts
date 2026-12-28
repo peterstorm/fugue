@@ -10,6 +10,7 @@
 
 import { ok, err, safeErrorMessage } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
+import { match } from "ts-pattern";
 import type { HostError } from "../../domain/host-error.js";
 import type { HumanReviewNotifierPort } from "../ports.js";
 import type { RunNotification } from "../types.js";
@@ -23,22 +24,26 @@ export interface WebhookHttp {
 
 interface WebhookNotifierConfig {
   readonly webhookUrl: string;
-  /** Base URL of the host, e.g. `https://fugue.example.com`; a review card links to `<approvalBaseUrl>/runs/<runId>/review`, a re-authorization notice to `<approvalBaseUrl>/runs/<runId>`. */
+  /** Base URL of the host, e.g. `https://fugue.example.com`; a review card links to `<approvalBaseUrl>/runs/<runId>/review`, a notice to `<approvalBaseUrl>/runs/<runId>`. */
   readonly approvalBaseUrl: string;
   /** When present, a review card links there instead. */
   readonly reviewPage?: ReviewPageLink | undefined;
 }
 
-/** The Teams `attachments`-envelope card: the shared notification content plus one link, to what is under review or to the parked run. */
+/** The Teams `attachments`-envelope card: the shared notification content plus one link, to what is under review or to the run a notice is about. */
 export const buildAdaptiveCardPayload = (
   notification: RunNotification,
   { approvalBaseUrl, reviewPage }: Pick<WebhookNotifierConfig, "approvalBaseUrl" | "reviewPage">,
 ): unknown => {
   const base = approvalBaseUrl.replace(/\/$/, "");
-  const link =
-    notification.kind === "reauthorization-required"
-      ? { type: "Action.OpenUrl", title: "View run", url: `${base}/runs/${encodeURIComponent(notification.runId)}` }
-      : openReviewAction(reviewPage?.(notification.runId) ?? `${base}${reviewPath(notification.runId)}`);
+  const link = match(notification)
+    .with({ kind: "review" }, ({ runId }) => openReviewAction(reviewPage?.(runId) ?? `${base}${reviewPath(runId)}`))
+    .with({ kind: "reauthorization-required" }, { kind: "run-failed" }, ({ runId }) => ({
+      type: "Action.OpenUrl",
+      title: "View run",
+      url: `${base}/runs/${encodeURIComponent(runId)}`,
+    }))
+    .exhaustive();
   return cardMessage(adaptiveCard(notificationContentOf(notification, reviewPage).body, [link]));
 };
 

@@ -341,6 +341,7 @@ The host is the **imperative shell** that wires the framework into a production 
 | `packages/host/src/hitl/adapters/bot/group-approvers.ts` | Finds a Teams clicker's approver groups in Entra at each click (ADR-0128); the `FindTeamsApprover` port's other adapter is the configured list in `identity.ts` |
 | `packages/host/src/hitl/decision.ts` | Pure approval decisions (AD-9): authorization, the one whole decision value (approver included) written by one conditional create, the attempt's outcome and its `hitl-decision` audit |
 | `packages/host/src/hitl/approval-display.ts` | Pure presentation of an approval's principals (FR-028): `approverDisplayOf` (an approver as the framework's `actor` shows it) and `describeActingPrincipal` (the principal a gated step acts as, on the review card). Kept apart from `decision.ts`, so wording and authorization policy change independently |
+| `packages/host/src/hitl/run-notices.ts` | What a run's owner team is told beside its review requests: parked for re-authorization, or failed after review (ADR-0131), decided from the settled record |
 | `packages/host/src/hitl/run-status.ts` | LC-2 run-status reducer: `queued`, `running`, `suspended`, `awaiting-reauthorization`, `reauthorized`, `completed`, `failed`; terminal states accept only a byte-equal rewrite |
 | `packages/host/src/hitl/adapters/webhook-notifier.ts` / `packages/host/src/hitl/adapters/bot/` | Teams approval transports — deep-link webhook and in-Teams Bot Framework cards |
 

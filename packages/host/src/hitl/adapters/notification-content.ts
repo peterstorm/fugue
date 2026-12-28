@@ -10,7 +10,7 @@ import { match } from "ts-pattern";
 import type { DelegatedAudienceAnswer } from "../../domain/delegated-custody-contract.js";
 import { describeActingPrincipal } from "../approval-display.js";
 import { encodeReviewedOutput } from "../reviewed-output.js";
-import type { ReauthorizationNotice, ReviewNotification, RunNotification } from "../types.js";
+import type { ReauthorizationNotice, ReviewNotification, RunFailedNotice, RunNotification } from "../types.js";
 
 export const ADAPTIVE_CARD_CONTENT_TYPE = "application/vnd.microsoft.card.adaptive";
 
@@ -113,16 +113,31 @@ const reauthorizationNoticeBody = (n: ReauthorizationNotice): readonly unknown[]
   ];
 };
 
+/** The failed run's notice body (ADR-0131), true for every reader: not everyone in the channel approved the run. */
+const runFailedNoticeBody = (n: RunFailedNotice): readonly unknown[] => [
+  { type: "TextBlock", size: "Large", weight: "Bolder", color: "Attention", text: "Run failed after review" },
+  { type: "TextBlock", isSubtle: true, wrap: true, text: `DAG \`${n.dagId}\` · run \`${n.runId}\`` },
+  { type: "TextBlock", wrap: true, text: "This run has stopped and will not finish. If you approved it, the approval did not complete it." },
+  { type: "TextBlock", wrap: true, text: `Reason: ${n.error.message} (\`${n.error.kind}\`)` },
+  { type: "TextBlock", wrap: true, text: "Some of its steps may already have taken effect. Check that before you start it again." },
+];
+
 /** A one-line summary for a transport's notification, and the card body. */
 export type NotificationContent = { readonly summary: string; readonly body: readonly unknown[] };
 
 /** The summary alone, for a transport that builds its own card (the bot's review card). */
 export const notificationSummaryOf = (n: RunNotification): string =>
-  n.kind === "reauthorization-required"
-    ? `Run ${n.runId} is awaiting re-authorization at node ${n.status.nodeId}.`
-    : `Run ${n.runId} is waiting for review at node ${n.nodeId}.`;
+  match(n)
+    .with({ kind: "review" }, ({ runId, nodeId }) => `Run ${runId} is waiting for review at node ${nodeId}.`)
+    .with({ kind: "reauthorization-required" }, ({ runId, status }) => `Run ${runId} is awaiting re-authorization at node ${status.nodeId}.`)
+    .with({ kind: "run-failed" }, ({ runId }) => `Run ${runId} failed after review.`)
+    .exhaustive();
 
 export const notificationContentOf = (n: RunNotification, page?: ReviewPageLink): NotificationContent => ({
   summary: notificationSummaryOf(n),
-  body: n.kind === "reauthorization-required" ? reauthorizationNoticeBody(n) : reviewCardBody(n, page),
+  body: match(n)
+    .with({ kind: "review" }, (review) => reviewCardBody(review, page))
+    .with({ kind: "reauthorization-required" }, reauthorizationNoticeBody)
+    .with({ kind: "run-failed" }, runFailedNoticeBody)
+    .exhaustive(),
 });

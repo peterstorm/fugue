@@ -8,6 +8,9 @@
  * run failed{authority-unavailable{reauthorization-required}}, audited `expired`
  * once, and ends it.
  *
+ * A run that failed after it went to review tells its owner team so, last
+ * (ADR-0131).
+ *
  * A record parked awaiting re-authorization while holding no delegated
  * authority is an internal invariant breach wherever it is reached: refused on
  * poll, approval and presentation, and settled failed as that breach when
@@ -21,20 +24,19 @@ import type { HostError } from "../domain/host-error.js";
 import type {
   AwaitingReauthorizationStatus,
   HitlRunEnding,
-  NoticedReauthorizationStatus,
-  ReauthorizationView,
 } from "../domain/delegated-custody-contract.js";
 import type { EpochMs } from "../domain/primitives.js";
 import type { UserDelegatedAuthority } from "../domain/run-authority-contract.js";
 import { boundFromRecord } from "../domain/bound-authority.js";
 import type { RunExecOutcome, RunLease, RunStorePort } from "./ports.js";
-import type { ReauthorizationNotice, RunMetadata, RunRecord } from "./types.js";
+import type { RunMetadata, RunRecord } from "./types.js";
 import { actingPrincipalOf, delegatedRunOf, reauthorizationViewOf, reauthorizationWindowOpen } from "./run-view.js";
+import { notifyFailedRun, notifyReauthorization } from "./run-notices.js";
 import { makeRunStoreJobLike } from "./run-store-job.js";
 import type { RunStoreJob } from "./run-store-job.js";
 import { makeOnDecisionConsumed, makeOnHumanReview } from "./human-review-hook.js";
 import { discloseAndLogFrameworkError, logWithoutThrowing } from "../diagnostic-logging.js";
-import { auditReauthorization, AWAITING_WITHOUT_DELEGATION, presenterAt, readEpochMs } from "./run-service-context.js";
+import { auditReauthorization, AWAITING_WITHOUT_DELEGATION, failureOfCall, presenterAt, readEpochMs } from "./run-service-context.js";
 import type { HitlRunContext } from "./run-service-context.js";
 
 type ExecuteCtx = Pick<HitlRunContext, "runStore" | "decisions" | "notifier" | "executor" | "clock" | "delegatedAudience" | "audit" | "logger">;
@@ -50,14 +52,6 @@ const reauthorizationExpiredFailure = (authority: UserDelegatedAuthority, status
   agentClientId: authority.agentClientId,
   scope: status.capability,
   cause: { kind: "reauthorization-required", reason: status.reason },
-});
-
-/** The notice never names the claims challenge (ADR-0111). */
-const noticedStatusOf = ({ kind, nodeId, capability, reason }: AwaitingReauthorizationStatus): NoticedReauthorizationStatus => ({
-  kind,
-  nodeId,
-  capability,
-  reason,
 });
 
 /**
@@ -79,15 +73,6 @@ const asRunFailure = (hostError: HostError): FrameworkError => ({
   nodeId: EXECUTOR_NODE_ID,
   message: `host run execution failed: ${hostError.kind}`,
 });
-
-/** How a best-effort port call failed (Err kind or a throw's safe message), or `undefined` when it succeeded. */
-const failureOfCall = (call: () => Promise<Result<unknown, { readonly kind: string }>>): Promise<string | undefined> =>
-  Promise.resolve()
-    .then(call)
-    .then(
-      (result): string | undefined => (result.ok ? undefined : result.error.kind),
-      (thrown: unknown): string => safeErrorMessage(thrown),
-    );
 
 const settleRunOutcome = (
   runStore: RunStorePort,
@@ -189,30 +174,6 @@ const expireParkedRun = async (
   if (!settled.ok) return settled;
   auditReauthorization(ctx, lease.runId, { outcome: "expired" });
   return ok(endedAs("failed"));
-};
-
-/** Best effort: a failed delivery is logged and the run stays parked (its view still says what to present). */
-const notifyReauthorization = async (
-  ctx: Pick<ExecuteCtx, "notifier" | "logger">,
-  record: RunMetadata,
-  status: AwaitingReauthorizationStatus,
-  view: Extract<ReauthorizationView, { readonly window: "open" }>,
-): Promise<void> => {
-  const notice: ReauthorizationNotice = {
-    kind: "reauthorization-required",
-    runId: record.runId,
-    dagId: record.dagId,
-    ownerTeam: record.ownerTeam,
-    status: noticedStatusOf(status),
-    view,
-  };
-  const failure = await failureOfCall(() => ctx.notifier.notify(notice));
-  if (failure !== undefined) {
-    logWithoutThrowing(ctx.logger, "error", "hitl: re-authorization notice delivery failed — the run stays parked", {
-      runId: record.runId,
-      error: failure,
-    });
-  }
 };
 
 const settlePark = async (
@@ -358,6 +319,10 @@ const abandonProcessing = async (ctx: ExecuteCtx, lease: RunLease, thrown: unkno
 export const processRun = async (ctx: ProcessCtx, lease: RunLease): Promise<Result<void, HostError>> => {
   const processed = await processLeasedRun(ctx, lease).catch((thrown: unknown) => abandonProcessing(ctx, lease, thrown));
   if (!processed.ok) return processed;
-  if (processed.value.kind === "ended") await ctx.runAuthority.endRun(lease.runId, processed.value.ending);
+  if (processed.value.kind === "ended") {
+    const { ending } = processed.value;
+    await ctx.runAuthority.endRun(lease.runId, ending);
+    if (ending.outcome !== "completed") await notifyFailedRun(ctx, lease.runId);
+  }
   return ok(undefined);
 };
