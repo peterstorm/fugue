@@ -30,6 +30,7 @@
 
 import { describe, test, expect, afterEach, mock } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   existsSync,
   lstatSync,
@@ -772,16 +773,18 @@ describe("withFileLock — stale steal and ownership", () => {
         `import { acquireFileLock } from ${JSON.stringify(atomicUrl)};`,
         `await acquireFileLock(${JSON.stringify(lockPath)});`,
         `writeFileSync(${JSON.stringify(acquired)}, "1");`,
+        `setInterval(() => {}, 1_000); // Without it Bun 1.5 exits by itself (ADR-0084).`,
         `await new Promise(() => {});`,
       ].join("\n"),
     );
     const holder = spawn(process.execPath, [script], { stdio: "ignore" });
+    const exited = once(holder, "exit");
     const deadline = Date.now() + 10_000;
     while (!existsSync(acquired) && Date.now() < deadline) await sleep(5);
     expect(existsSync(acquired)).toBe(true);
 
     holder.kill("SIGKILL");
-    await new Promise<void>((resolve) => holder.once("exit", () => resolve()));
+    expect(await exited).toEqual([null, "SIGKILL"]);
 
     let entered = false;
     await withFileLock(lockPath, () => { entered = true; });

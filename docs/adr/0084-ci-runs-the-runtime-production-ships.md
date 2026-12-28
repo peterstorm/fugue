@@ -56,6 +56,9 @@ Bun 1.5 reports a socket's real error code. A plain socket to a network or host 
 `ECONNREFUSED` on 1.4.4 and fails with `ENETUNREACH` or `EHOSTUNREACH` on 1.5.0. `@fuguejs/pg` retries by that
 code, so it now knows these two as a lost connection. `fetch` errors have the same type and code on both.
 
+Bun 1.5 also exits with code 13 when a script's top-level `await` can never settle and nothing else keeps the
+process alive; 1.4.4 waited forever. Two tests used such a script as a process to kill, and now give it a timer.
+
 ## Current enforcement note (2026-09-08)
 
 CI and release now call the same reusable `.github/workflows/verify.yml`. Its repository job performs a frozen install, starts disposable Redis, and invokes the root `bun run verify`; that command delegates to all 12 workspace typecheck/test scripts (including the framework CLI compiler tier), the deliberately scoped root-script compiler/tests, and shipped-doc checks. Its second required job preserves the Oracle driver smoke in the original `oven/bun:1.5.0-alpine` image. Local `bun run verify` proves the repository/runtime/Redis gate but does not claim that independent image proof or the credentialed OpenShift PostSync `SELECT 1 FROM DUAL` check.
