@@ -18,7 +18,8 @@
  *      request is served (legacy single-tenant/TCP posture preserved, FR-035).
  *   5. A bind failure (binding the SAME socket path twice) is a fail-closed boot
  *      ABORT (`internal-invariant-violated`), never a half-booted host.
- *   6. The team-token store's digest posture is logged at boot (ADR-0113): an
+ *   6. The socket file of a killed process does not stop the next boot (ADR-0066).
+ *   7. The team-token store's digest posture is logged at boot (ADR-0113): an
  *      unkeyed store is a warning on a worker (a UDS bind, whose Redis the
  *      supervisor shares) and information on a single-tenant TCP host.
  *
@@ -29,7 +30,7 @@
 import { describe, test, expect, afterEach, mock } from "bun:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { statSync, existsSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import type { HostInstance } from "../host.js";
 import { createHost, stopBoundServerAfterBindFailure } from "../host.js";
 import { signTenantHeader, TENANT_HEADER_NAME } from "../domain/tenant-header.js";
@@ -46,6 +47,7 @@ import {
   fetchOverUds,
 } from "./fixtures/host-boot-fakes.js";
 import { tid } from "./fixtures/tenant-id.js";
+import { leaveDeadSocket } from "./fixtures/dead-socket.js";
 
 const HMAC_KEY = "internal-platform-hmac-key-not-a-tenant-secret";
 
@@ -206,6 +208,7 @@ describe("createHost — UDS bind + chmod 0600 (FR-007)", () => {
     if (!first.ok) return;
     host = first.value;
 
+    // The first host still answers, so its socket is not a dead one to remove.
     // Second host on the SAME path must fail to bind → boot abort, not a partial host.
     let onShutdownCalled = false;
     const second = await createHost({
@@ -225,6 +228,65 @@ describe("createHost — UDS bind + chmod 0600 (FR-007)", () => {
     }
     // The boot-abort cleanup path ran onShutdown (no leaked resources).
     expect(onShutdownCalled).toBe(true);
+    expect((await fetchOverUds(sock, "/health")).status).toBe(200);
+  });
+
+  test("the socket file of a killed process does not stop the next boot (ADR-0066)", async () => {
+    sock = join(tmpdir(), `fugue-bind-${crypto.randomUUID()}.sock`);
+    await leaveDeadSocket(sock);
+    const { port, redis } = fakeRedis();
+    const logger = testLogger();
+    const result = await createHost({
+      config: makeConfig(),
+      git: fakeGit(),
+      loader: fakeLoader(),
+      redis: port,
+      sharedInfra: fakeInfra(redis),
+      logger,
+      tenant: mkTenant("acme"),
+      bind: { unix: sock },
+    });
+    if (!result.ok) throw new Error(`boot failed: ${result.error.kind}`);
+    host = result.value;
+
+    expect((await fetchOverUds(sock, "/health")).status).toBe(200);
+    expect(statSync(sock).mode & 0o777).toBe(0o600);
+    expect(logger.logs.some((l) => l.level === "warn" && l.msg.includes("Removed the socket file"))).toBe(true);
+  });
+
+  // Root passes every permission check, so neither refusal can be shown.
+  test.skipIf(process.getuid?.() === 0).each([
+    ["may not connect to", (socket: string, _dir: string) => chmodSync(socket, 0), 1],
+    ["cannot remove", (_socket: string, dir: string) => chmodSync(dir, 0o500), 0],
+  ] as const)("a dead socket the worker %s aborts boot", async (_why, forbid, unknownWarnings) => {
+    const dir = mkdtempSync(join(tmpdir(), "fugue-bind-"));
+    const socket = join(dir, "acme.sock");
+    await leaveDeadSocket(socket);
+    forbid(socket, dir);
+    const { port, redis } = fakeRedis();
+    const logger = testLogger();
+    let cleanedUp = false;
+    try {
+      const result = await createHost({
+        config: makeConfig(),
+        git: fakeGit(),
+        loader: fakeLoader(),
+        redis: port,
+        sharedInfra: fakeInfra(redis),
+        logger,
+        tenant: mkTenant("acme"),
+        bind: { unix: socket },
+        onShutdown: async () => { cleanedUp = true; },
+      });
+      if (result.ok) host = result.value;
+      expect(result.ok ? "booted" : result.error.kind).toBe("internal-invariant-violated");
+      expect(cleanedUp).toBe(true);
+      expect(existsSync(socket)).toBe(true);
+      expect(logger.logs.filter((l) => l.level === "warn" && l.msg.includes("Could not tell whether"))).toHaveLength(unknownWarnings);
+    } finally {
+      chmodSync(dir, 0o700);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("a chmod failure AFTER a successful bind aborts boot AND leaves no listener (FR-007)", async () => {

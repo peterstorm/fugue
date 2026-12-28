@@ -135,6 +135,17 @@ describe.skipIf(redisUrl === undefined)("the host binaries as processes", () => 
     expect(said).toContain("Graceful shutdown complete");
   }, 60_000);
 
+  it("worker-main.ts starts again on the socket of a worker that was killed (ADR-0066)", async () => {
+    const { env, request } = workerOnASocket();
+    const killed = spawnBinary("worker-main.ts", env, "pipe");
+    await answered(killed, () => request("/health"));
+    killed.kill("SIGKILL");
+    await killed.exited;
+
+    const next = spawnBinary("worker-main.ts", env, "pipe");
+    expect(await (await answered(next, () => request("/health"))).json()).toMatchObject({ status: "ok" });
+  }, 60_000);
+
   it.skipIf(!existsSync(FULL_DEVICE)).each(BINARIES)("%s counts and announces an audit record its full stdout refuses", async (entrypoint, start) => {
     const { env, request } = start();
     const full = openSync(FULL_DEVICE, "w");

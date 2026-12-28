@@ -37,6 +37,7 @@ import {
 import { composeRunAuthorityWiring, type RunAuthorityWiring } from "./adapters/run-authority-wiring.js";
 import { fetchIdentityTransports } from "./adapters/fetch-identity-transports.js";
 import { epochMsOf } from "./domain/duration.js";
+import { removeDeadSocket } from "./adapters/dead-socket.js";
 import { createRedisTokenStore, reportTokenStoreAtBoot, tokenStoreRedisOf } from "./adapters/token-store.js";
 import { tenantId } from "./domain/tenant.js";
 import type { TenantId } from "./domain/tenant.js";
@@ -895,6 +896,16 @@ const logTokenStorePosture = async (deps: HostDeps, routedTenant: TenantId): Pro
   await reportTokenStoreAtBoot(routedTokenStore(deps, routedTenant), deps.logger, deps.bind?.unix === undefined ? "info" : "warn");
 };
 
+/** A path that stays taken is refused by the bind that follows. */
+const clearSocketPath = async (unixPath: string, logger: LogPort): Promise<void> =>
+  match(await removeDeadSocket(unixPath))
+    .with({ kind: "nothing-dead" }, () => undefined)
+    .with({ kind: "removed" }, () =>
+      logger.warn("Removed the socket file of a process that did not shut down", { unix: unixPath }))
+    .with({ kind: "unknown" }, ({ reason }) =>
+      logger.warn("Could not tell whether a process listens on the socket, so its file stays", { unix: unixPath, reason }))
+    .exhaustive();
+
 const bindHttpServer = async (
   deps: HostDeps,
   resources: AcquiredBeforeServer,
@@ -909,6 +920,7 @@ const bindHttpServer = async (
   // `Bun.serve` may throw before assigning; the catch must ask "did we bind?".
   let bunServer: ReturnType<typeof listen> | undefined;
   try {
+    if (unixPath !== undefined) await clearSocketPath(unixPath, logger);
     bunServer = listen(config, unixPath, fetchHandler);
     await restrictSocket(unixPath);
   } catch (e) {

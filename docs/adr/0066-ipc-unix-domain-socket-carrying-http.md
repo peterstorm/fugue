@@ -205,7 +205,12 @@ Key invariants:
 - The transport introduces **socket-file lifecycle** to manage: stale-socket
   cleanup on restart and a UDS liveness re-probe when the supervisor re-adopts
   still-live workers after its own restart (ADR-0065). A leaked or orphaned
-  socket file is an operational concern the lifecycle code must own.
+  socket file is an operational concern the lifecycle code must own. The worker
+  owns the cleanup, before it binds (`packages/host/src/adapters/dead-socket.ts`):
+  it removes a socket file that refuses a connection, and leaves one that a
+  process still listens on, so the bind refuses to start a second worker beside
+  a live one. This was added on 2026-12-28; before it, a tenant whose worker was
+  killed outright stayed unavailable until the file was removed.
 - The signed-header contract is **load-bearing and shared**: signer and verifier
   must agree byte-for-byte or every proxied request fails closed. The risk is
   accepted and mitigated by keeping the sole sign/verify implementation in
