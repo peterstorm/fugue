@@ -20,6 +20,7 @@ import {
   workerModeIssues,
   type ConfigIssue,
 } from "../config.js";
+import { A_BOT } from "./fixtures/bot-app-id.js";
 
 const CREDENTIALS = { "fugue-agent-mail": { clientId: "fugue-agent-mail", clientSecret: "s3cret" } };
 
@@ -108,7 +109,7 @@ describe("botTransportIssues", () => {
   const MISSING = { field: "BOT_APP_PASSWORD", message: "BOT_APP_CERTIFICATE_PATH or BOT_APP_PASSWORD is required when BOT_APP_ID is set" } as const;
   const BOTH = { field: "BOT_APP_CERTIFICATE_PATH", message: "Must not be set together with BOT_APP_PASSWORD: the bot has one credential" } as const;
   const NONE = { BOT_APP_ID: undefined, BOT_APP_CERTIFICATE_PATH: undefined, BOT_APP_PASSWORD: undefined };
-  const BOT = { ...NONE, BOT_APP_ID: "bot" };
+  const BOT = { ...NONE, BOT_APP_ID: A_BOT };
   it.each([
     ["no bot transport", NONE, []],
     ["the app id and password", { ...BOT, BOT_APP_PASSWORD: "pw" }, []],
@@ -155,7 +156,7 @@ describe("HostConfigSchema — the checks' issues in HOST_CONFIG_CHECKS order", 
       TENANT_ID: "acme",
       REVIEW_PAGE_CLIENT_ID: "page",
       REALM_JWKS_URL: "https://kc/certs",
-      BOT_APP_ID: "bot",
+      BOT_APP_ID: A_BOT,
       CDRATOR_CLIENT_ID: "client",
       ORACLE_CONNECT_STRING: "db:1521/P",
       ORACLE_USER: "u",

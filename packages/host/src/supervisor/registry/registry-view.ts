@@ -2,6 +2,7 @@ import type { Team } from "../../domain/auth.js";
 import type { EntraClientId } from "../../domain/run-authority-contract.js";
 import { markTenant } from "../../domain/tenant.js";
 import type { Tenant, TenantRegistryView } from "../../domain/tenant.js";
+import type { TenantSpawnConfigView } from "../lifecycle/worker-lifecycle-manager.js";
 import { activeTenants } from "./tenant-registry.js";
 import type { TenantRegistry } from "./tenant-registry.js";
 
@@ -44,3 +45,18 @@ export const createRegistryView = (snapshot: () => TenantRegistry): RegistryView
     tenantForBot: (appId) => index().byBot.get(appId),
   };
 };
+
+/** What a tenant's next worker is started with (AD-5). */
+export const createSpawnConfigView = (snapshot: () => TenantRegistry): TenantSpawnConfigView => ({
+  spawnConfigFor: (tenant) => {
+    const cfg = snapshot().entries.get(tenant);
+    if (cfg === undefined || cfg.status !== "active") return undefined;
+    return {
+      secretsRef: cfg.secretsRef,
+      eagerPin: cfg.eagerPin,
+      maxQueuedRuns: cfg.admission.maxQueuedRuns,
+      dagsRoot: cfg.dagsRoot,
+      teamsBotAppId: cfg.teamsBotAppId,
+    };
+  },
+});

@@ -449,7 +449,7 @@ const HostConfigFieldsSchema = z.object({
    * the in-Teams transport (interactive cards, `POST /teams/messages`); wins over
    * TEAMS_WEBHOOK_URL. See ../../../../docs/runbooks/azure-bot-hitl-provisioning.md.
    */
-  BOT_APP_ID: z.string().optional(),
+  BOT_APP_ID: optionalEntraId<EntraClientId>(parseEntraClientId),
   /**
    * A PEM file with the bot's certificate and private key, in place of
    * BOT_APP_PASSWORD (ADR-0127). Read again at every sign-in.
@@ -633,7 +633,7 @@ const HostConfigFieldsSchema = z.object({
    */
   FUGUE_MAX_QUEUED_RUNS: z.coerce.number().int().min(0).optional(),
   /** Worker mode (ADR-0132): the tenant's `teamsBotAppId`, injected so the worker can tell that its own bot is another. */
-  FUGUE_TEAMS_BOT_APP_ID: z.string().optional(),
+  FUGUE_TEAMS_BOT_APP_ID: optionalEntraId<EntraClientId>(parseEntraClientId),
   /** Where per-tenant worker sockets (`<dir>/<tenant>.sock`, 0600) live; internal transport, not a public listener (FR-001). */
   WORKER_UDS_DIR: z.string().default("/run/fugue"),
   /** Per-worker `--max-old-space-size`; bounds one tenant's memory blast radius. */

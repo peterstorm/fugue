@@ -140,15 +140,24 @@ const registryWithEntries = (
 
 export const emptyRegistry = (): TenantRegistry => registryWithEntries();
 
+interface Ownership {
+  readonly owner: TenantId;
+  /** What it owns, in words. */
+  readonly owned: string;
+}
+
 /**
  * What a request is routed by belongs to one active tenant: its team (ADR-0064/0068,
  * a team token) and its Teams bot (ADR-0132, a click). Shared, the route would
- * depend on registry order. The first of them `other` already owns, if any.
+ * depend on registry order. The first of `others` that owns one of `cfg`'s.
  */
-const ownedByAnother = (cfg: TenantConfigBase, other: TenantConfigBase): string | undefined => {
-  if (other.id === cfg.id) return undefined;
-  if (other.team === cfg.team) return `team '${cfg.team}'`;
-  return cfg.teamsBotAppId !== undefined && other.teamsBotAppId === cfg.teamsBotAppId ? `Teams bot '${cfg.teamsBotAppId}'` : undefined;
+const ownedByAnother = (cfg: ActiveTenantConfig, others: readonly ActiveTenantConfig[]): Ownership | undefined => {
+  for (const { id: owner, team, teamsBotAppId } of others) {
+    if (owner === cfg.id) continue;
+    if (team === cfg.team) return { owner, owned: `team '${team}'` };
+    if (teamsBotAppId !== undefined && teamsBotAppId === cfg.teamsBotAppId) return { owner, owned: `Teams bot '${teamsBotAppId}'` };
+  }
+  return undefined;
 };
 
 /**
@@ -165,14 +174,12 @@ export const registryOf = (
   const active: ActiveTenantConfig[] = [];
   for (const cfg of entries.values()) {
     if (cfg.status === "deregistered") continue;
-    for (const other of active) {
-      const owned = ownedByAnother(cfg, other);
-      if (owned !== undefined) {
-        return err({
-          kind: "config-invalid",
-          message: `persisted tenant registry assigns ${owned} to active tenants '${other.id}' and '${cfg.id}'`,
-        });
-      }
+    const taken = ownedByAnother(cfg, active);
+    if (taken !== undefined) {
+      return err({
+        kind: "config-invalid",
+        message: `persisted tenant registry assigns ${taken.owned} to active tenants '${taken.owner}' and '${cfg.id}'`,
+      });
     }
     active.push(cfg);
   }
@@ -349,13 +356,10 @@ export const removeRetainedEntry = (
 
 /** Only active owners count. A conflict is a caller error (`tenant-config-invalid`, 400). */
 const ownershipConflict = (registry: TenantRegistry, cfg: ActiveTenantConfig): HostError | undefined => {
-  for (const other of activeTenants(registry)) {
-    const owned = ownedByAnother(cfg, other);
-    if (owned !== undefined) {
-      return tenantConfigInvalid(`tenant '${cfg.id}': ${owned} is already owned by active tenant '${other.id}'`);
-    }
-  }
-  return undefined;
+  const taken = ownedByAnother(cfg, activeTenants(registry));
+  return taken === undefined
+    ? undefined
+    : tenantConfigInvalid(`tenant '${cfg.id}': ${taken.owned} is already owned by active tenant '${taken.owner}'`);
 };
 
 /**

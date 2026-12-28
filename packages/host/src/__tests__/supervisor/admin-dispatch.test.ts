@@ -30,7 +30,7 @@ import type { FakeAuditSink } from "../../supervisor/audit/audit-sink-log-redis.
 import type { RedisTenantRegistry } from "../../supervisor/registry/redis-registry-adapter.js";
 import { markTeam } from "../../domain/auth.js";
 import { tid } from "../fixtures/tenant-id.js";
-import { aliveRedis, baseConfig, silentLog } from "../fixtures/supervisor-world.js";
+import { aliveRedis, baseConfig, silentLog, noTeamsBot } from "../fixtures/supervisor-world.js";
 import { validTenantBody } from "../fixtures/tenant-body.js";
 
 const ADMIN_TOKEN = "admin-secret";
@@ -90,6 +90,7 @@ const build = async (): Promise<Built> => {
     redis: aliveRedis,
     auth,
     registryView: registryViewOf([markTenant(tid("acme"), markTeam("acme-team"))]),
+    authenticateTeamsBot: noTeamsBot,
     admission: admissionAlways({ kind: "admitted" }),
     lifecycle,
     adminTenants,

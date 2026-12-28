@@ -28,7 +28,7 @@ import {
 } from "../../../supervisor/registry/redis-registry-adapter.js";
 import { markTeam } from "../../../domain/auth.js";
 import { tid } from "../../fixtures/tenant-id.js";
-import { botAppId } from "../../fixtures/bot-app-id.js";
+import { botAppId } from "../../../domain/__tests__/fixtures/bot-app-id.js";
 
 const makeConfig = (id: string, overrides: Partial<TenantConfigBase> = {}): ActiveTenantConfig => {
   const r = tenantConfig({

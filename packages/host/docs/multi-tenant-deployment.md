@@ -285,7 +285,7 @@ If the buttons answer "Unable to reach app", look for one of these in the log:
 |---|---|
 | `Approve and Reject in Teams will be refused: …` | From the worker when it starts. `teamsBotAppId` is missing, or is not its `BOT_APP_ID` |
 | `[supervisor] refused a message from Teams: no active tenant has this bot …` | A click arrived for the bot in `appId`, and no tenant is registered with it |
-| `[supervisor] refused a message from Teams: its token could not be verified` | `reason` says why. With `unavailable`, the host cannot reach `login.botframework.com` |
+| `[supervisor] refused a message from Teams: its token could not be verified` | `reason` says why. "missing or malformed" for a real click means that something in front of the host removes the `Authorization` header. With `unavailable`, the host cannot reach `login.botframework.com` |
 
 ---
 

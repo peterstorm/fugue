@@ -29,36 +29,38 @@ import { markTeam } from "../domain/auth.js";
 import { parseEntraObjectId } from "../domain/entra-guid.js";
 import { describeRejectedApproverKey } from "../hitl/identity.js";
 import { testLogger } from "./fixtures/host-boot-fakes.js";
+import { A_BOT } from "../domain/__tests__/fixtures/bot-app-id.js";
 
 type SelectionConfig = Parameters<typeof selectHitlNotifierTransport>[0];
 
 const base = (overrides: Partial<SelectionConfig> = {}): SelectionConfig => ({
   PORT: 8080,
+  BOT_APP_ID: undefined,
   ...overrides,
 });
 
 describe("selectHitlNotifierTransport (boot wiring, ADR-0060)", () => {
   it("selects the Bot Framework transport from the complete BOT_APP_ID + BOT_APP_PASSWORD pair", () => {
     const selection = selectHitlNotifierTransport(
-      base({ BOT_APP_ID: "app-1", BOT_APP_PASSWORD: "pw-1" }),
+      base({ BOT_APP_ID: A_BOT, BOT_APP_PASSWORD: "pw-1" }),
     );
-    expect(selection).toEqual({ kind: "bot-framework", appId: "app-1", credential: { kind: "secret", secret: "pw-1" } });
+    expect(selection).toEqual({ kind: "bot-framework", appId: A_BOT, credential: { kind: "secret", secret: "pw-1" } });
   });
 
   it("selects the Bot Framework transport from BOT_APP_ID with a certificate, a blank password beside it included (ADR-0127)", () => {
-    const certificate = { BOT_APP_ID: "app-1", BOT_APP_CERTIFICATE_PATH: "/run/secrets/bot.pem" };
-    const expected = { kind: "bot-framework", appId: "app-1", credential: { kind: "certificate", path: "/run/secrets/bot.pem" } } as const;
+    const certificate = { BOT_APP_ID: A_BOT, BOT_APP_CERTIFICATE_PATH: "/run/secrets/bot.pem" };
+    const expected = { kind: "bot-framework", appId: A_BOT, credential: { kind: "certificate", path: "/run/secrets/bot.pem" } } as const;
     expect(selectHitlNotifierTransport(base(certificate))).toEqual(expected);
     expect(selectHitlNotifierTransport(base({ ...certificate, BOT_APP_PASSWORD: "" }))).toEqual(expected);
   });
 
   it("carries the optional BOT_TOKEN_URL through the Bot Framework selection", () => {
     const selection = selectHitlNotifierTransport(
-      base({ BOT_APP_ID: "app-1", BOT_APP_PASSWORD: "pw-1", BOT_TOKEN_URL: "https://token.example.com" }),
+      base({ BOT_APP_ID: A_BOT, BOT_APP_PASSWORD: "pw-1", BOT_TOKEN_URL: "https://token.example.com" }),
     );
     expect(selection).toEqual({
       kind: "bot-framework",
-      appId: "app-1",
+      appId: A_BOT,
       credential: { kind: "secret", secret: "pw-1" },
       tokenUrl: "https://token.example.com",
     });
@@ -67,7 +69,7 @@ describe("selectHitlNotifierTransport (boot wiring, ADR-0060)", () => {
   it("Bot Framework WINS over the webhook when both are configured (in-Teams precedence)", () => {
     const selection = selectHitlNotifierTransport(
       base({
-        BOT_APP_ID: "app-1",
+        BOT_APP_ID: A_BOT,
         BOT_APP_PASSWORD: "pw-1",
         TEAMS_WEBHOOK_URL: "https://hook.example.com/hook",
       }),
@@ -80,7 +82,7 @@ describe("selectHitlNotifierTransport (boot wiring, ADR-0060)", () => {
     ["a blank password", { BOT_APP_PASSWORD: "" }],
     ["two credentials, which the config parse refuses", { BOT_APP_PASSWORD: "pw-1", BOT_APP_CERTIFICATE_PATH: "/run/secrets/bot.pem" }],
   ])("BOT_APP_ID with %s and no webhook is disabled/bot-credential-missing (the shell's single boot warning)", (_case, credential) => {
-    const selection = selectHitlNotifierTransport(base({ BOT_APP_ID: "app-1", ...credential }));
+    const selection = selectHitlNotifierTransport(base({ BOT_APP_ID: A_BOT, ...credential }));
     expect(selection).toEqual({ kind: "disabled", reason: "bot-credential-missing" });
   });
 
@@ -90,7 +92,7 @@ describe("selectHitlNotifierTransport (boot wiring, ADR-0060)", () => {
     // incomplete bot pair (and no warning is due: HITL is functional via
     // the webhook). The extraction must not reorder this.
     const selection = selectHitlNotifierTransport(
-      base({ BOT_APP_ID: "app-1", TEAMS_WEBHOOK_URL: "https://hook.example.com/hook" }),
+      base({ BOT_APP_ID: A_BOT, TEAMS_WEBHOOK_URL: "https://hook.example.com/hook" }),
     );
     expect(selection).toEqual({
       kind: "webhook",
@@ -132,7 +134,7 @@ describe("selectHitlNotifierTransport (boot wiring, ADR-0060)", () => {
 });
 
 describe("approversOf (ADR-0128)", () => {
-  const BOT = { kind: "bot-framework", appId: "app-1", credential: { kind: "secret", secret: "pw-1" } } as const;
+  const BOT = { kind: "bot-framework", appId: A_BOT, credential: { kind: "secret", secret: "pw-1" } } as const;
   const TOKEN_URL = "https://login.example/tenant.example/oauth2/v2.0/token";
   const GROUP = "aaaaaaaa-0000-4000-8000-00000000000a";
   const ALICE = "bbbbbbbb-0000-4000-8000-00000000000b";

@@ -139,7 +139,7 @@ export const buildWorkerBootstrap = (
 export const deadTeamsButtons = (
   config: Pick<HostConfig, "BOT_APP_ID" | "FUGUE_TEAMS_BOT_APP_ID">,
 ): string | undefined => {
-  if (config.BOT_APP_ID === undefined || config.BOT_APP_ID.toLowerCase() === config.FUGUE_TEAMS_BOT_APP_ID) return undefined;
+  if (config.BOT_APP_ID === undefined || config.BOT_APP_ID === config.FUGUE_TEAMS_BOT_APP_ID) return undefined;
   return config.FUGUE_TEAMS_BOT_APP_ID === undefined
     ? "the tenant is registered without a teamsBotAppId"
     : "the tenant is registered with another bot as its teamsBotAppId";

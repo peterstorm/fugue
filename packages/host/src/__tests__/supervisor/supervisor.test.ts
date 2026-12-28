@@ -50,7 +50,7 @@ import { tenantConfig } from "../../supervisor/registry/tenant-registry.js";
 import { markSecretsRef } from "../../domain/tenant.js";
 import { resolvingTokenStore, teamToken } from "../fixtures/team-token.js";
 import { tid } from "../fixtures/tenant-id.js";
-import { KEY, aliveRedis, baseConfig, silentLog } from "../fixtures/supervisor-world.js";
+import { KEY, aliveRedis, baseConfig, silentLog, noTeamsBot } from "../fixtures/supervisor-world.js";
 
 const makeTenant = (id: string, team = `${id}-team`): Tenant => {
   return markTenant(tid(id), markTeam(team));
@@ -127,6 +127,7 @@ const buildDeps = (over: Partial<SupervisorDeps>): SupervisorDeps => ({
   redis: aliveRedis,
   auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({}), logger: silentLog } satisfies AuthDeps,
   registryView: registryViewOf([]),
+  authenticateTeamsBot: noTeamsBot,
   admission: admissionAlways({ kind: "admitted" }),
   lifecycle: lifecycleDown,
   transport: async () => ok(new Response("unused", { status: 200 })),

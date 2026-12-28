@@ -9,8 +9,10 @@
  * Fail-closed: unknown identity → 401; unresolved tenant → non-leaking 404; a
  * degraded registry refuses new runs (404, FR-022) while in-flight/status keep
  * working (FR-023); a down worker is that tenant's 503. Every refusal names at
- * most the caller's own tenant (FR-040/041). Lifecycle policy lives behind
- * `WorkerLifecyclePort`; the supervisor only asks.
+ * most the caller's own tenant (FR-040/041). A message from Teams is
+ * authenticated by its bot instead of a team token (`teams-tenant.ts`, ADR-0132):
+ * 401 for a bad token or an unregistered bot, 503 without the signing keys.
+ * Lifecycle policy lives behind `WorkerLifecyclePort`; the supervisor only asks.
  */
 
 import { ok, err } from "@fuguejs/framework";
@@ -93,8 +95,8 @@ export interface SupervisorDeps {
   readonly lifecycle: WorkerLifecyclePort;
   /** Admin tenant lifecycle API (multi-tenant spec FR-025), dispatched before tenant resolution. */
   readonly adminTenants?: AdminTenantsDeps;
-  /** Finds the tenant of a message from Teams (ADR-0132). Without it such a message needs a team token like any other request. */
-  readonly authenticateTeamsBot?: AuthenticateTeamsBot;
+  /** Finds the tenant of a message from Teams (ADR-0132). */
+  readonly authenticateTeamsBot: AuthenticateTeamsBot;
   readonly transport?: UdsTransport;
   /**
    * Fired on every probe tick (multi-tenant spec FR-022) to drive
@@ -261,7 +263,7 @@ const authenticateTenant = async (
   request: Request,
 ): Promise<Result<Tenant, HostError>> => {
   const authHeader = request.headers.get("Authorization") ?? undefined;
-  if (deps.authenticateTeamsBot && isTeamsMessage(request)) return deps.authenticateTeamsBot(authHeader);
+  if (isTeamsMessage(request)) return deps.authenticateTeamsBot(authHeader);
   const identityResult = await authenticateIdentity(deps.auth, authHeader);
   if (!identityResult.ok) return identityResult;
   const identity: AuthIdentity = identityResult.value;

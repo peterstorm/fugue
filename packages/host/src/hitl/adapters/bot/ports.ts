@@ -85,9 +85,8 @@ export type BotAuthError =
 /** The only trust boundary for inbound activities: it must fail closed. */
 export type VerifyBotToken = (authHeader: string | undefined) => Promise<Result<void, BotAuthError>>;
 
-/** For a listener that serves several bots (ADR-0132). */
-export interface BotTokens {
-  /** The bot the token says it is for. **Unverified**: good only for choosing what to verify. */
-  readonly claimedBot: (authHeader: string | undefined) => Promise<EntraClientId | undefined>;
-  readonly verifyFor: (appId: string) => VerifyBotToken;
-}
+/**
+ * For a listener that serves several bots (ADR-0132): the bot a token is for, given
+ * only once the token is verified for that bot, so nothing can be routed on a claim.
+ */
+export type VerifiedBotOf = (authHeader: string | undefined) => Promise<Result<EntraClientId, BotAuthError>>;

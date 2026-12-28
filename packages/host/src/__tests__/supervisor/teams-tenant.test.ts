@@ -7,7 +7,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { ok } from "@fuguejs/framework";
-import { createBotTokens } from "../../hitl/adapters/bot/verify.js";
+import { createVerifiedBotOf } from "../../hitl/adapters/bot/verify.js";
 import { createSupervisor } from "../../supervisor/supervisor.js";
 import type { SupervisorDeps } from "../../supervisor/supervisor.js";
 import { createTeamsBotAuthenticator } from "../../supervisor/teams-tenant.js";
@@ -17,7 +17,7 @@ import type { TenantRegistry } from "../../supervisor/registry/tenant-registry.j
 import { parseTenantConfigBody } from "../../supervisor/registry/parse-tenant-config.js";
 import { workerSocketPath } from "../../domain/config.js";
 import { TENANT_HEADER_NAME, signTenantHeader } from "../../domain/tenant-header.js";
-import type { TokenStorePort } from "../../ports.js";
+import { createInMemoryTokenStore } from "../../adapters/token-store.js";
 import { KEY, UDS_DIR, aliveRedis, baseConfig } from "../fixtures/supervisor-world.js";
 import { fakeWorkerLifecycle } from "../fixtures/worker-lifecycle-fake.js";
 import { validTenantBody } from "../fixtures/tenant-body.js";
@@ -36,15 +36,15 @@ beforeAll(async () => {
 });
 
 const realFetch = globalThis.fetch;
-let keysReachable = true;
+let keyFault: (() => Response) | undefined;
 beforeEach(() => {
-  keysReachable = true;
+  keyFault = undefined;
   const stub = async (input: string | URL | Request): Promise<Response> => {
-    if (!keysReachable) throw new TypeError("fetch failed");
     const url = input instanceof Request ? input.url : String(input);
-    return url === JWKS_URL
-      ? Response.json({ keys: [{ ...(await exportJWK(microsoft.publicKey)), kid: "k1", alg: "RS256" }] })
-      : Response.json({ jwks_uri: JWKS_URL });
+    if (url !== JWKS_URL) return Response.json({ jwks_uri: JWKS_URL });
+    return keyFault !== undefined
+      ? keyFault()
+      : Response.json({ keys: [{ ...(await exportJWK(microsoft.publicKey)), kid: "k1", alg: "RS256" }] });
   };
   globalThis.fetch = Object.assign(stub, { preconnect: realFetch.preconnect });
 });
@@ -61,13 +61,6 @@ const tenants = (...bots: readonly (readonly [string, string | undefined])[]): T
     return next.value;
   }, emptyRegistry());
 
-const noTeamTokens: TokenStorePort = {
-  resolve: async () => ok(null),
-  store: async () => ok(undefined),
-  listTeams: async () => ok([]),
-  revoke: async () => ok(undefined),
-};
-
 const build = async (initial: TenantRegistry) => {
   let registry = initial;
   const started: string[] = [];
@@ -79,13 +72,13 @@ const build = async (initial: TenantRegistry) => {
   const deps: SupervisorDeps = {
     config: baseConfig,
     redis: aliveRedis,
-    auth: { adminToken: "admin-token-for-the-test", tokenStore: noTeamTokens, logger },
+    auth: { adminToken: "admin-token-for-the-test", tokenStore: createInMemoryTokenStore(), logger },
     registryView: view,
     admission: { admit: () => ({ decision: { kind: "admitted" }, release: () => {} }) },
     lifecycle: fakeWorkerLifecycle({
       ensureWorker: async (t) => { started.push(t); return ok({ udsPath: workerSocketPath(UDS_DIR, t) }); },
     }),
-    authenticateTeamsBot: createTeamsBotAuthenticator({ tokens: createBotTokens(), tenantForBot: view.tenantForBot, logger }),
+    authenticateTeamsBot: createTeamsBotAuthenticator({ verifiedBotOf: createVerifiedBotOf(), tenantForBot: view.tenantForBot, logger }),
     transport: async (socket, request) => { forwarded.push({ socket, request }); return ok(Response.json({ statusCode: 200 })); },
     logger,
   };
@@ -151,13 +144,38 @@ describe("a message from Teams on a multi-tenant host", () => {
     await w.stop();
   });
 
-  it("is answered 503, to be tried again, while Microsoft's keys cannot be read", async () => {
-    keysReachable = false;
+  it.each<[string, () => Response]>([
+    ["cannot be reached", () => { throw new TypeError("fetch failed"); }],
+    ["are answered with a 500", () => new Response("down", { status: 500 })],
+    ["are not JSON", () => new Response("<html>")],
+    ["are no key set", () => Response.json({ keys: "none" })],
+  ])("is answered 503 while Microsoft's keys %s, whether or not the bot is registered", async (_name, fault) => {
+    keyFault = fault;
     const w = await build(tenants(["alpha", ALPHA_BOT]));
-    expect((await w.click(`Bearer ${await token(ALPHA_BOT)}`)).status).toBe(503);
+    const answers = await Promise.all([ALPHA_BOT, BETA_BOT].map(async (bot) => {
+      const res = await w.click(`Bearer ${await token(bot, { keys: stranger })}`);
+      return `${res.status} ${await res.text()}`;
+    }));
+    expect(answers[0]).toStartWith("503 ");
+    expect(answers[1]).toBe(answers[0] ?? "");
     expect(w.started).toEqual([]);
-    keysReachable = true;
-    expect((await w.click(`Bearer ${await token(ALPHA_BOT)}`)).status).toBe(200);
+    await w.stop();
+  });
+
+  it("works again once the keys can be read", async () => {
+    keyFault = () => new Response("down", { status: 500 });
+    const w = await build(tenants(["alpha", ALPHA_BOT]));
+    const bearer = `Bearer ${await token(ALPHA_BOT)}`;
+    expect((await w.click(bearer)).status).toBe(503);
+    keyFault = undefined;
+    expect((await w.click(bearer)).status).toBe(200);
+    await w.stop();
+  });
+
+  it.each([[undefined, "missing or malformed"], ["Bearer a.b.c", "names no bot"]])("logs why %p was refused, never the token", async (header, reason) => {
+    const w = await build(tenants(["alpha", ALPHA_BOT]));
+    await w.click(header);
+    expect(w.logs).toEqual([{ msg: expect.stringContaining("could not be verified"), data: { kind: "invalid", reason: expect.stringContaining(reason) } }]);
     await w.stop();
   });
 

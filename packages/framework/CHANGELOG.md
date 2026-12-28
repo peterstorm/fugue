@@ -15,8 +15,14 @@ pre-1.0, so a minor bump may carry breaking changes.
   ([ADR-0132](../../docs/adr/0132-a-teams-click-finds-its-tenant-by-the-bot.md)). Two active tenants
   cannot have the same bot.
 
+### Changed
+
+- `BOT_APP_ID` must be an application id (a GUID). The host refuses to start with anything else.
+
 ### Fixed
 
+- A host whose `BOT_APP_ID` is written in capitals accepts clicks from Teams. It refused them with 401.
+- The bot's endpoint answers 503, not 401, when Microsoft's key server answers with an error.
 - Approve and Reject in Teams work on a multi-tenant host. It answered every click with 401, and the
   reviewer saw "Unable to reach app. Please try again." **Set `teamsBotAppId` on each tenant that
   reviews in Teams**: without it the clicks are still refused, and the tenant's worker logs an error

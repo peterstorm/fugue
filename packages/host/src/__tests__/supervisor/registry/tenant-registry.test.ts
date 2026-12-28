@@ -29,10 +29,11 @@ import type {
   TenantConfigFault,
   TenantRegistry,
 } from "../../../supervisor/registry/tenant-registry.js";
-import { createRegistryView } from "../../../supervisor/registry/registry-view.js";
+import { composeSpawnEnv } from "../../../supervisor/lifecycle/worker-lifecycle-decisions.js";
+import { createRegistryView, createSpawnConfigView } from "../../../supervisor/registry/registry-view.js";
 import { markTeam } from "../../../domain/auth.js";
 import { tid } from "../../fixtures/tenant-id.js";
-import { botAppId } from "../../fixtures/bot-app-id.js";
+import { botAppId } from "../../../domain/__tests__/fixtures/bot-app-id.js";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -314,6 +315,21 @@ describe("a Teams bot belongs to one active tenant", () => {
   it("gives the bot to another tenant once its owner is deregistered", () => {
     const gone = deregister(seededRegistry([makeConfig("a", BOT)]), tid("a"), 1);
     expect(gone.ok && register(gone.value, makeConfig("b", BOT), 2).ok).toBe(true);
+  });
+
+  it("reaches the env of the tenant's next worker, and of no other", () => {
+    const { spawnConfigFor } = createSpawnConfigView(() => seededRegistry([makeConfig("a", BOT), makeConfig("b")]));
+    const envOf = (id: string) => composeSpawnEnv(spawnConfigFor(tid(id)) ?? {}, undefined);
+    expect(envOf("a")).toMatchObject({ FUGUE_TEAMS_BOT_APP_ID: BOT.teamsBotAppId, DAGS_LOCAL_PATH: "/dags/a" });
+    expect(envOf("b")).not.toHaveProperty("FUGUE_TEAMS_BOT_APP_ID");
+  });
+
+  it("gives no spawn config for an unknown or deregistered tenant", () => {
+    const gone = deregister(seededRegistry([makeConfig("a", BOT)]), tid("a"), 1);
+    if (!gone.ok) throw new Error("deregister");
+    const { spawnConfigFor } = createSpawnConfigView(() => gone.value);
+    expect(spawnConfigFor(tid("a"))).toBeUndefined();
+    expect(spawnConfigFor(tid("never"))).toBeUndefined();
   });
 
   it("lets any number of tenants have no bot", () => {

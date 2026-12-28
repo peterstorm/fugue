@@ -51,7 +51,7 @@ import type {
   WorkerHandle,
 } from "../../supervisor/lifecycle/spawn-port.js";
 import { teamToken, tenantTokenStore } from "../fixtures/team-token.js";
-import { UDS_DIR, aliveRedis, baseConfig, makeTenant, silentLog } from "../fixtures/supervisor-world.js";
+import { UDS_DIR, aliveRedis, baseConfig, makeTenant, silentLog, noTeamsBot } from "../fixtures/supervisor-world.js";
 
 const makeSpawn = (startPid: number) => {
   const spawned: WorkerSpawnSpec[] = [];
@@ -142,6 +142,7 @@ describe("Integration — supervisor restart re-adoption (SC-006, NFR-021, US7)"
       redis: aliveRedis,
       auth: { adminToken: "admin", tokenStore, logger: silentLog } satisfies AuthDeps,
       registryView,
+      authenticateTeamsBot: noTeamsBot,
       admission: admissionAlways({ kind: "admitted" }),
       lifecycle: lifecycle1,
       transport: okTransport,

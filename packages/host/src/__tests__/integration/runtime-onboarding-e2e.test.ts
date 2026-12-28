@@ -57,7 +57,7 @@ import type { AuditPort, AuditRecord } from "../../supervisor/audit/audit-port.j
 import { teamToken } from "../fixtures/team-token.js";
 import { markTeam } from "../../domain/auth.js";
 import { tid } from "../fixtures/tenant-id.js";
-import { KEY, UDS_DIR, aliveRedis, baseConfig, silentLog } from "../fixtures/supervisor-world.js";
+import { KEY, UDS_DIR, aliveRedis, baseConfig, silentLog, noTeamsBot } from "../fixtures/supervisor-world.js";
 
 const ADMIN = "admin-token-long-enough-for-test";
 
@@ -153,6 +153,7 @@ describe("Integration — runtime onboarding e2e (SC-004, FR-036, US1)", () => {
       redis: aliveRedis,
       auth,
       registryView,
+      authenticateTeamsBot: noTeamsBot,
       admission,
       lifecycle,
       adminTenants,

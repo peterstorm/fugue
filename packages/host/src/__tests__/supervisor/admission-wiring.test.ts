@@ -39,7 +39,7 @@ import { tenantConfig } from "../../supervisor/registry/tenant-registry.js";
 import { teamToken, tenantTokenStore } from "../fixtures/team-token.js";
 import { markTeam } from "../../domain/auth.js";
 import { tid } from "../fixtures/tenant-id.js";
-import { aliveRedis, baseConfig, silentLog } from "../fixtures/supervisor-world.js";
+import { aliveRedis, baseConfig, silentLog, noTeamsBot } from "../fixtures/supervisor-world.js";
 
 const lifecycleLiveByTenant = (sockOf: (t: TenantId) => string): WorkerLifecyclePort => fakeWorkerLifecycle({
   ensureWorker: async (t) => ok({ udsPath: sockOf(t) }),
@@ -163,6 +163,7 @@ describe("admission wiring — REAL admitTenant enforces per-tenant ceiling (T9)
         logger: silentLog,
       } satisfies AuthDeps,
       registryView,
+      authenticateTeamsBot: noTeamsBot,
       admission: buildRealAdmission(registry),
       lifecycle: lifecycleLiveByTenant(sockOf),
       transport,
@@ -213,6 +214,7 @@ describe("admission wiring — REAL admitTenant enforces per-tenant ceiling (T9)
         logger: silentLog,
       } satisfies AuthDeps,
       registryView,
+      authenticateTeamsBot: noTeamsBot,
       admission: buildRealAdmission(registry),
       lifecycle: lifecycleLiveByTenant(sockOf),
       transport,

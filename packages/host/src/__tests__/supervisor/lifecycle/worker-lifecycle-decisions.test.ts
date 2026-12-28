@@ -30,7 +30,7 @@ import {
 import { WORKER_REDIS_ACL_USERNAME_ENV, WORKER_REDIS_ACL_PASSWORD_ENV } from "../../../supervisor/secrets/redis-acl.js";
 import type { AppliedAclCredential } from "../../../supervisor/secrets/redis-acl-provisioner.js";
 import { tid } from "../../fixtures/tenant-id.js";
-import { botAppId } from "../../fixtures/bot-app-id.js";
+import { botAppId } from "../../../domain/__tests__/fixtures/bot-app-id.js";
 
 // ── Generators (valid domain values only) ───────────────────────────────────
 

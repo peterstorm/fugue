@@ -5,6 +5,8 @@
  */
 
 import { describe, it, expect } from "bun:test";
+import { parseHostConfig } from "../domain/config.js";
+import { selectHitlNotifierTransport } from "../host.js";
 import { buildWorkerBootstrap, deadTeamsButtons } from "../worker-main.js";
 import type { SecretsSource, ResolvedSecrets } from "../supervisor/secrets/secrets-source.js";
 import {
@@ -29,16 +31,32 @@ const failingSource: SecretsSource = (ref: SecretsRef) =>
   err({ kind: "config-invalid", message: `env-file secrets source '${ref as string}': unreadable (ENOENT)` });
 
 describe("deadTeamsButtons — the worker's bot against the one its tenant is registered with (ADR-0132)", () => {
-  it.each([
+  const BOT = "abcdef01-1111-4111-8111-111111111111";
+  const configOf = (bots: Record<string, string>) => {
+    const parsed = parseHostConfig({ ...baseEnv, ANTHROPIC_API_KEY: "k", BOT_APP_PASSWORD: "pw", ...bots });
+    if (!parsed.ok) throw new Error(JSON.stringify(parsed.error));
+    return parsed.value;
+  };
+
+  it.each<[string, Record<string, string>, string | undefined]>([
     ["no bot at all", {}, undefined],
-    ["the same bot", { BOT_APP_ID: "abc", FUGUE_TEAMS_BOT_APP_ID: "abc" }, undefined],
-    ["the same bot in capitals", { BOT_APP_ID: "ABC", FUGUE_TEAMS_BOT_APP_ID: "abc" }, undefined],
-    ["a bot the registration does not name", { BOT_APP_ID: "abc" }, "without a teamsBotAppId"],
-    ["another bot", { BOT_APP_ID: "abc", FUGUE_TEAMS_BOT_APP_ID: "def" }, "with another bot"],
-  ])("%s", (_name, config, reason) => {
-    const dead = deadTeamsButtons(config);
+    ["the same bot", { BOT_APP_ID: BOT, FUGUE_TEAMS_BOT_APP_ID: BOT }, undefined],
+    ["the same bot in capitals", { BOT_APP_ID: BOT.toUpperCase(), FUGUE_TEAMS_BOT_APP_ID: BOT }, undefined],
+    ["a bot the registration does not name", { BOT_APP_ID: BOT }, "without a teamsBotAppId"],
+    ["another bot", { BOT_APP_ID: BOT, FUGUE_TEAMS_BOT_APP_ID: BOT.replace("a", "b") }, "with another bot"],
+  ])("%s", (_name, bots, reason) => {
+    const dead = deadTeamsButtons(configOf(bots));
     if (reason === undefined) expect(dead).toBeUndefined();
     else expect(dead).toContain(reason);
+  });
+
+  it("the worker verifies clicks for a BOT_APP_ID written in capitals in the spelling Microsoft sends", () => {
+    expect(selectHitlNotifierTransport(configOf({ BOT_APP_ID: BOT.toUpperCase() }))).toMatchObject({ kind: "bot-framework", appId: BOT });
+  });
+
+  it("a BOT_APP_ID that is no application id is refused at startup, by name", () => {
+    const parsed = parseHostConfig({ ...baseEnv, BOT_APP_ID: "fugue-bot", BOT_APP_PASSWORD: "pw" });
+    expect(parsed.ok ? "accepted" : JSON.stringify(parsed.error)).toContain("BOT_APP_ID");
   });
 });
 
