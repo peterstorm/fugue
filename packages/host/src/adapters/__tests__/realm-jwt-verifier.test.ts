@@ -259,6 +259,21 @@ describe("createRealmJwtVerifier — bad signature → invalid (NFR-020, fail cl
     expect(r.error.kind).toBe("invalid");
   });
 
+  it.each([
+    ["the first token seen, for which jose fetches the keys", 0],
+    ["a token after the keys were fetched, inside jose's cooldown", 1],
+  ])("a token from another realm, whose key this realm does not publish → invalid (%s)", async (_case, validTokensBefore) => {
+    const verify = createRealmJwtVerifier({ issuer: issuerFor() });
+    for (let i = 0; i < validTokensBefore; i++) expect((await verify(await signValid({ sub: "u" }))).ok).toBe(true);
+    const token = await new SignJWT({ iss: "https://other.example/realms/master", aud: "fugue-host", sub: "u", azp: "x" })
+      .setProtectedHeader({ alg: "RS256", kid: "another-realms-key" })
+      .setIssuedAt()
+      .setExpirationTime(Math.floor(Date.now() / 1000) + 3600)
+      .sign(foreignKey);
+
+    expect(await verify(token)).toMatchObject({ ok: false, error: { kind: "invalid" } });
+  });
+
   it("a structurally garbage token → invalid (never throws)", async () => {
     const verify = createRealmJwtVerifier({ issuer: issuerFor() });
     const r = await verify("not.a.jwt");

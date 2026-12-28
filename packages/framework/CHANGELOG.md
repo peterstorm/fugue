@@ -9,6 +9,11 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- A realm token signed with a key the realm does not publish, such as another realm's token, is
+  answered 401. It was answered 503 and logged as an outage of the realm's keys.
+
 ## [0.18.0] — 2026-12-28
 
 ### Added

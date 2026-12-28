@@ -9,8 +9,10 @@
  * (`domain/jwt-validation.ts`).
  *
  * Fails closed and never throws (NFR-020): bad signature or token → `invalid` (401);
- * JWKS fetch failure → `unavailable` (503, retriable), so a key-rotation window never
- * looks like a forged token. Mirrors the Bot Framework verifier (`hitl/adapters/bot/verify.ts`).
+ * JWKS fetch failure → `unavailable` (503, retriable), so an outage never looks like a
+ * forged token. A key the realm does not publish is the token's fault: jose fetches the
+ * keys again before it says so, unless it did in the last 30 seconds. Mirrors the Bot
+ * Framework verifier (`hitl/adapters/bot/verify.ts`).
  *
  * @satisfies FR-003, AD-4, NFR-020
  */
@@ -49,10 +51,7 @@ export const classifyRealmJoseError = (e: unknown): JwtVerifyError["kind"] => {
   const message = e instanceof Error ? e.message : String(e);
   const isJwksFault =
     code === "ERR_JWKS_TIMEOUT" ||
-    code === "ERR_JWKS_NO_MATCHING_KEY" ||
     name === "JWKSTimeout" ||
-    // jose reloads the JWKS before throwing this, so it means a key-rotation window.
-    name === "JWKSNoMatchingKey" ||
     // A broken keyset from a botched rotation is misconfig, not forgery.
     code === "ERR_JWKS_INVALID" ||
     name === "JWKSInvalid";
