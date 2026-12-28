@@ -10,7 +10,8 @@
 //   - the OpenID metadata is fetched via global `fetch` → stubbed (same pattern as
 //     connector.test.ts) so a test drives the metadata-fetch outcome with no net.
 
-import { describe, it, expect, afterEach, mock } from "bun:test";
+import { describe, it, expect, afterAll, afterEach, mock } from "bun:test";
+import * as jose from "jose";
 // `verify.ts` imports `jose` LAZILY (a dynamic `import("jose")` at call time), and
 // `mock.module` is hoisted by bun, so a normal static import of the verifier below
 // still resolves the stubbed `jose` when each call runs. Importing statically (not
@@ -25,7 +26,14 @@ let createRemoteJWKSetImpl: (url: URL) => unknown = () => (async () => ({}));
 const createRemoteJWKSetCalls: URL[] = [];
 const jwtVerifyCalls: { token: unknown; opts: unknown }[] = [];
 
-mock.module("jose", () => ({
+// `mock.module` replaces the module for the whole test process, so the stub keeps
+// jose's other exports and the real module is put back for the files that run next.
+// A copy: the namespace itself shows the stubbed exports once they are in place.
+const realJose = { ...jose };
+afterAll(async () => { await mock.module("jose", () => realJose); });
+
+void mock.module("jose", () => ({
+  ...realJose,
   jwtVerify: (token: unknown, jwks: unknown, opts: unknown) => {
     jwtVerifyCalls.push({ token, opts });
     return jwtVerifyImpl(token, jwks, opts);

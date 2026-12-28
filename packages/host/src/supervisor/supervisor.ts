@@ -38,6 +38,8 @@ import { proxyToWorker, makeBunUdsTransport, UDS_PROXY_OVERHEAD_MS } from "./uds
 import type { UdsTransport } from "./uds-proxy.js";
 import { handleAdminTenants } from "../http/handlers/admin/tenants.js";
 import type { AdminTenantsDeps } from "../http/handlers/admin/tenants.js";
+import { TEAMS_MESSAGES_PATH } from "../hitl/adapters/bot/ports.js";
+import type { AuthenticateTeamsBot } from "./teams-tenant.js";
 
 import type { WorkerLifecyclePort, EnsuredWorker } from "./lifecycle/spawn-port.js";
 
@@ -91,6 +93,8 @@ export interface SupervisorDeps {
   readonly lifecycle: WorkerLifecyclePort;
   /** Admin tenant lifecycle API (multi-tenant spec FR-025), dispatched before tenant resolution. */
   readonly adminTenants?: AdminTenantsDeps;
+  /** Finds the tenant of a message from Teams (ADR-0132). Without it such a message needs a team token like any other request. */
+  readonly authenticateTeamsBot?: AuthenticateTeamsBot;
   readonly transport?: UdsTransport;
   /**
    * Fired on every probe tick (multi-tenant spec FR-022) to drive
@@ -248,12 +252,17 @@ const resolveWorkerPresence = async (
   return presence;
 };
 
+const isTeamsMessage = (request: Request): boolean =>
+  request.method === "POST" && new URL(request.url).pathname === TEAMS_MESSAGES_PATH;
+
 /** An identity mapping to no tenant is a non-leaking `tenant-unknown` (multi-tenant spec FR-002). */
 const authenticateTenant = async (
   deps: SupervisorDeps,
   request: Request,
 ): Promise<Result<Tenant, HostError>> => {
-  const identityResult = await authenticateIdentity(deps.auth, request.headers.get("Authorization") ?? undefined);
+  const authHeader = request.headers.get("Authorization") ?? undefined;
+  if (deps.authenticateTeamsBot && isTeamsMessage(request)) return deps.authenticateTeamsBot(authHeader);
+  const identityResult = await authenticateIdentity(deps.auth, authHeader);
   if (!identityResult.ok) return identityResult;
   const identity: AuthIdentity = identityResult.value;
   return resolveTenant(identity, deps.registryView);

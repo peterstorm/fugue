@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import { buildWorkerBootstrap } from "../worker-main.js";
+import { buildWorkerBootstrap, deadTeamsButtons } from "../worker-main.js";
 import type { SecretsSource, ResolvedSecrets } from "../supervisor/secrets/secrets-source.js";
 import {
   WORKER_REDIS_ACL_USERNAME_ENV,
@@ -27,6 +27,20 @@ const fixedSource = (secrets: ResolvedSecrets): SecretsSource => () => ok(secret
 /** A stub source that always fails (simulates a missing/unreadable file). */
 const failingSource: SecretsSource = (ref: SecretsRef) =>
   err({ kind: "config-invalid", message: `env-file secrets source '${ref as string}': unreadable (ENOENT)` });
+
+describe("deadTeamsButtons — the worker's bot against the one its tenant is registered with (ADR-0132)", () => {
+  it.each([
+    ["no bot at all", {}, undefined],
+    ["the same bot", { BOT_APP_ID: "abc", FUGUE_TEAMS_BOT_APP_ID: "abc" }, undefined],
+    ["the same bot in capitals", { BOT_APP_ID: "ABC", FUGUE_TEAMS_BOT_APP_ID: "abc" }, undefined],
+    ["a bot the registration does not name", { BOT_APP_ID: "abc" }, "without a teamsBotAppId"],
+    ["another bot", { BOT_APP_ID: "abc", FUGUE_TEAMS_BOT_APP_ID: "def" }, "with another bot"],
+  ])("%s", (_name, config, reason) => {
+    const dead = deadTeamsButtons(config);
+    if (reason === undefined) expect(dead).toBeUndefined();
+    else expect(dead).toContain(reason);
+  });
+});
 
 describe("buildWorkerBootstrap — happy path", () => {
   it("resolves tenant, merges secrets, parses config, computes UDS path", () => {

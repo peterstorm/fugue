@@ -32,6 +32,7 @@ import type { AgentClientMap } from "../domain/auth.js";
 import type { BrokeringNow } from "../domain/run-authority-contract.js";
 import { errorResponse, requireServingRegistry } from "./response.js";
 import type { HostEnv } from "./env.js";
+import { TEAMS_MESSAGES_PATH } from "../hitl/adapters/bot/ports.js";
 import { REVIEW_PAGE_PATH, reviewPageResponse } from "./review-page.js";
 import type { ServedReviewPage } from "./review-page.js";
 
@@ -54,7 +55,7 @@ type Router = Hono<HostEnv>;
 
 /** Registered before the auth middleware: Teams authenticates with a Bot Framework JWT, verified inside the handler. */
 const registerTeamsBotRoute = (app: Router, teamsBot: NonNullable<RouterDeps["teamsBot"]>): void => {
-  app.post("/teams/messages", async (c) => {
+  app.post(TEAMS_MESSAGES_PATH, async (c) => {
     let activity: unknown;
     try {
       activity = await c.req.json();

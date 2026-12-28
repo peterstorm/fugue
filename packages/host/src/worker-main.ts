@@ -131,6 +131,20 @@ export const buildWorkerBootstrap = (
   });
 };
 
+/**
+ * Why the buttons on this worker's review cards would be refused, if they would
+ * (ADR-0132): the supervisor forwards a click only for the bot the tenant is
+ * registered with. A log line, not a refusal to boot: a run can still be decided over HTTP.
+ */
+export const deadTeamsButtons = (
+  config: Pick<HostConfig, "BOT_APP_ID" | "FUGUE_TEAMS_BOT_APP_ID">,
+): string | undefined => {
+  if (config.BOT_APP_ID === undefined || config.BOT_APP_ID.toLowerCase() === config.FUGUE_TEAMS_BOT_APP_ID) return undefined;
+  return config.FUGUE_TEAMS_BOT_APP_ID === undefined
+    ? "the tenant is registered without a teamsBotAppId"
+    : "the tenant is registered with another bot as its teamsBotAppId";
+};
+
 const bootstrapOrExit = (logger: LogPort): WorkerBootstrap => {
   // The only construction of a SecretsSource (FR-005, SC-002).
   logger.info("Worker bootstrap: resolving tenant + secrets...");
@@ -141,8 +155,12 @@ const bootstrapOrExit = (logger: LogPort): WorkerBootstrap => {
     logger.error(`Worker bootstrap failed: ${formatHostError(bootstrapResult.error)}`);
     process.exit(1);
   }
-  const { tenant, socketPath } = bootstrapResult.value;
+  const { tenant, socketPath, config } = bootstrapResult.value;
   logger.info("Worker bootstrap resolved", { tenant, socketPath });
+  const dead = deadTeamsButtons(config);
+  if (dead !== undefined) {
+    logger.error(`Approve and Reject in Teams will be refused: ${dead}. Set it to this worker's BOT_APP_ID`, { tenant, botAppId: config.BOT_APP_ID });
+  }
   return bootstrapResult.value;
 };
 

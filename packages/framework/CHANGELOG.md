@@ -9,6 +9,19 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- A tenant can be registered with `teamsBotAppId`, the application id of its own Teams bot
+  ([ADR-0132](../../docs/adr/0132-a-teams-click-finds-its-tenant-by-the-bot.md)). Two active tenants
+  cannot have the same bot.
+
+### Fixed
+
+- Approve and Reject in Teams work on a multi-tenant host. It answered every click with 401, and the
+  reviewer saw "Unable to reach app. Please try again." **Set `teamsBotAppId` on each tenant that
+  reviews in Teams**: without it the clicks are still refused, and the tenant's worker logs an error
+  that says so when it starts.
+
 ## [0.17.0] — 2026-12-28
 
 ### Changed

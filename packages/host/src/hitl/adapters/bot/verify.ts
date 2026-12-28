@@ -11,7 +11,9 @@
 import { lazyJwks } from "../../../adapters/lazy-jwks.js";
 import { ok, err } from "@fuguejs/framework";
 import { z } from "zod";
-import type { BotAuthError, VerifyBotToken } from "./ports.js";
+import { parseEntraClientId } from "../../../domain/entra-guid.js";
+import type { EntraClientId } from "../../../domain/run-authority-contract.js";
+import type { BotAuthError, BotTokens, VerifyBotToken } from "./ports.js";
 
 const BOT_ISSUER = "https://api.botframework.com";
 const OPENID_CONFIG_URL = "https://login.botframework.com/v1/.well-known/openidconfiguration";
@@ -50,7 +52,21 @@ interface BotVerifyConfig {
   readonly appId: string;
 }
 
-export const createBotTokenVerifier = (config: BotVerifyConfig): VerifyBotToken => {
+const claimedBot = async (authHeader: string | undefined): Promise<EntraClientId | undefined> => {
+  const token = bearer(authHeader);
+  if (token === null) return undefined;
+  const jose = await import("jose");
+  try {
+    const appId = parseEntraClientId(jose.decodeJwt(token).aud);
+    return appId.ok ? appId.value : undefined;
+  } catch {
+    // Not a JWT: it names no bot.
+    return undefined;
+  }
+};
+
+/** The tokens of several bots, verified against one shared key set. */
+export const createBotTokens = (): BotTokens => {
   // Single-flight, reset on failure (`lazyJwks`); `jose` refreshes keys on rotation.
   const getJwks = lazyJwks(async () => {
     const jose = await import("jose");
@@ -64,7 +80,7 @@ export const createBotTokenVerifier = (config: BotVerifyConfig): VerifyBotToken 
     return (protectedHeader, token) => remoteJwks(protectedHeader as never, token as never);
   });
 
-  return async (authHeader) => {
+  const verifyFor = (appId: string): VerifyBotToken => async (authHeader) => {
     const token = bearer(authHeader);
     if (token === null) return err({ kind: "invalid", reason: "missing or malformed Authorization bearer token" });
 
@@ -79,7 +95,7 @@ export const createBotTokenVerifier = (config: BotVerifyConfig): VerifyBotToken 
       const jose = await import("jose");
       await jose.jwtVerify(token, jwks as never, {
         issuer: BOT_ISSUER,
-        audience: config.appId,
+        audience: appId,
         algorithms: [...BOT_TOKEN_ALGS],
         clockTolerance: CLOCK_TOLERANCE,
       });
@@ -89,4 +105,8 @@ export const createBotTokenVerifier = (config: BotVerifyConfig): VerifyBotToken 
       return err({ kind: classifyJoseError(e), reason });
     }
   };
+
+  return { claimedBot, verifyFor };
 };
+
+export const createBotTokenVerifier = (config: BotVerifyConfig): VerifyBotToken => createBotTokens().verifyFor(config.appId);

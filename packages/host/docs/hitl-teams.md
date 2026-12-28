@@ -157,7 +157,9 @@ To try all of it against a throwaway Keycloak and a real browser, run
 3. **Set the messaging endpoint** on the Azure Bot to
    `https://<your-host>/teams/messages`. The host verifies the inbound Bot
    Framework JWT (issuer `https://api.botframework.com`, audience = `BOT_APP_ID`)
-   against the BF JWKS — there is no shared secret on the inbound path.
+   against the BF JWKS — there is no shared secret on the inbound path. On a multi-tenant
+   host, also register the tenant with this App ID as `teamsBotAppId`, and give each tenant
+   its own bot: [Reviews in Teams](./multi-tenant-deployment.md#reviews-in-teams).
 4. **Enable the Microsoft Teams channel** on the Azure Bot.
 5. **Package the Teams app**: zip `manifest.json` (in `packages/host/teams/`; manifest
    v1.25 with `supportsChannelFeatures: "tier1"`, which Teams requires of a channel
@@ -195,8 +197,8 @@ A team has one review channel: the first one the bot is added to.
 - **Adding the bot to another channel** changes nothing. The host logs a warning.
 - **To move the reviews**, remove the bot from the review channel, then add it to the new
   one. A run that needs a review in between fails, because its card has nowhere to go.
-- **A private channel** needs the app added to it: *Manage channel → Apps*. Installing the
-  app in the team does not cover it, and posting there is refused with a 403.
+- **A private or a shared channel** needs the app added to it: *Manage channel → Apps*. Installing
+  the app in the team does not cover it, and posting to a private one is refused with a 403.
 - **If the review channel is deleted**, remove the app from the team and add it again.
   The host does not act on a deleted channel, and Teams sends nothing for a private one.
 

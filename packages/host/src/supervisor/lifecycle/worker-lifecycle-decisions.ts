@@ -11,6 +11,7 @@ import type { WorkerRecord } from "./worker-registry-redis.js";
 import { initialRestartBudget, decideSupervisorRestart } from "./thin-init.js";
 import type { RestartBudget } from "./thin-init.js";
 import { WORKER_REDIS_ACL_USERNAME_ENV, WORKER_REDIS_ACL_PASSWORD_ENV } from "../secrets/redis-acl.js";
+import type { EntraClientId } from "../../domain/run-authority-contract.js";
 import type { AppliedAclCredential } from "../secrets/redis-acl-provisioner.js";
 
 /** A process-holding phase: the worker still runs and still owns the tenant's socket. */
@@ -129,6 +130,8 @@ export interface SpawnEnvSources {
   readonly dagsRoot?: string;
   /** `admission.maxQueuedRuns` → `FUGUE_MAX_QUEUED_RUNS`, enforced at `startRun` (ADR-0074). */
   readonly maxQueuedRuns?: number;
+  /** → `FUGUE_TEAMS_BOT_APP_ID`: the bot the supervisor forwards clicks for (ADR-0132). */
+  readonly teamsBotAppId?: EntraClientId | undefined;
   /**
    * Per-tenant overrides, laid under every platform binding so none can be
    * replaced. Platform-wide config is inherited, not carried here. No override is
@@ -138,11 +141,12 @@ export interface SpawnEnvSources {
 }
 
 export const MAX_QUEUED_RUNS_ENV = "FUGUE_MAX_QUEUED_RUNS";
+export const TEAMS_BOT_APP_ID_ENV = "FUGUE_TEAMS_BOT_APP_ID";
 export const DAGS_LOCAL_PATH_ENV = "DAGS_LOCAL_PATH";
 
 /**
- * Precedence: `extraEnv` < the ACL credential (ADR-0067), HITL ceiling and DAG
- * root. `undefined` when no source applies; with only an `extraEnv`, that same
+ * Precedence: `extraEnv` < the ACL credential (ADR-0067), HITL ceiling, Teams bot
+ * and DAG root. `undefined` when no source applies; with only an `extraEnv`, that same
  * record is returned.
  */
 export const composeSpawnEnv = (
@@ -157,6 +161,7 @@ export const composeSpawnEnv = (
         }
       : {}),
     ...(sources.maxQueuedRuns !== undefined ? { [MAX_QUEUED_RUNS_ENV]: String(sources.maxQueuedRuns) } : {}),
+    ...(sources.teamsBotAppId !== undefined ? { [TEAMS_BOT_APP_ID_ENV]: sources.teamsBotAppId } : {}),
     ...(sources.dagsRoot !== undefined ? { [DAGS_LOCAL_PATH_ENV]: sources.dagsRoot } : {}),
   };
   if (Object.keys(platform).length === 0) return sources.extraEnv;
