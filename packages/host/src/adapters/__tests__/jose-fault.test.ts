@@ -15,8 +15,8 @@ describe("joseFaultKind", () => {
     expect(ALL_CODES.length).toBeGreaterThan(KEY_SOURCE_FAULTS.length);
   });
 
-  it("decides an error of jose by its code, whatever its message says: a token can put words in it", () => {
-    fc.assert(
+  it("decides an error of jose by its code, whatever its message says: a token can put words in it", async () => {
+    await fc.assert(
       fc.property(fc.constantFrom(...ALL_CODES), fc.string(), fc.constantFrom("", ...OUTAGE_WORDS), (code, text, word) => {
         const kind = joseFaultKind(Object.assign(new Error(`${text}${word}${text}`), { code }));
         expect(kind).toBe(KEY_SOURCE_FAULTS.includes(code) ? "unavailable" : "invalid");
