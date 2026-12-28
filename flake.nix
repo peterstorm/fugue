@@ -10,15 +10,15 @@
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
-        # Bun pinned to the exact patch CI (.github/workflows/verify.yml) and
-        # packages/host/Dockerfile use, so `bun run verify`'s prerequisite
-        # check passes locally. Bump all three together.
-        bunVersion = "1.4.4";
+        # Bun pinned to the exact patch packages/host/Dockerfile uses, so
+        # `bun run verify`'s prerequisite check passes locally. ADR-0084 lists
+        # every pin to bump with it.
+        bunVersion = "1.5.0";
         bunHashes = {
-          "aarch64-darwin" = { asset = "darwin-aarch64"; hash = "sha256-wkDX8My5DCY6hJ/NsJt+5iYw2SE0jtaq/ahrnVd7xRA="; };
-          "x86_64-darwin" = { asset = "darwin-x64"; hash = "sha256-UKNJH3Orwv6BZzFxqFdi07wswWgMzsrdmD3pmt93l34="; };
-          "aarch64-linux" = { asset = "linux-aarch64"; hash = "sha256-uqa7NvUdblhWHgK76oJQOKnfRU9nPW13bou/hvjHhQ4="; };
-          "x86_64-linux" = { asset = "linux-x64"; hash = "sha256-v4zL+ysLgBWeD5ptFcVTF63YB3U028YTCj7bUvzLOVw="; };
+          "aarch64-darwin" = { asset = "darwin-aarch64"; hash = "sha256-8ZTCyXwYzzseVbW+hrzG8x2PthThltomaYbfRAJ+bmc="; };
+          "x86_64-darwin" = { asset = "darwin-x64"; hash = "sha256-AvwRv4SuT8D/i2PnRPTiVZmidxCeFE9lsOL0kbyeKdU="; };
+          "aarch64-linux" = { asset = "linux-aarch64"; hash = "sha256-JPAjC8twdHz0iSAZeiK6TgV9Z2NjgaOnZLanf3Bi8Vk="; };
+          "x86_64-linux" = { asset = "linux-x64"; hash = "sha256-qIJw1DASw90L9B8Zd691OFHDg7F5yImuHbqCLENTO44="; };
         };
         bun = pkgs.bun.overrideAttrs (_: {
           version = bunVersion;

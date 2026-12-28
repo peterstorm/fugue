@@ -8,7 +8,7 @@
         "@opentelemetry/api": "^1.9.1",
         "@opentelemetry/sdk-node": "^0.221.0",
         "@peterstorm/loom": "github:peterstorm/loom#cf163352bb7c07a3e9c2458932ed9c85436c9477",
-        "@types/bun": "1.4.1",
+        "@types/bun": "1.5.0",
         "ts-pattern": "^5.9.2",
         "typescript": "^7.1.2",
         "yaml": "^2.9.1",
@@ -24,7 +24,7 @@
         "zod": "^4.6.6",
       },
       "devDependencies": {
-        "@types/bun": "1.4.1",
+        "@types/bun": "1.5.0",
         "fast-check": "^5.0.1",
         "playwright-core": "1.66.1",
       },
@@ -37,7 +37,7 @@
       },
       "devDependencies": {
         "@fuguejs/host": "workspace:*",
-        "@types/bun": "1.4.1",
+        "@types/bun": "1.5.0",
         "playwright-core": "1.66.1",
         "zod": "^4.6.6",
       },
@@ -53,7 +53,7 @@
       },
       "devDependencies": {
         "@fuguejs/host": "workspace:*",
-        "@types/bun": "1.4.1",
+        "@types/bun": "1.5.0",
         "zod": "^4.6.6",
       },
       "peerDependencies": {
@@ -69,7 +69,7 @@
       },
       "devDependencies": {
         "@fuguejs/host": "workspace:*",
-        "@types/bun": "1.4.1",
+        "@types/bun": "1.5.0",
         "fast-check": "^5.0.1",
         "zod": "^4.6.6",
       },
@@ -86,7 +86,7 @@
         "ts-pattern": "^5.9.2",
       },
       "devDependencies": {
-        "@types/bun": "1.4.1",
+        "@types/bun": "1.5.0",
       },
     },
     "packages/adapter-ms-graph": {
@@ -98,7 +98,7 @@
         "ts-pattern": "^5.9.2",
       },
       "devDependencies": {
-        "@types/bun": "1.4.1",
+        "@types/bun": "1.5.0",
         "zod": "^4.6.6",
       },
       "peerDependencies": {
@@ -112,7 +112,7 @@
         "@fuguejs/framework": "workspace:*",
       },
       "devDependencies": {
-        "@types/bun": "1.4.1",
+        "@types/bun": "1.5.0",
         "@types/oracledb": "^26.1.0",
         "oracledb": "^26.1.0",
         "zod": "^4.6.6",
@@ -129,7 +129,7 @@
         "@fuguejs/framework": "workspace:*",
       },
       "devDependencies": {
-        "@types/bun": "1.4.1",
+        "@types/bun": "1.5.0",
         "@types/pg": "^8.23.1",
         "pg": "^8.23.1",
         "zod": "^4.6.6",
@@ -144,7 +144,7 @@
       "version": "0.1.0",
       "devDependencies": {
         "@azure/msal-browser": "5.32.0",
-        "@types/bun": "1.4.1",
+        "@types/bun": "1.5.0",
         "fast-check": "^5.0.1",
         "ts-pattern": "^5.9.2",
         "zod": "^4.6.6",
@@ -166,7 +166,7 @@
         "ts-pattern": "^5.9.2",
       },
       "devDependencies": {
-        "@types/bun": "1.4.1",
+        "@types/bun": "1.5.0",
       },
     },
     "packages/examples": {
@@ -179,7 +179,7 @@
       "devDependencies": {
         "@fuguejs/host": "workspace:*",
         "@fuguejs/pg": "workspace:*",
-        "@types/bun": "1.4.1",
+        "@types/bun": "1.5.0",
         "zod": "^4.6.6",
       },
       "peerDependencies": {
@@ -210,7 +210,7 @@
       },
       "devDependencies": {
         "@opentelemetry/context-async-hooks": "~2.10.0",
-        "@types/bun": "1.4.1",
+        "@types/bun": "1.5.0",
         "@typescript/typescript6": "^6.0.2",
         "fast-check": "^5.0.1",
       },
@@ -250,7 +250,7 @@
         "zod": "^4.6.6",
       },
       "devDependencies": {
-        "@types/bun": "1.4.1",
+        "@types/bun": "1.5.0",
         "bullmq": "^6.9.0",
         "fast-check": "^5.0.1",
       },
@@ -260,7 +260,7 @@
       "version": "0.16.0",
       "devDependencies": {
         "@fuguejs/framework": "workspace:*",
-        "@types/bun": "1.4.1",
+        "@types/bun": "1.5.0",
         "zod": "^4.6.6",
       },
       "peerDependencies": {
@@ -278,7 +278,7 @@
       },
       "devDependencies": {
         "@fuguejs/fs": "workspace:*",
-        "@types/bun": "1.4.1",
+        "@types/bun": "1.5.0",
         "exceljs": "^4.4.0",
         "fast-check": "^5.0.1",
         "jszip": "^3.10.2",
@@ -573,7 +573,7 @@
 
     "@stablelib/base64": ["@stablelib/base64@1.0.1", "", {}, "sha512-1bnPQqSxSuc3Ii6MhBysoWCg58j97aUjuCSZrGSmDxNqtytIi0k8utUenAwTZN4V5mXXYGsVUI9zeBqy+jBOSQ=="],
 
-    "@types/bun": ["@types/bun@1.4.1", "", { "dependencies": { "bun-types": "1.4.1" } }, "sha512-0AVGiTXGajf1rgKom3N+c5L7CBxuoyyv1i44M0nX4UDK0G/fnRAMiri93nHuVPIb429KKtAgj7HatVmmOjeQLA=="],
+    "@types/bun": ["@types/bun@1.5.0", "", { "dependencies": { "bun-types": "1.5.0" } }, "sha512-0M9ZFP/obsQnRCvch2JAtu4i4NOCs3Joij6C/vIeAnAql2Af90NZbgrFIOY/5KCZPQ0ModYyEfF6iCD95zsawQ=="],
 
     "@types/bunyan": ["@types/bunyan@1.8.11", "", { "dependencies": { "@types/node": "*" } }, "sha512-758fRH7umIMk5qt5ELmRMff4mLDlN+xyYzC+dkPTdKwbSkJFvz6xwyScrytPU0QIBbRRwbiE8/BIg8bpajerNQ=="],
 
@@ -689,7 +689,7 @@
 
     "bullmq": ["bullmq@6.9.0", "", { "dependencies": { "cron-parser": "5.10.7", "msgpackr": "2.1.4", "node-abort-controller": "3.1.1", "semver": "7.8.6", "tslib": "2.9.1" }, "peerDependencies": { "bullmq-otel": ">=2.0.0", "ioredis": ">=5.0.0", "pg": ">=8.0.0", "redis": ">=5.0.0" }, "optionalPeers": ["bullmq-otel", "ioredis", "pg", "redis"] }, "sha512-35XNWLoMXQkORu/LXpVGjHzs/TMkCNaDtYgg2rEguPQLgRLTEIYmZCZ7iih4Mrj1PQwHDrULER6MVrjnJRDOLg=="],
 
-    "bun-types": ["bun-types@1.4.1", "", { "dependencies": { "@types/node": "*" } }, "sha512-loKuVrAFZKfEv+JvWkHRS9GW5IqLuLRjVXN9p+vZvBN86O5hf/pBZQ5hSoyipsrMmWObZBDvWnlmKvjKTM0PdA=="],
+    "bun-types": ["bun-types@1.5.0", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-HRxf3tNMrtEtkN0nxmBQYyMGxXufB67mFDxuDqxjvBsPsl7w1sdegPZbB7m8I57YhK+wMCNQt3yaKI4NFATr6w=="],
 
     "bundle-name": ["bundle-name@4.1.0", "", { "dependencies": { "run-applescript": "^7.0.0" } }, "sha512-tjwM5exMg6BGRI+kNmTntNsvdZS1X8BFYS6tnJ2hdH0kVxM6/eVZ2xy+FqStSWvYmtfFMDLIxurorHwDKfDz5Q=="],
 

@@ -23,6 +23,7 @@
 
 import { describe, it, expect, afterEach } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
@@ -1660,6 +1661,7 @@ describe("createFileJournal.appendEvent — crashed-writer stale lock (ADR-0078,
         `// before withFileLock races the parent's SIGKILL against acquisition.`,
         `await withFileLock(dir + "/events/append.lock", () => {`,
         `  writeFileSync(process.env.J_MARKER, "1");`,
+        `  setInterval(() => {}, 1_000); // Without it Bun 1.5 exits by itself (ADR-0084).`,
         `  return new Promise(() => {});`,
         `});`,
       ].join("\n"),
@@ -1669,6 +1671,7 @@ describe("createFileJournal.appendEvent — crashed-writer stale lock (ADR-0078,
       env: { ...process.env, J_DIR: dir, J_MARKER: marker },
       stdio: "ignore",
     });
+    const exited = once(writer, "exit");
     const deadline = Date.now() + 15_000;
     while (!existsSync(marker) && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 10));
@@ -1676,7 +1679,7 @@ describe("createFileJournal.appendEvent — crashed-writer stale lock (ADR-0078,
     expect(existsSync(marker)).toBe(true);
 
     writer.kill("SIGKILL");
-    await new Promise<void>((resolve) => writer.once("exit", () => resolve()));
+    expect(await exited).toEqual([null, "SIGKILL"]);
 
     // The crash left the lock file behind (a stale owner: dead pid + token).
     const lockPath = join(dir, "events", "append.lock");

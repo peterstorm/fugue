@@ -21,14 +21,16 @@ Two failures reproduce on **both** versions and are container artifacts rather t
 
 ## Decision
 
-**Pin the Bun version, and pin CI and production to the same one.** As of this ADR that was `1.4.2`; since 2026-11-16 it is `1.4.4`. The current direct pins are in four files that must be bumped together:
+**Pin the Bun version, and pin CI and production to the same one.** As of this ADR that was `1.4.2`; from 2026-11-16 it was `1.4.4`, and since 2026-12-28 it is `1.5.0`. The current direct pins must be bumped together:
 
 | Where | Setting |
 |---|---|
-| `packages/host/Dockerfile` | `FROM oven/bun:1.4.4-alpine` — production source of truth |
-| `.github/workflows/verify.yml` | workspace `bun-version: 1.4.4` and Oracle `container.image: oven/bun:1.4.4-alpine` |
-| `.github/workflows/release.yaml` | packaging `bun-version: 1.4.4`; shared verification is called separately |
-| `.github/workflows/audit.yml` | dependency audit `bun-version: 1.4.4` |
+| `packages/host/Dockerfile` | `FROM oven/bun:1.5.0-alpine` — production source of truth |
+| `.github/workflows/verify.yml` | workspace `bun-version: 1.5.0` and Oracle `container.image: oven/bun:1.5.0-alpine` |
+| `.github/workflows/release.yaml` | packaging `bun-version: 1.5.0`; shared verification is called separately |
+| `.github/workflows/audit.yml` | dependency audit `bun-version: 1.5.0` |
+| `flake.nix` | the Nix development shell: the version, and one hash per platform |
+| every `package.json` that has it | `@types/bun` |
 
 An exact patch tag, not a `1.4` or `latest` floating tag: a floating tag reintroduces exactly the drift this ADR exists to remove, and the failure mode is silent.
 
@@ -37,9 +39,9 @@ This moves production **forward** (1.2.23 → 1.4.2) rather than pinning CI back
 ## Consequences
 
 - A green shared repository gate is evidence from production's runtime because the preflight rejects any Bun version that differs from the Dockerfile.
-- Bun upgrades remain deliberate: one change updates the Dockerfile, both pins in `verify.yml`, release packaging, the dependency audit, and the corresponding tests before it ships.
-- Pin equality is now mechanically enforced. The prerequisite parser derives the exact patch from the Dockerfile at runtime, and parsed-workflow tests require every setup/image pin to equal it.
-- `@types/bun` (pinned exactly at 1.4.1 across all twelve workspaces, with direct root ownership for verification scripts) should be bumped alongside the runtime so the type surface keeps matching what runs.
+- Bun upgrades remain deliberate: one change updates the Dockerfile, both pins in `verify.yml`, release packaging, the dependency audit, `flake.nix` and `@types/bun` before it ships.
+- Pin equality is now mechanically enforced. The prerequisite parser derives the exact patch from the Dockerfile at runtime, and parsed-workflow tests require every pin in the table to equal it.
+- `@types/bun` (pinned exactly at 1.5.0 in every workspace that declares it, with direct root ownership for verification scripts) should be bumped alongside the runtime so the type surface keeps matching what runs.
 - ADR-0034 describes the host container as `oven/bun:1.2-alpine`. That statement was accurate when written; per this repo's convention the historical record stands and this ADR supersedes the version detail, not the git-CLI decision it was making.
 
 ## Related
@@ -48,6 +50,15 @@ This moves production **forward** (1.2.23 → 1.4.2) rather than pinning CI back
 - FR-007 — UDS bind + `chmod 0600`, the fail-closed boot abort this skew defeated
 - ADR-0080 — typed failure surfaces, the contract the missing stacks eroded
 
+## Moving to 1.5.0 (2026-12-28)
+
+Bun 1.5 reports a socket's real error code. A plain socket to a network or host without a route failed with
+`ECONNREFUSED` on 1.4.4 and fails with `ENETUNREACH` or `EHOSTUNREACH` on 1.5.0. `@fuguejs/pg` retries by that
+code, so it now knows these two as a lost connection. `fetch` errors have the same type and code on both.
+
+Bun 1.5 also exits with code 13 when a script's top-level `await` can never settle and nothing else keeps the
+process alive; 1.4.4 waited forever. Two tests used such a script as a process to kill, and now give it a timer.
+
 ## Current enforcement note (2026-09-08)
 
-CI and release now call the same reusable `.github/workflows/verify.yml`. Its repository job performs a frozen install, starts disposable Redis, and invokes the root `bun run verify`; that command delegates to all 12 workspace typecheck/test scripts (including the framework CLI compiler tier), the deliberately scoped root-script compiler/tests, and shipped-doc checks. Its second required job preserves the Oracle driver smoke in the original `oven/bun:1.4.4-alpine` image. Local `bun run verify` proves the repository/runtime/Redis gate but does not claim that independent image proof or the credentialed OpenShift PostSync `SELECT 1 FROM DUAL` check.
+CI and release now call the same reusable `.github/workflows/verify.yml`. Its repository job performs a frozen install, starts disposable Redis, and invokes the root `bun run verify`; that command delegates to all 12 workspace typecheck/test scripts (including the framework CLI compiler tier), the deliberately scoped root-script compiler/tests, and shipped-doc checks. Its second required job preserves the Oracle driver smoke in the original `oven/bun:1.5.0-alpine` image. Local `bun run verify` proves the repository/runtime/Redis gate but does not claim that independent image proof or the credentialed OpenShift PostSync `SELECT 1 FROM DUAL` check.
