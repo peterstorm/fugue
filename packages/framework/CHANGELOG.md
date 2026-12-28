@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.17.0] — 2026-12-28
+
 ### Changed
 
 - The host image runs on Bun 1.5.0.
