@@ -9,6 +9,13 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- A tenant recovers after its worker is killed outright, for example for using too much memory. The
+  killed worker left its socket file behind, so no new worker could start and every request for that
+  tenant got a 503 until the file was removed. A worker now removes that file when it starts, and only
+  if no process listens on it (ADR-0066).
+
 ## [0.16.0] — 2026-12-28
 
 ### Added

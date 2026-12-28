@@ -37,6 +37,7 @@ import {
 import { composeRunAuthorityWiring, type RunAuthorityWiring } from "./adapters/run-authority-wiring.js";
 import { fetchIdentityTransports } from "./adapters/fetch-identity-transports.js";
 import { epochMsOf } from "./domain/duration.js";
+import { removeDeadSocket } from "./adapters/dead-socket.js";
 import { createRedisTokenStore, reportTokenStoreAtBoot, tokenStoreRedisOf } from "./adapters/token-store.js";
 import { tenantId } from "./domain/tenant.js";
 import type { TenantId } from "./domain/tenant.js";
@@ -909,6 +910,9 @@ const bindHttpServer = async (
   // `Bun.serve` may throw before assigning; the catch must ask "did we bind?".
   let bunServer: ReturnType<typeof listen> | undefined;
   try {
+    if (unixPath !== undefined && await removeDeadSocket(unixPath)) {
+      logger.warn("Removed the socket file of a process that did not shut down", { unix: unixPath });
+    }
     bunServer = listen(config, unixPath, fetchHandler);
     await restrictSocket(unixPath);
   } catch (e) {

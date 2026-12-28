@@ -18,7 +18,8 @@
  *      request is served (legacy single-tenant/TCP posture preserved, FR-035).
  *   5. A bind failure (binding the SAME socket path twice) is a fail-closed boot
  *      ABORT (`internal-invariant-violated`), never a half-booted host.
- *   6. The team-token store's digest posture is logged at boot (ADR-0113): an
+ *   6. The socket file of a killed process does not stop the next boot (ADR-0066).
+ *   7. The team-token store's digest posture is logged at boot (ADR-0113): an
  *      unkeyed store is a warning on a worker (a UDS bind, whose Redis the
  *      supervisor shares) and information on a single-tenant TCP host.
  *
@@ -46,6 +47,7 @@ import {
   fetchOverUds,
 } from "./fixtures/host-boot-fakes.js";
 import { tid } from "./fixtures/tenant-id.js";
+import { leaveDeadSocket } from "./fixtures/dead-socket.js";
 
 const HMAC_KEY = "internal-platform-hmac-key-not-a-tenant-secret";
 
@@ -206,6 +208,7 @@ describe("createHost — UDS bind + chmod 0600 (FR-007)", () => {
     if (!first.ok) return;
     host = first.value;
 
+    // The first host still answers, so its socket is not a dead one to remove.
     // Second host on the SAME path must fail to bind → boot abort, not a partial host.
     let onShutdownCalled = false;
     const second = await createHost({
@@ -225,6 +228,30 @@ describe("createHost — UDS bind + chmod 0600 (FR-007)", () => {
     }
     // The boot-abort cleanup path ran onShutdown (no leaked resources).
     expect(onShutdownCalled).toBe(true);
+    expect((await fetchOverUds(sock, "/health")).status).toBe(200);
+  });
+
+  test("the socket file of a killed process does not stop the next boot (ADR-0066)", async () => {
+    sock = join(tmpdir(), `fugue-bind-${crypto.randomUUID()}.sock`);
+    await leaveDeadSocket(sock);
+    const { port, redis } = fakeRedis();
+    const logger = testLogger();
+    const result = await createHost({
+      config: makeConfig(),
+      git: fakeGit(),
+      loader: fakeLoader(),
+      redis: port,
+      sharedInfra: fakeInfra(redis),
+      logger,
+      tenant: mkTenant("acme"),
+      bind: { unix: sock },
+    });
+    if (!result.ok) throw new Error(`boot failed: ${result.error.kind}`);
+    host = result.value;
+
+    expect((await fetchOverUds(sock, "/health")).status).toBe(200);
+    expect(statSync(sock).mode & 0o777).toBe(0o600);
+    expect(logger.logs.some((l) => l.level === "warn" && l.msg.includes("Removed the socket file"))).toBe(true);
   });
 
   test("a chmod failure AFTER a successful bind aborts boot AND leaves no listener (FR-007)", async () => {

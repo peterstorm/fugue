@@ -1,0 +1,79 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { removeDeadSocket } from "../../adapters/dead-socket.js";
+import { leaveDeadSocket } from "../fixtures/dead-socket.js";
+
+describe("removeDeadSocket", () => {
+  let dir = "";
+  let path = "";
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "fugue-dead-"));
+    path = join(dir, "acme.sock");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("removes the socket of a killed process, once", async () => {
+    await leaveDeadSocket(path);
+    expect(await removeDeadSocket(path)).toBe(true);
+    expect(existsSync(path)).toBe(false);
+    expect(await removeDeadSocket(path)).toBe(false);
+  });
+
+  it("leaves a socket that a process listens on", async () => {
+    const server = Bun.serve({ unix: path, fetch: () => new Response("still here") });
+    try {
+      expect(await removeDeadSocket(path)).toBe(false);
+      expect(await (await fetch("http://worker/", { unix: path })).text()).toBe("still here");
+    } finally {
+      await server.stop(true);
+    }
+  });
+
+  it("hangs up on a process that answers the probe", async () => {
+    const hungUp = Promise.withResolvers<"closed">();
+    const server = createServer((connection) => { connection.once("close", () => hungUp.resolve("closed")).resume(); });
+    await new Promise<void>((listening) => { server.listen(path, listening); });
+    try {
+      expect(await removeDeadSocket(path)).toBe(false);
+      expect(await Promise.race([hungUp.promise, Bun.sleep(2_000)])).toBe("closed");
+    } finally {
+      server.close();
+    }
+  });
+
+  it("leaves a socket that replaced the dead one during the probe", async () => {
+    await leaveDeadSocket(path);
+    const removing = removeDeadSocket(path);
+    rmSync(path);
+    const server = Bun.serve({ unix: path, fetch: () => new Response("newer") });
+    try {
+      expect(await removing).toBe(false);
+      expect(await (await fetch("http://worker/", { unix: path })).text()).toBe("newer");
+    } finally {
+      await server.stop(true);
+    }
+  });
+
+  it("leaves a file that is not a socket, though a connection to it is refused too", async () => {
+    writeFileSync(path, "notes");
+    expect(await removeDeadSocket(path)).toBe(false);
+    expect(readFileSync(path, "utf8")).toBe("notes");
+  });
+
+  it("leaves a link to a dead socket", async () => {
+    await leaveDeadSocket(path);
+    const link = join(dir, "link.sock");
+    symlinkSync(path, link);
+    expect(await removeDeadSocket(link)).toBe(false);
+    expect(existsSync(path)).toBe(true);
+  });
+});
+
+describe("leaveDeadSocket", () => {
+  it("rejects when it could not leave a socket, so no test passes without one", async () => {
+    await expect(leaveDeadSocket("/no-such-directory/acme.sock")).rejects.toThrow("no dead socket was left");
+  });
+});
