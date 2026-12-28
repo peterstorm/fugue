@@ -28,7 +28,7 @@
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/sdk-node": "^0.221.0",
     "@peterstorm/loom": "github:peterstorm/loom#cf163352bb7c07a3e9c2458932ed9c85436c9477",
-    "@types/bun": "1.4.1",
+    "@types/bun": "1.5.0",
     "ts-pattern": "^5.9.2",
     "typescript": "^7.1.2",
     "yaml": "^2.9.1"

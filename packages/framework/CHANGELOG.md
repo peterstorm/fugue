@@ -9,6 +9,16 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- The host image runs on Bun 1.5.0.
+
+### Fixed
+
+- `@fuguejs/pg` retries when the database's network or host cannot be reached. Bun 1.5 reports this as
+  `ENETUNREACH` or `EHOSTUNREACH`, where Bun 1.4 said `ECONNREFUSED`; without the fix a short network
+  failure ended the run.
+
 ## [0.16.0] — 2026-12-28
 
 ### Added

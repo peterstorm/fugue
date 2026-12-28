@@ -190,6 +190,8 @@ describe("@fuguejs/pg — mapPgError classification", () => {
     ["EPIPE", "write EPIPE"],
     ["ETIMEDOUT", "connect ETIMEDOUT 10.0.0.1:5432"],
     ["EAI_AGAIN", "getaddrinfo EAI_AGAIN db"],
+    ["ENETUNREACH", "connect ENETUNREACH 10.0.0.1:5432"],
+    ["EHOSTUNREACH", "connect EHOSTUNREACH 10.0.0.1:5432"],
   ])("error code %s → transient (retriable)", (code, message) => {
     const mapped = mapPgError(pgError(code, message), "SELECT 1");
     expect(mapped.kind).toBe("transient");

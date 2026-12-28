@@ -158,7 +158,7 @@ describe("root verification authority", () => {
     );
     expect(scripts.test).toBe("bun run --parallel --filter '*' test");
     expect(scripts["test:redis"]).toBe("bash scripts/test-redis.sh");
-    expect(devDependencies["@types/bun"]).toBe("1.4.1");
+    expect(devDependencies["@types/bun"]).toBe("1.5.0");
   });
 });
 
@@ -334,7 +334,7 @@ describe("reusable verification workflow", () => {
   it("preserves the original production-image Oracle smoke", () => {
     const oracle = jobOf(workflow("verify.yml"), "original-image-oracle-smoke");
     const container = record(oracle.container, "oracle.container");
-    expect(container.image).toBe("oven/bun:1.4.4-alpine");
+    expect(container.image).toBe("oven/bun:1.5.0-alpine");
     expect(stepsOf(oracle).some((step) => step.run === "bun scripts/oracle-driver-smoke.ts")).toBe(true);
   });
 
