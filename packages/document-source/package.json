@@ -22,7 +22,7 @@
     "ts-pattern": "^5.9.2"
   },
   "devDependencies": {
-    "@types/bun": "1.4.1"
+    "@types/bun": "1.5.0"
   },
   "publishConfig": {
     "access": "public"

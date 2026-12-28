@@ -79,7 +79,7 @@ export interface PgAdapterConfig {
 /** SQLSTATEs of a server going down or coming up, and the socket's own error codes. */
 const CONNECTION_LOST_CODES: ReadonlySet<string> = new Set([
   "57P01", "57P02", "57P03",
-  "ECONNREFUSED", "ECONNRESET", "EPIPE", "ETIMEDOUT", "EAI_AGAIN",
+  "ECONNREFUSED", "ECONNRESET", "EPIPE", "ETIMEDOUT", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH",
 ]);
 
 /** The driver reports these connection failures without a code. */

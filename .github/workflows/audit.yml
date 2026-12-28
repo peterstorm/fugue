@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.5.0
       # Ignored, because only the tests of packages/xlsx use these two (ADR-0088).
       # verification-workflows.test.ts maps each ID to its package and fails when a
       # published package can reach it:
