@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.16.0] — 2026-12-28
+
 ### Added
 
 - **The owner team is told when a run fails after review** ([ADR-0131](../../docs/adr/0131-the-owner-team-hears-of-a-run-that-failed-after-review.md)).
