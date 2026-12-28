@@ -16,20 +16,14 @@ import {
   err,
   toJson,
   fromJson,
-  freshnessExecutionEpoch,
-  nonEmptyString,
   parseTransitionOrdinal,
   GENESIS_TRANSITIONS,
-  isNonRetriable,
 } from "@fuguejs/framework";
 import type {
   RunId,
   NodeId,
   DagPhase,
   DagMachineContextPersisted,
-  FrameworkError,
-  KernelCheckpoint,
-  NonRetriableError,
   Result,
   TransitionOrdinal,
 } from "@fuguejs/framework";
@@ -42,6 +36,8 @@ import type { RunStoreJob } from "../run-store-job.js";
 import { approvalRecordOf, outcomeOf } from "../decision.js";
 import { parseEntraObjectId } from "../../domain/entra-guid.js";
 import { epochMsOf } from "../../domain/duration.js";
+import { checkpointAt, GATE, VALID_CONTEXT, VALID_PHASES } from "./fixtures/checkpoints.js";
+import type { Checkpoint } from "./fixtures/checkpoints.js";
 import { unwrap } from "./fixtures/identity-generators.js";
 
 const RUN = "run-1" as RunId;
@@ -51,64 +47,8 @@ const LEASE = createRunLeaseAuthority().issuer.issue(
   "test-owner",
   new AbortController().signal,
 );
-type Envelope = KernelCheckpoint<DagPhase, DagMachineContextPersisted>;
 const ordinal = (n: number): TransitionOrdinal => unwrap(parseTransitionOrdinal(n));
-const GATE = {
-  nodeId: "review" as NodeId,
-  output: null,
-  prompt: nonEmptyString("Approve?"),
-  pendingReviews: [],
-  wave: 1,
-} as const;
-const VALID_CONTEXT: DagMachineContextPersisted = {
-  waves: [[GATE.nodeId]],
-  edges: [],
-  unconditionalAdj: new Map(),
-  outputNodeId: GATE.nodeId,
-  retries: new Map(),
-  retryConfigs: new Map(),
-  defaultRetryLimit: undefined,
-  retryLimits: undefined,
-  humanReviewNodeIds: new Set([GATE.nodeId]),
-  humanReviewPrompts: new Map([[GATE.nodeId, GATE.prompt]]),
-  activeNodeIds: new Set([GATE.nodeId]),
-  confidenceByNode: new Map(),
-  outputs: new Map(),
-  initialInput: null,
-  priorWitnesses: new Map(),
-  freshnessCompletedNodeIds: new Set(),
-  freshnessExecutionEpoch: freshnessExecutionEpoch(0),
-};
-const refused: FrameworkError = {
-  kind: "authority-unavailable",
-  scope: "dynamics:accounts.read",
-  agentClientId: "agent-park",
-  cause: { kind: "reauthorization-required", reason: "refused" },
-};
-if (!isNonRetriable(refused)) throw new Error("a re-authorization is never retriable");
-const REFUSED: NonRetriableError = refused;
-const VALID_PHASES: Record<DagPhase["kind"], DagPhase> = {
-  pending: { kind: "pending" },
-  running: { kind: "running", wave: 0 },
-  "awaiting-human": { kind: "awaiting-human", ...GATE },
-  suspended: { kind: "suspended", ...GATE },
-  retrying: { kind: "retrying", wave: 0, nodeId: GATE.nodeId, attempt: 1, nextDelayMs: 10 },
-  "retrying-hook": { kind: "retrying-hook", ...GATE, attempt: 1, nextDelayMs: 10 },
-  parked: {
-    kind: "parked",
-    wave: 0,
-    nodeId: GATE.nodeId,
-    error: REFUSED,
-  },
-  succeeded: { kind: "succeeded", output: null },
-  failed: { kind: "failed", error: { kind: "aborted", reason: "test" } },
-};
-const envelope = (kind: DagPhase["kind"], transitions: TransitionOrdinal = GENESIS_TRANSITIONS): Envelope => ({
-  state: { ...VALID_PHASES[kind] } as DagPhase,
-  context: VALID_CONTEXT,
-  transitions,
-});
-const initial = toJson(envelope("pending"));
+const initial = toJson(checkpointAt("pending"));
 
 /** Unwrap a successful construction, failing the test loudly otherwise. */
 const expectJob = (r: Result<RunStoreJob, unknown>): RunStoreJob => {
@@ -177,13 +117,13 @@ describe("makeRunStoreJobLike", () => {
   it("exposes the initial checkpoint via the sync data getter", async () => {
     const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
     const jobLike = await startJob(expectJob(jobOver(port, initial)));
-    expect(jobLike.data).toEqual(fromJson(initial) as Envelope);
+    expect(jobLike.data).toEqual(fromJson(initial) as Checkpoint);
   });
 
   it("persists each updateData (serialized) and reflects it in data", async () => {
     const { port, saved } = fakeStore(() => Promise.resolve(ok(undefined)));
     const jobLike = await startJob(expectJob(jobOver(port, initial)));
-    const next = envelope("awaiting-human");
+    const next = checkpointAt("awaiting-human");
 
     await jobLike.updateData(next);
 
@@ -204,7 +144,7 @@ describe("makeRunStoreJobLike", () => {
   it("detaches the live checkpoint from the updateData caller after persistence", async () => {
     const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
     const jobLike = await startJob(expectJob(jobOver(port, initial)));
-    const next = envelope("awaiting-human") as Envelope & { state: { kind: string } };
+    const next = checkpointAt("awaiting-human") as Checkpoint & { state: { kind: string } };
 
     await jobLike.updateData(next);
     next.state.kind = "failed";
@@ -216,8 +156,8 @@ describe("makeRunStoreJobLike", () => {
     const { port } = fakeStore(() => Promise.resolve(err({ kind: "redis-unavailable", operation: "saveCheckpoint" })));
     const job = expectJob(jobOver(port, initial));
     const jobLike = await startJob(job);
-    await expect(jobLike.updateData(envelope("awaiting-human"))).rejects.toThrow(/failed to persist checkpoint/);
-    expect(jobLike.data).toEqual(fromJson(initial) as Envelope);
+    await expect(jobLike.updateData(checkpointAt("awaiting-human"))).rejects.toThrow(/failed to persist checkpoint/);
+    expect(jobLike.data).toEqual(fromJson(initial) as Checkpoint);
     expect(job.checkpointFailure()).toEqual({ kind: "redis-unavailable", operation: "saveCheckpoint" });
   });
 
@@ -231,13 +171,13 @@ describe("makeRunStoreJobLike", () => {
     const { port, saved } = fakeStore(() => Promise.resolve(ok(undefined)));
     const job = expectJob(jobOver(port, initial));
     const jobLike = await startJob(job);
-    const next = envelope("awaiting-human");
+    const next = checkpointAt("awaiting-human");
     const altered = { ...next, context: { ...next.context, outputs: new Map<NodeId, unknown>([["fetch" as NodeId, output]]) } };
 
     await expect(jobLike.updateData(altered)).rejects.toThrow(/node output cannot be saved exactly/);
 
     expect(saved).toEqual([]);
-    expect(jobLike.data).toEqual(fromJson(initial) as Envelope);
+    expect(jobLike.data).toEqual(fromJson(initial) as Checkpoint);
     expect(job.checkpointFailure()).toMatchObject({
       kind: "internal-invariant-violated",
       message: expect.stringContaining("output of node 'fetch' would not survive a resume"),
@@ -247,7 +187,7 @@ describe("makeRunStoreJobLike", () => {
   it("saves a node output with Map, Set, Date and undefined exactly", async () => {
     const { port, saved } = fakeStore(() => Promise.resolve(ok(undefined)));
     const jobLike = await startJob(expectJob(jobOver(port, initial)));
-    const next = envelope("awaiting-human");
+    const next = checkpointAt("awaiting-human");
     const output = { byId: new Map([["a", new Set([1])]]), at: new Date(0), missing: undefined };
     await jobLike.updateData({ ...next, context: { ...next.context, outputs: new Map<NodeId, unknown>([["fetch" as NodeId, output]]) } });
     const reread = await startJob(expectJob(jobOver(port, saved[0] ?? "")));
@@ -322,7 +262,7 @@ describe("makeRunStoreJobLike", () => {
   it("round-trips a parked checkpoint (LC-3 park seam) through updateData, data and a re-read", async () => {
     const { port, saved } = fakeStore(() => Promise.resolve(ok(undefined)));
     const jobLike = await startJob(expectJob(jobOver(port, initial)));
-    const parked = envelope("parked");
+    const parked = checkpointAt("parked");
 
     await jobLike.updateData(parked);
 
@@ -351,7 +291,7 @@ describe("makeRunStoreJobLike", () => {
   it("round-trips a suspended checkpoint and its transition ordinal through updateData, data and a re-read", async () => {
     const { port, saved } = fakeStore(() => Promise.resolve(ok(undefined)));
     const jobLike = await startJob(expectJob(jobOver(port, initial)));
-    const suspended = envelope("suspended", ordinal(7));
+    const suspended = checkpointAt("suspended", ordinal(7));
 
     await jobLike.updateData(suspended);
 
@@ -470,7 +410,7 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
   it("AS-043: a consumed decision's ApprovalRecord is written in the one checkpoint write past its gate, after the run's earlier approvals", async () => {
     const { port, envelopes } = fakeStore(() => Promise.resolve(ok(undefined)));
     const jobLike = await startJob(holding(port, TEAMS_DECISION, [EARLIER_RECORD]));
-    const past = envelope("running");
+    const past = checkpointAt("running");
 
     await jobLike.appendEvent(RESPONDED, "k1");
     await jobLike.updateData(past);
@@ -484,9 +424,9 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
     const recorded = [approvalRecordOf(GATE.nodeId, TEAMS_DECISION)];
 
     await jobLike.appendEvent(RESPONDED, "k1");
-    await jobLike.updateData(envelope("running"));
+    await jobLike.updateData(checkpointAt("running"));
     await jobLike.appendEvent({ type: "wave-completed", wave: 0 }, "k2");
-    await jobLike.updateData(envelope("succeeded"));
+    await jobLike.updateData(checkpointAt("succeeded"));
 
     expect(envelopes.map((e) => e.approvals)).toEqual([recorded, recorded]);
   });
@@ -501,7 +441,7 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
 
     await jobLike.appendEvent(RESPONDED, "k1");
     await jobLike.appendEvent({ type: "node-started", nodeId: "next" }, "k2");
-    await jobLike.updateData(envelope("running"));
+    await jobLike.updateData(checkpointAt("running"));
 
     expect(envelopes.map((e) => e.approvals)).toEqual([[approvalRecordOf(GATE.nodeId, TEAMS_DECISION)]]);
   });
@@ -515,7 +455,7 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
 
     await jobLike.appendEvent(RESPONDED, "k1");
     await jobLike.appendEvent({ ...RESPONDED, nodeId: second }, "k2");
-    await jobLike.updateData(envelope("running"));
+    await jobLike.updateData(checkpointAt("running"));
 
     expect(envelopes.map((e) => e.approvals)).toEqual([[
       approvalRecordOf(GATE.nodeId, TEAMS_DECISION),
@@ -528,7 +468,7 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
     const jobLike = await startJob(expectJob(jobOver(port, initial, [EARLIER_RECORD])));
 
     await jobLike.appendEvent({ type: "node-started", nodeId: GATE.nodeId }, "k1");
-    await jobLike.updateData(envelope("running"));
+    await jobLike.updateData(checkpointAt("running"));
 
     expect(envelopes.map((e) => e.approvals)).toEqual([[EARLIER_RECORD]]);
   });
@@ -540,12 +480,12 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
     const first = await startJob(job);
 
     await first.appendEvent(RESPONDED, "k1");
-    await expect(first.updateData(envelope("running"))).rejects.toThrow(/failed to persist checkpoint/);
-    expect(first.data).toEqual(fromJson(initial) as Envelope);
+    await expect(first.updateData(checkpointAt("running"))).rejects.toThrow(/failed to persist checkpoint/);
+    expect(first.data).toEqual(fromJson(initial) as Checkpoint);
     expect(job.checkpointFailure()).toEqual({ kind: "run-lease-lost", runId: RUN });
 
     const second = await startJob(job);
-    await second.updateData(envelope("running"));
+    await second.updateData(checkpointAt("running"));
     expect(envelopes.map((e) => e.approvals)).toEqual([[approvalRecordOf(GATE.nodeId, TEAMS_DECISION)], []]);
   });
 
@@ -564,7 +504,7 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
     const jobLike = await startJob(holding(port, TEAMS_DECISION));
 
     await jobLike.appendEvent({ ...RESPONDED, nodeId: "not a node id" }, "k1");
-    await jobLike.updateData(envelope("running"));
+    await jobLike.updateData(checkpointAt("running"));
 
     expect(envelopes.map((e) => e.approvals)).toEqual([[]]);
   });

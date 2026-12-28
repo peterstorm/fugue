@@ -14,7 +14,7 @@
 import { requireAuthIdentity, callerTeamLabel } from "./dag-access.js";
 import { match, P } from "ts-pattern";
 import type { Context } from "hono";
-import type { ClaimsChallenge, FrameworkError, HumanAction, Result, RunId } from "@fuguejs/framework";
+import type { ClaimsChallenge, HumanAction, Result, RunId } from "@fuguejs/framework";
 import { claimsField, err, ok, tryRunId, tryNodeId } from "@fuguejs/framework";
 import type { HostEnv } from "../env.js";
 import { canAccessDag } from "../../domain/auth.js";
@@ -22,8 +22,7 @@ import type { AuthIdentity } from "../../domain/auth.js";
 import { errorResponse, successResponse } from "../response.js";
 import type { HostError } from "../../domain/host-error.js";
 import { discloseHostError } from "../../domain/host-error.js";
-import { discloseFrameworkError } from "../../domain/framework-error-http.js";
-import type { FrameworkErrorDetails } from "../../domain/framework-error-http.js";
+import { failedRunAnswerOf } from "../../domain/framework-error-http.js";
 import type {
   AwaitingReauthorizationStatus,
   DelegatedAudienceAnswer,
@@ -100,23 +99,8 @@ const unparkedStatusView = ({ record, executesAs }: UnparkedRunView): Readonly<R
       reauthorization: { nodeId: s.nodeId },
     }))
     .with({ kind: "completed" }, (s) => ({ status: "completed", output: s.output }))
-    .with({ kind: "failed" }, (s) => ({ status: "failed", error: failedRunError(s.error) }))
+    .with({ kind: "failed" }, (s) => ({ status: "failed", error: failedRunAnswerOf(s.error) }))
     .exhaustive();
-
-/**
- * Disclosed as the sync run response would: a server fault reads the generic
- * message with no details (its detail was logged when the run settled failed).
- */
-const failedRunError = (error: FrameworkError): FailedRunError => {
-  const { message, details } = discloseFrameworkError(error);
-  return { kind: error.kind, message, ...(details !== undefined ? { details } : {}) };
-};
-
-type FailedRunError = {
-  readonly kind: FrameworkError["kind"];
-  readonly message: string;
-  readonly details?: FrameworkErrorDetails;
-};
 
 /** Exhaustive, so a new status must pick its arm. */
 const statusBlockOf = (view: RunView): Readonly<Record<string, unknown>> =>

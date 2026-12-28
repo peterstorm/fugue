@@ -33,6 +33,18 @@ POST /runs/<runId>/approve     # webhook/manual path; body { decision, ... }
 POST /teams/messages           # Bot Framework inbound (button clicks); BF-JWT auth
 ```
 
+Two ways a reviewed run can end without completing:
+
+- **It fails** once it has reached a review, approved or not. The team's review channel gets a
+  message saying so, with the error the status poll shows (ADR-0131). Some steps may already
+  have taken effect, so check before you start it again. The message is sent once. If it cannot
+  be delivered, the host logs `hitl: failed-run notice delivery failed`; if the run cannot be
+  read for it, `hitl: ended run could not be read — its owner team is not told if it failed`.
+  A host that stops, or loses Redis, just as the run settles sends no message and logs nothing
+  about it. The status poll always tells.
+- **It is rejected.** The status is `failed` with kind `rejected` and the reviewer's reason in
+  `message`, which anyone who may poll the run can read. No message is sent.
+
 A card shows the first 4,000 characters of the output. When it cuts the rest, it
 says so and tells the reviewer where to read the rest: on the
 [review page](#the-review-page) when the host has one, else at
@@ -72,7 +84,7 @@ decision goes to the current gate.
 | Env var | Required | Purpose |
 |---|---|---|
 | `TEAMS_WEBHOOK_URL` | webhook transport | Incoming Webhook (Workflows) URL |
-| `HITL_APPROVAL_BASE_URL` | webhook transport | Public host URL for the card's deep-link to the run's review endpoint (`<base>/runs/<id>/review`; a re-authorization notice links to `<base>/runs/<id>`); approval is `POST <base>/runs/<id>/approve` |
+| `HITL_APPROVAL_BASE_URL` | webhook transport | Public host URL for the card's deep-link to the run's review endpoint (`<base>/runs/<id>/review`; a re-authorization or failure notice links to `<base>/runs/<id>`); approval is `POST <base>/runs/<id>/approve` |
 | `REVIEW_PAGE_CLIENT_ID` | optional | The realm client of the [review page](#the-review-page). Requires `REALM_JWT_ISSUER` and `HITL_APPROVAL_BASE_URL`, both https (http only on localhost). Single-tenant hosts only |
 | `BOT_APP_ID` | bot transport | Azure Bot / Entra app (client) id |
 | `BOT_APP_CERTIFICATE_PATH` | bot transport, or the password | PEM file with the bot's certificate and its private key (ADR-0127). Read at every sign-in |

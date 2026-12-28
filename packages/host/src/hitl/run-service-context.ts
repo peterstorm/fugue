@@ -1,4 +1,4 @@
-/** What the run service's operations share: their collaborators, a typed read of the clock, the direct wakeup and the re-authorization audit. */
+/** What the run service's operations share: their collaborators, a typed read of the clock, the failure of a best-effort call, the direct wakeup and the re-authorization audit. */
 
 import { err, ok, safeErrorMessage } from "@fuguejs/framework";
 import type { Result, RunId } from "@fuguejs/framework";
@@ -71,6 +71,18 @@ export const readEpochMs = (clock: () => number): Result<EpochMs, HostError> => 
   const timestamp = readRunTimestamp(clock);
   return timestamp.ok ? ok(epochMsOf(timestamp.value)) : timestamp;
 };
+
+/** How a best-effort port call failed (its Err as `describe` says it, by default its kind, or a throw's safe message), or `undefined` when it succeeded. */
+export const failureOfCall = <E extends { readonly kind: string }>(
+  call: () => Promise<Result<unknown, E>>,
+  describe: (error: E) => string = ({ kind }) => kind,
+): Promise<string | undefined> =>
+  Promise.resolve()
+    .then(call)
+    .then(
+      (result): string | undefined => (result.ok ? undefined : describe(result.error)),
+      (thrown: unknown): string => safeErrorMessage(thrown),
+    );
 
 /** The low-latency wakeup after durable acceptance; failure is non-fatal, reconciliation owns eventual delivery. */
 export const requestDirectWakeup = async (

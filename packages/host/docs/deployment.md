@@ -245,7 +245,7 @@ with 501 when neither transport is configured. See [`hitl-teams.md`](./hitl-team
 | Env var | Required | Purpose |
 |---------|----------|---------|
 | `TEAMS_WEBHOOK_URL` | webhook transport | Teams Incoming Webhook (Workflows) URL — must be `https://` |
-| `HITL_APPROVAL_BASE_URL` | webhook transport | Public host URL for the card's link: a review opens `<base>/runs/<id>/review`, a re-authorization notice `<base>/runs/<id>` |
+| `HITL_APPROVAL_BASE_URL` | webhook transport | Public host URL for the card's link: a review opens `<base>/runs/<id>/review`, a re-authorization or failure notice `<base>/runs/<id>` |
 | `REVIEW_PAGE_CLIENT_ID` | optional | Public realm client of the review page at `<base>/review`, which cards then link to. Single-tenant hosts only: the supervisor refuses to boot with it. Requires `REALM_JWT_ISSUER` and `HITL_APPROVAL_BASE_URL`, both https; see [`hitl-teams.md`](./hitl-teams.md#the-review-page) |
 | `BOT_APP_ID` | bot transport | Bot Framework / Entra app (client) id — takes precedence over the webhook |
 | `BOT_APP_CERTIFICATE_PATH` | bot transport, or the password | PEM file with the bot's certificate and private key, readable by the host alone. Mount it as a directory: Kubernetes does not update a `subPath` mount when the secret changes |
@@ -901,7 +901,8 @@ its own line: `hitl: corrupt checkpoint — settling run failed`, or
 the caller can act on keeps its own line: a 403 refusal, a 401, 409, 502 or 503
 identity cause, a 429 budget limit (which names the node, so the caller knows
 whose budget to raise), and a 422 `request-rejected`, whose message is the DAG
-author's own, with the field at fault in `details.field`. A failed run polled
+author's own, with the field at fault in `details.field`. A run its reviewer
+rejected keeps their reason and is not logged as failed. A failed run polled
 at `GET /runs/:runId` answers the same way. The full table is in ADR 0112
 (`docs/adr/` in the monorepo).
 

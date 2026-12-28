@@ -598,7 +598,7 @@ A DAG that reaches a `humanReview` gate suspends and the run is durably parked. 
 | 503 | `circuit-open` | Circuit breaker open; nothing ran. `Retry-After` is the breaker's cooldown |
 | 503 | `dag-disabled` | The DAG is registered but disabled |
 
-A run that fails at 500 or 503 answers `"message": "An unexpected error occurred"` with the kind, `dagId` and `runId`, and no `details`. The detail is logged as `host: DAG run failed` (sync) or `hitl: run failed` (durable) under that `runId`. Settled answers (403, 401, 409, 422, 429) keep their own message. Every response carries `Cache-Control: no-store`. See ADR 0112 and the deployment guide's [HTTP Response Hardening](docs/deployment.md#http-response-hardening).
+A run that fails at 500 or 503 answers `"message": "An unexpected error occurred"` with the kind, `dagId` and `runId`, and no `details`. The detail is logged as `host: DAG run failed` (sync) or `hitl: run failed` (durable) under that `runId`. Settled answers (403, 401, 409, 422, 429) keep their own message; a rejected review polls with the reviewer's reason. Every response carries `Cache-Control: no-store`. See ADR 0112 and the deployment guide's [HTTP Response Hardening](docs/deployment.md#http-response-hardening).
 
 ---
 

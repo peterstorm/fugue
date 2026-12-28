@@ -318,6 +318,12 @@ describe("classifyFrameworkError", () => {
       expect(c.countsAsCircuitFailure).toBe(false);
     });
 
+    it("rooted in a reviewer's rejection → 403, does NOT trip the circuit (ADR-0131)", () => {
+      const c = classifyFrameworkError(wrapped("rejected"));
+      expect(c.status).toBe(403);
+      expect(c.countsAsCircuitFailure).toBe(false);
+    });
+
     it("rooted in downstream-denied → 403, does NOT trip the circuit", () => {
       const c = classifyFrameworkError(wrapped("downstream-denied"));
       expect(c.status).toBe(403);

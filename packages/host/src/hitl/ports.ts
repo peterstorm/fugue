@@ -206,7 +206,7 @@ export type FindTeamsApprover = (clicker: EntraObjectId) => Promise<Result<Teams
 /** A gate and the decision recorded at it. */
 export type DecidedGate = { readonly runId: RunId; readonly nodeId: NodeId; readonly decision: HitlDecision };
 
-/** Delivers a run's review request or re-authorization notice (AD-13) to its owner team. */
+/** Delivers a run's review request, re-authorization notice (AD-13) or failure notice (ADR-0131) to its owner team. */
 export interface HumanReviewNotifierPort {
   notify(notification: RunNotification): Promise<Result<void, HostError>>;
   /**

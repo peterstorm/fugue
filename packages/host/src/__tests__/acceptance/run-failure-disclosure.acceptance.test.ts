@@ -38,7 +38,7 @@ import { createCapturingAuditSink } from "./support/capturing-sinks.js";
 import { identityDeploymentOf, GRAPH_CATALOG } from "./support/acceptance-world.js";
 import { APPROVER, startedRunId } from "./support/hitl-fixtures.js";
 import { TEAM_A_GROUP, buildHitlWorld } from "./support/hitl-world.js";
-import { awaitStatus } from "./support/hitl-waits.js";
+import { awaitStatus, eventually } from "./support/hitl-waits.js";
 import { parseOrFail } from "./support/parse.js";
 import { registeredDag } from "./support/hitl-dags.js";
 import { storedRunRecord } from "./support/hitl-records.js";
@@ -219,6 +219,11 @@ describe("issue #59: a failed run's disclosure through the real host path", () =
           data: { runId, dagId: DAGS.durableCrashed.id, kind: "node-crash", detail: expect.stringContaining(CANARY) },
         },
       ]);
+      // ADR-0131: whoever approved it hears that it failed, in the poll's words.
+      await eventually("the failure notice is posted on every transport", async () => [world.bot.sent, world.webhook.posted].every((posts) => JSON.stringify(posts).includes("This run reached a review")));
+      const told = world.notifications.filter((n) => n.kind === "run-failed");
+      expect(told).toMatchObject([{ runId, dagId: DAGS.durableCrashed.id, ownerTeam: "team-a", error }]);
+      expect(JSON.stringify([world.bot.sent, world.webhook.posted])).not.toContain(CANARY);
     },
     60_000,
   );

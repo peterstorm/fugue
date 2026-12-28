@@ -9,6 +9,22 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **The owner team is told when a run fails after review** ([ADR-0131](../../docs/adr/0131-the-owner-team-hears-of-a-run-that-failed-after-review.md)).
+  A run could be approved in Teams and then fail, and only the log and the status poll said so.
+  The channel that got the review card now gets a message with the run, the DAG and the error the
+  poll shows. It is sent once, best effort. Code that matches on a `RunNotification` in its own
+  notifier has to handle the new kind `run-failed`.
+- `isGatePhase` in `@fuguejs/framework/advanced` says whether a run phase stands at a human gate.
+
+### Changed
+
+- **A rejected run shows the reviewer's reason.** `GET /runs/:runId` answers
+  `A reviewer rejected this run: <reason>` where it said `An unexpected error occurred`. The kind
+  stays `rejected`. Whoever may poll the run can read the reason, on runs rejected before the
+  upgrade too. A rejection is no longer logged as `hitl: run failed`.
+
 ## [0.15.0] — 2026-12-27
 
 ### Changed

@@ -35,8 +35,8 @@ const notifierSpy = () => {
   const sent: ReviewNotification[] = [];
   const port: HumanReviewNotifierPort = {
     async notify(n) {
-      // The review hook sends review requests only; a re-authorization notice is the service's.
-      if (n.kind === "reauthorization-required") throw new Error("the review hook sent a re-authorization notice");
+      // The review hook sends review requests only; every notice is the service's.
+      if (n.kind !== "review") throw new Error(`the review hook sent a ${n.kind} notice`);
       sent.push(n);
       return ok(undefined);
     },

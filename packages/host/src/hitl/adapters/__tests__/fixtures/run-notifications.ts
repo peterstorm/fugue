@@ -1,7 +1,8 @@
 /**
  * The run notifications the HITL transport tests share (bot card, webhook
  * card, the shared notification content): one review of run-1 at its review
- * gate, and one re-authorization notice of run-77 parked at read-sites. The
+ * gate, one re-authorization notice of run-77 parked at read-sites, and one
+ * failure notice of run-9. The
  * run, node, capability, header, endpoint and deadline are stated once here,
  * so the suites cannot disagree about the notification they assert on; each
  * varies only what its row is about (the review's output or acting principal,
@@ -13,7 +14,7 @@ import type { DagId, NodeId, RunId } from "@fuguejs/framework";
 import { markTeam } from "../../../../domain/auth.js";
 import type { AgentClientId } from "../../../../domain/auth.js";
 import { epochMsOf } from "../../../../domain/duration.js";
-import type { ReauthorizationNotice, ReviewNotification } from "../../../types.js";
+import type { ReauthorizationNotice, ReviewNotification, RunFailedNotice } from "../../../types.js";
 
 /** A review of run-1 parked at its `review` gate, the agent-mail app acting with mail.send, but for what `overrides` varies. */
 export const reviewNotificationOf = (overrides: Partial<Omit<ReviewNotification, "kind">> = {}): ReviewNotification => ({
@@ -48,3 +49,12 @@ export const reauthorizationNoticeOf = (
     endpoint: "/runs/run-77/delegation",
   },
 });
+
+/** The notice that run-9 failed after its review, with the generic message a crash is disclosed as. */
+export const RUN_FAILED_NOTICE: RunFailedNotice = {
+  kind: "run-failed",
+  runId: "run-9" as RunId,
+  dagId: "lead-desk" as DagId,
+  ownerTeam: markTeam("sales"),
+  error: { kind: "node-crash", message: "An unexpected error occurred" },
+};
