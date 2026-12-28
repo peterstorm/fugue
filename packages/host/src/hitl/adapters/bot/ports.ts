@@ -3,6 +3,10 @@
 import { err, ok } from "@fuguejs/framework";
 import type { NodeId, Result, RunId } from "@fuguejs/framework";
 import type { HostError } from "../../../domain/host-error.js";
+import type { EntraClientId } from "../../../domain/run-authority-contract.js";
+
+/** Where Teams POSTs clicks and channel changes. */
+export const TEAMS_MESSAGES_PATH = "/teams/messages";
 
 /** The serializable subset of a Bot Framework conversation reference a proactive post needs. */
 export interface ConversationReference {
@@ -80,3 +84,9 @@ export type BotAuthError =
 
 /** The only trust boundary for inbound activities: it must fail closed. */
 export type VerifyBotToken = (authHeader: string | undefined) => Promise<Result<void, BotAuthError>>;
+
+/**
+ * For a listener that serves several bots (ADR-0132): the bot a token is for, given
+ * only once the token is verified for that bot, so nothing can be routed on a claim.
+ */
+export type VerifiedBotOf = (authHeader: string | undefined) => Promise<Result<EntraClientId, BotAuthError>>;

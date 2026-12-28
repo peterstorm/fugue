@@ -43,7 +43,7 @@ import {
   type TenantConcurrencyState,
 } from "../../supervisor/admission.js";
 import { teamToken, tenantTokenStore } from "../fixtures/team-token.js";
-import { UDS_DIR, aliveRedis, baseConfig, makeTenant, silentLog } from "../fixtures/supervisor-world.js";
+import { UDS_DIR, aliveRedis, baseConfig, makeTenant, silentLog, noTeamsBot } from "../fixtures/supervisor-world.js";
 
 const runFor = (id: string) =>
   new Request("http://host/runs/dag1", {
@@ -133,6 +133,7 @@ describe("Integration — per-tenant error taxonomy under concurrency (SC-012)",
       redis: aliveRedis,
       auth: { adminToken: "admin", tokenStore: tenantTokenStore(allTokens), logger: silentLog } satisfies AuthDeps,
       registryView,
+      authenticateTeamsBot: noTeamsBot,
       admission,
       lifecycle,
       transport,

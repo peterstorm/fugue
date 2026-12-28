@@ -202,4 +202,6 @@ ADR [0130](0130-the-framework-api-says-what-it-relies-on.md) (2026-12-26) moves 
 
 ADR [0131](0131-the-owner-team-hears-of-a-run-that-failed-after-review.md) (2026-12-28) tells the owner team, in the channel that got the review card, when a run fails after it went to review. A rejected run now polls with the reviewer's reason. Amends [0060](0060-hitl-suspend-resume-primitive.md) and [0112](0112-a-runs-failure-tells-its-caller-only-what-its-class-allows.md).
 
+ADR [0132](0132-a-teams-click-finds-its-tenant-by-the-bot.md) (2026-12-28) lets Approve and Reject in Teams work on a multi-tenant host: the supervisor verifies Microsoft's token and forwards the click to the tenant registered with that bot. Amends [0060](0060-hitl-suspend-resume-primitive.md) and [0068](0068-tenant-registry-redis-pubsub-fail-closed.md).
+
 A stale `## ADR 0020` heading exists in `docs/plans/2026-05-10-typed-tool-names.md` — that plan is still draft and proposed claiming slot 0020 before slot 0020 was assigned to `0020-ontrace-vs-run-end-ordering.md`. The plan must renumber its proposal when it leaves draft; the ADR itself is unaffected.

@@ -29,8 +29,11 @@ import type {
   TenantConfigFault,
   TenantRegistry,
 } from "../../../supervisor/registry/tenant-registry.js";
+import { composeSpawnEnv } from "../../../supervisor/lifecycle/worker-lifecycle-decisions.js";
+import { createRegistryView, createSpawnConfigView } from "../../../supervisor/registry/registry-view.js";
 import { markTeam } from "../../../domain/auth.js";
 import { tid } from "../../fixtures/tenant-id.js";
+import { botAppId } from "../../../domain/__tests__/fixtures/bot-app-id.js";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -288,6 +291,75 @@ describe("tenantConfig parse boundary", () => {
       // The active variant has no deregisteredAt field at all (illegal-state-free).
       expect("deregisteredAt" in r.value).toBe(false);
     }
+  });
+});
+
+// ── one bot, one tenant (ADR-0132) ───────────────────────────────────────────
+
+describe("a Teams bot belongs to one active tenant", () => {
+  const BOT = { teamsBotAppId: botAppId("11111111-2222-4333-8444-555555555555") };
+
+  it("refuses a second tenant with the bot, on register and on reconfigure, naming the owner", () => {
+    const reg = seededRegistry([makeConfig("a", BOT), makeConfig("b")]);
+    for (const refused of [register(reg, makeConfig("c", BOT), 1), reconfigure(reg, makeConfig("b", BOT), 1)]) {
+      if (refused.ok) throw new Error("accepted");
+      expect(refused.error).toMatchObject({ kind: "tenant-config-invalid", message: expect.stringContaining("already owned by active tenant 'a'") });
+    }
+  });
+
+  it("refuses a persisted registry in which two tenants have it", () => {
+    const r = registryOf([makeConfig("a", BOT), makeConfig("b", BOT)]);
+    expect(r.ok ? undefined : r.error).toMatchObject({ kind: "config-invalid", message: expect.stringContaining("Teams bot") });
+  });
+
+  it("gives the bot to another tenant once its owner is deregistered", () => {
+    const gone = deregister(seededRegistry([makeConfig("a", BOT)]), tid("a"), 1);
+    expect(gone.ok && register(gone.value, makeConfig("b", BOT), 2).ok).toBe(true);
+  });
+
+  it("reaches the env of the tenant's next worker, and of no other", () => {
+    const { spawnConfigFor } = createSpawnConfigView(() => seededRegistry([makeConfig("a", BOT), makeConfig("b")]));
+    const envOf = (id: string) => composeSpawnEnv(spawnConfigFor(tid(id)) ?? {}, undefined);
+    expect(envOf("a")).toMatchObject({ FUGUE_TEAMS_BOT_APP_ID: BOT.teamsBotAppId, DAGS_LOCAL_PATH: "/dags/a" });
+    expect(envOf("b")).not.toHaveProperty("FUGUE_TEAMS_BOT_APP_ID");
+  });
+
+  it("gives no spawn config for an unknown or deregistered tenant", () => {
+    const gone = deregister(seededRegistry([makeConfig("a", BOT)]), tid("a"), 1);
+    if (!gone.ok) throw new Error("deregister");
+    const { spawnConfigFor } = createSpawnConfigView(() => gone.value);
+    expect(spawnConfigFor(tid("a"))).toBeUndefined();
+    expect(spawnConfigFor(tid("never"))).toBeUndefined();
+  });
+
+  it("lets any number of tenants have no bot", () => {
+    expect(activeTenants(seededRegistry([makeConfig("a"), makeConfig("b"), makeConfig("c")]))).toHaveLength(3);
+  });
+
+  it("is part of what makes a registration a change", () => {
+    const reg = seededRegistry([makeConfig("a")]);
+    const changed = register(reg, makeConfig("a", BOT), 1);
+    expect(changed.ok && lookup(changed.value, tid("a"))).toMatchObject({ value: BOT });
+  });
+
+  it("property: whatever is registered in whatever order, no two active tenants share a team or a bot, and each is found by both", async () => {
+    const step = fc.record({ id: fc.constantFrom("a", "b", "c"), team: fc.constantFrom("x", "y"), bot: fc.constantFrom(undefined, "1", "2"), gone: fc.boolean() });
+    await fc.assert(fc.property(fc.array(step, { maxLength: 12 }), (steps) => {
+      const end = steps.reduce((reg, { id, team, bot, gone }) => {
+        const cfg = makeConfig(id, { team: markTeam(team), ...(bot === undefined ? {} : { teamsBotAppId: botAppId(`${bot.repeat(8)}-2222-4333-8444-555555555555`) }) });
+        const next = gone ? deregister(reg, cfg.id, 1) : register(reg, cfg, 1);
+        return next.ok ? next.value : reg;
+      }, emptyRegistry());
+      const active = activeTenants(end);
+      const bots = active.flatMap((c) => c.teamsBotAppId ?? []);
+      expect(new Set(active.map((c) => c.team)).size).toBe(active.length);
+      expect(new Set(bots).size).toBe(bots.length);
+      const view = createRegistryView(() => end);
+      for (const c of active) {
+        expect(view.tenantForTeam(c.team)?.id).toBe(c.id);
+        if (c.teamsBotAppId !== undefined) expect(view.tenantForBot(c.teamsBotAppId)?.id).toBe(c.id);
+      }
+    }));
   });
 });
 

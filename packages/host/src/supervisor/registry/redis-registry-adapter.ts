@@ -16,6 +16,7 @@ import { redisUnavailable, tenantConfigInvalid } from "../../domain/host-error.j
 import type { HostError } from "../../domain/host-error.js";
 import { tenantId, markSecretsRef } from "../../domain/tenant.js";
 import type { TenantId } from "../../domain/tenant.js";
+import { parseTeamsBotAppId } from "./parse-tenant-config.js";
 import { markTeam } from "../../domain/auth.js";
 import type { RedisPort, RedisPubSubPort, LogPort } from "../../ports.js";
 import { match } from "ts-pattern";
@@ -126,6 +127,7 @@ const serialize = (cfg: TenantConfig): string => {
     secretsRef: cfg.secretsRef, // REFERENCE only
     admission: cfg.admission,
     eagerPin: cfg.eagerPin,
+    teamsBotAppId: cfg.teamsBotAppId, // absent from the JSON when undefined
   };
   return JSON.stringify(
     match(cfg)
@@ -216,6 +218,8 @@ const tenantFromRecord = (
   if (typeof o.eagerPin !== "boolean") {
     return corruptTenantRecord("eagerPin must be a boolean");
   }
+  const teamsBot = parseTeamsBotAppId(o.teamsBotAppId);
+  if (!teamsBot.ok) return corruptTenantRecord("teamsBotAppId must be an Entra application id");
   const parsed = tenantConfig({
     id: shell.id,
     team: markTeam(rawTeam),
@@ -225,6 +229,7 @@ const tenantFromRecord = (
     secretsRef: markSecretsRef(shell.secretsRef),
     admission: { maxConcurrentRuns, maxQueuedRuns },
     eagerPin: o.eagerPin,
+    ...teamsBot.value,
   });
   if (!parsed.ok) return corruptTenantRecord("record violates tenant configuration invariants");
   if (o.status === "active") return ok(parsed.value);

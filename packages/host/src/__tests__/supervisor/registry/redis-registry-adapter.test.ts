@@ -28,6 +28,7 @@ import {
 } from "../../../supervisor/registry/redis-registry-adapter.js";
 import { markTeam } from "../../../domain/auth.js";
 import { tid } from "../../fixtures/tenant-id.js";
+import { botAppId } from "../../../domain/__tests__/fixtures/bot-app-id.js";
 
 const makeConfig = (id: string, overrides: Partial<TenantConfigBase> = {}): ActiveTenantConfig => {
   const r = tenantConfig({
@@ -46,6 +47,18 @@ const makeConfig = (id: string, overrides: Partial<TenantConfigBase> = {}): Acti
 };
 
 describe("redis tenant registry — round-trip persistence", () => {
+  it.each([
+    ["with a Teams bot", { teamsBotAppId: botAppId("11111111-2222-4333-8444-555555555555") }],
+    ["without one, as every record before 0.18.0", {}],
+  ])("hydrates a tenant %s as it was registered", async (_name, bot) => {
+    const fake = createInMemoryRedisFake();
+    const cfg = makeConfig("acme", bot);
+    expect((await createRedisTenantRegistry(fake.redis, fake.pubsub).register(cfg, 1000)).ok).toBe(true);
+    const restarted = createRedisTenantRegistry(fake.redis, fake.pubsub);
+    expect((await restarted.hydrate()).ok).toBe(true);
+    expect(restarted.snapshot().entries.get(tid("acme"))).toEqual(cfg);
+  });
+
   it("persists fugue:tenants:<id> and hydrates it back", async () => {
     const fake = createInMemoryRedisFake();
     const reg = createRedisTenantRegistry(fake.redis, fake.pubsub);
@@ -587,6 +600,12 @@ describe("redis tenant registry — hydrate rejects corrupt records without a pa
     await expectCorruptHydrate("null-queue", { ...validRaw("null-queue"), admission: { maxConcurrentRuns: 4, maxQueuedRuns: null } });
     await expectCorruptHydrate("arr-queue", { ...validRaw("arr-queue"), admission: { maxConcurrentRuns: 4, maxQueuedRuns: [] } });
     await expectCorruptHydrate("missing-queue", { ...validRaw("missing-queue"), admission: { maxConcurrentRuns: 4 } });
+  });
+
+  it("rejects a record whose teamsBotAppId is not an application id", async () => {
+    await expectCorruptHydrate("num-bot", { ...validRaw("num-bot"), teamsBotAppId: 7 });
+    await expectCorruptHydrate("null-bot", { ...validRaw("null-bot"), teamsBotAppId: null });
+    await expectCorruptHydrate("bad-bot", { ...validRaw("bad-bot"), teamsBotAppId: "fugue-bot" });
   });
 
   it("rejects a record whose eagerPin is a non-boolean (never truthy-coerce)", async () => {

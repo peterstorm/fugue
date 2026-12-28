@@ -965,7 +965,6 @@
     "packages/host/src/adapters/__tests__/graph-capability.test.ts::packages/host/src/adapters/__tests__/graph-capability.test.ts@301d226e",
     "packages/host/src/adapters/__tests__/redis-connectivity.test.ts::packages/host/src/adapters/__tests__/redis-connectivity.test.ts@c74e4c81",
     "packages/host/src/hitl/adapters/__tests__/redis-stores.test.ts::packages/host/src/hitl/adapters/__tests__/redis-stores.test.ts@a3a98a56",
-    "packages/host/src/hitl/adapters/bot/__tests__/verify-orchestration.test.ts::packages/host/src/hitl/adapters/bot/__tests__/verify-orchestration.test.ts@836f6569",
     "packages/http-auth/src/__tests__/auth.test.ts::packages/http-auth/src/__tests__/client.test.ts@9415b9dd",
     "packages/http-auth/src/__tests__/client.test.ts::packages/http-auth/src/__tests__/auth.test.ts@9415b9dd"
   ],

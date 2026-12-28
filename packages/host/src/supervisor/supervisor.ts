@@ -9,8 +9,10 @@
  * Fail-closed: unknown identity → 401; unresolved tenant → non-leaking 404; a
  * degraded registry refuses new runs (404, FR-022) while in-flight/status keep
  * working (FR-023); a down worker is that tenant's 503. Every refusal names at
- * most the caller's own tenant (FR-040/041). Lifecycle policy lives behind
- * `WorkerLifecyclePort`; the supervisor only asks.
+ * most the caller's own tenant (FR-040/041). A message from Teams is
+ * authenticated by its bot instead of a team token (`teams-tenant.ts`, ADR-0132):
+ * 401 for a bad token or an unregistered bot, 503 without the signing keys.
+ * Lifecycle policy lives behind `WorkerLifecyclePort`; the supervisor only asks.
  */
 
 import { ok, err } from "@fuguejs/framework";
@@ -38,6 +40,8 @@ import { proxyToWorker, makeBunUdsTransport, UDS_PROXY_OVERHEAD_MS } from "./uds
 import type { UdsTransport } from "./uds-proxy.js";
 import { handleAdminTenants } from "../http/handlers/admin/tenants.js";
 import type { AdminTenantsDeps } from "../http/handlers/admin/tenants.js";
+import { TEAMS_MESSAGES_PATH } from "../hitl/adapters/bot/ports.js";
+import type { AuthenticateTeamsBot } from "./teams-tenant.js";
 
 import type { WorkerLifecyclePort, EnsuredWorker } from "./lifecycle/spawn-port.js";
 
@@ -91,6 +95,8 @@ export interface SupervisorDeps {
   readonly lifecycle: WorkerLifecyclePort;
   /** Admin tenant lifecycle API (multi-tenant spec FR-025), dispatched before tenant resolution. */
   readonly adminTenants?: AdminTenantsDeps;
+  /** Finds the tenant of a message from Teams (ADR-0132). */
+  readonly authenticateTeamsBot: AuthenticateTeamsBot;
   readonly transport?: UdsTransport;
   /**
    * Fired on every probe tick (multi-tenant spec FR-022) to drive
@@ -248,12 +254,17 @@ const resolveWorkerPresence = async (
   return presence;
 };
 
+const isTeamsMessage = (request: Request): boolean =>
+  request.method === "POST" && new URL(request.url).pathname === TEAMS_MESSAGES_PATH;
+
 /** An identity mapping to no tenant is a non-leaking `tenant-unknown` (multi-tenant spec FR-002). */
 const authenticateTenant = async (
   deps: SupervisorDeps,
   request: Request,
 ): Promise<Result<Tenant, HostError>> => {
-  const identityResult = await authenticateIdentity(deps.auth, request.headers.get("Authorization") ?? undefined);
+  const authHeader = request.headers.get("Authorization") ?? undefined;
+  if (isTeamsMessage(request)) return deps.authenticateTeamsBot(authHeader);
+  const identityResult = await authenticateIdentity(deps.auth, authHeader);
   if (!identityResult.ok) return identityResult;
   const identity: AuthIdentity = identityResult.value;
   return resolveTenant(identity, deps.registryView);

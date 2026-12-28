@@ -44,6 +44,27 @@ const validBody = (overrides: Record<string, unknown> = {}): Record<string, unkn
   ...overrides,
 });
 
+describe("parseTenantConfigBody — teamsBotAppId (ADR-0132)", () => {
+  const APP = "ABCDEF01-2222-4333-8444-555555555555";
+
+  it("is kept in the spelling Microsoft puts in a token", () => {
+    const r = parseTenantConfigBody(ALPHA, validBody({ teamsBotAppId: APP }));
+    expect<string | undefined>(r.ok ? r.value.teamsBotAppId : "refused").toBe(APP.toLowerCase());
+  });
+
+  it("is optional, and then not there at all", () => {
+    const r = parseTenantConfigBody(ALPHA, validBody());
+    expect(r.ok && "teamsBotAppId" in r.value).toBe(false);
+  });
+
+  it.each([[""], ["fugue-bot"], [7], [null], [[APP]]])("refuses %p as a caller error that names the field", (teamsBotAppId) => {
+    const r = parseTenantConfigBody(ALPHA, validBody({ teamsBotAppId }));
+    if (r.ok) throw new Error("accepted");
+    expect(r.error.kind).toBe("tenant-config-invalid");
+    expect(hostErrorMessage(r.error)).toContain("teamsBotAppId");
+  });
+});
+
 describe("parseTenantConfigBody — happy path", () => {
   it("parses a valid body into an active config (byte-identical shared boundary)", () => {
     const r = parseTenantConfigBody(ALPHA, validBody());

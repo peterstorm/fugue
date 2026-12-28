@@ -16,6 +16,7 @@ import { parseHostConfig } from "../config.js";
 import * as hostConfig from "../config.js";
 import { parseDelegatedScope } from "../delegated-scope.js";
 import { unwrap, VALID_HOST_ENV } from "./fixtures.js";
+import { A_BOT } from "./fixtures/bot-app-id.js";
 
 const CODE_CATALOG = unwrap(loadCapabilityCatalog(CAPABILITY_CATALOG));
 
@@ -738,7 +739,7 @@ describe("HostConfig — the superRefine composes the cross-field checks in orde
   it("issues from several checks reach parseHostConfig's message, each at its field", () => {
     const result = parseHostConfig({
       ...baseEnv(),
-      BOT_APP_ID: "app",
+      BOT_APP_ID: A_BOT,
       TENANT_ID: "acme",
       ORACLE_POOL_MIN: "5",
       ORACLE_POOL_MAX: "4",

@@ -142,6 +142,10 @@ Set these on the host (cross-checked against
 | `HITL_APPROVER_TEAMS` | JSON `aadObjectId → string[]` (team ids) for every approver, e.g. `{"<aad-oid>":["business-sales"]}` | in place of the groups; a leaver keeps the right until the entry is removed and the host restarted |
 | `HITL_TEAM_CHANNELS` | JSON `aadGroupId → fugue team id`, e.g. `{"<aad-group-id>":"business-sales"}` | optional; routes each team's cards to its own channel (confidentiality) |
 
+On a multi-tenant host these go in the tenant's own secrets file, and the tenant is also registered
+with the App ID as `teamsBotAppId`; without that every click is refused
+([Reviews in Teams](../../packages/host/docs/multi-tenant-deployment.md#reviews-in-teams)).
+
 Notes:
 - Setting `BOT_APP_ID` and its credential **takes precedence over** `TEAMS_WEBHOOK_URL`
   when both are present (the in-Teams interactive transport wins).

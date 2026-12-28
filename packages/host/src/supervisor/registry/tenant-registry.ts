@@ -19,6 +19,7 @@ import type { HostError } from "../../domain/host-error.js";
 import { tenantUnknown, tenantConfigInvalid } from "../../domain/host-error.js";
 import type { TenantId, SecretsRef } from "../../domain/tenant.js";
 import type { Team } from "../../domain/auth.js";
+import type { EntraClientId } from "../../domain/run-authority-contract.js";
 
 const VALIDATED_TENANT_CONFIG: unique symbol = Symbol("ValidatedTenantConfig");
 type ValidatedTenantConfig = {
@@ -59,6 +60,11 @@ export interface TenantConfigBase {
   readonly secretsRef: SecretsRef;
   readonly admission: TenantLimits;
   readonly eagerPin: boolean;
+  /**
+   * The app id of the tenant's own Teams bot (ADR-0132), which is how a click in
+   * Teams finds the tenant. Not a secret; the bot's credential is, and stays in `secretsRef`.
+   */
+  readonly teamsBotAppId?: EntraClientId;
 }
 
 export type ActiveTenantConfig = TenantConfigBase & ValidatedTenantConfig & {
@@ -104,7 +110,7 @@ const snapshotTenantConfig = (config: TenantConfig): TenantConfig => {
 
 /**
  * A frozen facade with no runtime mutation methods, so a cast cannot bypass the
- * transitions or the team-uniqueness invariant.
+ * transitions or the ownership invariant (`ownedByAnother`).
  */
 const registryWithEntries = (
   entries: ReadonlyMap<TenantId, TenantConfig> = new Map(),
@@ -134,9 +140,29 @@ const registryWithEntries = (
 
 export const emptyRegistry = (): TenantRegistry => registryWithEntries();
 
+interface Ownership {
+  readonly owner: TenantId;
+  /** What it owns, in words. */
+  readonly owned: string;
+}
+
 /**
- * Duplicate ids are last-writer-wins; two active tenants owning one team is
- * refused, so the team-routing invariant holds by construction, not only on
+ * What a request is routed by belongs to one active tenant: its team (ADR-0064/0068,
+ * a team token) and its Teams bot (ADR-0132, a click). Shared, the route would
+ * depend on registry order. The first of `others` that owns one of `cfg`'s.
+ */
+const ownedByAnother = (cfg: ActiveTenantConfig, others: readonly ActiveTenantConfig[]): Ownership | undefined => {
+  for (const { id: owner, team, teamsBotAppId } of others) {
+    if (owner === cfg.id) continue;
+    if (team === cfg.team) return { owner, owned: `team '${team}'` };
+    if (teamsBotAppId !== undefined && teamsBotAppId === cfg.teamsBotAppId) return { owner, owned: `Teams bot '${teamsBotAppId}'` };
+  }
+  return undefined;
+};
+
+/**
+ * Duplicate ids are last-writer-wins; two active tenants owning one team or one
+ * bot is refused, so the routing invariant holds by construction, not only on
  * live mutations.
  */
 export const registryOf = (
@@ -145,17 +171,17 @@ export const registryOf = (
   const entries = new Map<TenantId, TenantConfig>();
   for (const cfg of seed) entries.set(cfg.id, cfg);
 
-  const activeOwnerByTeam = new Map<Team, TenantId>();
+  const active: ActiveTenantConfig[] = [];
   for (const cfg of entries.values()) {
     if (cfg.status === "deregistered") continue;
-    const owner = activeOwnerByTeam.get(cfg.team);
-    if (owner !== undefined && owner !== cfg.id) {
+    const taken = ownedByAnother(cfg, active);
+    if (taken !== undefined) {
       return err({
         kind: "config-invalid",
-        message: `persisted tenant registry assigns team '${cfg.team}' to active tenants '${owner}' and '${cfg.id}'`,
+        message: `persisted tenant registry assigns ${taken.owned} to active tenants '${taken.owner}' and '${cfg.id}'`,
       });
     }
-    activeOwnerByTeam.set(cfg.team, cfg.id);
+    active.push(cfg);
   }
 
   return ok(registryWithEntries(entries));
@@ -249,6 +275,7 @@ export const parseTenantConfig = (input: TenantConfigBase): Parsed<ActiveTenantC
     secretsRef: input.secretsRef,
     admission: admission.value,
     eagerPin: input.eagerPin,
+    ...(input.teamsBotAppId !== undefined ? { teamsBotAppId: input.teamsBotAppId } : {}),
   });
 };
 
@@ -290,6 +317,7 @@ const configEquals = (a: TenantConfig, b: TenantConfig): boolean =>
   a.dagsRoot === b.dagsRoot &&
   a.secretsRef === b.secretsRef &&
   a.eagerPin === b.eagerPin &&
+  a.teamsBotAppId === b.teamsBotAppId &&
   a.admission.maxConcurrentRuns === b.admission.maxConcurrentRuns &&
   a.admission.maxQueuedRuns === b.admission.maxQueuedRuns &&
   a.keycloakClientMapping.realm === b.keycloakClientMapping.realm &&
@@ -326,18 +354,12 @@ export const removeRetainedEntry = (
   return registryWithEntries(next);
 };
 
-/**
- * team→tenant is 1:1 (ADR-0064/0068): the supervisor resolves a team token by
- * registry order, so a shared team would route nondeterministically. Only active
- * owners count. A conflict is a caller error (`tenant-config-invalid`, 400).
- */
-const teamConflict = (registry: TenantRegistry, cfg: ActiveTenantConfig): HostError | undefined => {
-  for (const other of activeTenants(registry)) {
-    if (other.team === cfg.team && other.id !== cfg.id) {
-      return tenantConfigInvalid(`tenant '${cfg.id}': team '${cfg.team}' is already owned by active tenant '${other.id}'`);
-    }
-  }
-  return undefined;
+/** Only active owners count. A conflict is a caller error (`tenant-config-invalid`, 400). */
+const ownershipConflict = (registry: TenantRegistry, cfg: ActiveTenantConfig): HostError | undefined => {
+  const taken = ownedByAnother(cfg, activeTenants(registry));
+  return taken === undefined
+    ? undefined
+    : tenantConfigInvalid(`tenant '${cfg.id}': ${taken.owned} is already owned by active tenant '${taken.owner}'`);
 };
 
 /**
@@ -354,7 +376,7 @@ export const register = (
   if (existing !== undefined && configEquals(existing, cfg)) {
     return ok(registry);
   }
-  const conflict = teamConflict(registry, cfg);
+  const conflict = ownershipConflict(registry, cfg);
   return conflict !== undefined ? err(conflict) : ok(withEntry(registry, cfg));
 };
 
@@ -400,7 +422,7 @@ export const reconfigure = (
     .with({ status: "deregistered" }, () => err(tenantUnknown()))
     .with({ status: "active" }, (active) => {
       if (configEquals(active, cfg)) return ok(registry);
-      const conflict = teamConflict(registry, cfg);
+      const conflict = ownershipConflict(registry, cfg);
       return conflict !== undefined ? err(conflict) : ok(withEntry(registry, cfg));
     })
     .exhaustive();

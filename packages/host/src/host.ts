@@ -53,7 +53,7 @@ import {
   type AuthorityOverridesSource,
   type CapabilityCatalogInvalid,
 } from "./domain/capability-catalog.js";
-import type { CapabilityCatalog, IdentityTransports } from "./domain/run-authority-contract.js";
+import type { CapabilityCatalog, EntraClientId, IdentityTransports } from "./domain/run-authority-contract.js";
 import { unbrokeredIdentityWarning, unwiredLegsWarning } from "./domain/authority-legs.js";
 import { createRouter } from "./http/router.js";
 import { configuredReviewPage, reviewPageSettingsOf } from "./http/review-page.js";
@@ -240,7 +240,7 @@ const warnIdentityTopology = (config: HostConfig, wiring: Pick<RunAuthorityWirin
 export type HitlNotifierSelection =
   | {
       readonly kind: "bot-framework";
-      readonly appId: string;
+      readonly appId: EntraClientId;
       readonly credential: BotCredential;
       readonly tokenUrl?: string;
     }

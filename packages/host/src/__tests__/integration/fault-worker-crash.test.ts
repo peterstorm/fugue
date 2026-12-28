@@ -50,7 +50,7 @@ import type {
   WorkerHandle,
 } from "../../supervisor/lifecycle/spawn-port.js";
 import { teamToken, tenantTokenStore } from "../fixtures/team-token.js";
-import { KEY, UDS_DIR, aliveRedis, baseConfig, makeTenant, silentLog } from "../fixtures/supervisor-world.js";
+import { KEY, UDS_DIR, aliveRedis, baseConfig, makeTenant, silentLog, noTeamsBot } from "../fixtures/supervisor-world.js";
 import { tid } from "../fixtures/tenant-id.js";
 
 // ── Controllable spawn/proc fakes (the ONLY crash seam) ──────────────────────
@@ -182,6 +182,7 @@ describe("Integration — worker-crash containment (SC-005, NFR-020, US4)", () =
         logger: silentLog,
       } satisfies AuthDeps,
       registryView,
+      authenticateTeamsBot: noTeamsBot,
       admission: admissionAlways({ kind: "admitted" }),
       lifecycle,
       transport: makeTransport(liveSockets),

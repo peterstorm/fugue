@@ -41,7 +41,7 @@ import {
 } from "../../supervisor/registry/redis-registry-adapter.js";
 import { tenantConfig } from "../../supervisor/registry/tenant-registry.js";
 import { teamToken, tenantTokenStore } from "../fixtures/team-token.js";
-import { UDS_DIR, aliveRedis, baseConfig, makeTenant, silentLog } from "../fixtures/supervisor-world.js";
+import { UDS_DIR, aliveRedis, baseConfig, makeTenant, silentLog, noTeamsBot } from "../fixtures/supervisor-world.js";
 
 // A lifecycle whose workers are ALWAYS live (children of thin-init). This models
 // "already-live workers" whose in-flight work must keep flowing during an outage.
@@ -108,6 +108,7 @@ describe("Integration — registry-down fail-closed (SC-007, NFR-022)", () => {
       redis: aliveRedis,
       auth: { adminToken: "admin", tokenStore: tenantTokenStore(tenants), logger: silentLog } satisfies AuthDeps,
       registryView,
+      authenticateTeamsBot: noTeamsBot,
       admission,
       lifecycle: lifecycleAlwaysLive,
       transport,

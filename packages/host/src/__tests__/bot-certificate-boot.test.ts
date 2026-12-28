@@ -11,6 +11,7 @@ import { reviewNotificationOf } from "../hitl/adapters/__tests__/fixtures/run-no
 import { certificateFile, certificatePemOf, keyPemOf, rsaKeyPair } from "../hitl/adapters/bot/__tests__/fixtures/certificates.js";
 import { buildHitlNotifier, checkBotCertificate, createHost, selectHitlNotifierTransport } from "../host.js";
 import { fakeGit, fakeInfra, fakeLoader, fakeRedis, makeConfig, mkTenant, testLogger } from "./fixtures/host-boot-fakes.js";
+import { A_BOT } from "../domain/__tests__/fixtures/bot-app-id.js";
 
 const YEAR_MS = 365 * 24 * 60 * 60 * 1000;
 const TOKEN_URL = "https://login.example/token";
@@ -28,7 +29,7 @@ afterEach(() => {
 const botWith = (pem: string) => {
   const file = certificateFile(pem);
   cleanups.push(file.remove);
-  return { file, config: makeConfig({ BOT_APP_ID: "app-1", BOT_APP_CERTIFICATE_PATH: file.path, BOT_TOKEN_URL: TOKEN_URL }) };
+  return { file, config: makeConfig({ BOT_APP_ID: A_BOT, BOT_APP_CERTIFICATE_PATH: file.path, BOT_TOKEN_URL: TOKEN_URL }) };
 };
 
 it("createHost refuses an expired certificate before it reads Redis or the DAGs", async () => {
@@ -52,7 +53,7 @@ it("createHost refuses an expired certificate before it reads Redis or the DAGs"
 
 it("a usable certificate, a password and no bot at all pass the boot check", () => {
   const { config } = botWith(USABLE);
-  for (const selected of [config, makeConfig({ BOT_APP_ID: "app-1", BOT_APP_PASSWORD: "pw" }), makeConfig()]) {
+  for (const selected of [config, makeConfig({ BOT_APP_ID: A_BOT, BOT_APP_PASSWORD: "pw" }), makeConfig()]) {
     expect(checkBotCertificate(selectHitlNotifierTransport(selected), Date.now(), testLogger())).toEqual(ok(undefined));
   }
 });

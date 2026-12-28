@@ -255,6 +255,7 @@ Field notes:
 | `admission.maxConcurrentRuns` / `maxQueuedRuns` | Per-tenant ceilings. `maxQueuedRuns` is also the worker's HITL queue-depth gate (forwarded as `FUGUE_MAX_QUEUED_RUNS`). |
 | `keycloakClientMapping` | Per-tenant realm/clientId + `dagId → agent client id` for downstream capability minting. |
 | `eagerPin` | `true` keeps the worker hot (never idle-evicted) — use for latency-sensitive teams. |
+| `teamsBotAppId` | Optional. The application id of the tenant's own Teams bot, the same as `BOT_APP_ID` in its secrets file. Without it Approve and Reject in Teams are refused. See [Reviews in Teams](#reviews-in-teams). |
 
 The worker is **lazy-spawned** on the tenant's first request (or eagerly if
 `eagerPin`). Verify:
@@ -263,6 +264,28 @@ The worker is **lazy-spawned** on the tenant's first request (or eagerly if
 oc logs -l app=fugue-host | grep "Fugue worker is running"
 # → {"msg":"Fugue worker is running","tenant":"cx","socketPath":"/run/fugue/cx.sock"}
 ```
+
+### Reviews in Teams
+
+A tenant whose DAGs ask for a human review can have it answered in Teams. How to make the bot
+and who may approve is in [`hitl-teams.md`](./hitl-teams.md). On this host:
+
+1. **Each tenant has its own bot and its own Teams app.** A click tells the supervisor only which
+   bot it is for, so two tenants cannot share one. The registry refuses the second.
+2. Put the settings in **the tenant's secrets file**, not in the pod's environment: `BOT_APP_ID`,
+   its credential, `BOT_TOKEN_URL`, `HITL_TEAM_CHANNELS` and `HITL_APPROVER_GROUPS`. In the pod's
+   environment every tenant would get this bot.
+3. Register the tenant with the same id as `teamsBotAppId`.
+4. Point the bot's messaging endpoint at `https://<public address>/teams/messages`. It is one address
+   for all tenants, and it must be reachable from Microsoft. No other route has to be.
+
+If the buttons answer "Unable to reach app", look for one of these in the log:
+
+| Log line | Meaning |
+|---|---|
+| `Approve and Reject in Teams will be refused: …` | From the worker when it starts. `teamsBotAppId` is missing, or is not its `BOT_APP_ID` |
+| `[supervisor] refused a message from Teams: no active tenant has this bot …` | A click arrived for the bot in `appId`, and no tenant is registered with it |
+| `[supervisor] refused a message from Teams: its token could not be verified` | `reason` says why. "missing or malformed" for a real click means that something in front of the host removes the `Authorization` header. With `unavailable`, the host cannot reach `login.botframework.com` |
 
 ---
 
@@ -404,7 +427,7 @@ override applies). Defaults shown where the schema has one.
 
 Per-tenant values (NOT set pod-wide — injected by the supervisor from the
 registry): `TENANT_ID`, `FUGUE_SECRETS_REF`, `DAGS_LOCAL_PATH`,
-`FUGUE_MAX_QUEUED_RUNS`, and (when ACL is enabled) `FUGUE_REDIS_ACL_USERNAME` /
+`FUGUE_MAX_QUEUED_RUNS`, `FUGUE_TEAMS_BOT_APP_ID`, and (when ACL is enabled) `FUGUE_REDIS_ACL_USERNAME` /
 `FUGUE_REDIS_ACL_PASSWORD`.
 
 ---

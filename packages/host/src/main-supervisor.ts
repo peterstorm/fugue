@@ -29,11 +29,12 @@ import {
 import type { TenantConcurrencyState } from "./supervisor/admission.js";
 import { createRedisTenantRegistry } from "./supervisor/registry/redis-registry-adapter.js";
 import type { RedisTenantRegistry } from "./supervisor/registry/redis-registry-adapter.js";
-import { activeTenants } from "./supervisor/registry/tenant-registry.js";
-import { markTenant, tenantId } from "./domain/tenant.js";
-import type { Tenant, TenantId, TenantRegistryView } from "./domain/tenant.js";
+import { createRegistryView, createSpawnConfigView } from "./supervisor/registry/registry-view.js";
+import type { RegistryView } from "./supervisor/registry/registry-view.js";
+import { tenantId } from "./domain/tenant.js";
+import type { Tenant, TenantId } from "./domain/tenant.js";
 import { createWorkerLifecycle } from "./supervisor/lifecycle/worker-lifecycle-manager.js";
-import type { TenantSpawnConfig, TenantSpawnConfigView, WorkerLifecycleConfig } from "./supervisor/lifecycle/worker-lifecycle-manager.js";
+import type { WorkerLifecycleConfig } from "./supervisor/lifecycle/worker-lifecycle-manager.js";
 import { createBunSpawnAdapter } from "./supervisor/lifecycle/bun-spawn-adapter.js";
 import { createWorkerRegistry } from "./supervisor/lifecycle/worker-registry-redis.js";
 import type { UdsLivenessProbe } from "./supervisor/lifecycle/worker-registry-redis.js";
@@ -54,6 +55,8 @@ import { runBootstrap } from "./supervisor/bootstrap/run-bootstrap.js";
 import { createRealmJwtVerifier } from "./adapters/realm-jwt-verifier.js";
 import type { RealmJwtDeps } from "./http/middleware/auth.js";
 import type { AuthenticatedUser, Team } from "./domain/auth.js";
+import { createTeamsBotAuthenticator } from "./supervisor/teams-tenant.js";
+import { createVerifiedBotOf } from "./hitl/adapters/bot/verify.js";
 import { createJsonConsoleLogger, warnIfRedisUnauthenticated } from "./entrypoint-wiring.js";
 
 type RedisBundleValue = Extract<Awaited<ReturnType<typeof createRedisBundle>>, { readonly ok: true }>["value"];
@@ -99,26 +102,6 @@ const createFailClosed = (logger: LogPort, disconnect: () => Promise<void>): Fai
     await disconnect();
     process.exit(1);
   };
-
-/**
- * Team → Tenant, memoized on the snapshot reference: transitions are immutable,
- * so the per-request lookup is amortized O(1). `markTenant`, the single producer,
- * mints each principal; first-writer-wins if two active tenants shared a team.
- */
-const createRegistryView = (registry: TenantRegistryHandle): TenantRegistryView => {
-  let teamIndex: { snap: ReturnType<typeof registry.snapshot>; map: Map<Team, Tenant> } | undefined;
-  const teamToTenant = (): Map<Team, Tenant> => {
-    const snap = registry.snapshot();
-    if (teamIndex && teamIndex.snap === snap) return teamIndex.map;
-    const map = new Map<Team, Tenant>();
-    for (const cfg of activeTenants(snap)) {
-      if (!map.has(cfg.team)) map.set(cfg.team, markTenant(cfg.id, cfg.team));
-    }
-    teamIndex = { snap, map };
-    return map;
-  };
-  return { tenantForTeam: (team: Team): Tenant | undefined => teamToTenant().get(team) };
-};
 
 const noopRelease = (): void => {};
 
@@ -174,19 +157,6 @@ const createUdsProbe = (config: SupervisorConfig): UdsLivenessProbe => {
   };
 };
 
-const createSpawnConfigView = (registry: TenantRegistryHandle): TenantSpawnConfigView => ({
-  spawnConfigFor: (tenant: TenantId): TenantSpawnConfig | undefined => {
-    const cfg = registry.snapshot().entries.get(tenant);
-    if (cfg === undefined || cfg.status !== "active") return undefined;
-    return {
-      secretsRef: cfg.secretsRef,
-      eagerPin: cfg.eagerPin,
-      maxQueuedRuns: cfg.admission.maxQueuedRuns,
-      dagsRoot: cfg.dagsRoot,
-    };
-  },
-});
-
 const workerLifecycleConfig = (config: SupervisorConfig, workerEntry: string): WorkerLifecycleConfig => ({
   udsDir: config.WORKER_UDS_DIR,
   workerEntry,
@@ -224,7 +194,7 @@ const buildWorkerLifecycle = (
     proc: spawnAdapter,
     registry: workerRegistry,
     probe: udsProbe,
-    tenants: createSpawnConfigView(registry),
+    tenants: createSpawnConfigView(() => registry.snapshot()),
     clock: () => Date.now(),
     // ADR-0067: a fresh scoped credential per spawn over the admin connection.
     ...(config.SUPERVISOR_REDIS_ACL_ENABLED
@@ -470,7 +440,7 @@ interface SupervisorWiring {
   readonly config: SupervisorConfig;
   readonly redisBundle: RedisBundleValue;
   readonly registry: TenantRegistryHandle;
-  readonly registryView: TenantRegistryView;
+  readonly registryView: RegistryView;
   readonly admission: AdmissionPort;
   readonly lifecycle: Lifecycle;
   readonly auth: AuthDeps;
@@ -487,6 +457,7 @@ const startSupervisor = (wiring: SupervisorWiring, logger: LogPort) =>
     admission: wiring.admission,
     lifecycle: wiring.lifecycle,
     adminTenants: wiring.adminTenants,
+    authenticateTeamsBot: createTeamsBotAuthenticator({ verifiedBotOf: createVerifiedBotOf(), tenantForBot: wiring.registryView.tenantForBot, logger }),
     // FR-022: the probe drives the registry's new-run gate.
     onRedisProbeEdge: (dead: boolean) => wiring.registry.markRedisDegraded(dead),
     logger,
@@ -532,7 +503,7 @@ const main = async () => {
   const failClosed = createFailClosed(logger, disconnect);
 
   const registry = await hydrateRegistryOrFailClosed(redisBundle, logger, failClosed);
-  const registryView = createRegistryView(registry);
+  const registryView = createRegistryView(() => registry.snapshot());
   const admissionCell: AdmissionCell = { tenantConc: initTenantConcurrency() };
   const admission = createAdmissionPort(registry, admissionCell, logger);
   const { lifecycle, workerRegistry } = buildWorkerLifecycle(config, redisBundle, registry, logger);

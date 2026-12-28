@@ -21,6 +21,7 @@ import {
   stopPlan,
   composeSpawnEnv,
   MAX_QUEUED_RUNS_ENV,
+  TEAMS_BOT_APP_ID_ENV,
   DAGS_LOCAL_PATH_ENV,
   type CrashRestartDecision,
   type StopReason,
@@ -29,6 +30,7 @@ import {
 import { WORKER_REDIS_ACL_USERNAME_ENV, WORKER_REDIS_ACL_PASSWORD_ENV } from "../../../supervisor/secrets/redis-acl.js";
 import type { AppliedAclCredential } from "../../../supervisor/secrets/redis-acl-provisioner.js";
 import { tid } from "../../fixtures/tenant-id.js";
+import { botAppId } from "../../../domain/__tests__/fixtures/bot-app-id.js";
 
 // ── Generators (valid domain values only) ───────────────────────────────────
 
@@ -317,7 +319,7 @@ describe("stopPlan (pure)", () => {
 
 const ACL_USER = WORKER_REDIS_ACL_USERNAME_ENV;
 const ACL_PASS = WORKER_REDIS_ACL_PASSWORD_ENV;
-const PLATFORM_KEYS: readonly string[] = [ACL_USER, ACL_PASS, MAX_QUEUED_RUNS_ENV, DAGS_LOCAL_PATH_ENV];
+const PLATFORM_KEYS: readonly string[] = [ACL_USER, ACL_PASS, MAX_QUEUED_RUNS_ENV, TEAMS_BOT_APP_ID_ENV, DAGS_LOCAL_PATH_ENV];
 
 const envKeyArb = fc.oneof(fc.constantFrom(...PLATFORM_KEYS, "LOG_LEVEL", "FEATURE_X"), fc.stringMatching(/^[A-Z][A-Z_]{0,11}$/));
 const envArb = fc.dictionary(envKeyArb, fc.string({ maxLength: 12 }));
@@ -325,6 +327,7 @@ const sourcesArb: fc.Arbitrary<SpawnEnvSources> = fc.record(
   {
     dagsRoot: fc.constantFrom("/dags/acme", "/dags/acme/releases/current"),
     maxQueuedRuns: fc.nat({ max: 10_000 }),
+    teamsBotAppId: fc.uuid().map(botAppId),
     extraEnv: envArb,
   },
   { requiredKeys: [] },
@@ -335,6 +338,7 @@ const credArb: fc.Arbitrary<AppliedAclCredential | undefined> = fc.option(
 );
 
 describe("composeSpawnEnv (pure)", () => {
+  const BOT = "11111111-2222-4333-8444-555555555555";
   const cred: AppliedAclCredential = { username: "fugue-acme", password: "s3cret", tenant: tid("acme") };
 
   test.each([
@@ -343,6 +347,7 @@ describe("composeSpawnEnv (pure)", () => {
     ["an empty extraEnv alone is passed through", { extraEnv: {} }, undefined, {}],
     ["dagsRoot → DAGS_LOCAL_PATH", { dagsRoot: "/dags/acme" }, undefined, { DAGS_LOCAL_PATH: "/dags/acme" }],
     ["maxQueuedRuns → FUGUE_MAX_QUEUED_RUNS (0 is a ceiling, not absence)", { maxQueuedRuns: 0 }, undefined, { FUGUE_MAX_QUEUED_RUNS: "0" }],
+    ["teamsBotAppId → FUGUE_TEAMS_BOT_APP_ID", { teamsBotAppId: botAppId(BOT) }, undefined, { FUGUE_TEAMS_BOT_APP_ID: BOT }],
     ["an ACL credential → both ACL vars", {}, cred, { [ACL_USER]: "fugue-acme", [ACL_PASS]: "s3cret" }],
     [
       "every platform binding wins over a colliding extraEnv key",
@@ -370,6 +375,7 @@ describe("composeSpawnEnv (pure)", () => {
         const platform: Record<string, string | undefined> = {
           [DAGS_LOCAL_PATH_ENV]: sources.dagsRoot,
           [MAX_QUEUED_RUNS_ENV]: sources.maxQueuedRuns === undefined ? undefined : String(sources.maxQueuedRuns),
+          [TEAMS_BOT_APP_ID_ENV]: sources.teamsBotAppId,
           [ACL_USER]: acl?.username,
           [ACL_PASS]: acl?.password,
         };

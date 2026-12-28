@@ -10,6 +10,7 @@ import type { Result } from "@fuguejs/framework";
 import { markSecretsRef } from "../../domain/tenant.js";
 import { canonicalTeam, canonicalizeTeamName } from "../../domain/auth.js";
 import type { TenantId } from "../../domain/tenant.js";
+import { parseEntraClientId } from "../../domain/entra-guid.js";
 import { parseTenantConfig, describeTenantConfigFault } from "./tenant-registry.js";
 import type { ActiveTenantConfig, TenantConfigBase } from "./tenant-registry.js";
 import { tenantConfigInvalid } from "../../domain/host-error.js";
@@ -66,6 +67,15 @@ const parseAdmission = (
   return ok({ maxConcurrentRuns: adm.maxConcurrentRuns, maxQueuedRuns: adm.maxQueuedRuns });
 };
 
+/** Optional: absent is a tenant without a Teams bot, present must be an application id. */
+export const parseTeamsBotAppId = (
+  raw: unknown,
+): Result<Pick<TenantConfigBase, "teamsBotAppId">, "entra-client-id-invalid"> => {
+  if (raw === undefined) return ok({});
+  const appId = parseEntraClientId(raw);
+  return appId.ok ? ok({ teamsBotAppId: appId.value }) : appId;
+};
+
 /** A `TenantConfigFault` is a client error here: `tenant-config-invalid` (400), never `config-invalid` (500). */
 const buildTenantConfig = (base: TenantConfigBase): Result<ActiveTenantConfig, HostError> => {
   const parsed = parseTenantConfig(base);
@@ -103,6 +113,8 @@ export const parseTenantConfigBody = (id: TenantId, body: unknown): Result<Activ
   if (!realm.ok) return realm;
   const clientId = parseRequiredField(id, km.clientId, "keycloakClientMapping.clientId is required and must be a non-blank string");
   if (!clientId.ok) return clientId;
+  const teamsBot = parseTeamsBotAppId(o.teamsBotAppId);
+  if (!teamsBot.ok) return err(tenantConfigInvalid(`tenant '${id}': teamsBotAppId must be the application id (a GUID) of the tenant's Teams bot`));
   return buildTenantConfig({
     id,
     team: canonicalTeam(team.value),
@@ -116,5 +128,6 @@ export const parseTenantConfigBody = (id: TenantId, body: unknown): Result<Activ
     secretsRef: markSecretsRef(secretsRef.value),
     admission: admission.value,
     eagerPin: o.eagerPin === true,
+    ...teamsBot.value,
   });
 };

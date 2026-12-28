@@ -10,12 +10,14 @@
 //   - the OpenID metadata is fetched via global `fetch` → stubbed (same pattern as
 //     connector.test.ts) so a test drives the metadata-fetch outcome with no net.
 
-import { describe, it, expect, afterEach, mock } from "bun:test";
+import { describe, it, expect, afterAll, afterEach, mock } from "bun:test";
+import * as jose from "jose";
 // `verify.ts` imports `jose` LAZILY (a dynamic `import("jose")` at call time), and
 // `mock.module` is hoisted by bun, so a normal static import of the verifier below
 // still resolves the stubbed `jose` when each call runs. Importing statically (not
 // top-level `await import`) keeps the file an ES module under the host tsconfig.
 import { createBotTokenVerifier } from "../verify.js";
+import { A_BOT } from "../../../../domain/__tests__/fixtures/bot-app-id.js";
 
 // ── jose stub (the ONLY system boundary mocked) ───────────────────────────────
 // Mutable hooks the tests set per-case; `mock.module` is hoisted, so the module
@@ -25,7 +27,14 @@ let createRemoteJWKSetImpl: (url: URL) => unknown = () => (async () => ({}));
 const createRemoteJWKSetCalls: URL[] = [];
 const jwtVerifyCalls: { token: unknown; opts: unknown }[] = [];
 
-mock.module("jose", () => ({
+// `mock.module` replaces the module for the whole test process, so the stub keeps
+// jose's other exports and the real module is put back for the files that run next.
+// A copy: the namespace itself shows the stubbed exports once they are in place.
+const realJose = { ...jose };
+afterAll(async () => { await mock.module("jose", () => realJose); });
+
+void mock.module("jose", () => ({
+  ...realJose,
   jwtVerify: (token: unknown, jwks: unknown, opts: unknown) => {
     jwtVerifyCalls.push({ token, opts });
     return jwtVerifyImpl(token, jwks, opts);
@@ -58,14 +67,13 @@ afterEach(() => {
   jwtVerifyCalls.length = 0;
 });
 
-const APP_ID = "00000000-0000-0000-0000-000000000000";
 const BEARER = "Bearer header.payload.sig";
 
 describe("createBotTokenVerifier — accept", () => {
   it("accepts when metadata + JWKS resolve and jwtVerify succeeds", async () => {
     installFetch(okMetadata());
     jwtVerifyImpl = async () => ({ payload: { iss: "x" } });
-    const verify = createBotTokenVerifier({ appId: APP_ID });
+    const verify = createBotTokenVerifier({ appId: A_BOT });
 
     const res = await verify(BEARER);
     expect(res.ok).toBe(true);
@@ -73,7 +81,7 @@ describe("createBotTokenVerifier — accept", () => {
     // the asymmetric-only algorithm allowlist pinned.
     expect(jwtVerifyCalls).toHaveLength(1);
     const opts = jwtVerifyCalls[0]!.opts as { audience: string; algorithms: string[]; issuer: string };
-    expect(opts.audience).toBe(APP_ID);
+    expect(opts.audience).toBe(A_BOT);
     expect(opts.algorithms).toEqual(["RS256"]);
     expect(opts.issuer).toBe("https://api.botframework.com");
   });
@@ -81,7 +89,7 @@ describe("createBotTokenVerifier — accept", () => {
   it("caches the JWKS set across calls (metadata fetched + createRemoteJWKSet once)", async () => {
     const calls = installFetch(okMetadata());
     jwtVerifyImpl = async () => ({});
-    const verify = createBotTokenVerifier({ appId: APP_ID });
+    const verify = createBotTokenVerifier({ appId: A_BOT });
 
     expect((await verify(BEARER)).ok).toBe(true);
     expect((await verify(BEARER)).ok).toBe(true);
@@ -95,7 +103,7 @@ describe("createBotTokenVerifier — accept", () => {
 describe("createBotTokenVerifier — missing/malformed bearer (fails closed, no fetch)", () => {
   it("rejects a missing Authorization header as invalid WITHOUT touching the network", async () => {
     const calls = installFetch(okMetadata());
-    const verify = createBotTokenVerifier({ appId: APP_ID });
+    const verify = createBotTokenVerifier({ appId: A_BOT });
     const res = await verify(undefined);
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.error.kind).toBe("invalid");
@@ -104,41 +112,26 @@ describe("createBotTokenVerifier — missing/malformed bearer (fails closed, no 
 });
 
 describe("createBotTokenVerifier — metadata fetch failure (→ 503, retriable, retries later)", () => {
-  it("maps a non-2xx metadata response to `unavailable` and RESETS so a later call retries", async () => {
+  it.each<[string, Resp]>([
+    ["a non-2xx metadata response", resp(503, {})],
+    ["metadata missing `jwks_uri`", resp(200, { not_jwks: "x" })],
+  ])("maps %s to `unavailable`, and a later call fetches it again", async (_name, fault) => {
     let metaCalls = 0;
-    installFetch(() => { metaCalls++; return metaCalls === 1 ? resp(503, {}) : resp(200, { jwks_uri: "https://login.example/jwks" }); });
-    jwtVerifyImpl = async () => ({});
-    const verify = createBotTokenVerifier({ appId: APP_ID });
+    installFetch(() => { metaCalls++; return metaCalls === 1 ? fault : resp(200, { jwks_uri: "https://login.example/jwks" }); });
+    const verify = createBotTokenVerifier({ appId: A_BOT });
 
     const first = await verify(BEARER);
     expect(first.ok).toBe(false);
     if (!first.ok) expect(first.error.kind).toBe("unavailable");
 
-    // jwksPromise was reset on the metadata failure → the next call re-fetches and
-    // can now succeed (a transient metadata outage is not sticky).
-    const second = await verify(BEARER);
-    expect(second.ok).toBe(true);
+    // The cached promise was reset: a transient metadata outage is not sticky.
+    expect((await verify(BEARER)).ok).toBe(true);
     expect(metaCalls).toBe(2);
-  });
-
-  it("maps metadata missing `jwks_uri` to `unavailable` (and still retries afterwards)", async () => {
-    let metaCalls = 0;
-    installFetch(() => { metaCalls++; return metaCalls === 1 ? resp(200, { not_jwks: "x" }) : resp(200, { jwks_uri: "https://login.example/jwks" }); });
-    jwtVerifyImpl = async () => ({});
-    const verify = createBotTokenVerifier({ appId: APP_ID });
-
-    const first = await verify(BEARER);
-    expect(first.ok).toBe(false);
-    if (!first.ok) expect(first.error.kind).toBe("unavailable");
-
-    const second = await verify(BEARER);
-    expect(second.ok).toBe(true);
-    expect(metaCalls).toBe(2); // re-fetched → proves the cached promise was reset
   });
 
   it("maps a network throw during the metadata fetch to `unavailable`", async () => {
     installFetch(() => { throw new TypeError("fetch failed"); });
-    const verify = createBotTokenVerifier({ appId: APP_ID });
+    const verify = createBotTokenVerifier({ appId: A_BOT });
     const res = await verify(BEARER);
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.error.kind).toBe("unavailable");
@@ -151,7 +144,7 @@ describe("createBotTokenVerifier — JWKS / verify failures", () => {
     // createRemoteJWKSet returns a resolver that fails like a JWKS timeout — jose
     // fetches the JWKS LAZILY inside jwtVerify, so the infra fault surfaces there.
     jwtVerifyImpl = async () => { throw Object.assign(new Error("jwks timed out"), { code: "ERR_JWKS_TIMEOUT" }); };
-    const verify = createBotTokenVerifier({ appId: APP_ID });
+    const verify = createBotTokenVerifier({ appId: A_BOT });
     const res = await verify(BEARER);
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.error.kind).toBe("unavailable");
@@ -160,7 +153,7 @@ describe("createBotTokenVerifier — JWKS / verify failures", () => {
   it("maps a signature/claim failure to `invalid` (→ 401, fails closed)", async () => {
     installFetch(okMetadata());
     jwtVerifyImpl = async () => { throw Object.assign(new Error("signature verification failed"), { code: "ERR_JWS_SIGNATURE_VERIFICATION_FAILED" }); };
-    const verify = createBotTokenVerifier({ appId: APP_ID });
+    const verify = createBotTokenVerifier({ appId: A_BOT });
     const res = await verify(BEARER);
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.error.kind).toBe("invalid");
@@ -169,7 +162,7 @@ describe("createBotTokenVerifier — JWKS / verify failures", () => {
   it("does NOT reset the cached JWKS set on a token failure (only metadata failures reset)", async () => {
     const calls = installFetch(okMetadata());
     jwtVerifyImpl = async () => { throw Object.assign(new Error("bad sig"), { code: "ERR_JWS_SIGNATURE_VERIFICATION_FAILED" }); };
-    const verify = createBotTokenVerifier({ appId: APP_ID });
+    const verify = createBotTokenVerifier({ appId: A_BOT });
 
     await verify(BEARER);
     await verify(BEARER);

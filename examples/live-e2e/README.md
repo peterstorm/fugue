@@ -90,7 +90,7 @@ The 2026-12-25 run, with delegated runs and two approvers (`provision-approver.s
 | Add the app to a second channel, then remove it there | reviews stay in the first channel; the host warns |
 | Remove the app from the team, then add it again | the review channel is given up, then captured again |
 | Private channel | 403 until the app is added under *Manage channel → Apps*; then the card posts and its buttons work |
-| Shared channel | not tested: the test accounts cannot create one |
+| Shared channel | works the same way, tested on 2026-12-28: add the app under *Manage channel → Apps*; then approve, reject and a refused clicker all work |
 
 The 2026-12-26 run, with the `hitl-smoke` DAG on the bot transport, decided over `POST /runs/<runId>/approve` with the admin token:
 
@@ -100,6 +100,29 @@ The 2026-12-26 run, with the `hitl-smoke` DAG on the bot transport, decided over
 | Send the run back, then approve it | two cards; each keeps its own outcome |
 | Restart the host between the card and the decision | the card changed |
 | Click Approve in Teams | the card names the clicker |
+
+The 2026-12-28 run, with a DAG that saves what was approved to Postgres and `HITL_APPROVER_GROUPS`, on a single-tenant host:
+
+| Case | Result |
+|---|---|
+| Approve | completed, and the rows are in the database |
+| Someone outside the approver group clicks | "You are not authorized to act on this review."; the run stays parked |
+| Kill the host with `kill -9` while the card waits, start it, then click | completed |
+| The database is away when the run is approved | failed `retry-exhausted` after about 50 seconds; the channel gets the "Run failed" card |
+| A delegated run whose user lost their role before the approval | failed `downstream-denied`; nothing was read |
+
+The same day on a multi-tenant host (ADR-0132), with the bot's settings only in the tenant's secrets file:
+
+| Case | Result |
+|---|---|
+| The tenant is registered without `teamsBotAppId` | the click is answered 401 and Teams shows "Unable to reach app. Please try again."; the worker's and the supervisor's logs name the setting; the run stays parked |
+| Set it, restart the host, click the same card | completed |
+| Click Reject after the worker was stopped for being idle | the click started the worker and was answered about 1.6 seconds after it began to start; the run failed `rejected` with the reason |
+| Someone outside the approver group clicks | "You are not authorized to act on this review." |
+| Kill the worker with `kill -9`, then click Approve | completed |
+| Remove the app from the team, then add it again | the review channel is given up, then captured again; the next card arrives there and its buttons work |
+
+After the bot's endpoint was changed, a click a minute later still did not reach the new address; the next one did.
 
 Right after the browser signed in, its open channel showed neither the edits nor a new card until it was reloaded; every later case updated by itself.
 
