@@ -10,9 +10,9 @@
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
-        # Bun pinned to the exact patch CI (.github/workflows/verify.yml) and
-        # packages/host/Dockerfile use, so `bun run verify`'s prerequisite
-        # check passes locally. Bump all three together.
+        # Bun pinned to the exact patch packages/host/Dockerfile uses, so
+        # `bun run verify`'s prerequisite check passes locally. ADR-0084 lists
+        # every pin to bump with it.
         bunVersion = "1.5.0";
         bunHashes = {
           "aarch64-darwin" = { asset = "darwin-aarch64"; hash = "sha256-8ZTCyXwYzzseVbW+hrzG8x2PthThltomaYbfRAJ+bmc="; };

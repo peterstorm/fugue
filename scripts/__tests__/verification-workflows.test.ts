@@ -71,16 +71,16 @@ type BuildableTestLeaf = Readonly<{
   testScript: string;
 }>;
 
-const buildableTestLeaves = (): readonly BuildableTestLeaf[] => {
-  const workspacePatterns = list(jsonMapping("package.json").workspaces, "package.json workspaces")
-    .map((pattern, index) => text(pattern, `workspaces[${index}]`));
-  const manifestPaths = workspacePatterns
+const workspaceManifests = (): readonly string[] =>
+  list(jsonMapping("package.json").workspaces, "package.json workspaces")
+    .map((pattern, index) => text(pattern, `workspaces[${index}]`))
     .flatMap((pattern) => [
       ...new Bun.Glob(`${pattern}/package.json`).scanSync({ cwd: repoRoot, onlyFiles: true }),
     ])
     .sort();
 
-  return manifestPaths.flatMap((manifestPath): readonly BuildableTestLeaf[] => {
+const buildableTestLeaves = (): readonly BuildableTestLeaf[] =>
+  workspaceManifests().flatMap((manifestPath): readonly BuildableTestLeaf[] => {
     const directory = resolve(repoRoot, dirname(manifestPath));
     const manifest = jsonMapping(manifestPath);
     const scripts = isRecord(manifest.scripts) ? manifest.scripts : {};
@@ -95,7 +95,6 @@ const buildableTestLeaves = (): readonly BuildableTestLeaf[] => {
       ? [{ manifestPath, testScript: scripts.test }]
       : [];
   });
-};
 
 /**
  * Every package name reachable from what the workspaces ship. Development
@@ -146,7 +145,6 @@ describe("root verification authority", () => {
   it("delegates to every workspace and repository-owned local TypeScript", () => {
     const manifest = jsonMapping("package.json");
     const scripts = record(manifest.scripts, "package.json scripts");
-    const devDependencies = record(manifest.devDependencies, "package.json devDependencies");
     expect(scripts.verify).toBe("bash scripts/verify.sh");
     // --parallel: workspace packages resolve each other's types and code from
     // source, so no package's typecheck or test waits on another's.
@@ -158,7 +156,6 @@ describe("root verification authority", () => {
     );
     expect(scripts.test).toBe("bun run --parallel --filter '*' test");
     expect(scripts["test:redis"]).toBe("bash scripts/test-redis.sh");
-    expect(devDependencies["@types/bun"]).toBe("1.5.0");
   });
 });
 
@@ -333,8 +330,6 @@ describe("reusable verification workflow", () => {
 
   it("preserves the original production-image Oracle smoke", () => {
     const oracle = jobOf(workflow("verify.yml"), "original-image-oracle-smoke");
-    const container = record(oracle.container, "oracle.container");
-    expect(container.image).toBe("oven/bun:1.5.0-alpine");
     expect(stepsOf(oracle).some((step) => step.run === "bun scripts/oracle-driver-smoke.ts")).toBe(true);
   });
 
@@ -360,6 +355,19 @@ describe("reusable verification workflow", () => {
     expect(
       record(jobOf(verify, "original-image-oracle-smoke").container, "oracle.container").image,
     ).toBe(`oven/bun:${expected}-alpine`);
+  });
+
+  it("pins the Nix shell and every @types/bun to the production Dockerfile", () => {
+    const expected = expectedProductionBunVersion();
+    const flake = readFileSync(resolve(repoRoot, "flake.nix"), "utf8");
+    expect(/bunVersion = "([^"]+)";/.exec(flake)?.[1]).toBe(expected);
+
+    const pins = ["package.json", ...workspaceManifests()].flatMap((path) => {
+      const declared = record(jsonMapping(path).devDependencies ?? {}, `${path} devDependencies`)["@types/bun"];
+      return declared === undefined ? [] : [[path, declared]];
+    });
+    expect(pins.length).toBeGreaterThan(1);
+    expect(pins.filter(([, version]) => version !== expected)).toEqual([]);
   });
 });
 
