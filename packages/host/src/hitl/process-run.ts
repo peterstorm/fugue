@@ -8,8 +8,8 @@
  * run failed{authority-unavailable{reauthorization-required}}, audited `expired`
  * once, and ends it.
  *
- * A run that failed after it went to review tells its owner team so, last
- * (ADR-0131).
+ * A run that failed once it had reached a review, other than by a reviewer's
+ * rejection, tells its owner team so, last (ADR-0131).
  *
  * A record parked awaiting re-authorization while holding no delegated
  * authority is an internal invariant breach wherever it is reached: refused on

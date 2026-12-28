@@ -6,7 +6,7 @@ export type { BackgroundResult, StatefulOutcome, WorkerJobOutcome } from "./exec
 
 export { compileDagToMachine } from "./dag-runtime/machine.js";
 export { buildDagExecutor } from "./dag-runtime/executor.js";
-export { dagTransition } from "./dag-runtime/transition.js";
+export { dagTransition, isGatePhase } from "./dag-runtime/transition.js";
 
 // Persistence bridge (ADR-0060): a durable host wiring a DAG run onto its own
 // store (not BullMQ job-data) uses `persistDagContext` to seed a closure-free,

@@ -16,7 +16,7 @@
 
 import { describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
-import { dagTransition } from "../dag-runtime/transition.js";
+import { dagTransition, isGatePhase as standsAtGate } from "../dag-runtime/transition.js";
 import type { DagPhase, DagEvent, DagMachineContext } from "../dag-runtime/types.js";
 import type { FrameworkError } from "../types/errors.js";
 import type { NodeId } from "../types/ids.js";
@@ -345,6 +345,12 @@ const arbHumanSuspend = arbDagEvent.filter(
 );
 
 describe("LC-3 — the DAG run phase machine accepts only its declared transitions", () => {
+  it("isGatePhase holds for exactly the phases a human's response moves", async () => {
+    await fc.assert(fc.property(arbDagPhase, (phase) => {
+      expect(standsAtGate(phase)).toBe(declaredRow(phase.kind, "human-responded") !== undefined);
+    }));
+  });
+
   it("an undeclared (phase, event) pair never changes the phase or the context", async () => {
     await fc.assert(
       fc.property(arbDagPhase, arbDagEvent, (phase, event) => {

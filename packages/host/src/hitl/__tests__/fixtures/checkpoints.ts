@@ -48,7 +48,7 @@ const refused: FrameworkError = {
 if (!isNonRetriable(refused)) throw new Error("a re-authorization is never retriable");
 const REFUSED: NonRetriableError = refused;
 /** One valid phase of every kind. */
-export const VALID_PHASES: Record<DagPhase["kind"], DagPhase> = {
+export const VALID_PHASES: { readonly [K in DagPhase["kind"]]: Extract<DagPhase, { readonly kind: K }> } = {
   pending: { kind: "pending" },
   running: { kind: "running", wave: 0 },
   "awaiting-human": { kind: "awaiting-human", ...GATE },

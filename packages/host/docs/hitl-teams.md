@@ -35,11 +35,13 @@ POST /teams/messages           # Bot Framework inbound (button clicks); BF-JWT a
 
 Two ways a reviewed run can end without completing:
 
-- **It fails** after it went to review, approved or not. The channel that got the card gets a
+- **It fails** once it has reached a review, approved or not. The team's review channel gets a
   message saying so, with the error the status poll shows (ADR-0131). Some steps may already
-  have taken effect, so check before you start it again. The message is sent once: if it cannot
-  be delivered, the host logs `hitl: failed-run notice delivery failed`, and only the status poll
-  tells.
+  have taken effect, so check before you start it again. The message is sent once. If it cannot
+  be delivered, the host logs `hitl: failed-run notice delivery failed`; if the run cannot be
+  read for it, `hitl: ended run could not be read — its owner team is not told if it failed`.
+  A host that stops, or loses Redis, just as the run settles sends no message and logs nothing
+  about it. The status poll always tells.
 - **It is rejected.** The status is `failed` with kind `rejected` and the reviewer's reason in
   `message`, which anyone who may poll the run can read. No message is sent.
 

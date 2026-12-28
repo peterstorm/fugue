@@ -91,6 +91,10 @@ const humanResponded = (
 
 /** The gate phases: `suspended` accepts the same events as `awaiting-human` on resume (ADR-0060). */
 const GATE_PHASES = ["awaiting-human", "suspended", "retrying-hook"] as const;
+const GATE_PHASE_KINDS: ReadonlySet<DagPhase["kind"]> = new Set(GATE_PHASES);
+
+/** Whether a run in `phase` stands at a human gate, its decision in or not. */
+export const isGatePhase = (phase: DagPhase): boolean => GATE_PHASE_KINDS.has(phase.kind);
 
 const gateExecutorCrash = (
   gate: HumanGatePayload,

@@ -72,12 +72,15 @@ export const readEpochMs = (clock: () => number): Result<EpochMs, HostError> => 
   return timestamp.ok ? ok(epochMsOf(timestamp.value)) : timestamp;
 };
 
-/** How a best-effort port call failed (Err kind or a throw's safe message), or `undefined` when it succeeded. */
-export const failureOfCall = (call: () => Promise<Result<unknown, { readonly kind: string }>>): Promise<string | undefined> =>
+/** How a best-effort port call failed (its Err as `describe` says it, by default its kind, or a throw's safe message), or `undefined` when it succeeded. */
+export const failureOfCall = <E extends { readonly kind: string }>(
+  call: () => Promise<Result<unknown, E>>,
+  describe: (error: E) => string = ({ kind }) => kind,
+): Promise<string | undefined> =>
   Promise.resolve()
     .then(call)
     .then(
-      (result): string | undefined => (result.ok ? undefined : result.error.kind),
+      (result): string | undefined => (result.ok ? undefined : describe(result.error)),
       (thrown: unknown): string => safeErrorMessage(thrown),
     );
 

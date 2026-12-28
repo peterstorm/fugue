@@ -58,7 +58,7 @@ describe("runFailedNoticeOf (ADR-0131)", () => {
       expect(notice !== undefined).toBe(decided.length > 0 || AT_A_GATE.includes(kind));
       if (notice === undefined) return;
       const { kind: errorKind, message } = failedRunAnswerOf(error);
-      expect(notice).toEqual({
+      expect<unknown>(notice).toEqual({
         kind: "run-failed",
         runId: runId("run-1"),
         dagId: "lead-desk" as DagId,

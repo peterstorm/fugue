@@ -196,15 +196,16 @@ export type ReauthorizationNotice = {
 };
 
 /**
- * The owner team's notice that a run which went to review has failed
- * (ADR-0131). `error` is what the run's status poll says, no more.
+ * The owner team's notice that a run which had reached a review has failed
+ * (ADR-0131). `error` is what the run's status poll says, no more; a rejection
+ * is no such failure.
  */
 export type RunFailedNotice = {
   readonly kind: "run-failed";
   readonly runId: RunId;
   readonly dagId: DagId;
   readonly ownerTeam: Team;
-  readonly error: Pick<FailedRunAnswer, "kind" | "message">;
+  readonly error: Pick<FailedRunAnswer, "message"> & { readonly kind: Exclude<FailedRunAnswer["kind"], "rejected"> };
 };
 
 export type RunNotification = ReviewNotification | ReauthorizationNotice | RunFailedNotice;

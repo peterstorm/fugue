@@ -344,7 +344,7 @@ const TENANT: TenantId = (() => {
   return t.value;
 })();
 
-const setup = (dag: DagDef, extra: { readonly logger?: LogPort; readonly audit?: LogPort } = {}) => {
+const setup = (dag: DagDef, extra: { readonly logger?: LogPort; readonly audit?: LogPort; readonly executor?: RunExecutorPort } = {}) => {
   const store = inMemoryRunStore();
   const queue = inMemoryRunQueue(store.acquireLease);
   const dec = inMemoryDecisionStore();
@@ -862,7 +862,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     // (makeRunStoreJobLike rejecting the checkpoint) is covered in
     // run-store-job.test.ts; this pins the service-level wiring end-to-end.
     const dag = twoWaveDag();
-    const { service, store } = setup(dag);
+    const { service, store, notif } = setup(dag);
 
     const runId = await startRunOrThrow(service);
 
@@ -873,6 +873,10 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     const res = await service.processRun(store.acquireLease(runId));
     expect(res.ok).toBe(true); // acked — no queue retry
     expect(store.runs.get(runId)!.status.kind).toBe("failed"); // settled terminal
+    // Nothing can say whether it was reviewed, so its owner team is told (ADR-0131).
+    expect(notif.failed).toEqual([
+      { kind: "run-failed", runId, dagId: "test-dag" as DagId, ownerTeam: OWNER_TEAM, error: { kind: "node-crash", message: "An unexpected error occurred" } },
+    ]);
   });
 
   it("terminalizes a permanent executor failure so reconciliation cannot retry it forever", async () => {
@@ -1655,26 +1659,23 @@ describe("HITL run service — the owner team hears of a run that failed after r
     ]);
   });
 
-  it("an approved run whose resume is refused before the approval is read sends the notice too", async () => {
-    const seeded = realExecutor(reviewThenSave(ok("saved")));
+  /** Like the real one, but answers the slice after the approval with `resumed`. */
+  const resumingWith = (dag: DagDef, resumed: RunExecutorPort["run"]): RunExecutorPort => {
+    const real = realExecutor(dag);
     let slices = 0;
-    const store = inMemoryRunStore();
-    const queue = inMemoryRunQueue(store.acquireLease);
-    const notif = recordingNotifier();
-    const refused = frameworkError.validation("review", "the DAG changed while the run waited", "resume");
-    const service = createTestService({
-      runStore: store.port, runQueue: queue.port, decisions: inMemoryDecisionStore().port, tenant: TENANT, notifier: notif.port,
-      executor: { ...seeded, run: async (req) => (slices++ === 0 ? seeded.run(req) : ok({ kind: "failed", error: refused })) },
-      clock: () => 1_000, newRunId: () => mkRunId("changed-dag-run"),
-    });
-    queue.setProcessor(service.processRun);
-    const runId = await startRunOrThrow(service);
-    await queue.drain();
-    await service.decide(runId, "review" as NodeId, { kind: "approve" });
-    await queue.drain();
+    return { ...real, run: (req) => (slices++ === 0 ? real.run(req) : resumed(req)) };
+  };
 
-    expect(store.runs.get(runId)?.approvals).toEqual([]);
-    expect(notif.failed).toEqual([{ ...FAILURE_NOTICE, runId, error: { kind: "validation", message: "An unexpected error occurred" } }]);
+  it.each<[string, RunExecutorPort["run"], RunFailedNotice["error"]["kind"]]>([
+    ["is refused", async () => ok({ kind: "failed", error: frameworkError.validation("review", "the DAG changed while the run waited", "resume") }), "validation"],
+    ["throws past its port", async () => { throw new Error("SECRET-CANARY-7f3a"); }, "node-crash"],
+  ])("an approved run whose resume %s before the approval is read sends the notice too", async (_how, resumed, kind) => {
+    const dag = reviewThenSave(ok("saved"));
+    const world = setup(dag, { executor: resumingWith(dag, resumed) });
+    const runId = await approved(world);
+
+    expect(world.store.runs.get(runId)?.approvals).toEqual([]);
+    expect(world.notif.failed).toEqual([{ ...FAILURE_NOTICE, runId, error: { kind, message: "An unexpected error occurred" } }]);
   });
 
   it("a run that completes, and one that fails before any review, send none", async () => {
@@ -1706,7 +1707,7 @@ describe("HITL run service — the owner team hears of a run that failed after r
           get: async (id) => (breaks === "read" && settled(id) ? err({ kind: "redis-unavailable", operation: "GET run" }) : store.port.get(id)),
         },
         runQueue: queue.port, decisions: inMemoryDecisionStore().port, tenant: TENANT, logger: diagnostics.port,
-        notifier: { notify: async (n) => (n.kind === "run-failed" ? Promise.reject(new Error("Teams is away")) : reviews.port.notify(n)) },
+        notifier: { notify: async (n) => (n.kind === "run-failed" ? err({ kind: "notification-failed", operation: "Teams webhook POST returned HTTP 503" }) : reviews.port.notify(n)) },
         executor: realExecutor(reviewThenSave(err(CRASH))), clock: () => 1_000, newRunId: () => mkRunId("untold-run"),
       });
       queue.setProcessor(service.processRun);
@@ -1719,7 +1720,7 @@ describe("HITL run service — the owner team hears of a run that failed after r
     };
 
     expect(await run("delivery")).toEqual([
-      { level: "error", message: "hitl: failed-run notice delivery failed", data: { runId: mkRunId("untold-run"), error: "Teams is away" } },
+      { level: "error", message: "hitl: failed-run notice delivery failed", data: { runId: mkRunId("untold-run"), dagId: "test-dag", ownerTeam: "test-team", error: expect.stringContaining("HTTP 503") } },
     ]);
     expect(await run("read")).toEqual([
       {

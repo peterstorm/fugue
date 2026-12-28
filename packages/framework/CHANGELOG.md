@@ -16,6 +16,7 @@ pre-1.0, so a minor bump may carry breaking changes.
   The channel that got the review card now gets a message with the run, the DAG and the error the
   poll shows. It is sent once, best effort. Code that matches on a `RunNotification` in its own
   notifier has to handle the new kind `run-failed`.
+- `isGatePhase` in `@fuguejs/framework/advanced` says whether a run phase stands at a human gate.
 
 ### Changed
 

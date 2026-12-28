@@ -220,7 +220,7 @@ describe("issue #59: a failed run's disclosure through the real host path", () =
         },
       ]);
       // ADR-0131: whoever approved it hears that it failed, in the poll's words.
-      await eventually("the failure notice is posted on every transport", async () => [world.bot.sent, world.webhook.posted].every((posts) => JSON.stringify(posts).includes("Run failed after review")));
+      await eventually("the failure notice is posted on every transport", async () => [world.bot.sent, world.webhook.posted].every((posts) => JSON.stringify(posts).includes("This run reached a review")));
       const told = world.notifications.filter((n) => n.kind === "run-failed");
       expect(told).toMatchObject([{ runId, dagId: DAGS.durableCrashed.id, ownerTeam: "team-a", error }]);
       expect(JSON.stringify([world.bot.sent, world.webhook.posted])).not.toContain(CANARY);

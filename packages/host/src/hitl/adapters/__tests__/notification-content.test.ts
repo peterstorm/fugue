@@ -156,11 +156,13 @@ describe("notificationContentOf — a re-authorization notice's body (AD-13, FR-
 describe("notificationContentOf — a failed run's notice (ADR-0131)", () => {
   it("names the run and what the poll says, and that an approval did not complete it", () => {
     const { summary, body } = notificationContentOf(RUN_FAILED_NOTICE);
-    expect(summary).toBe("Run run-9 failed after review.");
+    expect(summary).toBe("Run run-9 failed.");
+    // Below the title every line wraps: Teams cuts one that does not.
+    for (const block of body.slice(1)) expect(block).toMatchObject({ wrap: true });
     expect(body.map((block) => (block as { readonly text: string }).text)).toEqual([
-      "Run failed after review",
+      "Run failed",
       "DAG `lead-desk` · run `run-9`",
-      "This run has stopped and will not finish. If you approved it, the approval did not complete it.",
+      "This run reached a review, but it has stopped and will not finish. If you approved it, the approval did not complete it.",
       "Reason: An unexpected error occurred (`node-crash`)",
       "Some of its steps may already have taken effect. Check that before you start it again.",
     ]);
