@@ -30,7 +30,7 @@
 import { describe, test, expect, afterEach, mock } from "bun:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { statSync, existsSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import type { HostInstance } from "../host.js";
 import { createHost, stopBoundServerAfterBindFailure } from "../host.js";
 import { signTenantHeader, TENANT_HEADER_NAME } from "../domain/tenant-header.js";
@@ -252,6 +252,41 @@ describe("createHost — UDS bind + chmod 0600 (FR-007)", () => {
     expect((await fetchOverUds(sock, "/health")).status).toBe(200);
     expect(statSync(sock).mode & 0o777).toBe(0o600);
     expect(logger.logs.some((l) => l.level === "warn" && l.msg.includes("Removed the socket file"))).toBe(true);
+  });
+
+  // Root passes every permission check, so neither refusal can be shown.
+  test.skipIf(process.getuid?.() === 0).each([
+    ["may not connect to", (socket: string, _dir: string) => chmodSync(socket, 0), 1],
+    ["cannot remove", (_socket: string, dir: string) => chmodSync(dir, 0o500), 0],
+  ] as const)("a dead socket the worker %s aborts boot", async (_why, forbid, unknownWarnings) => {
+    const dir = mkdtempSync(join(tmpdir(), "fugue-bind-"));
+    const socket = join(dir, "acme.sock");
+    await leaveDeadSocket(socket);
+    forbid(socket, dir);
+    const { port, redis } = fakeRedis();
+    const logger = testLogger();
+    let cleanedUp = false;
+    try {
+      const result = await createHost({
+        config: makeConfig(),
+        git: fakeGit(),
+        loader: fakeLoader(),
+        redis: port,
+        sharedInfra: fakeInfra(redis),
+        logger,
+        tenant: mkTenant("acme"),
+        bind: { unix: socket },
+        onShutdown: async () => { cleanedUp = true; },
+      });
+      if (result.ok) host = result.value;
+      expect(result.ok ? "booted" : result.error.kind).toBe("internal-invariant-violated");
+      expect(cleanedUp).toBe(true);
+      expect(existsSync(socket)).toBe(true);
+      expect(logger.logs.filter((l) => l.level === "warn" && l.msg.includes("Could not tell whether"))).toHaveLength(unknownWarnings);
+    } finally {
+      chmodSync(dir, 0o700);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("a chmod failure AFTER a successful bind aborts boot AND leaves no listener (FR-007)", async () => {

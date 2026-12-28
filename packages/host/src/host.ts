@@ -896,6 +896,16 @@ const logTokenStorePosture = async (deps: HostDeps, routedTenant: TenantId): Pro
   await reportTokenStoreAtBoot(routedTokenStore(deps, routedTenant), deps.logger, deps.bind?.unix === undefined ? "info" : "warn");
 };
 
+/** A path that stays taken is refused by the bind that follows. */
+const clearSocketPath = async (unixPath: string, logger: LogPort): Promise<void> =>
+  match(await removeDeadSocket(unixPath))
+    .with({ kind: "nothing-dead" }, () => undefined)
+    .with({ kind: "removed" }, () =>
+      logger.warn("Removed the socket file of a process that did not shut down", { unix: unixPath }))
+    .with({ kind: "unknown" }, ({ reason }) =>
+      logger.warn("Could not tell whether a process listens on the socket, so its file stays", { unix: unixPath, reason }))
+    .exhaustive();
+
 const bindHttpServer = async (
   deps: HostDeps,
   resources: AcquiredBeforeServer,
@@ -910,9 +920,7 @@ const bindHttpServer = async (
   // `Bun.serve` may throw before assigning; the catch must ask "did we bind?".
   let bunServer: ReturnType<typeof listen> | undefined;
   try {
-    if (unixPath !== undefined && await removeDeadSocket(unixPath)) {
-      logger.warn("Removed the socket file of a process that did not shut down", { unix: unixPath });
-    }
+    if (unixPath !== undefined) await clearSocketPath(unixPath, logger);
     bunServer = listen(config, unixPath, fetchHandler);
     await restrictSocket(unixPath);
   } catch (e) {
