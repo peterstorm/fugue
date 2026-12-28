@@ -20,7 +20,6 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from "bun:test";
 import {
   createRealmJwtVerifier,
-  classifyRealmJoseError,
   realmJwksUri,
 } from "../realm-jwt-verifier.js";
 import { validateRealmJwtClaims } from "../../domain/jwt-validation.js";
@@ -128,6 +127,14 @@ const signValid = (claims: Record<string, unknown>, expSecondsFromNow = 3600) =>
     .setIssuedAt()
     .setExpirationTime(Math.floor(Date.now() / 1000) + expSecondsFromNow)
     .sign(signingKey);
+
+/** Sign a JWT with a key the realm does NOT publish. */
+const signForeign = ({ iss, kid }: { readonly iss: string; readonly kid: string }) =>
+  new SignJWT({ iss, aud: "fugue-host", sub: "u", azp: "x" })
+    .setProtectedHeader({ alg: "RS256", kid })
+    .setIssuedAt()
+    .setExpirationTime(Math.floor(Date.now() / 1000) + 3600)
+    .sign(foreignKey);
 
 const issuerFor = () => `${baseUrl}/realms/fugue-platform`;
 
@@ -245,33 +252,31 @@ describe("createRealmJwtVerifier — valid signature → SignatureVerified (FR-0
 });
 
 describe("createRealmJwtVerifier — bad signature → invalid (NFR-020, fail closed)", () => {
-  it("a token signed by an UNPUBLISHED key → invalid (no matching JWKS key)", async () => {
+  it("a token that names the published key but is signed with another → invalid (the signature fails)", async () => {
     const verify = createRealmJwtVerifier({ issuer: issuerFor() });
-    const token = await new SignJWT({ iss: issuerFor(), aud: "fugue-host", sub: "u", azp: "x" })
-      .setProtectedHeader({ alg: "RS256", kid: "test-key-1" }) // claims the published kid…
-      .setIssuedAt()
-      .setExpirationTime(Math.floor(Date.now() / 1000) + 3600)
-      .sign(foreignKey); // …but signs with a DIFFERENT key → signature fails
-
-    const r = await verify(token);
+    const r = await verify(await signForeign({ iss: issuerFor(), kid: "test-key-1" }));
     expect(r.ok).toBe(false);
     if (r.ok) throw new Error("expected invalid");
     expect(r.error.kind).toBe("invalid");
   });
 
   it.each([
-    ["the first token seen, for which jose fetches the keys", 0],
-    ["a token after the keys were fetched, inside jose's cooldown", 1],
-  ])("a token from another realm, whose key this realm does not publish → invalid (%s)", async (_case, validTokensBefore) => {
+    ["the first token seen, for which jose fetches the keys", false],
+    ["a token after the keys were fetched, inside jose's cooldown", true],
+  ])("a token from another realm, whose key this realm does not publish → invalid (%s)", async (_case, keysFetched) => {
     const verify = createRealmJwtVerifier({ issuer: issuerFor() });
-    for (let i = 0; i < validTokensBefore; i++) expect((await verify(await signValid({ sub: "u" }))).ok).toBe(true);
-    const token = await new SignJWT({ iss: "https://other.example/realms/master", aud: "fugue-host", sub: "u", azp: "x" })
-      .setProtectedHeader({ alg: "RS256", kid: "another-realms-key" })
-      .setIssuedAt()
-      .setExpirationTime(Math.floor(Date.now() / 1000) + 3600)
-      .sign(foreignKey);
-
+    if (keysFetched) expect((await verify(await signValid({ sub: "u" }))).ok).toBe(true);
+    const token = await signForeign({ iss: "https://other.example/realms/master", kid: "another-realms-key" });
     expect(await verify(token)).toMatchObject({ ok: false, error: { kind: "invalid" } });
+  });
+
+  it("a token whose header makes jose's message read like an outage → invalid", async () => {
+    const header = Buffer.from(JSON.stringify({ alg: "RS256", kid: "test-key-1", crit: ["network"], network: 1 })).toString("base64url");
+    const verify = createRealmJwtVerifier({ issuer: issuerFor() });
+    expect(await verify(`${header}.${Buffer.from("{}").toString("base64url")}.c2ln`)).toMatchObject({
+      ok: false,
+      error: { kind: "invalid", reason: expect.stringContaining("network") },
+    });
   });
 
   it("a structurally garbage token → invalid (never throws)", async () => {
@@ -335,56 +340,5 @@ describe("createRealmJwtVerifier — JWKS down → unavailable (NFR-020, retriab
     expect(r.ok).toBe(false);
     if (r.ok) throw new Error("expected unavailable");
     expect(r.error.kind).toBe("unavailable");
-  });
-});
-
-describe("classifyRealmJoseError — infra vs token fault split (mirrors Bot verifier)", () => {
-  it("classifies JWKS/network faults as unavailable (→ 503)", () => {
-    expect(classifyRealmJoseError({ code: "ERR_JWKS_TIMEOUT" })).toBe("unavailable");
-    expect(classifyRealmJoseError({ name: "JWKSTimeout", message: "timed out" })).toBe("unavailable");
-    expect(classifyRealmJoseError(new TypeError("fetch failed"))).toBe("unavailable");
-    expect(classifyRealmJoseError(new Error("getaddrinfo ENOTFOUND realm.example"))).toBe("unavailable");
-    expect(classifyRealmJoseError(new Error("connect ECONNREFUSED"))).toBe("unavailable");
-    // Bun's fetch reject shape: a plain Error with a `code` + "Unable to connect" message.
-    expect(classifyRealmJoseError(Object.assign(new Error("Unable to connect. Is the computer able to access the url?"), { code: "ConnectionRefused" }))).toBe("unavailable");
-    expect(classifyRealmJoseError(Object.assign(new Error("socket"), { code: "FailedToOpenSocket" }))).toBe("unavailable");
-  });
-
-  it("classifies a JWKS-fetch JOSEError (realm reachable but non-200 / unparseable) as unavailable (→ 503, NFR-020)", () => {
-    // createRemoteJWKSet's fetch throws a bare JOSEError (code ERR_JOSE_GENERIC)
-    // whose only signal is the English message. A realm outage must be 503, not
-    // a 401 forged-token verdict.
-    expect(
-      classifyRealmJoseError(
-        Object.assign(new Error("Expected 200 OK from the JSON Web Key Set HTTP response"), {
-          code: "ERR_JOSE_GENERIC",
-          name: "JOSEError",
-        }),
-      ),
-    ).toBe("unavailable");
-    expect(
-      classifyRealmJoseError(
-        Object.assign(new Error("Failed to parse the JSON Web Key Set HTTP response as JSON"), {
-          code: "ERR_JOSE_GENERIC",
-          name: "JOSEError",
-        }),
-      ),
-    ).toBe("unavailable");
-  });
-
-  it("classifies a structurally-broken keyset (ERR_JWKS_INVALID / JWKSInvalid) as unavailable (botched rotation is infra, not a forged token)", () => {
-    expect(classifyRealmJoseError({ code: "ERR_JWKS_INVALID", message: "JSON Web Key Set malformed" })).toBe(
-      "unavailable",
-    );
-    expect(classifyRealmJoseError({ name: "JWKSInvalid", message: "JSON Web Key Set malformed" })).toBe(
-      "unavailable",
-    );
-  });
-
-  it("classifies signature/claim/structural faults as invalid (→ 401, fail closed)", () => {
-    expect(classifyRealmJoseError({ code: "ERR_JWS_SIGNATURE_VERIFICATION_FAILED", message: "bad sig" })).toBe("invalid");
-    expect(classifyRealmJoseError({ code: "ERR_JWT_EXPIRED", message: "exp" })).toBe("invalid");
-    expect(classifyRealmJoseError(new Error("unexpected token type"))).toBe("invalid");
-    expect(classifyRealmJoseError("opaque")).toBe("invalid");
   });
 });

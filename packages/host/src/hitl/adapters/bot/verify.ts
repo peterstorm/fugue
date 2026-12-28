@@ -8,6 +8,7 @@
  * message with a bearer token, so a host that gets none never loads it.
  */
 
+import { joseFaultKind } from "../../../adapters/jose-fault.js";
 import { lazyJwks } from "../../../adapters/lazy-jwks.js";
 import { ok, err } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
@@ -29,26 +30,6 @@ export const bearer = (authHeader: string | undefined): string | null => {
   if (!authHeader) return null;
   const m = /^Bearer (.+)$/i.exec(authHeader.trim());
   return m ? m[1]! : null;
-};
-
-/**
- * `createRemoteJWKSet` fetches the JWKS lazily inside `jwtVerify`, so a JWKS
- * outage surfaces here and must be `unavailable` (503), not `invalid` (401):
- * a timeout, or the generic error jose throws for a non-200 or non-JSON answer
- * (every fault of the token itself has a code of its own). Only clear infra
- * signals map to `unavailable`; everything else fails closed.
- * Exported for tests.
- */
-export const classifyJoseError = (e: unknown): BotAuthError["kind"] => {
-  const code = (e as { code?: unknown })?.code;
-  const name = (e as { name?: unknown })?.name;
-  const message = e instanceof Error ? e.message : String(e);
-  const isJwksAnswerFault = code === "ERR_JOSE_GENERIC" || code === "ERR_JWKS_INVALID";
-  const isJwksTimeout = code === "ERR_JWKS_TIMEOUT" || name === "JWKSTimeout";
-  // Bun/Node `fetch` rejects with a TypeError ("fetch failed") on a network
-  // fault; jose lets it propagate out of the lazy JWKS fetch.
-  const isFetchFailure = e instanceof TypeError || /fetch failed|network|ENOTFOUND|ECONNREFUSED|ETIMEDOUT|timed? ?out/i.test(message);
-  return isJwksAnswerFault || isJwksTimeout || isFetchFailure ? "unavailable" : "invalid";
 };
 
 type Verify = (token: string, audience: EntraClientId) => Promise<Result<void, BotAuthError>>;
@@ -86,7 +67,7 @@ const createVerify = (): Verify => {
       return ok(undefined);
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
-      return err({ kind: classifyJoseError(e), reason });
+      return err({ kind: joseFaultKind(e), reason });
     }
   };
 };

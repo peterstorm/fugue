@@ -155,7 +155,7 @@ The run establishes delegation at start (on-behalf-of with `offline_access`, as 
 
 ### Cutting a user off
 
-The 2026-12-28 run checked the runbook's cut-offs (`docs/runbooks/entra-fugue-agents-provisioning.md`, section 15) under Agent ID. Delegated `e2e-sites-review` runs waited at their review while the user was cut off, and were approved afterwards. The user was the employee of `provision-frontend.sh`: put its `oid` and `upn` in `.user` of `tenant.json`, and its `oid` in `E2E_USER_OID` for `provision-realm.sh`.
+The 2026-12-28 run checked the runbook's cut-offs (`docs/runbooks/entra-fugue-agents-provisioning.md`, section 15) under Agent ID. Delegated `e2e-sites-review` runs waited at their review while the user was cut off, and were approved afterwards. The user was the employee of `provision-frontend.sh`: put the `oid` and `upn` of `.employee` in `frontend.json` in `.user` of `tenant.json`, and run `provision-realm.sh` with that `oid` as `E2E_USER_OID` and the tenant's id as `E2E_TENANT_ID`.
 
 | Case | Result |
 |---|---|
@@ -173,7 +173,7 @@ The same host refused these realm tokens:
 | Token | Answer |
 |---|---|
 | Changed signature, changed `teams` claim, `alg: none`, expired, or an agent's own token (no `fugue-host` audience) | 401 |
-| Signed by another realm | 503 at first, logged as an outage of the realm's keys. Fixed: 401 |
+| Signed by another realm | 401 (0.18.0 and earlier answer 503 and log an outage of the realm's keys) |
 | A user of another team, reading the run or starting the DAG | 403 |
 
 ## Entra Agent ID model
