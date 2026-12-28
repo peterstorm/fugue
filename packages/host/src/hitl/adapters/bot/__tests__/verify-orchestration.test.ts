@@ -1,8 +1,8 @@
 // verify-orchestration.test.ts — the createBotTokenVerifier ORCHESTRATION
 // (ADR-0060): the security boundary of the bot endpoint that decides accept vs
-// 401 (invalid) vs 503 (unavailable). The pure helpers (`bearer`,
-// `classifyJoseError`) are covered in verify.test.ts; this drives the full
-// decision flow.
+// 401 (invalid) vs 503 (unavailable). The pure helpers are covered elsewhere
+// (`bearer` in verify.test.ts, `joseFaultKind` in jose-fault.test.ts); this drives
+// the full decision flow.
 //
 // Two seams, matching the production wiring:
 //   - `jose` is dynamically imported → stubbed via `mock.module("jose", …)` so a

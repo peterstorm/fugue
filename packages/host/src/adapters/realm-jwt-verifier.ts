@@ -9,12 +9,16 @@
  * (`domain/jwt-validation.ts`).
  *
  * Fails closed and never throws (NFR-020): bad signature or token → `invalid` (401);
- * JWKS fetch failure → `unavailable` (503, retriable), so a key-rotation window never
- * looks like a forged token. Mirrors the Bot Framework verifier (`hitl/adapters/bot/verify.ts`).
+ * JWKS fetch failure → `unavailable` (503, retriable), so an outage never looks like a
+ * forged token. A key the realm does not publish is the token's fault: jose fetches the
+ * keys again before it says so, unless it did in the last 30 seconds. So a token signed
+ * with a brand new key can get a 401 for that long after a fetch. Mirrors the Bot
+ * Framework verifier (`hitl/adapters/bot/verify.ts`).
  *
  * @satisfies FR-003, AD-4, NFR-020
  */
 
+import { joseFaultKind } from "./jose-fault.js";
 import { lazyJwks, type JwksResolver } from "./lazy-jwks.js";
 import { ok, err } from "@fuguejs/framework";
 import { markSignatureVerified, type RealmJwtClaims } from "../domain/auth.js";
@@ -37,44 +41,6 @@ interface RealmJwtVerifierConfig {
    */
   readonly jwksUri?: string;
 }
-
-/**
- * Classify a `jose.jwtVerify` failure as infra (`unavailable`) or a token fault
- * (`invalid`). `createRemoteJWKSet` fetches lazily inside `jwtVerify`, so JWKS outages
- * surface here. Only clear infra signals map to `unavailable`. Mirrors the Bot verifier.
- */
-export const classifyRealmJoseError = (e: unknown): JwtVerifyError["kind"] => {
-  const code = (e as { code?: unknown })?.code;
-  const name = (e as { name?: unknown })?.name;
-  const message = e instanceof Error ? e.message : String(e);
-  const isJwksFault =
-    code === "ERR_JWKS_TIMEOUT" ||
-    code === "ERR_JWKS_NO_MATCHING_KEY" ||
-    name === "JWKSTimeout" ||
-    // jose reloads the JWKS before throwing this, so it means a key-rotation window.
-    name === "JWKSNoMatchingKey" ||
-    // A broken keyset from a botched rotation is misconfig, not forgery.
-    code === "ERR_JWKS_INVALID" ||
-    name === "JWKSInvalid";
-  // A non-200 or unparseable JWKS response is a bare JOSEError whose only signal is
-  // the English message. Fragile across jose versions: jose is pinned and regression
-  // tests guard it.
-  const isJwksFetchMessage =
-    /expected 200 ok from the json web key set|failed to parse the json web key set/i.test(message);
-  // Node/undici reject a failed fetch with a TypeError; Bun with an Error carrying a socket `code`.
-  const isBunSocketCode =
-    code === "ConnectionRefused" ||
-    code === "ConnectionClosed" ||
-    code === "FailedToOpenSocket" ||
-    code === "ECONNREFUSED" ||
-    code === "ENOTFOUND" ||
-    code === "ETIMEDOUT";
-  const isFetchFailure =
-    e instanceof TypeError ||
-    isBunSocketCode ||
-    /fetch failed|unable to connect|network|ENOTFOUND|ECONNREFUSED|ETIMEDOUT|timed? ?out/i.test(message);
-  return isJwksFault || isJwksFetchMessage || isFetchFailure ? "unavailable" : "invalid";
-};
 
 /** Keycloak's JWKS endpoint for an issuer, tolerating trailing slashes. */
 export const realmJwksUri = (issuer: string): string =>
@@ -113,7 +79,7 @@ export const createRealmJwtVerifier = (config: RealmJwtVerifierConfig): VerifyRe
       return ok(markSignatureVerified(payload as unknown as RealmJwtClaims));
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
-      return err({ kind: classifyRealmJoseError(e), reason } satisfies JwtVerifyError);
+      return err({ kind: joseFaultKind(e), reason } satisfies JwtVerifyError);
     }
   };
 };

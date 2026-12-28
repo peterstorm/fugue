@@ -9,6 +9,15 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- A realm token signed with a key the realm does not publish, such as another realm's token, is
+  answered 401. It was answered 503 and logged as an outage of the realm's keys. A token signed
+  with a brand new key can get a 401 for up to 30 seconds after the host last fetched the keys.
+- A token can no longer make the realm or the Teams verifier report an outage by naming one in its
+  header, such as an extension called `network`. It was refused with 503; now it is 401.
+- The bot's endpoint answers 503, not 401, when it cannot connect to Microsoft's key server.
+
 ## [0.18.0] — 2026-12-28
 
 ### Added

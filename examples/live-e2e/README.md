@@ -153,6 +153,29 @@ curl -H @<(printf 'Authorization: Bearer %s\nX-Fugue-Delegated-Authorization: Be
 
 The run establishes delegation at start (on-behalf-of with `offline_access`, as the agent), parks holding one sealed custody record, redeems it on approval and reads with the user's own Dataverse rights: with every role removed from the test user's Dataverse record the same read is refused, naming that user.
 
+### Cutting a user off
+
+The 2026-12-28 run checked the runbook's cut-offs (`docs/runbooks/entra-fugue-agents-provisioning.md`, section 15) under Agent ID. Delegated `e2e-sites-review` runs waited at their review while the user was cut off, and were approved afterwards. The user was the employee of `provision-frontend.sh`: put the `oid` and `upn` of `.employee` in `frontend.json` in `.user` of `tenant.json`, and run `provision-realm.sh` with that `oid` as `E2E_USER_OID` and the tenant's id as `E2E_TENANT_ID`.
+
+| Case | Result |
+|---|---|
+| No cut-off | completed; the stored credential was deleted |
+| Disable the user, approve 3, 30 and 75 seconds later | each run parked `awaiting-reauthorization{refused}` and its stored credential was destroyed. The user could not start a new run either (`delegation-not-established{refused}`) |
+| Enable the user, sign in again and re-authorize one of those runs | completed |
+| `revokeSignInSessions`, approve 1, 15, 45 and 110 seconds later | the same as disabling; re-authorizing after a new sign-in completed |
+| An admin resets the password, approve about 10 and 140 seconds later | **both completed** |
+| An admin sets a temporary password that must be changed, approve 6 and 431 seconds later | **both completed** |
+
+So a password reset does not stop a waiting run, as the runbook says: disable the user or revoke their sessions. A user who changes their own password was not tested.
+
+The same host refused these realm tokens:
+
+| Token | Answer |
+|---|---|
+| Changed signature, changed `teams` claim, `alg: none`, expired, or an agent's own token (no `fugue-host` audience) | 401 |
+| Signed by another realm | 401 (0.18.0 and earlier answer 503 and log an outage of the realm's keys) |
+| A user of another team, reading the run or starting the DAG | 403 |
+
 ## Entra Agent ID model
 
 ```sh
