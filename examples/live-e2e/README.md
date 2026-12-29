@@ -165,14 +165,16 @@ The 2026-12-28 run checked the runbook's cut-offs (`docs/runbooks/entra-fugue-ag
 | `revokeSignInSessions`, approve 1, 15, 45 and 110 seconds later | the same as disabling; re-authorizing after a new sign-in completed |
 | An admin resets the password, approve about 10 and 140 seconds later | **both completed** |
 | An admin sets a temporary password that must be changed, approve 6 and 431 seconds later | **both completed** |
+| The user changes their own password in the browser, approve 13, 150 and 435 seconds later | **all three completed** |
 
-So a password reset does not stop a waiting run, as the runbook says: disable the user or revoke their sessions. A user who changes their own password was not tested.
+So a password change or reset does not stop a waiting run, as the runbook says: disable the user or revoke their sessions. After the user's own change, Entra refused the refresh token of their own sign-in (`AADSTS50173`), and the runs still completed. That the user is signed out does not mean the agent is.
 
 The same host refused these realm tokens:
 
 | Token | Answer |
 |---|---|
 | Changed signature, changed `teams` claim, `alg: none`, expired, or an agent's own token (no `fugue-host` audience) | 401 |
+| A header that names an unknown extension called `network` | 401 (0.18.0 and earlier can answer 503) |
 | Signed by another realm | 401 (0.18.0 and earlier answer 503 and log an outage of the realm's keys) |
 | A user of another team, reading the run or starting the DAG | 403 |
 
