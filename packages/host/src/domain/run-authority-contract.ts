@@ -311,13 +311,7 @@ export type IdentityConfigFault =
   | { readonly kind: "agent-identity-orphan"; readonly agentClientIds: readonly string[] }
   | { readonly kind: "agent-identity-shared"; readonly entraClientId: string; readonly agentClientIds: readonly AgentClientId[] }
   | { readonly kind: "removed-key"; readonly key: "ENTRA_CLIENT_ID"; readonly replacement: string }
-  | { readonly kind: "custody-max-exceeds-run-ttl"; readonly maxSec: number; readonly runTtlSec: number }
-  /** CAPABILITY_AUTHORITY marks capabilities delegated on a brokered host that does not delegate (ADR-0108). */
-  | {
-      readonly kind: "delegation-required-by-override";
-      readonly capabilities: NonEmptyArray<string>;
-      readonly missing: NonEmptyArray<DelegationUnavailableKey>;
-    };
+  | { readonly kind: "custody-max-exceeds-run-ttl"; readonly maxSec: number; readonly runTtlSec: number };
 
 /** mintLegsOf's answer: derived where it is used, never stored beside a leg it could disagree with. */
 export type MintLegs =

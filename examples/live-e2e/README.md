@@ -169,7 +169,47 @@ The 2026-12-28 run checked the runbook's cut-offs (`docs/runbooks/entra-fugue-ag
 
 So a password change or reset does not stop a waiting run, as the runbook says: disable the user or revoke their sessions. After the user's own change, Entra refused the refresh token of their own sign-in (`AADSTS50173`), and the runs still completed. That the user is signed out does not mean the agent is.
 
-The same host refused these realm tokens:
+### Rotation, rollback and refusal rehearsals
+
+The 2026-12-29 run rehearsed the runbook's sections 16 to 18 with `e2e-sites-review` runs waiting at their review. It found two defects, both fixed in ADR-0133; the results below are from the fixed host.
+
+| Case | Result |
+|---|---|
+| Unset `ENTRA_AGENT_IDENTITIES`, or `ENTRA_TENANT_ID`, or `DELEGATED_SCOPE` | the host starts and warns. A new delegated run gets 503 `delegation-unconfigured` naming the key, and the manifest says the same. A waiting run fails when approved, and its stored credential is deleted. Before the fix the host did not start |
+| An `app` run while `DELEGATED_SCOPE` is unset | 200, the site read |
+| Switch the identity model, in each direction | a waiting run parks `awaiting-reauthorization{refused}` when approved. A token for the old audience is refused (`delegated-token-invalid{audience}`); with a new one it completes. Before the fix the run failed for good (`AADSTS7000110`) |
+| New custody key active, old one kept | a run sealed under the old key completes; new runs are sealed under the new key |
+| Old custody key removed | the waiting run parks `custody-unopenable`. Someone else's re-authorization is refused; the initiator's completes it |
+| Realm client secret changed, host still on the old one | a new run is refused 503. A waiting run approved then **fails for good**; both work again with the new secret |
+
+Refusals at the start of a delegated run, each before the host asks Entra for a credential:
+
+| Delegated token | Answer |
+|---|---|
+| none | 401 `delegated-token-required` |
+| another user's, or the same token with another realm user signed in | 403 `identity-binding-mismatch{oid}` |
+| a realm user of another tenant | 403 `identity-binding-mismatch{tid}` |
+| for another agent | 401 `delegated-token-invalid{audience}` |
+| from a client that is not allowed | 401 `delegated-token-invalid{client}` |
+| without the configured scope | 401 `delegated-token-invalid{scope}` |
+| changed signature, or the realm token in its place | 401 `delegated-token-invalid{signature}` |
+| not a token | 401 `delegated-token-invalid{malformed}` |
+
+An expired token was not tried live.
+
+Time to a new credential, 100 samples each and none failed, from a developer machine with the realm behind a tunnel:
+
+| Path | p50 | p95 | max | Target p95 |
+|---|---|---|---|---|
+| App registration | 116 ms | 165 ms | 348 ms | 1500 ms |
+| Agent ID | 174 ms | 236 ms | 416 ms | 2000 ms |
+| Delegated, Agent ID | 263 ms | 305 ms | 513 ms | 2500 ms |
+
+App-only mail and SharePoint are still refused with 401 under Agent ID, as on 2026-12-06.
+
+### Refused realm tokens
+
+The host of the 2026-12-28 run refused these realm tokens:
 
 | Token | Answer |
 |---|---|

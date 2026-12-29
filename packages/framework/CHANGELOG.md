@@ -9,6 +9,20 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- A host starts when `CAPABILITY_AUTHORITY` marks a capability delegated but delegation is turned
+  off or not configured ([ADR-0133](../../docs/adr/0133-turning-delegation-off-never-stops-the-host-from-starting.md)).
+  It refused to start, so unsetting `ENTRA_AGENT_IDENTITIES` or `DELEGATED_SCOPE` to stop access
+  left the old workers running. It now logs a warning, and answers a run that needs the capability
+  with 503 `delegation-unconfigured`. It never uses the agent's own rights instead. The
+  boot fault for this case is gone.
+
+### Fixed
+
+- A run waiting for review when its agent's Entra identity, or the identity model, changes now
+  parks for re-authorization when it is approved. It failed for good.
+
 ## [0.18.1] — 2026-12-29
 
 ### Fixed

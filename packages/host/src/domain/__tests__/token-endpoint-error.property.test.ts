@@ -10,7 +10,9 @@
  *   requested grants; realm client-authentication refusals → unconfigured{rejected};
  *   AADSTS 70021/700211/700212/700213 → federation-rejected; AADSTS 65001/82014
  *   on on-behalf-of or refresh → unconfigured{delegated-permission-consent} whatever the
- *   error string (D8 b); invalid_grant, interaction_required, consent_required
+ *   error string (D8 b); AADSTS 7000110 on refresh →
+ *   reauthorization-required{refused} whatever the error string (ADR-0133);
+ *   invalid_grant, interaction_required, consent_required
  *   on on-behalf-of or refresh → reauthorization-required{refused};
  *   invalid_client, unauthorized_client, unsupported_grant_type, invalid_resource
  *   on on-behalf-of or refresh → client_credentials' Entra answer,
@@ -69,7 +71,9 @@ const FEDERATION_ROWS = [
 ] as const;
 const FEDERATION_CODES: readonly number[] = FEDERATION_ROWS.map((row) => row.code);
 const CONSENT_CODES = [65001, 82014] as const;
-const LISTED_CODES: readonly number[] = [...FEDERATION_CODES, ...CONSENT_CODES];
+/** Entra refusing a refresh credential issued to another client: what a run gets after its agent's identity changed. */
+const OTHER_CLIENT_CODE = 7000110;
+const LISTED_CODES: readonly number[] = [...FEDERATION_CODES, ...CONSENT_CODES, OTHER_CLIENT_CODE];
 const REAUTHORIZATION_ERRORS = ["invalid_grant", "interaction_required", "consent_required"] as const;
 /**
  * Entra refusing the request itself (the client's assertion, its right to the
@@ -330,6 +334,32 @@ describe("classifyTokenEndpointError — Entra rows", () => {
         aadsts: code,
       });
     }
+  });
+
+  test("ADR-0133: AADSTS7000110 on refresh classifies to reauthorization-required{refused} whatever the error string, with the claims challenge if any", async () => {
+    await fc.assert(
+      fc.property(
+        statusFailure(settledStatus, oauthError, unlistedCodes),
+        fc.option(claimsChallengeArb, { nil: undefined }),
+        (failure, claims) => {
+          const challenge = claims === undefined ? {} : { claims };
+          expect<unknown>(
+            classifyTokenEndpointError({
+              hop: "entra",
+              grant: "refresh",
+              failure: { ...failure, errorCodes: [...failure.errorCodes, OTHER_CLIENT_CODE], ...challenge },
+            }),
+          ).toEqual({ kind: "reauthorization-required", reason: "refused", ...challenge });
+        },
+      ),
+    );
+  });
+
+  test("AADSTS7000110 on on-behalf-of or client_credentials stays the client's fault: neither spends a refresh credential", () => {
+    const failure = { kind: "status", status: 401, error: "invalid_client", errorCodes: [OTHER_CLIENT_CODE] } as const;
+    const clientFault = { kind: "federation-rejected", reason: "unknown", aadsts: OTHER_CLIENT_CODE };
+    expect<unknown>(classifyTokenEndpointError({ hop: "entra", grant: "on-behalf-of", failure })).toEqual(clientFault);
+    expect<unknown>(classifyTokenEndpointError({ hop: "entra", grant: "client_credentials", failure })).toEqual(clientFault);
   });
 
   test("invalid_grant, interaction_required and consent_required on on-behalf-of or refresh classify to reauthorization-required{refused}", async () => {

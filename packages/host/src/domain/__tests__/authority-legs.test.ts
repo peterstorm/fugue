@@ -14,12 +14,12 @@ import { CAPABILITY_CATALOG, loadCapabilityCatalog, parseCapabilityName, type Ca
 import {
   brokeringOf,
   delegatedAudienceFor,
-  delegatedOverridesFault,
   delegationOf,
   keycloakMissingOf,
   mintLegsOf,
   planAuthorityLegs,
   unbrokeredIdentityWarning,
+  undelegatedOverridesWarning,
   unwiredLegsWarning,
 } from "../authority-legs.js";
 import type {
@@ -660,39 +660,34 @@ describe("unbrokeredIdentityWarning — an unbrokered host names the identity ke
   });
 });
 
-// ── delegatedOverridesFault (ADR-0108) ───────────────────────────────────────
+// ── undelegatedOverridesWarning (ADR-0133) ───────────────────────────────────
 
-describe("delegatedOverridesFault — CAPABILITY_AUTHORITY marking delegated on a host that does not delegate refuses the boot (ADR-0108)", () => {
+describe("undelegatedOverridesWarning — CAPABILITY_AUTHORITY marking delegated on a host that does not delegate is a warning, never a refused boot (ADR-0133)", () => {
   const names = (...raw: readonly string[]): readonly CapabilityName[] => raw.map((name) => unwrap(parseCapabilityName(name)));
   const DELEGATED = names("msgraph:sites.read", "msgraph:mail.send");
 
-  it("a delegating host accepts any capability marked delegated", () => {
+  it("a delegating host → no warning, whatever is marked delegated", () => {
     const legs = legsOf({ ...AGENT_ID_ENV, ...DELEGATION_ENV });
-    expect(delegatedOverridesFault(ISSUER, legs.entra, DELEGATED)).toBeUndefined();
+    expect(undelegatedOverridesWarning(legs.entra, DELEGATED)).toBeUndefined();
   });
 
-  it("no capability marked delegated → no fault, on any host", () => {
-    expect(delegatedOverridesFault(ISSUER, legsOf(APP_REGISTRATION_ENV).entra, [])).toBeUndefined();
-    expect(delegatedOverridesFault(ISSUER, legsOf({}).entra, [])).toBeUndefined();
+  it("no capability marked delegated → no warning, on any host", () => {
+    expect(undelegatedOverridesWarning(legsOf(APP_REGISTRATION_ENV).entra, [])).toBeUndefined();
+    expect(undelegatedOverridesWarning(legsOf({}).entra, [])).toBeUndefined();
   });
 
-  it("a dark delegation leg → names every capability marked delegated and every delegation key unset", () => {
-    expect(delegatedOverridesFault(ISSUER, legsOf({ ...APP_REGISTRATION_ENV, DELEGATED_SCOPE: "access_agent" }).entra, DELEGATED)).toEqual({
-      kind: "delegation-required-by-override",
-      capabilities: ["msgraph:sites.read", "msgraph:mail.send"],
-      missing: ["DELEGATED_CUSTODY_KEYS", "DELEGATED_CLIENT_APPS"],
-    });
+  it("a dark delegation leg → names every capability marked delegated, the refusal its runs get and every delegation key unset", () => {
+    expect(undelegatedOverridesWarning(legsOf({ ...APP_REGISTRATION_ENV, DELEGATED_SCOPE: "access_agent" }).entra, DELEGATED)).toBe(
+      "CAPABILITY_AUTHORITY marks msgraph:sites.read, msgraph:mail.send delegated, but this host does not delegate: " +
+        "a run that needs one is refused delegation-unconfigured, never run as the agent itself " +
+        "(set DELEGATED_CUSTODY_KEYS, DELEGATED_CLIENT_APPS to delegate)",
+    );
   });
 
-  it("a dark Entra leg → names the Entra keys that would wire it", () => {
-    expect(delegatedOverridesFault(ISSUER, legsOf({}).entra, names("dynamics:read"))).toEqual({
-      kind: "delegation-required-by-override",
-      capabilities: ["dynamics:read"],
-      missing: ["ENTRA_TENANT_ID", "ENTRA_AGENT_IDENTITIES"],
-    });
-  });
-
-  it("an unbrokered host brokers nothing, so its overrides are ignored (warned), never refused", () => {
-    expect(delegatedOverridesFault(undefined, issuerlessLegsOf({}).entra, DELEGATED)).toBeUndefined();
+  it("a dark Entra leg (the kill switch) → names the Entra keys that would wire it, never a value", () => {
+    const warning = undelegatedOverridesWarning(legsOf({ ENTRA_TENANT_ID: TENANT, ...DELEGATION_ENV }).entra, names("dynamics:read"));
+    expect(warning).toContain("marks dynamics:read delegated");
+    expect(warning).toContain("(set ENTRA_AGENT_IDENTITIES to delegate)");
+    for (const value of [TENANT, KEY_MATERIAL, CLIENT_APP, "access_agent"]) expect(warning).not.toContain(value);
   });
 });
