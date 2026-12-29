@@ -10,9 +10,12 @@ export {
   AI_SPAN_TYPE,
   AI_DAG_ID,
   AI_RUN_ID,
+  AI_ERROR_KIND,
   AI_LLM_COST_USD,
   AI_LLM_HAS_THINKING,
   AI_GUARDRAIL_PASSED,
+  AI_EVAL_JUDGE_OUTCOME,
+  AI_EVAL_JUDGE_SCORE,
   AI_NODE_SIDE_EFFECTS_KIND,
   AI_NODE_SIDE_EFFECTS_RESOURCE,
   AI_NODE_IDEMPOTENCY_KEY,
@@ -69,6 +72,9 @@ export type {
 // Side-channel registry for object-valued span attributes (advanced)
 export { createSpanAttributeRegistry } from "./span-attribute-registry.js";
 export type { SpanAttributeRegistry, SpanAttributes } from "./span-attribute-registry.js";
+
+// The content gate, for a pipeline built without `initTracing`, which applies it itself
+export { withContentGate } from "./content-gate.js";
 
 // Content filter / PII scrubber
 export type { ContentFilter } from "./content-filter.js";

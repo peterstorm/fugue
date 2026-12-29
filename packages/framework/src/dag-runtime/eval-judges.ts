@@ -13,12 +13,14 @@ import { fwLogger } from "../logger.js";
 import { fwTracer } from "../tracing/global-tracer.js";
 import { resolveContentFilter } from "../tracing/content-filter.js";
 import {
+  AI_EVAL_JUDGE_OUTCOME,
+  AI_EVAL_JUDGE_SCORE,
   AI_SPAN_TYPE,
   EVENT_NODE_INPUT,
   EVENT_NODE_OUTPUT,
   SPAN_TYPE_TOOL,
 } from "../tracing/semantic-conventions.js";
-import { type DagRunMeta } from "./node-span.js";
+import { type DagRunMeta, markSpanFailed } from "./node-span.js";
 import { closeRootSpan, outcomeFromMeta } from "./run-telemetry.js";
 import type { NodeId } from "../types/ids.js";
 import { bestEffort as sharedBestEffort } from "./best-effort.js";
@@ -69,6 +71,10 @@ const executeJudge = async (
 
   if (span) {
     bestEffort(() => span.addEvent(EVENT_NODE_OUTPUT, { data: JSON.stringify(result) }));
+    bestEffort(() => span.setAttributes({
+      [AI_EVAL_JUDGE_OUTCOME]: result.outcome,
+      ...(result.score === null ? {} : { [AI_EVAL_JUDGE_SCORE]: result.score }),
+    }));
     if (!judgePassed(result)) {
       bestEffort(() => span.setStatus({
         code: SpanStatusCode.ERROR,
@@ -159,10 +165,7 @@ export const runFinalizeInBackground = (
         }
       };
       logCleanupFailure("[runDagStateful] background finalize failed:", cause);
-      cleanup(
-        () => rootSpan.setStatus({ code: SpanStatusCode.ERROR, message: safeErrorMessage(cause) }),
-        "rootSpan.setStatus threw during background-finalize error cleanup",
-      );
+      markSpanFailed("[runDagStateful] background finalize:", rootSpan, "finalize-failed", safeErrorMessage(cause));
       cleanup(
         () => rootSpan.end(),
         "rootSpan.end threw during background-finalize error cleanup (span will leak until TTL eviction)",

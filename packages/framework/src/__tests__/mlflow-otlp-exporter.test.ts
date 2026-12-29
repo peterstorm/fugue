@@ -93,6 +93,19 @@ describe("MlflowOtlpExporter", () => {
     expect((exported[0]!.attributes as Record<string, unknown>)["mlflow.spanType"]).toBe("LLM");
   });
 
+  it("adds attributes, and leaves the span's other fields and the original span as they were", async () => {
+    const span = fakeSpan({ attributes: { [AI_SPAN_TYPE]: "llm" }, events: [{ name: "app.event" }] });
+    const before = { ...span };
+    await collectExport(exporter, [span]);
+
+    const { attributes, ...others } = before;
+    for (const [field, value] of Object.entries(others)) {
+      expect(exported[0]![field as keyof ReadableSpan]).toBe(value as never);
+    }
+    expect(exported[0]!.attributes).toEqual({ ...attributes, "mlflow.spanType": "LLM" });
+    expect(span.attributes).toEqual({ [AI_SPAN_TYPE]: "llm" });
+  });
+
   it("maps gen_ai.request.model to mlflow.llm.model", async () => {
     const span = fakeSpan({ attributes: { [GEN_AI_REQUEST_MODEL]: "claude-sonnet-4-20250514" } });
     await collectExport(exporter, [span]);

@@ -10,6 +10,8 @@ import { resourceFromAttributes, type Resource } from "@opentelemetry/resources"
 import { TailSamplingProcessor } from "../observer/tail-sampling-processor.js";
 import type { PersistencePolicy } from "../observer/policy.js";
 import { CompositeSpanExporter, type ChildFailureCount } from "./composite-exporter.js";
+import { withContentGate } from "./content-gate.js";
+import { resolveContentFilter, type ContentFilter } from "./content-filter.js";
 import type { NonEmptyString } from "../types/non-empty-string.js";
 
 /**
@@ -47,6 +49,15 @@ export interface TracingConfig {
   readonly exporter: SpanExporter | readonly [SpanExporter, ...SpanExporter[]];
   /** Persistence policy for tail-based sampling */
   readonly policy: PersistencePolicy;
+  /**
+   * What text the exporters may see (ADR-0136): `null` withholds prompts,
+   * outputs, tool input and results, and error messages; a filter
+   * (`piiScrubber`, `IDENTITY_FILTER`) lets its result through. Required, so
+   * that exporting content is a decision. Build the runs' `NodeContext` with
+   * {@link TracingHandle.contentFilter}: its filter covers prompts and node data
+   * only, so a stricter one there does not hold back tool calls or errors.
+   */
+  readonly contentFilter: ContentFilter | null;
   /**
    * The resource the spans carry. Absent → the OTel SDK's detected default
    * (`unknown_service:<runtime>` unless `OTEL_SERVICE_NAME` is set).
@@ -88,6 +99,8 @@ export interface TracingHandle {
    * `BufferedObserver` so events and spans make one persistence decision per run.
    */
   readonly policy: PersistencePolicy;
+  /** The filter the exporters are behind, for the runs' `NodeContext`. */
+  readonly contentFilter: ContentFilter | null;
   readonly flush: () => Promise<void>;
   /**
    * Shut down the tracing pipeline and release its process-global OTel
@@ -126,7 +139,8 @@ let activePipeline: symbol | null = null;
 export async function initTracing(config: TracingConfig): Promise<TracingHandle> {
   const exporter = normalizeExporter(config.exporter);
   const composite = exporter instanceof CompositeSpanExporter ? exporter : null;
-  const tailProcessor = new TailSamplingProcessor(exporter, config.policy);
+  const contentFilter = resolveContentFilter(config);
+  const tailProcessor = new TailSamplingProcessor(withContentGate(exporter, contentFilter), config.policy);
 
   const sdk = new NodeSDK({
     spanProcessors: [tailProcessor],
@@ -142,6 +156,7 @@ export async function initTracing(config: TracingConfig): Promise<TracingHandle>
   return {
     processor: tailProcessor,
     policy: config.policy,
+    contentFilter,
     flush: async () => tailProcessor.forceFlush(),
     // Runs once; a repeat awaits the first. Globals are released even when the
     // SDK's shutdown rejects — a leftover registration would capture the next

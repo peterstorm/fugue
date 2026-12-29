@@ -74,7 +74,7 @@ describe("normalizeExporter", () => {
 describe("initTracing — lifecycle", () => {
   it("builds a handle with processor/policy/flush/shutdown intact for a single exporter", async () => {
     const policy = alwaysOn();
-    const handle = await initTracing({ exporter: fakeExporter("single"), policy });
+    const handle = await initTracing({ exporter: fakeExporter("single"), policy, contentFilter: null });
     try {
       expect(handle.processor).toBeDefined();
       expect(handle.policy).toBe(policy);
@@ -88,7 +88,7 @@ describe("initTracing — lifecycle", () => {
     const policy = alwaysOn();
     const handle = await initTracing({
       exporter: [fakeExporter("a"), fakeExporter("b")],
-      policy,
+      policy, contentFilter: null,
     });
     try {
       // The processor holds the normalized exporter; flush/shutdown must work.
@@ -99,7 +99,7 @@ describe("initTracing — lifecycle", () => {
   });
 
   it("exporterFailures() is null for a single exporter (no Composite, nothing to fan out)", async () => {
-    const handle = await initTracing({ exporter: fakeExporter("single"), policy: alwaysOn() });
+    const handle = await initTracing({ exporter: fakeExporter("single"), policy: alwaysOn(), contentFilter: null });
     try {
       expect(handle.exporterFailures()).toBeNull();
     } finally {
@@ -116,7 +116,7 @@ describe("initTracing — lifecycle", () => {
     // composite-exporter.test.ts; here we assert init wires the accessor through.
     const handle = await initTracing({
       exporter: [fakeExporter("a"), fakeExporter("b"), fakeExporter("c")],
-      policy: alwaysOn(),
+      policy: alwaysOn(), contentFilter: null,
     });
     try {
       const counts = handle.exporterFailures();
@@ -138,7 +138,7 @@ describe("initTracing — lifecycle", () => {
     // could slip through; the runtime guard must still reject it.
     const dynamicEmpty = [] as unknown as readonly [SpanExporter, ...SpanExporter[]];
     await expect(
-      initTracing({ exporter: dynamicEmpty, policy: alwaysOn() }),
+      initTracing({ exporter: dynamicEmpty, policy: alwaysOn(), contentFilter: null }),
     ).rejects.toThrow(/empty exporter list/i);
   });
 });
@@ -167,7 +167,7 @@ describe("tracing resource", () => {
     };
     const handle = await initTracing({
       exporter: capturing,
-      policy: alwaysOn(),
+      policy: alwaysOn(), contentFilter: null,
       resource: { serviceName: nes("fugue-host"), attributes: { "fugue.tenant": "lead" } },
     });
     try {
@@ -196,11 +196,11 @@ const capturingExporter = (): { exporter: SpanExporter; exported: ReadableSpan[]
 
 describe("initTracing lifecycle", () => {
   it("a pipeline started after another one shut down receives the spans", async () => {
-    const first = await initTracing({ exporter: fakeExporter("first"), policy: alwaysOn() });
+    const first = await initTracing({ exporter: fakeExporter("first"), policy: alwaysOn(), contentFilter: null });
     await first.shutdown();
 
     const { exporter: capturing, exported } = capturingExporter();
-    const second = await initTracing({ exporter: capturing, policy: alwaysOn() });
+    const second = await initTracing({ exporter: capturing, policy: alwaysOn(), contentFilter: null });
     try {
       trace.getTracer("lifecycle-test").startSpan("after-restart").end();
       await second.flush();
@@ -216,12 +216,12 @@ describe("initTracing lifecycle", () => {
         export: (_spans, cb) => cb({ code: ExportResultCode.SUCCESS }),
         shutdown: async () => { throw new Error("final flush failed"); },
       },
-      policy: alwaysOn(),
+      policy: alwaysOn(), contentFilter: null,
     });
     await expect(failing.shutdown()).rejects.toThrow();
 
     const { exporter: capturing, exported } = capturingExporter();
-    const next = await initTracing({ exporter: capturing, policy: alwaysOn() });
+    const next = await initTracing({ exporter: capturing, policy: alwaysOn(), contentFilter: null });
     try {
       trace.getTracer("lifecycle-test").startSpan("after-failed-shutdown").end();
       await next.flush();
@@ -232,11 +232,11 @@ describe("initTracing lifecycle", () => {
   });
 
   it("shutting an old handle down again leaves the newer pipeline's registrations alone", async () => {
-    const first = await initTracing({ exporter: fakeExporter("first"), policy: alwaysOn() });
+    const first = await initTracing({ exporter: fakeExporter("first"), policy: alwaysOn(), contentFilter: null });
     await first.shutdown();
 
     const { exporter: capturing, exported } = capturingExporter();
-    const second = await initTracing({ exporter: capturing, policy: alwaysOn() });
+    const second = await initTracing({ exporter: capturing, policy: alwaysOn(), contentFilter: null });
     try {
       await first.shutdown(); // a repeated drain from an old exit path
       trace.getTracer("lifecycle-test").startSpan("still-live").end();

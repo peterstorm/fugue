@@ -581,11 +581,13 @@ describe("Wave 1.4 — eval-judge orchestrator exception flips passed to false",
   it("a throwing rootSpan.end() still lets emitRunEnd fire", async () => {
     let statusSet = 0;
     let emitted = 0;
+    const attributes: Record<string, unknown> = {};
     const { runFinalizeInBackground } = await import("../dag-runtime/eval-judges.js");
     const result = await runFinalizeInBackground(
       async () => { throw new Error("finalize failed"); },
       {
         setStatus: () => { statusSet += 1; },
+        setAttribute: (key: string, value: unknown) => { attributes[key] = value; },
         end: () => { throw new Error("end failed"); },
       } as unknown as import("@opentelemetry/api").Span,
       () => { emitted += 1; },
@@ -593,6 +595,7 @@ describe("Wave 1.4 — eval-judge orchestrator exception flips passed to false",
 
     expect(statusSet).toBe(1);
     expect(emitted).toBe(1);
+    expect(attributes).toEqual({ "ai.error.kind": "finalize-failed" });
     expect(result.judgesPassed).toBe(false);
     expect(result.judgesCrashed).toBe(true);
   });

@@ -46,8 +46,9 @@ interface RecordedEvent {
   readonly attrs: Record<string, unknown>;
 }
 
-/** A recording span: captures every setStatus/addEvent without OTel machinery. */
-const captureSpan = (): { span: Span; statuses: RecordedStatus[]; events: RecordedEvent[] } => {
+/** A recording span: captures every setStatus/addEvent/setAttribute without OTel machinery. */
+const captureSpan = (): { span: Span; statuses: RecordedStatus[]; events: RecordedEvent[]; attributes: Record<string, unknown> } => {
+  const attributes: Record<string, unknown> = {};
   const statuses: RecordedStatus[] = [];
   const events: RecordedEvent[] = [];
   const span = {
@@ -59,9 +60,13 @@ const captureSpan = (): { span: Span; statuses: RecordedStatus[]; events: Record
       events.push({ name, attrs: attrs ?? {} });
       return span;
     },
+    setAttribute: (key: string, value: unknown) => {
+      attributes[key] = value;
+      return span;
+    },
     end: () => {},
   } as unknown as Span;
-  return { span, statuses, events };
+  return { span, statuses, events, attributes };
 };
 
 const failedJudgeResult = (criteria: readonly string[]): EvalJudgeResult => ({
@@ -87,13 +92,14 @@ const metaWithGuardrailFailure = (warnings: readonly string[]): DagRunMeta => ({
 describe("closeRootSpan — ok-eval-failed arm (CRITICAL 3)", () => {
   test("marks the span ERROR with the exact eval message and the failure event", () => {
     const results = [failedJudgeResult(["accuracy"]), failedJudgeResult(["tone"])];
-    const { span, statuses, events } = captureSpan();
+    const { span, statuses, events, attributes } = captureSpan();
 
     closeRootSpan(span, outcomeFromMeta(metaWithEvalFailure(results)));
 
     expect(statuses).toHaveLength(1);
     expect(statuses[0]!.code).toBe(SpanStatusCode.ERROR);
     expect(statuses[0]!.message).toBe("Eval-judge failed: accuracy, tone");
+    expect(attributes).toEqual({ "ai.error.kind": "eval-judge-failed" });
 
     const output = events.find((e) => e.name === EVENT_NODE_OUTPUT);
     expect(output).toBeDefined();
@@ -114,13 +120,14 @@ describe("closeRootSpan — ok-eval-failed arm (CRITICAL 3)", () => {
 describe("closeRootSpan — ok-guardrail-failed arm (CRITICAL 3)", () => {
   test("marks the span ERROR with the exact guardrail message and the warning event", () => {
     const warnings = ["pii-detected:email", "injection-pattern"];
-    const { span, statuses, events } = captureSpan();
+    const { span, statuses, events, attributes } = captureSpan();
 
     closeRootSpan(span, outcomeFromMeta(metaWithGuardrailFailure(warnings)));
 
     expect(statuses).toHaveLength(1);
     expect(statuses[0]!.code).toBe(SpanStatusCode.ERROR);
     expect(statuses[0]!.message).toBe("Guardrail failed: pii-detected:email; injection-pattern");
+    expect(attributes).toEqual({ "ai.error.kind": "guardrail-failed" });
 
     const output = events.find((e) => e.name === EVENT_NODE_OUTPUT);
     expect(output).toBeDefined();

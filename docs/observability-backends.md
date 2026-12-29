@@ -16,7 +16,7 @@ This document covers how to select backends, how Foundry authentication works, w
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | — | the Application Insights resource Foundry's Tracing tab reads. Required when `foundry` is selected, under both auth modes. Secret |
 | `AZURE_AUTH_MODE` | `connection-string` | `connection-string` or `entra-id` (see [Authentication](#authentication-foundry)) |
 | `TRACE_SAMPLE_RATIO` | `1` | share of successful, retry-free runs kept, 0–1. Runs with an error or a retry are always kept. Blank reads as unset (1), never as 0 |
-| `TRACE_CONTENT` | `redacted` | what spans may carry of prompts, outputs and node data: `redacted` (nothing), `pii-scrubbed` (the built-in scrubber), `full` |
+| `TRACE_CONTENT` | `redacted` | what spans may carry of prompts, outputs, node data, tool calls and error messages: `redacted` (nothing), `pii-scrubbed` (the built-in scrubber), `full` |
 
 ```bash
 # MLflow only
@@ -107,7 +107,7 @@ The connection string is on the Application Insights resource's **Overview** pag
 
 With both backends selected, `initTracing` wraps their exporters in a `CompositeSpanExporter` that fans out each export to every child concurrently, handing the **same span instances** to each, so run, DAG and node identities agree across MLflow and Foundry (FR-011, SC-007). One backend adds no composite wrapper (SC-006); see [tracing-pipeline.md](./tracing-pipeline.md#normalizeexporter-and-the-1-unwrap-byte-for-byte-guarantee).
 
-Foundry reads the framework's vendor-neutral `gen_ai.*` and framework-owned `ai.*` span attributes as they are; nothing is translated (FR-008/FR-009). Content gating (`TRACE_CONTENT`) is applied upstream during span enrichment and applies to every backend equally (FR-012).
+Foundry reads the framework's vendor-neutral `gen_ai.*` and framework-owned `ai.*` span attributes as they are; nothing is translated (FR-008/FR-009). Content gating (`TRACE_CONTENT`) happens once, in front of both exporters (FR-012); [the content gate](./tracing-pipeline.md#the-content-gate) lists what it covers.
 
 ---
 
@@ -132,6 +132,6 @@ For the exact policy and counters (`childFailureCounts`, rate-limited logging), 
 An application that calls `runDag` itself composes the same pieces the host does (`packages/host/src/adapters/observability.ts` is the reference):
 
 1. Build the exporters: `createMlflowExporter({ url, experimentId })`, `createAzureMonitorExporter({ auth })`, or both.
-2. Build one `PersistencePolicy` and call `initTracing({ exporter: [...], policy, resource })`; `resource` names the service.
+2. Build one `PersistencePolicy` and call `initTracing({ exporter: [...], policy, contentFilter, resource })`; `resource` names the service, and `contentFilter` decides what text the exporters may see. Build the runs' `NodeContext` with the handle's `contentFilter`.
 3. For Foundry, build a `FoundryTelemetrySink` adapter (the framework never imports `applicationinsights`), and pass `new BufferedObserver(new FoundryRunSummaryObserver(sink), policy)` — **the same policy instance** — as the run's observer, `otelTracer` as its tracer.
 4. On shutdown: the tracing handle's `shutdown()` (it releases the OTel globals even if it rejects), then the observers' `close()`, then the sink's `flush()`.

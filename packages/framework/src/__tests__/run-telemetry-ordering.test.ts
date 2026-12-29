@@ -1,5 +1,6 @@
 import { afterEach, describe, test, expect } from "bun:test";
-import type { RunId, DagId } from "../types/ids.js";
+import { nodeId, type RunId, type DagId } from "../types/ids.js";
+import type { FrameworkError } from "../types/errors.js";
 import { beginRunTelemetry, closeRootSpan, startRunSpan } from "../dag-runtime/run-telemetry.js";
 import { __resetFrameworkTracer, setFrameworkTracer } from "../tracing/global-tracer.js";
 import { __resetFrameworkLogger, setFrameworkLogger } from "../logger.js";
@@ -155,13 +156,14 @@ describe("run telemetry remains secondary to DAG execution", () => {
         return fn({
           addEvent() { eventAttempts += 1; throw new Error("event down"); },
           setStatus() { statusAttempts += 1; throw new Error("status down"); },
+          setAttribute() { throw new Error("attribute down"); },
           end() { endAttempts += 1; throw new Error("end down"); },
         });
       },
     } as unknown as Parameters<typeof setFrameworkTracer>[0]);
 
     const result = await startRunSpan(dag, makeCtx({ observe() {} }), async (span) => {
-      closeRootSpan(span, { kind: "error", error: new Error("primary") });
+      closeRootSpan(span, { kind: "error", error: { kind: "validation", nodeId: nodeId("n"), message: "primary" } });
       return "authoritative";
     });
 
@@ -178,6 +180,7 @@ describe("run telemetry remains secondary to DAG execution", () => {
         return fn({
           addEvent() {},
           setStatus() {},
+          setAttribute() {},
           end() { endAttempts += 1; },
         });
       },
@@ -186,7 +189,7 @@ describe("run telemetry remains secondary to DAG execution", () => {
     cyclic.self = cyclic;
 
     const result = await startRunSpan(dag, makeCtx({ observe() {} }), async (span) => {
-      closeRootSpan(span, { kind: "error", error: cyclic });
+      closeRootSpan(span, { kind: "error", error: cyclic as unknown as FrameworkError });
       return "authoritative";
     });
 

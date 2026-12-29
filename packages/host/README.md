@@ -265,7 +265,7 @@ All configuration is via environment variables, validated at startup with Zod. T
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | — | Application Insights resource Foundry reads; required when `foundry` is selected (both auth modes). Secret |
 | `AZURE_AUTH_MODE` | `connection-string` | `connection-string` or `entra-id` (`DefaultAzureCredential`) |
 | `TRACE_SAMPLE_RATIO` | `1` | Share of ok, retry-free runs kept; errors and retries always kept |
-| `TRACE_CONTENT` | `redacted` | Prompt/output/node data on spans: `redacted`, `pii-scrubbed`, `full` |
+| `TRACE_CONTENT` | `redacted` | Prompts, outputs, node data, tool calls and error messages on spans: `redacted`, `pii-scrubbed`, `full` |
 
 ### Map fan child concurrency and budget projection
 
