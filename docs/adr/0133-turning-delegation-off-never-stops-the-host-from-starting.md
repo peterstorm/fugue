@@ -16,7 +16,7 @@ The same rehearsals changed an agent's Entra identity while a run waited for rev
 ## Decision
 
 - **A host that cannot delegate always starts.** When a capability is marked delegated, it logs one more warning at startup that names the capabilities and the keys that are not set. This holds for a dark Entra leg and for a dark delegation leg.
-- **Nothing falls back.** The capability stays delegated. A run that needs it is refused `delegation-unconfigured` (503), naming the missing keys, and the DAG's manifest says so before anyone tries. The host never uses the agent's own authority in its place.
+- **Nothing falls back.** The capability stays delegated. A user's new run that needs it is refused `delegation-unconfigured` (503), naming the missing keys, and the DAG's manifest says so before anyone tries. The host never uses the agent's own authority in its place.
 - **Code 7000110 on a refresh means re-authorization.** The run parks with reason `refused`, and completes once its initiator has re-authorized as the agent's current identity. On any other grant the code is still a configuration fault, since no stored credential is involved.
 
 Rejected: a separate key for the emergency stop, which would let the boot refusal stay. It would be one more setting to know about in an emergency, and unsetting the others would still stop the host from starting.
@@ -27,5 +27,6 @@ Rejected: recording the Entra identity with the stored credential, and comparing
 
 - Both emergency steps work as the runbook describes.
 - A deployment that forgets a delegation key now starts. The mistake shows in the startup log, in the manifest and in the first delegated run, no longer as a failed start.
-- Broken values still refuse the boot: a capability the catalog does not have, a bad permission, or an incomplete Entra leg.
-- Microsoft's public list of error codes does not have 7000110. If its meaning changed, the worst case is a run that waits for a re-authorization that is then refused with the real reason.
+- A delegated run already waiting for review fails for good (`authority-unconfigured`) if it is approved while delegation is off, and its stored credential is deleted. The startup warning says so. To keep such runs, do not approve them until delegation is back on.
+- Broken values still refuse the boot: a capability the catalog does not have, a bad permission, or an Entra leg that has both `ENTRA_TENANT_ID` and `ENTRA_AGENT_IDENTITIES` set but is incomplete or inconsistent.
+- Microsoft's public list of error codes does not have 7000110. If its meaning changed, the worst case is a run that waits for a re-authorization that is then refused with the real reason. The host logs the codes of every refused refresh (`entra-refresh-refused`), because the parked run says only `refused`.

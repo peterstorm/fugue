@@ -39,7 +39,7 @@ Option 3.
   - A delegated override names its own permissions (ADR 0106): never inherited from the catalog, never `.default`.
   - An app override keeps none.
   - The catalog that results is the one every reader sees, so INV-2 keeps one owner. The manifest publishes the effective mode and permissions. A suspended run admitted under the other mode fails `authority-changed` or `permissions-changed` at its next slice (ADR 0105, 0106).
-- **A contradiction is a boot warning.** On a brokered host, an override can mark a capability delegated while delegation is not wired. The host starts and warns, naming the capabilities and the keys that would wire delegation, and every run needing one is refused `delegation-unconfigured`. This ADR first refused the boot here; [ADR-0133](0133-turning-delegation-off-never-stops-the-host-from-starting.md) changed that, because it also stopped an operator from turning delegation off.
+- **A contradiction is a boot warning.** On a brokered host, an override can mark a capability delegated while delegation is not wired. The host starts and warns, naming the capabilities and the keys that would wire delegation, and a user's new run needing one is refused `delegation-unconfigured`. This ADR first refused the boot here; [ADR-0133](0133-turning-delegation-off-never-stops-the-host-from-starting.md) changed that, because it also stopped an operator from turning delegation off.
 - **Unbrokered hosts ignore it.** A host without `REALM_JWT_ISSUER` brokers nothing. Its one boot warning names `CAPABILITY_AUTHORITY` among the keys it ignores.
   - A malformed override still refuses the boot there, as a malformed embedder catalog does.
 

@@ -676,10 +676,11 @@ describe("undelegatedOverridesWarning — CAPABILITY_AUTHORITY marking delegated
     expect(undelegatedOverridesWarning(legsOf({}).entra, [])).toBeUndefined();
   });
 
-  it("a dark delegation leg → names every capability marked delegated, the refusal its runs get and every delegation key unset", () => {
+  it("a dark delegation leg → names every capability marked delegated, what happens to new and waiting runs and every delegation key unset", () => {
     expect(undelegatedOverridesWarning(legsOf({ ...APP_REGISTRATION_ENV, DELEGATED_SCOPE: "access_agent" }).entra, DELEGATED)).toBe(
       "CAPABILITY_AUTHORITY marks msgraph:sites.read, msgraph:mail.send delegated, but this host does not delegate: " +
-        "a run that needs one is refused delegation-unconfigured, never run as the agent itself " +
+        "a user's new run that needs one is refused delegation-unconfigured, and a run already waiting for review " +
+        "fails for good if it is approved now; neither runs as the agent itself " +
         "(set DELEGATED_CUSTODY_KEYS, DELEGATED_CLIENT_APPS to delegate)",
     );
   });

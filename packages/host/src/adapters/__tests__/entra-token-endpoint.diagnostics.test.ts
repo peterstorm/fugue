@@ -1,14 +1,17 @@
 /**
- * The two Entra token-endpoint failures the classifier cannot tell from an
- * outage, each logged before it is handed over as `network`:
+ * The Entra token-endpoint diagnostics. Two failures the classifier cannot tell
+ * from an outage, each logged before it is handed over as `network`:
  *
  * - a 2xx whose access_token or expires_in cannot be read (an Entra contract
  *   change): a warning naming the grant and the status;
  * - a transport failure that is no deadline (a transport defect): a warning
  *   naming the grant and the thrown value's name.
  *
- * Neither line carries body or message text (FR-022). Every other outcome
- * (a credential, a status failure, a timeout, offline_access not granted)
+ * And a refresh Entra refuses with AADSTS codes, which its fault does not carry:
+ * a warning naming the status and the codes.
+ *
+ * No line carries body or message text (FR-022). Every other outcome
+ * (a credential, any other status failure, a timeout, offline_access not granted)
  * logs nothing, and a throwing log never makes a grant reject.
  */
 
@@ -89,6 +92,42 @@ describe("a non-deadline transport failure is logged by name, then handed over a
   }
 });
 
+describe("a refused refresh is logged with the AADSTS codes its fault does not carry", () => {
+  const refusing = (error: string, error_codes: readonly unknown[]) =>
+    answering(async () => ({ status: 400, json: { error, error_codes, error_description: BODY_SENTINEL } }));
+
+  for (const [why, error, code] of [
+    ["the agent's Entra identity changed (ADR-0133)", "invalid_client", 7000110],
+    ["the user's account is disabled", "invalid_grant", 50057],
+  ] as const) {
+    test(`${why}: warns with the status and code ${code}, no body text`, async () => {
+      const { result, logs } = await run("refresh", refusing(error, [code]));
+      expect(result).toEqual({ ok: false, error: { kind: "reauthorization-required", reason: "refused" } });
+      expect(logs).toEqual([{ level: "warn", msg: "entra-refresh-refused", data: { status: 400, aadsts: [code] } }]);
+      expect(JSON.stringify(logs)).not.toContain(BODY_SENTINEL);
+    });
+  }
+
+  test("an entry that is no AADSTS code is left out", async () => {
+    const { logs } = await run("refresh", refusing("invalid_grant", [BODY_SENTINEL, -1, 1.5, 50057]));
+    expect(logs).toEqual([{ level: "warn", msg: "entra-refresh-refused", data: { status: 400, aadsts: [50057] } }]);
+  });
+
+  test("a refresh fault that names its own cause is not logged here: a federation mismatch, a missing consent, an outage", async () => {
+    const mismatch = await run("refresh", refusing("invalid_client", [700213]));
+    const consent = await run("refresh", refusing("invalid_grant", [65001]));
+    const outage = await run("refresh", answering(async () => ({ status: 503, json: { error_codes: [50057] } })));
+    expect([...mismatch.logs, ...consent.logs, ...outage.logs]).toEqual([]);
+  });
+
+  for (const grant of ["client_credentials", "on-behalf-of"] as const) {
+    test(`${grant}: the same answer logs nothing, since no stored credential was refused`, async () => {
+      const { logs } = await run(grant, refusing("invalid_grant", [50057]));
+      expect(logs).toEqual([]);
+    });
+  }
+});
+
 // ── Everything else is silent ────────────────────────────────────────────────
 
 describe("every other outcome logs nothing", () => {
@@ -128,11 +167,17 @@ describe("a log that throws never makes a grant reject", () => {
   };
 
   for (const grant of GRANT_NAMES) {
-    test(`${grant}: both diagnostics fall back and the grant still answers network`, async () => {
+    test(`${grant}: both outage diagnostics fall back and the grant still answers network`, async () => {
       const unreadable = answering(async () => ({ status: 200, json: {} }));
       const failing = answering(() => Promise.reject(new TypeError("boom")));
       expect(await GRANTS[grant]({ http: unreadable, logger: throwing }, liveSignal())).toEqual({ ok: false, error: NETWORK });
       expect(await GRANTS[grant]({ http: failing, logger: throwing }, liveSignal())).toEqual({ ok: false, error: NETWORK });
     });
   }
+
+  test("refresh: the refusal's diagnostic falls back and the answer is still re-authorization", async () => {
+    const http = answering(async () => ({ status: 400, json: { error: "invalid_grant", error_codes: [50057] } }));
+    const error = { kind: "reauthorization-required", reason: "refused" } as const;
+    expect(await GRANTS.refresh({ http, logger: throwing }, liveSignal())).toEqual({ ok: false, error });
+  });
 });

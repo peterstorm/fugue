@@ -455,14 +455,18 @@ export const unwiredLegsWarning = (legs: AuthorityLegs): string | undefined => {
  * and the keys that would wire delegation; `undefined` when none is marked or
  * the host delegates. A warning and never a refused boot (ADR-0133): unsetting
  * one of those keys is how an operator stops delegation, and a refused boot
- * would leave the workers that still hold it running. Every run needing one is
- * refused delegation-unconfigured. Keys and names only (NFR-014).
+ * would leave the workers that still hold it running. A user's new run needing
+ * one is refused delegation-unconfigured (any other caller's is refused
+ * delegated-capability-requires-user, as on a delegating host); a waiting one
+ * that is approved fails authority-unconfigured and its custody is deleted.
+ * Keys and names only (NFR-014).
  */
 export const undelegatedOverridesWarning = (entra: EntraLeg, delegated: readonly CapabilityName[]): string | undefined => {
   const delegation = delegationOf(entra);
   return delegated.length === 0 || delegation.kind === "delegating"
     ? undefined
     : `CAPABILITY_AUTHORITY marks ${delegated.join(", ")} delegated, but this host does not delegate: ` +
-        "a run that needs one is refused delegation-unconfigured, never run as the agent itself " +
+        "a user's new run that needs one is refused delegation-unconfigured, and a run already waiting for review " +
+        "fails for good if it is approved now; neither runs as the agent itself " +
         `(set ${delegation.missing.join(", ")} to delegate)`;
 };

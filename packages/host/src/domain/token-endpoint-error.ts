@@ -127,7 +127,9 @@ const classifyApp = (response: AppResponse): AppAcquisitionFault => {
 /**
  * Entra refusing the client rather than the user (e.g. AADSTS 7000215, 700016,
  * 70003, 500011): host configuration, so a delegated grant answers as
- * client_credentials does; no user re-authorization fixes any.
+ * client_credentials does; no user re-authorization fixes any. The exception is
+ * ISSUED_TO_ANOTHER_CLIENT on a refresh, which arrives as invalid_client but
+ * faults the stored credential.
  */
 const CLIENT_FAULT_ERRORS: ReadonlySet<OAuthErrorCode> = new Set([
   "invalid_client",
