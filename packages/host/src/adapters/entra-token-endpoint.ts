@@ -13,7 +13,8 @@
  * challenge (ADR-0111), never response text (FR-022). A 2xx without a readable
  * credential and a non-deadline transport failure look like an outage to the
  * classifier, so each is logged first (grant + status or thrown name only). A
- * refused `claims` value is logged by length only (INV-3).
+ * refused `claims` value is logged by length only (INV-3). A refresh Entra
+ * refuses is logged with its AADSTS codes: the fault says only `refused`.
  *
  * This module's own outcomes: a non-GUID tenant is
  * unconfigured{ENTRA_TENANT_ID} with zero egress; an on-behalf-of 2xx without
@@ -21,7 +22,7 @@
  * refresh_token (write-once custody, D1).
  */
 
-import { claimsField, err, ok, parseClaimsChallenge, type ClaimsChallenge, type Result } from "@fuguejs/framework";
+import { claimsField, err, ok, parseAadstsCode, parseClaimsChallenge, type ClaimsChallenge, type Result } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import { z } from "zod";
 import type {
@@ -158,6 +159,7 @@ type RequestFailure = { readonly kind: "tenant-rejected" } | TokenEndpointFailur
 const ANSWER_UNREADABLE = "entra-token-answer-unreadable";
 const TRANSPORT_FAILED = "entra-token-transport-failed";
 const CLAIMS_REFUSED = "entra-token-claims-refused";
+const REFRESH_REFUSED = "entra-refresh-refused";
 
 /** A network failure's cause would be lost to the classifier, so it is logged first. */
 const unansweredFailureOf = (logger: LogPort, grant: TokenEndpointGrant, unanswered: Unanswered): TokenEndpointFailure => {
@@ -276,6 +278,16 @@ const appFaultOf = (failure: RequestFailure): AppAcquisitionFault =>
 const delegatedFaultOf = (grant: "on-behalf-of" | "refresh", failure: RequestFailure): DelegatedGrantFault =>
   failure.kind === "tenant-rejected" ? TENANT_REJECTED : classifyTokenEndpointError({ hop: "entra", grant, failure });
 
+/**
+ * The codes behind a refresh that ends in re-authorization, which the fault does not carry: they tell a
+ * disabled account from an agent whose Entra identity changed (ADR-0133). Silent when Entra sent none.
+ */
+const logRefusedRefresh = (logger: LogPort, failure: RequestFailure, fault: DelegatedGrantFault): void => {
+  if (failure.kind !== "status" || fault.kind !== "reauthorization-required") return;
+  const aadsts = failure.errorCodes.filter((code) => parseAadstsCode(code) !== undefined);
+  if (aadsts.length > 0) logWithoutThrowing(logger, "warn", REFRESH_REFUSED, { status: failure.status, aadsts });
+};
+
 // ── The grants ───────────────────────────────────────────────────────────────
 
 export const requestClientCredentials = async (
@@ -311,5 +323,8 @@ export const requestRefresh = async (
 ): Promise<Result<AcquiredCredential, DelegatedGrantFault>> => {
   const form = refreshForm(client, refresh, delegated);
   const issued = await request(endpoint, "refresh", client.tenant, form, acquiredCredentialOf, signal);
-  return issued.ok ? issued : err(delegatedFaultOf("refresh", issued.error));
+  if (issued.ok) return issued;
+  const fault = delegatedFaultOf("refresh", issued.error);
+  logRefusedRefresh(endpoint.logger, issued.error, fault);
+  return err(fault);
 };

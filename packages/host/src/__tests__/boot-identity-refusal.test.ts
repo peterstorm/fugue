@@ -9,7 +9,8 @@
  * connects, any router is built or any socket is bound. The removed
  * ENTRA_CLIENT_ID is refused by name in every leg state. With no ENTRA_* key,
  * or only one presence key, the leg stays dark and fail-closed: the host boots
- * with one warning naming the missing key.
+ * with one warning naming the missing key, and a second one when
+ * CAPABILITY_AUTHORITY marks a capability delegated (ADR-0133).
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -267,19 +268,32 @@ const DELEGATION_LEG = {
 const MAIL_DELEGATED = JSON.stringify({ [MAIL_CAPABILITY]: { authority: "delegated", permissions: ["Mail.Send"] } });
 
 describe("createHost — CAPABILITY_AUTHORITY changes how a capability is authorized, at boot (ADR-0108)", () => {
-  test("marking a capability delegated on a host whose delegation leg is dark refuses to boot, naming it and the keys to set", async () => {
-    const booted = await boot({ ...BROKERED, ...ENTRA_LEG, CAPABILITY_AUTHORITY: MAIL_DELEGATED });
-    const error = refusalOf(booted);
-    expect(error).toEqual({
-      kind: "identity-config-invalid",
-      faults: [{
-        kind: "delegation-required-by-override",
-        capabilities: [MAIL_CAPABILITY],
-        missing: ["DELEGATED_CUSTODY_KEYS", "DELEGATED_CLIENT_APPS", "DELEGATED_SCOPE"],
-      }],
+  test.each([
+    ["the delegation leg is dark", {}, "DELEGATED_CUSTODY_KEYS, DELEGATED_CLIENT_APPS, DELEGATED_SCOPE"],
+    ["DELEGATED_SCOPE is unset to stop delegation", { ...DELEGATION_LEG, DELEGATED_SCOPE: undefined }, "DELEGATED_SCOPE"],
+    ["ENTRA_AGENT_IDENTITIES is unset (the kill switch)", { ...DELEGATION_LEG, ENTRA_AGENT_IDENTITIES: undefined }, "ENTRA_AGENT_IDENTITIES"],
+    ["ENTRA_TENANT_ID is unset (the kill switch)", { ...DELEGATION_LEG, ENTRA_TENANT_ID: undefined }, "ENTRA_TENANT_ID"],
+  ])("ADR-0133: a capability marked delegated while %s boots with one warning, and the manifest still says delegated and unconfigured", async (_case, change, missing) => {
+    const booted = await harness.boot({
+      env: { ...BROKERED, ...ENTRA_LEG, ...change, CAPABILITY_AUTHORITY: MAIL_DELEGATED },
+      loader: mailDagLoader().loader,
     });
-    expect(formatHostError(error)).toContain(`CAPABILITY_AUTHORITY marks '${MAIL_CAPABILITY}' delegated`);
-    expectRefusedBeforeBuild(booted);
+    expect(booted.result.ok).toBe(true);
+    const warnings = booted.logs.filter((l) => l.level === "warn" && l.msg.includes("this host does not delegate"));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.msg).toContain(`CAPABILITY_AUTHORITY marks ${MAIL_CAPABILITY} delegated`);
+    expect(warnings[0]?.msg).toContain(`(set ${missing} to delegate)`);
+
+    const res = await getAsAdmin(booted, `/dags/${MAIL_DAG}/manifest`);
+    expect(res.status).toBe(200);
+    const manifest: unknown = await res.json();
+    // Still delegated: a capability never falls back to the agent's own authority.
+    expect(manifest).toMatchObject({
+      authority: {
+        capabilities: [{ capability: MAIL_CAPABILITY, mode: "delegated" }],
+        delegatedHeader: { kind: "delegation-unconfigured" },
+      },
+    });
   });
 
   test("an override the catalog cannot take refuses to boot as capability-catalog-invalid, before the identity topology", async () => {

@@ -49,12 +49,13 @@ import type { RealmJwtDeps } from "./http/middleware/auth.js";
 import type { AuthenticatedUser, Team } from "./domain/auth.js";
 import {
   CAPABILITY_CATALOG,
+  delegatedOverridesOf,
   loadCapabilityCatalog,
   type AuthorityOverridesSource,
   type CapabilityCatalogInvalid,
 } from "./domain/capability-catalog.js";
 import type { CapabilityCatalog, EntraClientId, IdentityTransports } from "./domain/run-authority-contract.js";
-import { unbrokeredIdentityWarning, unwiredLegsWarning } from "./domain/authority-legs.js";
+import { unbrokeredIdentityWarning, undelegatedOverridesWarning, unwiredLegsWarning } from "./domain/authority-legs.js";
 import { createRouter } from "./http/router.js";
 import { configuredReviewPage, reviewPageSettingsOf } from "./http/review-page.js";
 import type { RouterDeps } from "./http/router.js";
@@ -218,18 +219,22 @@ const warnEmptyScopePolicy = (config: HostConfig, logger: SyncLogger): void => {
 
 /**
  * Read from the wiring's own `brokering` and `legs`, never re-planned (IN-21):
- * ignored identity keys (NFR-020), dark legs (AD-3), an inert or empty scope policy.
+ * ignored identity keys (NFR-020), dark legs (AD-3), capabilities marked delegated
+ * on a host that does not delegate (ADR-0133), an inert or empty scope policy.
  */
 const warnIdentityTopology = (config: HostConfig, wiring: Pick<RunAuthorityWiring, "legs" | "brokering">, logger: SyncLogger): void => {
-  if (wiring.brokering.kind === "unbrokered") {
+  const { brokering, legs } = wiring;
+  if (brokering.kind === "unbrokered") {
     warnInertScopePolicy(config, logger);
     const ignoredIdentity = unbrokeredIdentityWarning(config);
     if (ignoredIdentity !== undefined) logger.warn(ignoredIdentity);
     return;
   }
   warnEmptyScopePolicy(config, logger);
-  const unwiredWarning = unwiredLegsWarning(wiring.legs);
+  const unwiredWarning = unwiredLegsWarning(legs);
   if (unwiredWarning !== undefined) logger.warn(unwiredWarning);
+  const undelegatedWarning = undelegatedOverridesWarning(brokering.entra, delegatedOverridesOf(config.CAPABILITY_AUTHORITY, brokering.catalog));
+  if (undelegatedWarning !== undefined) logger.warn(undelegatedWarning);
 };
 
 /**

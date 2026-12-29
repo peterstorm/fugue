@@ -22,7 +22,8 @@
  *   challenge (ADR-0111): text the parser refuses, a non-string, or an
  *   oversized value is dropped, and no other body text rides along; a value
  *   present but refused is warned once naming the grant, the status and its
- *   length, never its text (INV-3), and a valid or absent one logs nothing
+ *   length, never its text (INV-3), and a valid or absent one logs nothing about
+ *   claims
  */
 
 import { describe, expect, test } from "bun:test";
@@ -599,6 +600,10 @@ describe("an error body's claims challenge", () => {
     );
   });
 
+  /** A refused refresh also logs its codes (entra-token-endpoint.diagnostics.test.ts); its claims add nothing. */
+  const refreshRefusal = (grant: GrantName) =>
+    grant === "refresh" ? [{ level: "warn" as const, msg: "entra-refresh-refused", data: { status: 400, aadsts: [50076] } }] : [];
+
   test("a claims value present but refused is dropped and warned once, naming the grant, the status and its length, never its text", async () => {
     const OVERSIZED = JSON.stringify({ access_token: { capolids: { essential: true, values: [`${DESCRIPTION_SENTINEL}-${"x".repeat(2048)}`] } } });
     const NOT_JSON = `not json ${DESCRIPTION_SENTINEL}`;
@@ -610,19 +615,20 @@ describe("an error body's claims challenge", () => {
         expect(result).toEqual({ ok: false, error: classified(grant, expectedFailure(400, "interaction_required", [50076])) });
         expect(logs).toEqual([
           { level: "warn", msg: "entra-token-claims-refused", data: typeof claims === "string" ? { grant, status: 400, length: claims.length } : { grant, status: 400 } },
+          ...refreshRefusal(grant),
         ]);
         expect(JSON.stringify(logs)).not.toContain(DESCRIPTION_SENTINEL);
       }
     }
   });
 
-  test("a valid challenge, or no claims at all, logs nothing", async () => {
+  test("a valid challenge, or no claims at all, logs nothing about claims", async () => {
     for (const grant of GRANT_NAMES) {
       for (const json of [STEP_UP_BODY, { error: "interaction_required", error_codes: [50076] }]) {
         const { logger, logs } = collectLogs();
         const { http } = scriptedTransport({ status: 400, json });
         await GRANTS[grant]({ http, logger }, liveSignal());
-        expect(logs).toEqual([]);
+        expect(logs).toEqual(refreshRefusal(grant));
       }
     }
   });

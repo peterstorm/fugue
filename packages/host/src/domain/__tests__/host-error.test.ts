@@ -387,11 +387,6 @@ const EVERY_IDENTITY_FAULT: NonEmptyArray<IdentityConfigFault> = [
     agentClientIds: ["fugue-agent-x", "fugue-agent-y"].map(agentClientIdOf),
   },
   { kind: "custody-max-exceeds-run-ttl", maxSec: 86_401, runTtlSec: 86_400 },
-  {
-    kind: "delegation-required-by-override",
-    capabilities: ["msgraph:sites.read", "dynamics:read"],
-    missing: ["DELEGATED_CUSTODY_KEYS", "DELEGATED_SCOPE"],
-  },
 ];
 
 const identityInvalid = (faults: NonEmptyArray<IdentityConfigFault>): HostError => ({ kind: "identity-config-invalid", faults });
@@ -450,8 +445,6 @@ describe("identity-config-invalid (AS-013, AS-033 boot refusal)", () => {
     expect(lines.get("custody-max-exceeds-run-ttl")).toContain("DELEGATED_CUSTODY_MAX_SEC");
     expect(lines.get("custody-max-exceeds-run-ttl")).toContain("86401");
     expect(lines.get("custody-max-exceeds-run-ttl")).toContain("86400");
-    expect(lines.get("delegation-required-by-override")).toContain("CAPABILITY_AUTHORITY marks 'msgraph:sites.read', 'dynamics:read' delegated");
-    expect(lines.get("delegation-required-by-override")).toContain("set DELEGATED_CUSTODY_KEYS, DELEGATED_SCOPE, or mark them app");
   });
 
   test("is disclosed as a server fault: the generic message to the caller, the named faults to the log", () => {
@@ -506,18 +499,6 @@ describe("identity-config-invalid (AS-013, AS-033 boot refusal)", () => {
     ["a custody max that is not a number", {
       kind: "identity-config-invalid",
       faults: [{ kind: "custody-max-exceeds-run-ttl", maxSec: "7d", runTtlSec: 60 }],
-    }],
-    ["delegated authority unwired naming no capability", {
-      kind: "identity-config-invalid",
-      faults: [{ kind: "delegation-required-by-override", capabilities: [], missing: ["DELEGATED_SCOPE"] }],
-    }],
-    ["delegated authority unwired naming a key that does not wire delegation", {
-      kind: "identity-config-invalid",
-      faults: [{ kind: "delegation-required-by-override", capabilities: ["msgraph:a"], missing: ["REALM_JWT_ISSUER"] }],
-    }],
-    ["delegated authority unwired without its keys", {
-      kind: "identity-config-invalid",
-      faults: [{ kind: "delegation-required-by-override", capabilities: ["msgraph:a"] }],
     }],
   ])("refuses a malformed identity-config-invalid: %s", (_case, candidate) => {
     expect(parseHostError(candidate)).toBeUndefined();

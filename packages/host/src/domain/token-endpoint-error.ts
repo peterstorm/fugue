@@ -15,6 +15,7 @@
  *                        AADSTS 70021                federation-rejected{unknown}
  *   entra, on-behalf-of  AADSTS 65001, 82014         unconfigured{delegated-permission-consent, rejected} (D8 b)
  *   or refresh
+ *   entra, refresh       AADSTS 7000110              reauthorization-required{refused, claims?} (ADR-0133)
  *   entra, on-behalf-of  invalid_client,             federation-rejected{unknown}, the first AADSTS
  *   or refresh           unauthorized_client,        code riding along: client_credentials' Entra row
  *                        unsupported_grant_type,
@@ -84,6 +85,13 @@ const FEDERATION_REJECTIONS: ReadonlyMap<number, FederationRejectionReason> = ne
 /** Missing admin consent of the blueprint's delegated permissions (D8 b). */
 const CONSENT_CODES: ReadonlySet<number> = new Set([65001, 82014]);
 
+/**
+ * Entra refusing a refresh credential that was issued to another client. Not in
+ * Microsoft's published table; observed live when an agent's Entra identity, or
+ * the identity model, changed while the run was parked (ADR-0133).
+ */
+const ISSUED_TO_ANOTHER_CLIENT = 7000110;
+
 const aadstsCodesOf = (failure: StatusFailure): readonly AadstsCode[] =>
   failure.errorCodes.flatMap((entry) => {
     const code = parseAadstsCode(entry);
@@ -119,7 +127,9 @@ const classifyApp = (response: AppResponse): AppAcquisitionFault => {
 /**
  * Entra refusing the client rather than the user (e.g. AADSTS 7000215, 700016,
  * 70003, 500011): host configuration, so a delegated grant answers as
- * client_credentials does; no user re-authorization fixes any.
+ * client_credentials does; no user re-authorization fixes any. The exception is
+ * ISSUED_TO_ANOTHER_CLIENT on a refresh, which arrives as invalid_client but
+ * faults the stored credential.
  */
 const CLIENT_FAULT_ERRORS: ReadonlySet<OAuthErrorCode> = new Set([
   "invalid_client",
@@ -139,7 +149,10 @@ const classifyDelegated = (response: DelegatedResponse): DelegatedGrantFault => 
   if (codes.some((c) => CONSENT_CODES.has(c))) {
     return { kind: "unconfigured", why: "rejected", keys: ["delegated-permission-consent"] };
   }
-  if (settled.error !== undefined && CLIENT_FAULT_ERRORS.has(settled.error)) return unknownFederationRejection(codes);
+  // `invalid_client` by its error string, but the client is sound and the custody is the old
+  // identity's: a re-authorization exchanges a new user token as the current one (ADR-0133).
+  const heldForAnotherClient = response.grant === "refresh" && codes.some((c) => c === ISSUED_TO_ANOTHER_CLIENT);
+  if (!heldForAnotherClient && settled.error !== undefined && CLIENT_FAULT_ERRORS.has(settled.error)) return unknownFederationRejection(codes);
   // Every other settled answer (invalid_grant, interaction_required, consent_required, IN-2's
   // default) is Entra refusing the delegated grant, with its claims challenge if any (ADR-0111).
   return { kind: "reauthorization-required", reason: "refused", ...claimsField(settled.claims) };

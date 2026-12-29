@@ -1,7 +1,7 @@
 # ADR-0108: A deployment sets a capability's authority mode by configuration, never its existence
 
 ## Status
-Accepted (2026-12-06). Closes issue #80 item 4. Amends [ADR-0094](0094-per-capability-authority-mode-no-user-exchange.md): "a deployment adds one through a data catalog" no longer holds for the built-in capabilities, which a deployment can now mark `delegated` with the `CAPABILITY_AUTHORITY` key. ADR-0094's single catalog, single reader (INV-2) and no-default rule stand.
+Accepted (2026-12-06). Closes issue #80 item 4. Amends [ADR-0094](0094-per-capability-authority-mode-no-user-exchange.md): "a deployment adds one through a data catalog" no longer holds for the built-in capabilities, which a deployment can now mark `delegated` with the `CAPABILITY_AUTHORITY` key. ADR-0094's single catalog, single reader (INV-2) and no-default rule stand. Amended by [ADR-0133](0133-turning-delegation-off-never-stops-the-host-from-starting.md): a host that cannot delegate starts with a warning.
 
 ## Context
 
@@ -39,8 +39,7 @@ Option 3.
   - A delegated override names its own permissions (ADR 0106): never inherited from the catalog, never `.default`.
   - An app override keeps none.
   - The catalog that results is the one every reader sees, so INV-2 keeps one owner. The manifest publishes the effective mode and permissions. A suspended run admitted under the other mode fails `authority-changed` or `permissions-changed` at its next slice (ADR 0105, 0106).
-- **A contradiction refuses the boot.** On a brokered host, an override marking a capability delegated while delegation is not wired is refused `identity-config-invalid` (`delegation-required-by-override`). The fault names the capabilities and the keys that would wire delegation (`delegatedOverridesFault` in `authority-legs.ts`). Without this check, every run needing the capability would be refused `delegation-unconfigured`.
-  - This check applies only to the override. The code catalog delegates nothing, and an embedder's catalog is the product's own decision.
+- **A contradiction is a boot warning.** On a brokered host, an override can mark a capability delegated while delegation is not wired. The host starts and warns, naming the capabilities and the keys that would wire delegation, and a user's new run needing one is refused `delegation-unconfigured`. This ADR first refused the boot here; [ADR-0133](0133-turning-delegation-off-never-stops-the-host-from-starting.md) changed that, because it also stopped an operator from turning delegation off.
 - **Unbrokered hosts ignore it.** A host without `REALM_JWT_ISSUER` brokers nothing. Its one boot warning names `CAPABILITY_AUTHORITY` among the keys it ignores.
   - A malformed override still refuses the boot there, as a malformed embedder catalog does.
 
@@ -50,7 +49,7 @@ Option 3.
 - A stock binary serves the built-in capabilities delegated. Under Agent ID that is what makes mail and SharePoint usable at all.
 - Onboarding a capability for delegation (issue #80 item 2) becomes: consent its permissions, then set one key.
 - The e2e kit no longer needs its own entry point: that script is deleted, and `run-host.sh` sets `CAPABILITY_AUTHORITY` from what `provision-delegation.sh` recorded.
-- Every mistake in the key is a boot refusal that names it, never a runtime surprise.
+- Every mistake in the key's own content is a boot refusal that names it, never a runtime surprise.
 
 **Negative:**
 - A capability's mode can now differ between deployments of the same code. The manifest is where a client learns which mode applies; the code catalog no longer says it for every deployment.

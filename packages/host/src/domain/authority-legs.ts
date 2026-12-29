@@ -388,30 +388,6 @@ export const delegatedAudienceFor = (directory: EntraDirectory, agent: AgentClie
   return audience === undefined ? err({ kind: "agent-unmapped", agentClientId: agent }) : ok(audience);
 };
 
-/**
- * The boot refusal for CAPABILITY_AUTHORITY marking capabilities delegated
- * (`delegated`, in the order it names them) on a brokered host that cannot
- * delegate (ADR-0108). The operator set two things that contradict each
- * other, so the boot names both the capabilities and the keys that would wire
- * delegation, rather than every run needing one being refused
- * delegation-unconfigured. `undefined` when none is marked delegated, when the
- * host delegates, or when it brokers nothing (its boot warning names the key
- * as ignored). The code catalog marks none delegated, and an embedder's
- * catalog is the product's own: neither is checked here.
- */
-export const delegatedOverridesFault = (
-  realmIssuer: string | undefined,
-  entra: EntraLeg,
-  delegated: readonly CapabilityName[],
-): IdentityConfigFault | undefined => {
-  const [first, ...rest] = delegated;
-  if (realmIssuer === undefined || first === undefined) return undefined;
-  const delegation = delegationOf(entra);
-  return delegation.kind === "delegating"
-    ? undefined
-    : { kind: "delegation-required-by-override", capabilities: [first, ...rest], missing: delegation.missing };
-};
-
 /** The dark-leg rule: minting is wired iff both legs are; dark names every missing key of both, Keycloak's first. */
 export const mintLegsOf = (legs: AuthorityLegs): MintLegs => {
   const { keycloak, entra } = legs;
@@ -471,4 +447,26 @@ export const unwiredLegsWarning = (legs: AuthorityLegs): string | undefined => {
     ? undefined
     : "capability authority leg(s) not wired — remain fail-closed (assigned scopes surface " +
         `authority-unavailable{authority-unconfigured}): ${dark.join("; ")}`;
+};
+
+/**
+ * The boot warning of a brokered host that does not delegate while
+ * CAPABILITY_AUTHORITY marks capabilities delegated (`delegated`), naming them
+ * and the keys that would wire delegation; `undefined` when none is marked or
+ * the host delegates. A warning and never a refused boot (ADR-0133): unsetting
+ * one of those keys is how an operator stops delegation, and a refused boot
+ * would leave the workers that still hold it running. A user's new run needing
+ * one is refused delegation-unconfigured (any other caller's is refused
+ * delegated-capability-requires-user, as on a delegating host); a waiting one
+ * that is approved fails authority-unconfigured and its custody is deleted.
+ * Keys and names only (NFR-014).
+ */
+export const undelegatedOverridesWarning = (entra: EntraLeg, delegated: readonly CapabilityName[]): string | undefined => {
+  const delegation = delegationOf(entra);
+  return delegated.length === 0 || delegation.kind === "delegating"
+    ? undefined
+    : `CAPABILITY_AUTHORITY marks ${delegated.join(", ")} delegated, but this host does not delegate: ` +
+        "a user's new run that needs one is refused delegation-unconfigured, and a run already waiting for review " +
+        "fails for good if it is approved now; neither runs as the agent itself " +
+        `(set ${delegation.missing.join(", ")} to delegate)`;
 };
