@@ -101,11 +101,14 @@ const inMemoryRunStore = () => {
   };
 };
 
+const NEVER_HELD: Pick<RunQueuePort, "isHeld"> = { isHeld: async () => ok(false) };
+
 /** A queue whose processor is set by the service consumer; drains FIFO. */
 const inMemoryRunQueue = (acquireLease: (runId: RunId) => RunLease) => {
   const pending: RunId[] = [];
   let processor: ((lease: RunLease) => Promise<Result<void, HostError>>) | null = null;
   const port: RunQueuePort = {
+    ...NEVER_HELD,
     async enqueue(runId) {
       pending.push(runId);
       return ok(undefined);
@@ -988,7 +991,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     const delivered: RunId[] = [];
     const service = createTestService({
       runStore: uncertainStore,
-      runQueue: { async enqueue(runId) { delivered.push(runId); return ok(undefined); } },
+      runQueue: { ...NEVER_HELD, async enqueue(runId) { delivered.push(runId); return ok(undefined); } },
       decisions: inMemoryDecisionStore().port,
       tenant: TENANT,
       notifier: recordingNotifier().port,
@@ -1009,6 +1012,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     const delivered: RunId[] = [];
     let failEnqueue = true;
     const queue: RunQueuePort = {
+      ...NEVER_HELD,
       async enqueue(runId) {
         if (failEnqueue) return err({ kind: "redis-unavailable", operation: "initial enqueue" });
         delivered.push(runId);
@@ -1053,14 +1057,14 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     };
     const beforeRestart = createTestService({
       ...common,
-      runQueue: { async enqueue() { return err({ kind: "redis-unavailable", operation: "queue down" }); } },
+      runQueue: { ...NEVER_HELD, async enqueue() { return err({ kind: "redis-unavailable", operation: "queue down" }); } },
     });
     expect((await beforeRestart.start()).ok).toBe(true);
 
     const delivered: RunId[] = [];
     const afterRestart = createTestService({
       ...common,
-      runQueue: { async enqueue(runId) { delivered.push(runId); return ok(undefined); } },
+      runQueue: { ...NEVER_HELD, async enqueue(runId) { delivered.push(runId); return ok(undefined); } },
     });
     expect(await afterRestart.reconcileActiveRuns()).toEqual(ok([
       { kind: "woken", runId: "restart-run" as RunId },
@@ -1111,7 +1115,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     const ids = [corruptRunId, healthyRunId];
     const service = createTestService({
       runStore: inspectingStore,
-      runQueue: { async enqueue(runId) { delivered.push(runId); return ok(undefined); } },
+      runQueue: { ...NEVER_HELD, async enqueue(runId) { delivered.push(runId); return ok(undefined); } },
       decisions: inMemoryDecisionStore().port,
       tenant: TENANT,
       notifier: recordingNotifier().port,
@@ -1131,6 +1135,35 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
       { kind: "woken", runId: healthyRunId },
     ]));
     expect(delivered).toEqual([healthyRunId]);
+  });
+
+  /** A started run whose lease answers as `held`. */
+  const startedRunHeldAs = async (held: Result<boolean, HostError>) => {
+    const world = setup(oneNodeDag());
+    const runId = await startRunOrThrow(world.service);
+    world.queue.pending.length = 0;
+    world.queue.port.isHeld = async () => held;
+    return { ...world, runId };
+  };
+
+  it("reconciliation leaves a run alone while a worker holds it, and wakes it once it is let go", async () => {
+    const { service, queue, runId } = await startedRunHeldAs(ok(true));
+
+    expect(await service.reconcileActiveRuns()).toEqual(ok([]));
+    expect(await service.reconcileActiveRuns()).toEqual(ok([]));
+    expect(queue.pending).toEqual([]);
+
+    queue.port.isHeld = async () => ok(false);
+    expect(await service.reconcileActiveRuns()).toEqual(ok([{ kind: "woken", runId }]));
+    expect(queue.pending).toEqual([runId]);
+  });
+
+  it("reconciliation reports a run whose lease cannot be read as inspection-failed, waking nothing", async () => {
+    const unreadable: HostError = { kind: "redis-unavailable", operation: "GET lease" };
+    const { service, queue, runId } = await startedRunHeldAs(err(unreadable));
+
+    expect(await service.reconcileActiveRuns()).toEqual(ok([{ kind: "inspection-failed", runId, error: unreadable }]));
+    expect(queue.pending).toEqual([]);
   });
 
   it("reconciliation skips a suspended run with no durable decision", async () => {
@@ -1188,6 +1221,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     let counter = 0;
     let failEnqueue = false;
     const queuePort: RunQueuePort = {
+      ...NEVER_HELD,
       async enqueue(runId) {
         if (failEnqueue) return err({ kind: "redis-unavailable", operation: "enqueue" });
         return baseQueue.port.enqueue(runId);
@@ -1221,7 +1255,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     const store = inMemoryRunStore();
     const service = createTestService({
       runStore: store.port,
-      runQueue: { async enqueue() { return err({ kind: "redis-unavailable", operation: "enqueue" }); } },
+      runQueue: { ...NEVER_HELD, async enqueue() { return err({ kind: "redis-unavailable", operation: "enqueue" }); } },
       decisions: inMemoryDecisionStore().port,
       tenant: TENANT,
       notifier: recordingNotifier().port,

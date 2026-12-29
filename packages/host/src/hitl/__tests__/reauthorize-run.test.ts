@@ -237,6 +237,7 @@ const buildWorld = () => {
         enqueued.push(id);
         return ok(undefined);
       },
+      isHeld: async () => ok(false),
     },
     decisions: createRedisDecisionStore(redis, tenant, { ttlSec: RUN_TTL_SEC }, logger),
     notifier: {

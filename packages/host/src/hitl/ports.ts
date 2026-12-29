@@ -184,6 +184,8 @@ export type VersionedRun = { readonly record: RunMetadata; readonly version: Rec
  */
 export interface RunQueuePort {
   enqueue(runId: RunId): Promise<Result<void, HostError>>;
+  /** Whether a worker of any host holds the run's lease now. A worker that died holds it until it expires. */
+  isHeld(runId: RunId): Promise<Result<boolean, HostError>>;
 }
 
 /** The bot's app got no token; `reason` holds no credential and none of the endpoint's text. */

@@ -466,6 +466,7 @@ describe("INV-7 sibling rows (LC-2): no status write, wake or runs route re-esta
           enqueued.push(rid);
           return ok(undefined);
         },
+        isHeld: async () => ok(false),
       },
       decisions: refuse("decisions"),
       notifier: refuse("notifier"),

@@ -207,3 +207,5 @@ ADR [0132](0132-a-teams-click-finds-its-tenant-by-the-bot.md) (2026-12-28) lets 
 A stale `## ADR 0020` heading exists in `docs/plans/2026-05-10-typed-tool-names.md` — that plan is still draft and proposed claiming slot 0020 before slot 0020 was assigned to `0020-ontrace-vs-run-end-ordering.md`. The plan must renumber its proposal when it leaves draft; the ADR itself is unaffected.
 
 ADR [0133](0133-turning-delegation-off-never-stops-the-host-from-starting.md) (2026-12-29) lets a host start when delegation is turned off while a capability is marked delegated, so the runbook's emergency steps work, and parks a waiting run for re-authorization when its agent's Entra identity changed. Amends [0108](0108-a-deployment-sets-a-capabilitys-authority-mode-by-configuration-never-its-existence.md).
+
+ADR [0134](0134-a-stopping-host-hands-its-running-runs-over.md) (2026-12-29) makes a stopping host hand a run that outlasts `DRAIN_TIMEOUT_MS` to the next host at once, and stops reconciliation from waking runs that a worker already holds. Amends [0060](0060-hitl-suspend-resume-primitive.md).

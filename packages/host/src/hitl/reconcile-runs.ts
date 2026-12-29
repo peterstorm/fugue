@@ -1,4 +1,10 @@
-/** Wake every active run that has something to do and lost its wakeup. */
+/**
+ * Wake every active run that has something to do and lost its wakeup.
+ *
+ * A run a worker holds has not lost it. A wakeup for one only fails to get the
+ * lease and puts itself back every second until it is free, so a sweep that sent
+ * them would add one more such wakeup each time (ADR-0134).
+ */
 
 import { match } from "ts-pattern";
 import { ok } from "@fuguejs/framework";
@@ -13,7 +19,7 @@ import type { HitlRunContext } from "./run-service-context.js";
 import type { ReconciliationAttempt } from "./run-service-contract.js";
 
 type ReconcileCtx = Pick<HitlRunContext, "runStore" | "decisions" | "runQueue" | "clock" | "logger">;
-type InspectCtx = Pick<HitlRunContext, "runStore" | "decisions" | "logger">;
+type InspectCtx = Pick<HitlRunContext, "runStore" | "decisions" | "runQueue" | "logger">;
 
 type ActiveRunInspection =
   | { readonly kind: "wake" }
@@ -25,6 +31,9 @@ const inspectActiveRun = async (
   runId: RunId,
   nowMs: EpochMs,
 ): Promise<ActiveRunInspection> => {
+  const held = await ctx.runQueue.isHeld(runId);
+  if (!held.ok) return { kind: "inspection-failed", error: held.error };
+  if (held.value) return { kind: "skip" };
   const run = await ctx.runStore.get(runId);
   if (!run.ok) return { kind: "inspection-failed", error: run.error };
   if (run.value === null) {

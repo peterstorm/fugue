@@ -9,6 +9,23 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- A stopping host hands a run that is still going after `DRAIN_TIMEOUT_MS` to the next host, which
+  resumes it from its last checkpoint at once
+  ([ADR-0134](../../docs/adr/0134-a-stopping-host-hands-its-running-runs-over.md)). The host waited
+  for the step to finish, however long that took. If it was killed first, the run stood still for up
+  to `HITL_LOCK_TTL_SEC` (5 minutes). The step that is cut off runs again from its start.
+  A step that ignores `ctx.signal` still holds the host until it is done.
+- `RunQueuePort` has a new method, `isHeld`.
+
+### Fixed
+
+- A run that worked for longer than 30 seconds collected one more retrying wakeup at every
+  reconciliation sweep. Each logged `run already in flight` once a second until the run paused or
+  ended.
+- The example Deployment gives a pod 60 seconds to stop, not 45. Its own settings need 50.
+
 ## [0.19.0] — 2026-12-29
 
 ### Changed

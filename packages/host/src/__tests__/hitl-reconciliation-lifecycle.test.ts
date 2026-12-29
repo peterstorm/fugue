@@ -231,6 +231,64 @@ describe("createHost — HITL reconciliation lifecycle", () => {
     release();
   }, 15_000);
 
+  it("hands a running slice over once DRAIN_TIMEOUT_MS is up", async () => {
+    socketPath = join(tmpdir(), `fugue-hitl-handover-${crypto.randomUUID()}.sock`);
+    const base = fakeRedis();
+    const sliceStarted = Promise.withResolvers<void>();
+    const sliceStuck = Promise.withResolvers<void>();
+    const redis = {
+      ...base.redis,
+      async get(key: string) {
+        if (key.includes(":hitl:run:")) {
+          sliceStarted.resolve();
+          await sliceStuck.promise;
+        }
+        return base.redis.get(key);
+      },
+    };
+    let deliver: ((job: { readonly data: unknown }) => Promise<void>) | undefined;
+    let delivery: Promise<unknown> = Promise.resolve();
+    const queue = lifecycleQueue([]);
+    const tenant = mkTenant("acme");
+    // The slice is stuck, so it ends only when it learns that its lease is gone.
+    const infoLines: string[] = [];
+    const infra = fakeInfra(redis);
+    const booted = await createHost({
+      config: makeConfig({ TEAMS_WEBHOOK_URL: "https://teams.example.test/hook", DRAIN_TIMEOUT_MS: "1000" }),
+      git: fakeGit(),
+      loader: fakeLoader(),
+      redis: base.port,
+      sharedInfra: {
+        ...infra,
+        logger: {
+          ...infra.logger,
+          info: (msg) => {
+            infoLines.push(msg);
+            if (msg.includes("handing the running slice over")) sliceStuck.resolve();
+          },
+        },
+      },
+      logger: testLogger(),
+      tenant,
+      bind: { unix: socketPath },
+      queueBackend: {
+        ...queue,
+        createWorker: (name, process, opts) => {
+          deliver = process as unknown as typeof deliver;
+          return { ...queue.createWorker(name, process, opts), close: async () => { await delivery; } };
+        },
+      },
+    });
+    if (!booted.ok) throw new Error(hostErrorMessage(booted.error));
+    delivery = deliver!({ data: { state: "slow-run", context: { tenant } } }).catch((error: unknown) => error);
+    await sliceStarted.promise;
+
+    await booted.value.shutdown();
+
+    expect(infoLines).toContain("hitl: host stopping — handing the running slice over to another worker");
+    expect(String(await delivery)).toContain("handed over");
+  }, 15_000);
+
   it("continues all teardown when the HTTP listener stop throws", async () => {
     socketPath = join(tmpdir(), `fugue-stop-throws-${crypto.randomUUID()}.sock`);
     const base = fakeRedis();

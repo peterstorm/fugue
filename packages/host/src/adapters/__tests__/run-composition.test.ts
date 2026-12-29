@@ -474,7 +474,7 @@ describe("composeHitlRunService over HitlWiringArgs.runAuthority", () => {
       expect(counted.calls.withRecordedAuthority).toBe(1);
       expect(counted.calls.endings).toEqual([{ outcome: "completed" }]);
     } finally {
-      await worker.close();
+      await worker.close(0);
     }
   });
 });

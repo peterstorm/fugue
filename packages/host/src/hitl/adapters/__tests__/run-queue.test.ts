@@ -441,7 +441,7 @@ describe("createRunQueue — single-flight lock", () => {
     await drain();
     expect(processed).toBe(1);
 
-    await worker.close();
+    await worker.close(1_000);
     await q.queue.enqueue(RUN);
     await drain();
     expect(processed).toBe(1);
@@ -520,6 +520,107 @@ describe("createRunQueue — single-flight lock", () => {
     q.startWorker(okProcess, { concurrency: 2 });
 
     await expect(fb.getWorker()(fb.job(RUN))).rejects.toThrow(/lock acquire failed/);
+  });
+});
+
+describe("createRunQueue — a worker that closes while a slice runs", () => {
+  const DRAIN_MS = 20;
+
+  /** A queue on `fakeBackend` whose worker, like BullMQ's, closes only once its running wakeup has settled. */
+  const closingWorker = (processRun: (lease: RunLease) => Promise<Result<void, HostError>>) => {
+    const base = fakeRedis();
+    const fb = fakeBackend();
+    let running: Promise<unknown> = Promise.resolve();
+    const backend: QueueBackend = {
+      ...fb.backend,
+      createWorker: (name, process, opts) => ({
+        ...fb.backend.createWorker(name, process, opts),
+        close: async () => { await running; },
+      }),
+    };
+    const { logger, logs } = collectLogs();
+    const worker = createRunQueue({ backend, redis: base.redis, tenant: TENANT, lockTtlSec: 300, logger }).startWorker(processRun);
+    /** Deliver one wakeup; settles with its rejection, or undefined. */
+    const deliver = (): Promise<unknown> => {
+      const delivery = fb.getWorker()(fb.job(RUN)).then(() => undefined, (error: unknown) => error);
+      running = delivery;
+      return delivery;
+    };
+    return { ...base, worker, deliver, logs };
+  };
+
+  /** Runs until its lease is aborted, then reports it lost, as `processRun` does. */
+  const untilAborted = async (lease: RunLease): Promise<Result<void, HostError>> => {
+    if (!lease.signal.aborted) {
+      await new Promise<void>((resolve) => lease.signal.addEventListener("abort", () => resolve(), { once: true }));
+    }
+    return err({ kind: "run-lease-lost", runId: lease.runId });
+  };
+
+  it("hands a slice over when the drain time is up: the lock is free and the wakeup is retried", async () => {
+    const { worker, deliver, m, logs } = closingWorker(untilAborted);
+    const delivery = deliver();
+
+    await worker.close(DRAIN_MS);
+
+    expect(m.has(lockKey(RUN))).toBe(false);
+    expect(String(await delivery)).toContain("handed over");
+    // An ordinary part of a deploy: nothing at warn or error level.
+    expect(logs).toEqual([{
+      level: "info",
+      msg: "hitl: host stopping — handing the running slice over to another worker",
+      data: { runId: RUN },
+    }]);
+  });
+
+  it("lets a slice that finishes in time finish", async () => {
+    let aborted: boolean | undefined;
+    const { worker, deliver, logs } = closingWorker(async (lease) => {
+      await Bun.sleep(5);
+      aborted = lease.signal.aborted;
+      return ok(undefined);
+    });
+    const delivery = deliver();
+
+    await worker.close(5_000);
+
+    expect(await delivery).toBeUndefined();
+    expect(aborted).toBe(false);
+    expect(logs).toEqual([]);
+  });
+
+  it("gives a wakeup claimed after the drain time an already aborted lease", async () => {
+    const seen: boolean[] = [];
+    const { worker, deliver, m } = closingWorker(async (lease) => {
+      seen.push(lease.signal.aborted);
+      return untilAborted(lease);
+    });
+    const first = deliver();
+    await worker.close(0);
+    await first;
+    expect(await deliver()).toBeInstanceOf(Error);
+
+    expect(seen).toEqual([false, true]);
+    expect(m.has(lockKey(RUN))).toBe(false);
+  });
+});
+
+describe("createRunQueue — isHeld", () => {
+  it("answers whether a worker of this tenant holds the run", async () => {
+    const { redis, m } = fakeRedis({ [lockKey(RUN, OTHER_TENANT)]: "1" });
+    const { queue } = createRunQueue({ backend: fakeBackend().backend, redis, tenant: TENANT, lockTtlSec: 300 });
+
+    expect(await queue.isHeld(RUN)).toEqual(ok(false));
+    m.set(lockKey(RUN), "owner");
+    expect(await queue.isHeld(RUN)).toEqual(ok(true));
+  });
+
+  it("returns Redis's failure rather than guessing", async () => {
+    const down: HostError = { kind: "redis-unavailable", operation: "GET" };
+    const redis: HitlRedisPort = { ...fakeRedis().redis, async get() { return err(down); } };
+    const { queue } = createRunQueue({ backend: fakeBackend().backend, redis, tenant: TENANT, lockTtlSec: 300 });
+
+    expect(await queue.isHeld(RUN)).toEqual(err(down));
   });
 });
 

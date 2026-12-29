@@ -118,7 +118,7 @@ const worldOf = (authority: RunAuthority, executorOutcome?: RunExecOutcome) => {
   const ended: (readonly [RunId, HitlRunEnding])[] = [];
   const service: HitlRunService = createHitlRunService({
     runStore: store,
-    runQueue: { enqueue: async () => ok(undefined) },
+    runQueue: { enqueue: async () => ok(undefined), isHeld: async () => ok(false) },
     decisions: {
       preparePending: unreached("preparePending"),
       markNotified: unreached("markNotified"),

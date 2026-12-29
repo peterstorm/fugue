@@ -52,7 +52,7 @@ export const composeHitlRunPath = ({ identity, getHostState, notifier, audit }: 
       if (closed) return;
       closed = true;
       await queue.release();
-      await worker.close();
+      await worker.close(0);
       await queue.backend.close();
     },
   };

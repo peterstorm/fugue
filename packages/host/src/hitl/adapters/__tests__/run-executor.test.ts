@@ -1393,7 +1393,7 @@ describe("createRunExecutor — slice timeout (AbortController wiring)", () => {
     expect(consumed).toBe(0);
   });
 
-  it("aborts the node context immediately when the queue lease signal aborts", async () => {
+  it("aborts the node context immediately when the queue lease signal aborts, and settles nothing", async () => {
     let observedAbort = false;
     let markStarted: () => void = () => {};
     const started = new Promise<void>((resolve) => { markStarted = resolve; });
@@ -1418,7 +1418,8 @@ describe("createRunExecutor — slice timeout (AbortController wiring)", () => {
     const result = await execution;
 
     expect(observedAbort).toBe(true);
-    expect(result.ok && result.value.kind).toBe("failed");
+    // Another worker resumes the run, so this slice may not answer that it failed.
+    expect(result).toEqual(err({ kind: "run-lease-lost", runId: runReq(dag, jobLike, null).runId }));
   });
 
   it("a fast slice under config.timeout completes normally (timeout does not fire)", async () => {

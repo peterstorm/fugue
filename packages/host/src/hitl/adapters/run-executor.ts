@@ -541,6 +541,8 @@ const runSlice = async (
       settlement.kind === "ran" ? toSettledOutcome(settlement.outcome) : authorityChangedOutcome(deps, req, settlement.changed),
     );
   } catch (e) {
+    // Without the lease the slice settles nothing: another worker resumes the run.
+    if (req.signal.aborted) return err({ kind: "run-lease-lost", runId: req.runId });
     return ok(settleSliceFailure(e, req.job, progress, logger, attribution));
   } finally {
     fence.release();
