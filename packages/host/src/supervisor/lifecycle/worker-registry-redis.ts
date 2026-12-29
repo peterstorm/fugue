@@ -1,7 +1,7 @@
 /**
  * Redis worker registry: the durable record of each tenant's live worker (AD-2),
- * `fugue:supervisor:workers:<tenant>` → `{ pid, udsPath, startedAt, health,
- * eagerPin }`. Workers outlive a supervisor restart (they are thin-init's
+ * `fugue:supervisor:workers:<tenant>` → `{ pid, udsPath, startedAt,
+ * health }`. Workers outlive a supervisor restart (they are thin-init's
  * children), so the new supervisor re-adopts them from here plus a UDS liveness
  * probe (multi-tenant spec SC-006, FR-019/FR-020).
  *
@@ -27,8 +27,8 @@ type WorkerHealth = Extract<WorkerPhase, "live" | "draining">;
 
 /**
  * Routing and liveness metadata only, never a secret (multi-tenant spec FR-005).
- * `eagerPin` (AD-7) is a fallback: the registry config is authoritative on
- * re-adoption, so a pin toggled while the supervisor was down is honoured.
+ * A record written before ADR-0135 also holds an `eagerPin`, which is not read:
+ * the tenant's config says it.
  */
 export interface WorkerRecord {
   readonly tenant: TenantId;
@@ -36,7 +36,6 @@ export interface WorkerRecord {
   readonly udsPath: string;
   readonly startedAt: number;
   readonly health: WorkerHealth;
-  readonly eagerPin: boolean;
 }
 
 interface AdoptableWorker {
@@ -44,7 +43,7 @@ interface AdoptableWorker {
 }
 
 const serialize = (r: WorkerRecord): string =>
-  JSON.stringify({ pid: r.pid, udsPath: r.udsPath, startedAt: r.startedAt, health: r.health, eagerPin: r.eagerPin });
+  JSON.stringify({ pid: r.pid, udsPath: r.udsPath, startedAt: r.startedAt, health: r.health });
 
 /** `undefined` for a corrupt record, which the caller prunes best-effort. */
 const deserialize = (tenant: TenantId, raw: string): WorkerRecord | undefined => {
@@ -61,9 +60,7 @@ const deserialize = (tenant: TenantId, raw: string): WorkerRecord | undefined =>
   if (typeof o.udsPath !== "string" || o.udsPath.length === 0) return undefined;
   if (typeof o.startedAt !== "number" || !Number.isFinite(o.startedAt) || o.startedAt < 0) return undefined;
   if (o.health !== "live" && o.health !== "draining") return undefined;
-  // An older record without the field is still adoptable; the registry is authoritative.
-  const eagerPin = o.eagerPin === true;
-  return { tenant, pid: o.pid, udsPath: o.udsPath, startedAt: o.startedAt, health: o.health, eagerPin };
+  return { tenant, pid: o.pid, udsPath: o.udsPath, startedAt: o.startedAt, health: o.health };
 };
 
 const tenantFromKey = (key: string): TenantId | undefined => {
@@ -116,184 +113,215 @@ export interface WorkerRegistry {
   readonly reconcileReadopt: () => Promise<Result<{ readonly adopted: readonly AdoptableWorker[]; readonly pruned: readonly TenantId[] }, HostError>>;
 }
 
+interface RegistryCtx {
+  readonly redis: RedisPort;
+  readonly probe: UdsLivenessProbe;
+  readonly hooks: WorkerRegistryHooks;
+  readonly logger: LogPort | undefined;
+}
+
+const alive = ({ hooks, logger }: RegistryCtx): void => {
+  invokeHookWithoutThrowing(logger, "onRedisAlive", hooks.onRedisAlive);
+};
+
+/** A mandatory Redis op: a throw or a Left is `redis-unavailable` and fires `onRedisDead`. */
+const mandatory = async <T>(
+  { hooks, logger }: RegistryCtx,
+  op: string,
+  threwMessage: string,
+  run: () => Promise<Result<T, HostError>>,
+  data: Readonly<Record<string, unknown>> = {},
+): Promise<Result<T, HostError>> => {
+  try {
+    const r = await run();
+    if (r.ok) return r;
+  } catch (e) {
+    warnWithoutThrowing(logger, threwMessage, { ...data, error: safeErrorMessage(e) });
+  }
+  invokeHookWithoutThrowing(logger, "onRedisDead", hooks.onRedisDead);
+  return err(redisUnavailable(op));
+};
+
+const putRecord = async (ctx: RegistryCtx, record: WorkerRecord): Promise<Result<void, HostError>> => {
+  const r = await mandatory(
+    ctx,
+    "worker-registry-put",
+    "[worker-registry] Redis set threw — treating as disconnected",
+    () => ctx.redis.set(workerKey(record.tenant), serialize(record)),
+    { tenant: record.tenant },
+  );
+  if (!r.ok) return r;
+  alive(ctx);
+  return ok(undefined);
+};
+
+/**
+ * A prune failure must not fail the read; the next reconcile prunes it. One log
+ * line per failed prune, whichever way it failed.
+ */
+const pruneCorruptRecord = async ({ redis, logger }: RegistryCtx, tenant: TenantId): Promise<void> => {
+  const key = workerKey(tenant);
+  let pruneFailure: string | undefined;
+  try {
+    const prune = await redis.del(key);
+    if (!prune.ok) pruneFailure = "reported unavailable";
+  } catch (e) {
+    pruneFailure = `threw: ${safeErrorMessage(e)}`;
+  }
+  if (pruneFailure === undefined) return;
+  warnWithoutThrowing(logger, "[worker-registry] corrupt-record prune failed — leaving to reconcile", {
+    tenant,
+    key,
+    reason: pruneFailure,
+  });
+};
+
+const getRecord = async (ctx: RegistryCtx, tenant: TenantId): Promise<Result<WorkerRecord | null, HostError>> => {
+  const r = await mandatory(
+    ctx,
+    "worker-registry-get",
+    "[worker-registry] Redis get threw — treating as disconnected",
+    () => ctx.redis.get(workerKey(tenant)),
+    { tenant },
+  );
+  if (!r.ok) return r;
+  alive(ctx);
+  if (r.value === null || r.value === "") return ok(null);
+  const record = deserialize(tenant, r.value);
+  if (record !== undefined) return ok(record);
+  // Warn so a corrupt record is not silently indistinguishable from an
+  // unregistered tenant.
+  warnWithoutThrowing(ctx.logger, "[worker-registry] corrupt worker record — treating as absent, pruning", {
+    tenant,
+    key: workerKey(tenant),
+  });
+  await pruneCorruptRecord(ctx, tenant);
+  return ok(null);
+};
+
+const removeRecord = async (ctx: RegistryCtx, tenant: TenantId): Promise<Result<void, HostError>> => {
+  const r = await mandatory(
+    ctx,
+    "worker-registry-remove",
+    "[worker-registry] Redis del threw — treating as disconnected",
+    () => ctx.redis.del(workerKey(tenant)),
+    { tenant },
+  );
+  if (!r.ok) return r;
+  alive(ctx);
+  return ok(undefined);
+};
+
+/** What a scanned key holds; `gone` when it was deleted since the scan. */
+type ScannedKey =
+  | { readonly kind: "record"; readonly record: WorkerRecord }
+  | { readonly kind: "corrupt" }
+  | { readonly kind: "gone" };
+
+const readScannedKey = async (ctx: RegistryCtx, key: string): Promise<Result<ScannedKey, HostError>> => {
+  const tenant = tenantFromKey(key);
+  if (tenant === undefined) {
+    warnWithoutThrowing(ctx.logger, "[worker-registry] pruning unparseable worker key", { key });
+    return ok({ kind: "corrupt" });
+  }
+  const value = await mandatory(
+    ctx,
+    "worker-registry-reconcile",
+    "[worker-registry] Redis get threw during reconcile — treating as disconnected",
+    () => ctx.redis.get(key),
+    { key },
+  );
+  if (!value.ok) return value;
+  if (value.value === null || value.value === "") return ok({ kind: "gone" });
+  const record = deserialize(tenant, value.value);
+  if (record !== undefined) return ok({ kind: "record", record });
+  warnWithoutThrowing(ctx.logger, "[worker-registry] pruning corrupt worker record", { key });
+  return ok({ kind: "corrupt" });
+};
+
+interface ScannedRegistry {
+  readonly records: readonly WorkerRecord[];
+  readonly corruptKeys: readonly string[];
+}
+
+const scanRegistry = async (ctx: RegistryCtx): Promise<Result<ScannedRegistry, HostError>> => {
+  // SCAN may return a key twice across pages; keying by tenant prevents a
+  // double adopt.
+  const recordsByTenant = new Map<TenantId, WorkerRecord>();
+  const corruptKeys: string[] = [];
+  let cursor = "0";
+  do {
+    const page = await mandatory(
+      ctx,
+      "worker-registry-reconcile",
+      "[worker-registry] Redis scan threw during reconcile — treating as disconnected",
+      () => ctx.redis.scan(`${WORKER_KEY_PREFIX}*`, cursor),
+    );
+    if (!page.ok) return page;
+    for (const key of page.value.keys) {
+      const scanned = await readScannedKey(ctx, key);
+      if (!scanned.ok) return scanned;
+      if (scanned.value.kind === "record") recordsByTenant.set(scanned.value.record.tenant, scanned.value.record);
+      if (scanned.value.kind === "corrupt") corruptKeys.push(key);
+    }
+    cursor = page.value.cursor;
+  } while (cursor !== "0");
+  return ok({ records: [...recordsByTenant.values()], corruptKeys });
+};
+
+const probeRecord = async ({ probe, logger }: RegistryCtx, record: WorkerRecord): Promise<boolean> => {
+  try {
+    return await probe(record);
+  } catch (e) {
+    warnWithoutThrowing(logger, "[worker-registry] UDS probe threw — treating worker as dead", {
+      tenant: record.tenant,
+      error: safeErrorMessage(e),
+    });
+    return false;
+  }
+};
+
+/**
+ * Best-effort: adopted workers must still be returned so routing resumes
+ * (multi-tenant spec FR-020); an outage would already have failed the scan.
+ */
+const pruneKeys = async ({ redis, logger }: RegistryCtx, keys: readonly string[]): Promise<void> => {
+  for (const key of keys) {
+    try {
+      const deleted = await redis.del(key);
+      if (!deleted.ok) warnWithoutThrowing(logger, "[worker-registry] prune del failed (continuing)", { key });
+    } catch (e) {
+      warnWithoutThrowing(logger, "[worker-registry] prune del threw (continuing)", { key, error: safeErrorMessage(e) });
+    }
+  }
+};
+
+const reconcileReadopt: (ctx: RegistryCtx) => ReturnType<WorkerRegistry["reconcileReadopt"]> = async (ctx) => {
+  const scanned = await scanRegistry(ctx);
+  if (!scanned.ok) return scanned;
+  const adopted: AdoptableWorker[] = [];
+  const pruned: TenantId[] = [];
+  for (const record of scanned.value.records) {
+    if (await probeRecord(ctx, record)) adopted.push({ record });
+    else pruned.push(record.tenant);
+  }
+  await pruneKeys(ctx, [...pruned.map(workerKey), ...scanned.value.corruptKeys]);
+  alive(ctx);
+  return ok({ adopted, pruned });
+};
+
 export const createWorkerRegistry = (
   redis: RedisPort,
   probe: UdsLivenessProbe,
   hooks: WorkerRegistryHooks = {},
   logger?: LogPort,
 ): WorkerRegistry => {
-  const dead = (op: string): HostError => {
-    invokeHookWithoutThrowing(logger, "onRedisDead", hooks.onRedisDead);
-    return redisUnavailable(op);
-  };
-  const alive = (): void => {
-    invokeHookWithoutThrowing(logger, "onRedisAlive", hooks.onRedisAlive);
-  };
-  /** A mandatory Redis op: a throw or a Left is `redis-unavailable` and fires `onRedisDead`. */
-  const mandatory = async <T>(
-    op: string,
-    threwMessage: string,
-    run: () => Promise<Result<T, HostError>>,
-    data: Readonly<Record<string, unknown>> = {},
-  ): Promise<Result<T, HostError>> => {
-    let r: Result<T, HostError>;
-    try {
-      r = await run();
-    } catch (e) {
-      warnWithoutThrowing(logger, threwMessage, { ...data, error: safeErrorMessage(e) });
-      return err(dead(op));
-    }
-    return r.ok ? r : err(dead(op));
-  };
-
+  const ctx: RegistryCtx = { redis, probe, hooks, logger };
   return {
-    put: async (record) => {
-      const r = await mandatory(
-        "worker-registry-put",
-        "[worker-registry] Redis set threw — treating as disconnected",
-        () => redis.set(workerKey(record.tenant), serialize(record)),
-        { tenant: record.tenant },
-      );
-      if (!r.ok) return r;
-      alive();
-      return ok(undefined);
-    },
-
-    get: async (tenant) => {
-      const r = await mandatory(
-        "worker-registry-get",
-        "[worker-registry] Redis get threw — treating as disconnected",
-        () => redis.get(workerKey(tenant)),
-        { tenant },
-      );
-      if (!r.ok) return r;
-      alive();
-      if (r.value === null || r.value === "") return ok(null);
-      const record = deserialize(tenant, r.value);
-      if (record === undefined) {
-        // Warn so a corrupt record is not silently indistinguishable from an
-        // unregistered tenant.
-        const key = workerKey(tenant);
-        warnWithoutThrowing(logger, "[worker-registry] corrupt worker record — treating as absent, pruning", {
-          tenant,
-          key,
-        });
-        // A prune failure must not fail the read; the next reconcile prunes it.
-        // One log line per failed prune, whichever way it failed.
-        let pruneFailure: string | undefined;
-        try {
-          const prune = await redis.del(key);
-          if (!prune.ok) pruneFailure = "reported unavailable";
-        } catch (e) {
-          pruneFailure = `threw: ${safeErrorMessage(e)}`;
-        }
-        if (pruneFailure !== undefined) {
-          warnWithoutThrowing(logger, "[worker-registry] corrupt-record prune failed — leaving to reconcile", {
-            tenant,
-            key,
-            reason: pruneFailure,
-          });
-        }
-        return ok(null);
-      }
-      return ok(record);
-    },
-
-    remove: async (tenant) => {
-      const r = await mandatory(
-        "worker-registry-remove",
-        "[worker-registry] Redis del threw — treating as disconnected",
-        () => redis.del(workerKey(tenant)),
-        { tenant },
-      );
-      if (!r.ok) return r;
-      alive();
-      return ok(undefined);
-    },
-
-    reconcileReadopt: async () => {
-      // SCAN may return a key twice across pages; keying by tenant prevents a
-      // double adopt.
-      const recordsByTenant = new Map<TenantId, WorkerRecord>();
-      const corruptKeys: string[] = [];
-      let cursor = "0";
-      const pattern = `${WORKER_KEY_PREFIX}*`;
-      do {
-        const scanR = await mandatory(
-          "worker-registry-reconcile",
-          "[worker-registry] Redis scan threw during reconcile — treating as disconnected",
-          () => redis.scan(pattern, cursor),
-        );
-        if (!scanR.ok) return scanR;
-        for (const key of scanR.value.keys) {
-          const tenant = tenantFromKey(key);
-          if (tenant === undefined) {
-            warnWithoutThrowing(logger, "[worker-registry] pruning unparseable worker key", { key });
-            corruptKeys.push(key);
-            continue;
-          }
-          const valR = await mandatory(
-            "worker-registry-reconcile",
-            "[worker-registry] Redis get threw during reconcile — treating as disconnected",
-            () => redis.get(key),
-            { key },
-          );
-          if (!valR.ok) return valR;
-          if (valR.value === null || valR.value === "") continue;
-          const record = deserialize(tenant, valR.value);
-          if (record === undefined) {
-            warnWithoutThrowing(logger, "[worker-registry] pruning corrupt worker record", { key });
-            corruptKeys.push(key);
-            continue;
-          }
-          recordsByTenant.set(record.tenant, record);
-        }
-        cursor = scanR.value.cursor;
-      } while (cursor !== "0");
-
-      const adopted: AdoptableWorker[] = [];
-      const pruned: TenantId[] = [];
-      for (const record of recordsByTenant.values()) {
-        let live = false;
-        try {
-          live = await probe(record);
-        } catch (e) {
-          warnWithoutThrowing(logger, "[worker-registry] UDS probe threw — treating worker as dead", {
-            tenant: record.tenant,
-            error: safeErrorMessage(e),
-          });
-          live = false;
-        }
-        if (live) {
-          adopted.push({ record });
-        } else {
-          pruned.push(record.tenant);
-        }
-      }
-
-      // Best-effort: adopted workers must still be returned so routing resumes
-      // (multi-tenant spec FR-020); an outage would already have failed above.
-      const deleteKeys = [
-        ...pruned.map((t) => workerKey(t)),
-        ...corruptKeys,
-      ];
-      for (const key of deleteKeys) {
-        try {
-          const delR = await redis.del(key);
-          if (!delR.ok) {
-            warnWithoutThrowing(logger, "[worker-registry] prune del failed (continuing)", { key });
-          }
-        } catch (e) {
-          warnWithoutThrowing(logger, "[worker-registry] prune del threw (continuing)", {
-            key,
-            error: safeErrorMessage(e),
-          });
-        }
-      }
-
-      alive();
-      return ok({ adopted, pruned });
-    },
+    put: (record) => putRecord(ctx, record),
+    get: (tenant) => getRecord(ctx, tenant),
+    remove: (tenant) => removeRecord(ctx, tenant),
+    reconcileReadopt: () => reconcileReadopt(ctx),
   };
 };
 

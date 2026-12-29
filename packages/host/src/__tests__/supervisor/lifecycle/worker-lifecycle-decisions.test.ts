@@ -46,22 +46,22 @@ const policyArb = fc.record({
 type DrainingState = Extract<WorkerState, { readonly phase: "draining" }>;
 
 const drainingStateArb: fc.Arbitrary<DrainingState> = fc.record({
-  phase: fc.constant("draining" as const), tenant: tenantArb, eagerPin: fc.boolean(), pid: pidArb, udsPath: udsArb,
+  phase: fc.constant("draining" as const), tenant: tenantArb, pid: pidArb, udsPath: udsArb,
   drainStartedAt: instantArb,
 });
 
 const workerStateArb: fc.Arbitrary<WorkerState> = fc.oneof(
-  fc.record({ phase: fc.constant("spawning" as const), tenant: tenantArb, eagerPin: fc.boolean(), requestedAt: instantArb }),
+  fc.record({ phase: fc.constant("spawning" as const), tenant: tenantArb, requestedAt: instantArb }),
   fc.record({
-    phase: fc.constant("live" as const), tenant: tenantArb, eagerPin: fc.boolean(), pid: pidArb, udsPath: udsArb,
+    phase: fc.constant("live" as const), tenant: tenantArb, pid: pidArb, udsPath: udsArb,
     startedAt: instantArb, lastActivityAt: instantArb,
   }),
   drainingStateArb,
   fc.record({
-    phase: fc.constant("crashed" as const), tenant: tenantArb, eagerPin: fc.boolean(), crashedAt: instantArb,
+    phase: fc.constant("crashed" as const), tenant: tenantArb, crashedAt: instantArb,
     exitCode: fc.option(fc.integer({ min: -255, max: 255 }), { nil: null }),
   }),
-  fc.record({ phase: fc.constant("evicted" as const), tenant: tenantArb, eagerPin: fc.boolean(), evictedAt: instantArb }),
+  fc.record({ phase: fc.constant("evicted" as const), tenant: tenantArb, evictedAt: instantArb }),
 );
 
 const workerRecordArb: fc.Arbitrary<WorkerRecord> = fc.record({
@@ -70,7 +70,7 @@ const workerRecordArb: fc.Arbitrary<WorkerRecord> = fc.record({
   udsPath: udsArb,
   startedAt: instantArb,
   health: fc.constantFrom("live" as const, "draining" as const),
-  eagerPin: fc.boolean(),
+ 
 });
 
 // ── spawnClearance ───────────────────────────────────────────────────────────
@@ -82,7 +82,7 @@ describe("spawnClearance (pure)", () => {
 
   test("a draining worker blocks its replacement", () => {
     const draining: WorkerState = {
-      phase: "draining", tenant: tid("acme"), eagerPin: false, pid: 9, udsPath: "/run/fugue/acme.sock", drainStartedAt: 1,
+      phase: "draining", tenant: tid("acme"), pid: 9, udsPath: "/run/fugue/acme.sock", drainStartedAt: 1,
     };
     expect(spawnClearance(draining)).toEqual({ kind: "blocked", by: "draining" });
   });
@@ -103,7 +103,7 @@ describe("spawnClearance (pure)", () => {
 
 describe("drainOverdue (pure)", () => {
   const draining = (drainStartedAt: number): DrainingState => ({
-    phase: "draining", tenant: tid("acme"), eagerPin: false, pid: 9, udsPath: "/run/fugue/acme.sock", drainStartedAt,
+    phase: "draining", tenant: tid("acme"), pid: 9, udsPath: "/run/fugue/acme.sock", drainStartedAt,
   });
 
   test("a drain is overdue from exactly its kill deadline, not before", () => {
@@ -203,19 +203,19 @@ describe("decideCrashRestart (pure)", () => {
 describe("workerRecordOf (pure)", () => {
   test("a live state persists its spawn instant as startedAt", () => {
     const live: WorkerState = {
-      phase: "live", tenant: tid("acme"), eagerPin: true, pid: 9, udsPath: "/run/fugue/acme.sock", startedAt: 10, lastActivityAt: 99,
+      phase: "live", tenant: tid("acme"), pid: 9, udsPath: "/run/fugue/acme.sock", startedAt: 10, lastActivityAt: 99,
     };
     expect(workerRecordOf(live)).toEqual({
-      tenant: tid("acme"), pid: 9, udsPath: "/run/fugue/acme.sock", startedAt: 10, health: "live", eagerPin: true,
+      tenant: tid("acme"), pid: 9, udsPath: "/run/fugue/acme.sock", startedAt: 10, health: "live",
     });
   });
 
   test("a draining state persists its drain-start instant as startedAt", () => {
     const draining: WorkerState = {
-      phase: "draining", tenant: tid("acme"), eagerPin: false, pid: 9, udsPath: "/run/fugue/acme.sock", drainStartedAt: 42,
+      phase: "draining", tenant: tid("acme"), pid: 9, udsPath: "/run/fugue/acme.sock", drainStartedAt: 42,
     };
     expect(workerRecordOf(draining)).toEqual({
-      tenant: tid("acme"), pid: 9, udsPath: "/run/fugue/acme.sock", startedAt: 42, health: "draining", eagerPin: false,
+      tenant: tid("acme"), pid: 9, udsPath: "/run/fugue/acme.sock", startedAt: 42, health: "draining",
     });
   });
 
@@ -228,7 +228,6 @@ describe("workerRecordOf (pure)", () => {
         if (record === undefined) return;
         expect<string>(record.health).toBe(state.phase);
         expect(record.tenant).toBe(state.tenant);
-        expect(record.eagerPin).toBe(state.eagerPin);
         expect<string | undefined>(record.udsPath).toBe("udsPath" in state ? state.udsPath : undefined);
       }),
     );
@@ -238,24 +237,13 @@ describe("workerRecordOf (pure)", () => {
 // ── adoptedState ─────────────────────────────────────────────────────────────
 
 describe("adoptedState (pure)", () => {
-  test("the registry's eagerPin wins over the persisted one", () => {
-    const record: WorkerRecord = { tenant: tid("acme"), pid: 3, udsPath: "/run/fugue/acme.sock", startedAt: 7, health: "live", eagerPin: false };
-    expect(adoptedState(record, true, 0).eagerPin).toBe(true);
-  });
-
-  test("a tenant with no registry config falls back to the persisted eagerPin — never a default", () => {
-    const record: WorkerRecord = { tenant: tid("acme"), pid: 3, udsPath: "/run/fugue/acme.sock", startedAt: 7, health: "draining", eagerPin: true };
-    expect(adoptedState(record, undefined, 0).eagerPin).toBe(true);
-  });
-
   test("property: an adopted worker keeps the record's health — a drained worker never becomes routable", async () => {
     await fc.assert(
-      fc.property(workerRecordArb, fc.option(fc.boolean(), { nil: undefined }), instantArb, (record, pin, now) => {
-        const state = adoptedState(record, pin, now);
+      fc.property(workerRecordArb, instantArb, (record, now) => {
+        const state = adoptedState(record, now);
         expect(state.phase).toBe(record.health);
         expect(lifecycleAdt.canServe(state)).toBe(record.health === "live");
         expect(lifecycleAdt.occupiesSlot(state)).toBe(true);
-        expect(state.eagerPin).toBe(pin ?? record.eagerPin);
       }),
     );
   });
@@ -263,18 +251,18 @@ describe("adoptedState (pure)", () => {
   test("property: round trip — persisting an adopted worker reproduces the record it was adopted from", async () => {
     await fc.assert(
       fc.property(workerRecordArb, instantArb, (record, now) => {
-        expect(workerRecordOf(adoptedState(record, undefined, now))).toEqual(record);
+        expect(workerRecordOf(adoptedState(record, now))).toEqual(record);
       }),
     );
   });
 
   test("a live adoption seeds its idle clock from now; a draining adoption carries the drain-start instant", () => {
-    const base = { tenant: tid("acme"), pid: 3, udsPath: "/run/fugue/acme.sock", startedAt: 7, eagerPin: false } as const;
-    expect(adoptedState({ ...base, health: "live" }, undefined, 50)).toEqual({
-      phase: "live", tenant: tid("acme"), eagerPin: false, pid: 3, udsPath: "/run/fugue/acme.sock", startedAt: 7, lastActivityAt: 50,
+    const base = { tenant: tid("acme"), pid: 3, udsPath: "/run/fugue/acme.sock", startedAt: 7 } as const;
+    expect(adoptedState({ ...base, health: "live" }, 50)).toEqual({
+      phase: "live", tenant: tid("acme"), pid: 3, udsPath: "/run/fugue/acme.sock", startedAt: 7, lastActivityAt: 50,
     });
-    expect(adoptedState({ ...base, health: "draining" }, true, 50)).toEqual({
-      phase: "draining", tenant: tid("acme"), eagerPin: true, pid: 3, udsPath: "/run/fugue/acme.sock", drainStartedAt: 7,
+    expect(adoptedState({ ...base, health: "draining" }, 50)).toEqual({
+      phase: "draining", tenant: tid("acme"), pid: 3, udsPath: "/run/fugue/acme.sock", drainStartedAt: 7,
     });
   });
 });

@@ -67,28 +67,24 @@ export const decideCrashRestart = (
 export const workerRecordOf = (state: WorkerState): WorkerRecord | undefined =>
   match(state)
     .with({ phase: "live" }, (s): WorkerRecord => ({
-      tenant: s.tenant, pid: s.pid, udsPath: s.udsPath, startedAt: s.startedAt, health: "live", eagerPin: s.eagerPin,
+      tenant: s.tenant, pid: s.pid, udsPath: s.udsPath, startedAt: s.startedAt, health: "live",
     }))
     .with({ phase: "draining" }, (s): WorkerRecord => ({
-      tenant: s.tenant, pid: s.pid, udsPath: s.udsPath, startedAt: s.drainStartedAt, health: "draining", eagerPin: s.eagerPin,
+      tenant: s.tenant, pid: s.pid, udsPath: s.udsPath, startedAt: s.drainStartedAt, health: "draining",
     }))
     .with({ phase: P.union("spawning", "crashed", "evicted") }, () => undefined)
     .exhaustive();
 
 /**
  * The phase is the record's own health: a worker persisted as draining must never
- * become routable again (multi-tenant spec FR-017).
- *
- * C3 / AD-7: `registryEagerPin` is authoritative (`undefined` when the tenant has
- * no active config); the record's value is only the fallback, never a default of
- * false. `now` seeds a live adoption's idle clock.
+ * become routable again (multi-tenant spec FR-017). `now` seeds a live adoption's
+ * idle clock.
  */
-export const adoptedState = (record: WorkerRecord, registryEagerPin: boolean | undefined, now: number): WorkerState => {
+export const adoptedState = (record: WorkerRecord, now: number): WorkerState => {
   const { tenant, pid, udsPath, startedAt } = record;
-  const eagerPin = registryEagerPin ?? record.eagerPin;
   return match(record.health)
-    .with("draining", () => adoptDraining(tenant, eagerPin, pid, udsPath, startedAt))
-    .with("live", () => adoptLive(tenant, eagerPin, pid, udsPath, startedAt, now))
+    .with("draining", () => adoptDraining(tenant, pid, udsPath, startedAt))
+    .with("live", () => adoptLive(tenant, pid, udsPath, startedAt, now))
     .exhaustive();
 };
 
@@ -109,7 +105,7 @@ export interface SignalStep {
   readonly onFailure: SignalFailureSeverity;
 }
 
-/** `hard-stop`: evict, idle-evict or an overdue drain; entry and record are already gone. */
+/** `hard-stop`: evict or an overdue drain; entry and record are already gone. */
 export type StopReason = "drain" | "abort-unannounced-spawn" | "abort-announced-spawn" | "hard-stop";
 
 const POLITE: SignalStep = { sig: "SIGTERM", onFailure: "best-effort" };

@@ -62,7 +62,7 @@ export interface WorkerLifecyclePort {
   readonly ensureWorker: (tenant: TenantId) => Promise<Result<EnsuredWorker, HostError>>;
   /** live → draining → stop (multi-tenant spec FR-017). */
   readonly drain: (tenant: TenantId) => Promise<Result<void, HostError>>;
-  /** Drain then stop and reclaim the slot (AD-7). */
+  /** Stop at once and reclaim the slot (multi-tenant spec FR-029). */
   readonly evict: (tenant: TenantId) => Promise<Result<void, HostError>>;
   /** Restart only this tenant's worker (AD-8, multi-tenant spec FR-015). `exitCode` is null for a signal kill / OOM. */
   readonly onCrash: (tenant: TenantId, exitCode: number | null) => Promise<Result<void, HostError>>;
@@ -70,7 +70,11 @@ export interface WorkerLifecyclePort {
   readonly reconcileReadopt: () => Promise<Result<{ readonly adopted: readonly TenantId[]; readonly pruned: readonly TenantId[] }, HostError>>;
   /** Workers occupying a slot (spawning/live/draining): the sole live-worker bound (multi-tenant spec FR-033). */
   readonly liveWorkerCount: () => number;
-  /** Evict every idle-evictable worker, respecting eager-pin (AD-7, multi-tenant spec FR-017). The binary owns the timer. */
+  /**
+   * Drain every worker that had no request for the idle time and whose tenant has
+   * no run with work, respecting eager-pin (AD-7, multi-tenant spec FR-017,
+   * ADR-0135). The binary owns the timer.
+   */
   readonly idleEvictSweep: () => Promise<readonly TenantId[]>;
   /**
    * Crash detection for re-adopted workers, which have no `handle.exited` watcher
@@ -79,6 +83,14 @@ export interface WorkerLifecyclePort {
    * tenant's replacement forever. Returns the tenants it finalised.
    */
   readonly livenessSweep: () => Promise<readonly TenantId[]>;
+  /**
+   * Start a worker for every tenant that needs one without a request: it is
+   * eager-pinned, or has a run with work (ADR-0135). Otherwise such a run would
+   * wait for the tenant's next request, for example after a new pod. Starts
+   * nothing until `reconcileReadopt` has succeeded: it would put a second worker
+   * beside a surviving one. Returns the tenants it started.
+   */
+  readonly startNeededWorkers: () => Promise<readonly TenantId[]>;
   /**
    * The supervisor is stopping; irreversible. From here no worker is started or
    * restarted: one started now would miss the thin-init's drain signal and hold

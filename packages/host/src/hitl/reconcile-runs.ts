@@ -6,13 +6,12 @@
  * them would add one more such wakeup each time (ADR-0134).
  */
 
-import { match } from "ts-pattern";
 import { ok } from "@fuguejs/framework";
 import type { Result, RunId } from "@fuguejs/framework";
 import { formatHostError } from "../domain/host-error.js";
 import type { HostError } from "../domain/host-error.js";
 import type { EpochMs } from "../domain/primitives.js";
-import { reauthorizationWindowOpen } from "./run-view.js";
+import { runHasWork } from "./run-work.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 import { readEpochMs } from "./run-service-context.js";
 import type { HitlRunContext } from "./run-service-context.js";
@@ -40,22 +39,9 @@ const inspectActiveRun = async (
     logWithoutThrowing(ctx.logger, "warn", "hitl: reconciliation for unknown run — skipping", { runId });
     return { kind: "skip" };
   }
-  const record = run.value;
-  return match(record.status)
-    .returnType<Promise<ActiveRunInspection>>()
-    .with({ kind: "queued" }, { kind: "running" }, { kind: "reauthorized" }, async () => ({ kind: "wake" }))
-    // A parked gate wakes only once a decision is durably recorded.
-    .with({ kind: "suspended" }, async ({ nodeId }) => {
-      const decision = await ctx.decisions.getDecision(runId, nodeId);
-      if (!decision.ok) return { kind: "inspection-failed", error: decision.error };
-      return decision.value === null ? { kind: "skip" } : { kind: "wake" };
-    })
-    // Parked until its initiator re-authorizes; once its window closed, the wake expires it (AS-027).
-    .with({ kind: "awaiting-reauthorization" }, async () =>
-      reauthorizationWindowOpen(record, nowMs) ? { kind: "skip" } : { kind: "wake" },
-    )
-    .with({ kind: "completed" }, { kind: "failed" }, async () => ({ kind: "skip" }))
-    .exhaustive();
+  const work = await runHasWork(ctx.decisions, run.value, nowMs);
+  if (!work.ok) return { kind: "inspection-failed", error: work.error };
+  return { kind: work.value ? "wake" : "skip" };
 };
 
 export const reconcileActiveRuns = async (

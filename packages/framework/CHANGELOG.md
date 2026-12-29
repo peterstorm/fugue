@@ -9,6 +9,23 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- `eagerPin` starts a tenant's worker with the pod, as the deployment guide said. Until now it only
+  kept a running worker from being stopped.
+- A change of `eagerPin` applies to a worker that is already running. It used to wait for the next one.
+- An idle worker is drained: it gets `DRAIN_TIMEOUT_MS` to stop. It was killed at once.
+
+### Fixed
+
+- On a multi-tenant host a durable run could stand still until the tenant's next request
+  ([ADR-0135](../../docs/adr/0135-a-tenants-worker-lives-as-long-as-its-runs-need-it.md)). The worker
+  was killed in the middle of a run once the tenant had sent no request for `WORKER_IDLE_EVICT_MS`
+  (15 minutes), without a log line. And a new pod started no worker for the runs the old one left. The
+  supervisor now keeps a worker while a run of its tenant has something to do, and starts one at boot
+  and every `HITL_RECONCILE_INTERVAL_MS` where one is missing. A run that waits for a person does not
+  count. A single-tenant host was not affected.
+
 ## [0.20.0] — 2026-12-29
 
 ### Changed

@@ -209,3 +209,5 @@ A stale `## ADR 0020` heading exists in `docs/plans/2026-05-10-typed-tool-names.
 ADR [0133](0133-turning-delegation-off-never-stops-the-host-from-starting.md) (2026-12-29) lets a host start when delegation is turned off while a capability is marked delegated, so the runbook's emergency steps work, and parks a waiting run for re-authorization when its agent's Entra identity changed. Amends [0108](0108-a-deployment-sets-a-capabilitys-authority-mode-by-configuration-never-its-existence.md).
 
 ADR [0134](0134-a-stopping-host-hands-its-running-runs-over.md) (2026-12-29) makes a stopping host hand a run that outlasts `DRAIN_TIMEOUT_MS` to the next host at once, and stops reconciliation from waking runs that a worker already holds. Amends [0060](0060-hitl-suspend-resume-primitive.md).
+
+ADR [0135](0135-a-tenants-worker-lives-as-long-as-its-runs-need-it.md) (2026-12-29) makes the supervisor keep a tenant's worker while a durable run has something to do, and start one for such a run, or for an eager pin, without a request. Amends [0070](0070-worker-lifecycle-lazy-spawn-idle-evict-eager-pin.md).

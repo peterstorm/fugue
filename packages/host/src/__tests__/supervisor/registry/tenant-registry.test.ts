@@ -332,6 +332,12 @@ describe("a Teams bot belongs to one active tenant", () => {
     expect(spawnConfigFor(tid("never"))).toBeUndefined();
   });
 
+  it("names exactly the tenants it has a spawn config for", () => {
+    const gone = deregister(seededRegistry([makeConfig("a"), makeConfig("b")]), tid("a"), 1);
+    if (!gone.ok) throw new Error("deregister");
+    expect(createSpawnConfigView(() => gone.value).activeTenantIds()).toEqual([tid("b")]);
+  });
+
   it("lets any number of tenants have no bot", () => {
     expect(activeTenants(seededRegistry([makeConfig("a"), makeConfig("b"), makeConfig("c")]))).toHaveLength(3);
   });

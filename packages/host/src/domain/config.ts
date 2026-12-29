@@ -442,7 +442,10 @@ const HostConfigFieldsSchema = z.object({
     ),
   HITL_LOCK_TTL_SEC: z.coerce.number().int().min(1).default(300),
   HITL_WORKER_CONCURRENCY: z.coerce.number().int().min(1).default(4),
-  /** Active-run wakeup reconciliation cadence; runs once at worker start, then on this interval. */
+  /**
+   * Active-run wakeup reconciliation cadence; runs once at worker start, then on
+   * this interval. The supervisor looks for tenants that need a worker as often.
+   */
   HITL_RECONCILE_INTERVAL_MS: z.coerce.number().int().min(1000).default(30_000),
   /**
    * Bot Framework app id. With BOT_APP_CERTIFICATE_PATH or BOT_APP_PASSWORD, selects
@@ -670,7 +673,7 @@ const HostConfigFieldsSchema = z.object({
    * docs/migrations/tenant-key-namespacing.md.
    */
   SUPERVISOR_REDIS_ACL_ENABLED: booleanEnvFlag(),
-  /** Idle time before graceful eviction of a worker with no in-flight work. */
+  /** Time without a request before a worker whose tenant has no run with work is drained (ADR-0135). */
   WORKER_IDLE_EVICT_MS: z.coerce.number().int().min(1000).default(900_000),
   /**
    * Liveness poll for re-adopted workers (SC-006): a worker re-adopted across a

@@ -3,7 +3,7 @@
  *
  * Covers: legal transition paths (spawn, drain, crash), illegal-
  * transition REJECTION (every from→to that is not allowed returns an error),
- * idle-evict respecting eager-pin and the TTL gate, and property tests asserting
+ * the idle clock and its TTL, and property tests asserting
  * transition TOTALITY (no transition ever throws, only returns ok/err).
  */
 
@@ -16,8 +16,7 @@ import {
   adoptLive,
   adoptDraining,
   touch,
-  idleEvict,
-  isIdleEvictable,
+  isIdle,
   beginDrain,
   drainComplete,
   crash,
@@ -37,7 +36,7 @@ const unwrap = (r: ReturnType<typeof workerLive>): WorkerState => {
 
 describe("worker-lifecycle: lazy spawn → live", () => {
   test("requestWorker enters spawning; workerLive → live with socket", () => {
-    const spawning = requestWorker(T, false, 1000);
+    const spawning = requestWorker(T, 1000);
     expect(spawning.phase).toBe("spawning");
 
     const live = unwrap(workerLive(spawning, 4242, "/run/fugue/acme.sock", 1100));
@@ -51,12 +50,11 @@ describe("worker-lifecycle: lazy spawn → live", () => {
   });
 
   test("adoptLive constructs a live worker directly (re-adoption, SC-006)", () => {
-    const live = adoptLive(T, true, 999, "/run/fugue/acme.sock", 500, 2000);
+    const live = adoptLive(T, 999, "/run/fugue/acme.sock", 500, 2000);
     expect(live.phase).toBe("live");
     if (live.phase === "live") {
       expect(live.startedAt).toBe(500); // preserves original uptime
       expect(live.lastActivityAt).toBe(2000);
-      expect(live.eagerPin).toBe(true);
     }
     expect(canServe(live)).toBe(true);
   });
@@ -66,13 +64,12 @@ describe("worker-lifecycle: lazy spawn → live", () => {
     // supervisor restart must be re-adopted as DRAINING, never resurrected as
     // `live` — otherwise `canServe` would be true and the supervisor would route
     // NEW traffic to a worker we deliberately drained.
-    const draining = adoptDraining(T, false, 999, "/run/fugue/acme.sock", 500);
+    const draining = adoptDraining(T, 999, "/run/fugue/acme.sock", 500);
     expect(draining.phase).toBe("draining");
     if (draining.phase === "draining") {
       expect(draining.pid).toBe(999);
       expect(draining.udsPath).toBe("/run/fugue/acme.sock");
       expect(draining.drainStartedAt).toBe(500); // the persisted drain-start instant
-      expect(draining.eagerPin).toBe(false);
     }
     expect(canServe(draining)).toBe(false); // NOT served new traffic
     expect(occupiesSlot(draining)).toBe(true); // still counts against the live cap
@@ -85,7 +82,7 @@ describe("worker-lifecycle: lazy spawn → live", () => {
 
 describe("worker-lifecycle: drain path (FR-017)", () => {
   test("live → draining → evicted", () => {
-    const live = unwrap(workerLive(requestWorker(T, false, 0), 1, "/s", 10));
+    const live = unwrap(workerLive(requestWorker(T, 0), 1, "/s", 10));
     const draining = unwrap(beginDrain(live, 20));
     expect(draining.phase).toBe("draining");
     expect(canServe(draining)).toBe(false); // no NEW routing to a draining worker
@@ -99,7 +96,7 @@ describe("worker-lifecycle: drain path (FR-017)", () => {
 
 describe("worker-lifecycle: crash (AD-8, FR-015)", () => {
   test("live → crashed", () => {
-    const live = unwrap(workerLive(requestWorker(T, false, 0), 7, "/s", 10));
+    const live = unwrap(workerLive(requestWorker(T, 0), 7, "/s", 10));
     const crashed = unwrap(crash(live, 137, 50)); // 137 = OOM-ish
     expect(crashed.phase).toBe("crashed");
     if (crashed.phase === "crashed") expect(crashed.exitCode).toBe(137);
@@ -107,7 +104,7 @@ describe("worker-lifecycle: crash (AD-8, FR-015)", () => {
   });
 
   test("a draining worker can still crash", () => {
-    const draining = unwrap(beginDrain(unwrap(workerLive(requestWorker(T, false, 0), 1, "/s", 10)), 20));
+    const draining = unwrap(beginDrain(unwrap(workerLive(requestWorker(T, 0), 1, "/s", 10)), 20));
     const crashed = unwrap(crash(draining, null, 25));
     expect(crashed.phase).toBe("crashed");
     if (crashed.phase === "crashed") expect(crashed.exitCode).toBe(null); // signal kill
@@ -116,42 +113,32 @@ describe("worker-lifecycle: crash (AD-8, FR-015)", () => {
 
 // ── Idle-evict (AD-7) ────────────────────────────────────────────────────────
 
-describe("worker-lifecycle: idle-evict respects eager-pin + TTL", () => {
+describe("worker-lifecycle: isIdle measures from the last request", () => {
   const TTL = 900_000;
 
-  test("evicts a non-pinned worker idle past the TTL", () => {
-    const live = unwrap(workerLive(requestWorker(T, false, 0), 1, "/s", 0));
-    expect(isIdleEvictable(live, TTL, TTL)).toBe(true);
-    const evicted = unwrap(idleEvict(live, TTL, TTL));
-    expect(evicted.phase).toBe("evicted");
+  test("a live worker is idle once the TTL has passed", () => {
+    const live = unwrap(workerLive(requestWorker(T, 0), 1, "/s", 0));
+    expect(isIdle(live, TTL, TTL)).toBe(true);
   });
 
-  test("NEVER evicts an eager-pinned worker (AD-7)", () => {
-    const pinned = unwrap(workerLive(requestWorker(T, true, 0), 1, "/s", 0));
-    expect(isIdleEvictable(pinned, TTL, TTL * 10)).toBe(false);
-    const r = idleEvict(pinned, TTL, TTL * 10);
-    expect(r.ok).toBe(false);
-  });
-
-  test("does NOT evict before the TTL elapses", () => {
-    const live = unwrap(workerLive(requestWorker(T, false, 0), 1, "/s", 0));
-    expect(isIdleEvictable(live, TTL, TTL - 1)).toBe(false);
-    expect(idleEvict(live, TTL, TTL - 1).ok).toBe(false);
+  test("it is not before the TTL elapses", () => {
+    const live = unwrap(workerLive(requestWorker(T, 0), 1, "/s", 0));
+    expect(isIdle(live, TTL, TTL - 1)).toBe(false);
   });
 
   test("touch refreshes the idle clock, deferring eviction", () => {
-    const live = unwrap(workerLive(requestWorker(T, false, 0), 1, "/s", 0));
+    const live = unwrap(workerLive(requestWorker(T, 0), 1, "/s", 0));
     const touched = unwrap(touch(live, TTL - 1));
-    // Now idle measured from TTL-1; at exactly TTL it is not yet evictable.
-    expect(isIdleEvictable(touched, TTL, TTL)).toBe(false);
-    expect(isIdleEvictable(touched, TTL, TTL - 1 + TTL)).toBe(true);
+    // Now idle measured from TTL-1; at exactly TTL it is not yet idle.
+    expect(isIdle(touched, TTL, TTL)).toBe(false);
+    expect(isIdle(touched, TTL, TTL - 1 + TTL)).toBe(true);
   });
 });
 
 // ── Illegal transition rejection ──────────────────────────────────────────────
 
 describe("worker-lifecycle: illegal transitions are rejected (not thrown)", () => {
-  const spawning = requestWorker(T, false, 0);
+  const spawning = requestWorker(T, 0);
   const live = unwrap(workerLive(spawning, 1, "/s", 1));
   const draining = unwrap(beginDrain(live, 2));
   const crashed = unwrap(crash(live, 1, 3));
@@ -202,20 +189,20 @@ describe("worker-lifecycle: property — transitions are total (never throw)", (
   // Generate an arbitrary reachable state.
   const arbState = (): fc.Arbitrary<WorkerState> =>
     fc.oneof(
-      fc.record({ eagerPin: fc.boolean(), now: fc.nat() }).map(({ eagerPin, now }) => requestWorker(T, eagerPin, now)),
+      fc.record({ now: fc.nat() }).map(({ now }) => requestWorker(T, now)),
       fc
-        .record({ eagerPin: fc.boolean(), pid: fc.nat(), at: fc.nat() })
-        .map(({ eagerPin, pid, at }) => unwrap(workerLive(requestWorker(T, eagerPin, at), pid, "/s", at))),
+        .record({ pid: fc.nat(), at: fc.nat() })
+        .map(({ pid, at }) => unwrap(workerLive(requestWorker(T, at), pid, "/s", at))),
       fc
-        .record({ eagerPin: fc.boolean(), at: fc.nat() })
-        .map(({ eagerPin, at }) => unwrap(beginDrain(unwrap(workerLive(requestWorker(T, eagerPin, at), 1, "/s", at)), at + 1))),
+        .record({ at: fc.nat() })
+        .map(({ at }) => unwrap(beginDrain(unwrap(workerLive(requestWorker(T, at), 1, "/s", at)), at + 1))),
       fc
-        .record({ eagerPin: fc.boolean(), at: fc.nat(), code: fc.option(fc.integer(), { nil: null }) })
-        .map(({ eagerPin, at, code }) => unwrap(crash(unwrap(workerLive(requestWorker(T, eagerPin, at), 1, "/s", at)), code, at + 1))),
+        .record({ at: fc.nat(), code: fc.option(fc.integer(), { nil: null }) })
+        .map(({ at, code }) => unwrap(crash(unwrap(workerLive(requestWorker(T, at), 1, "/s", at)), code, at + 1))),
       fc
-        .record({ eagerPin: fc.boolean(), at: fc.nat() })
-        .map(({ eagerPin, at }) =>
-          unwrap(drainComplete(unwrap(beginDrain(unwrap(workerLive(requestWorker(T, eagerPin, at), 1, "/s", at)), at + 1)), at + 2)),
+        .record({ at: fc.nat() })
+        .map(({ at }) =>
+          unwrap(drainComplete(unwrap(beginDrain(unwrap(workerLive(requestWorker(T, at), 1, "/s", at)), at + 1)), at + 2)),
         ),
     );
 
@@ -226,7 +213,6 @@ describe("worker-lifecycle: property — transitions are total (never throw)", (
         const results = [
           workerLive(state, 1, "/s", now),
           touch(state, now),
-          idleEvict(state, ttl, now),
           beginDrain(state, now),
           drainComplete(state, now),
           crash(state, 0, now),
@@ -235,24 +221,12 @@ describe("worker-lifecycle: property — transitions are total (never throw)", (
           expect(typeof r.ok).toBe("boolean");
         }
         // Queries are total too.
+        expect(typeof isIdle(state, ttl, now)).toBe("boolean");
         expect(typeof canServe(state)).toBe("boolean");
         expect(typeof occupiesSlot(state)).toBe("boolean");
         return true;
       }),
       { numRuns: 500 },
-    );
-  });
-
-  test("property — eager-pinned live workers are NEVER idle-evictable", async () => {
-    await fc.assert(
-      fc.property(fc.nat(), fc.integer({ min: 1, max: 1_000_000 }), fc.nat(), (start, ttl, elapsed) => {
-        const live = unwrap(workerLive(requestWorker(T, true, start), 1, "/s", start));
-        const now = start + elapsed;
-        expect(isIdleEvictable(live, ttl, now)).toBe(false);
-        expect(idleEvict(live, ttl, now).ok).toBe(false);
-        return true;
-      }),
-      { numRuns: 300 },
     );
   });
 });

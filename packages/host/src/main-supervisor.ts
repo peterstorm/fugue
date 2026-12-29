@@ -51,6 +51,7 @@ import { createJsonAuditLog } from "./audit-channel.js";
 import { createTenantAudit } from "./supervisor/audit/audit-sink-log-redis.js";
 import { openSupervisorTokenStores, type SupervisorTokenStores } from "./supervisor/token-stores.js";
 import { createRedisBundle } from "./adapters/redis-bundle.js";
+import { createTenantRunWork } from "./adapters/tenant-run-work.js";
 import { runBootstrap } from "./supervisor/bootstrap/run-bootstrap.js";
 import { createRealmJwtVerifier } from "./adapters/realm-jwt-verifier.js";
 import type { RealmJwtDeps } from "./http/middleware/auth.js";
@@ -195,6 +196,7 @@ const buildWorkerLifecycle = (
     registry: workerRegistry,
     probe: udsProbe,
     tenants: createSpawnConfigView(() => registry.snapshot()),
+    hasRunWork: createTenantRunWork(redis, { ttlSec: config.HITL_RUN_TTL_SEC, clock: () => Date.now(), logger }),
     clock: () => Date.now(),
     // ADR-0067: a fresh scoped credential per spawn over the admin connection.
     ...(config.SUPERVISOR_REDIS_ACL_ENABLED
@@ -209,25 +211,25 @@ const buildWorkerLifecycle = (
   return { lifecycle, workerRegistry };
 };
 
-/**
- * The schedule skeleton every sweep shares: a throw is logged, never an
- * unhandled rejection, and the unref'd timer never holds the process open.
- */
+/** Runs a sweep whose throw is logged, never an unhandled rejection. */
+const runContained = (logger: LogPort, label: string, sweep: () => Promise<unknown>): void => {
+  void sweep().catch((error) => {
+    try {
+      logger.error(`[supervisor] ${label} threw`, { error: safeErrorMessage(error) });
+    } catch {
+      // The sweep rejection remains contained when diagnostics fail.
+    }
+  });
+};
+
+/** The schedule every sweep shares. The unref'd timer never holds the process open. */
 const startSweep = (
   logger: LogPort,
   label: string,
   intervalMs: number,
   sweep: () => Promise<unknown>,
 ): ReturnType<typeof setInterval> => {
-  const timer = setInterval(() => {
-    void sweep().catch((error) => {
-      try {
-        logger.error(`[supervisor] ${label} threw`, { error: safeErrorMessage(error) });
-      } catch {
-        // The sweep rejection remains contained when diagnostics fail.
-      }
-    });
-  }, intervalMs);
+  const timer = setInterval(() => runContained(logger, label, sweep), intervalMs);
   if (typeof timer.unref === "function") timer.unref();
   logger.info(`[supervisor] ${label} started`, { intervalMs });
   return timer;
@@ -243,6 +245,18 @@ const startLifecycleSweeps = (config: SupervisorConfig, lifecycle: Lifecycle, lo
   const idleSweepTimer = startSweep(logger, "idle-evict sweep", sweepIntervalMs, () => lifecycle.idleEvictSweep());
   const livenessSweepTimer = startSweep(logger, "liveness sweep", config.WORKER_LIVENESS_SWEEP_MS, () => lifecycle.livenessSweep());
   return [idleSweepTimer, livenessSweepTimer];
+};
+
+/**
+ * Once at boot, after re-adoption, and then as often as the workers reconcile: a
+ * new pod takes over the runs of the one before without waiting for a request
+ * (ADR-0135).
+ */
+const startNeededWorkersSweep = (config: SupervisorConfig, lifecycle: Lifecycle, logger: LogPort): ReturnType<typeof setInterval> => {
+  const label = "needed-workers sweep";
+  const sweep = () => lifecycle.startNeededWorkers();
+  runContained(logger, label, sweep);
+  return startSweep(logger, label, config.HITL_RECONCILE_INTERVAL_MS, sweep);
 };
 
 /**
@@ -513,6 +527,7 @@ const main = async () => {
   const tokenStores = await openTokenStores(config, redis, logger, failClosed);
   const tokenStore = tokenStores.platform;
   await runBootstrapOrFailClosed(config, registry, tokenStores, logger, failClosed);
+  const neededWorkersTimer = startNeededWorkersSweep(config, lifecycle, logger);
   const auth = buildAuthDeps(config, tokenStore, logger);
   warnIfHmacKeyUnset(config, logger);
 
@@ -522,7 +537,7 @@ const main = async () => {
   const gracePurgeTimer = startGracePurgeSweep(config, gracePurgeDeps, registry, logger);
 
   const supervisorResult = await startSupervisor(
-    { config, redisBundle, registry, registryView, admission, lifecycle, auth, adminTenants, sweepTimers: [...lifecycleTimers, gracePurgeTimer] },
+    { config, redisBundle, registry, registryView, admission, lifecycle, auth, adminTenants, sweepTimers: [...lifecycleTimers, neededWorkersTimer, gracePurgeTimer] },
     logger,
   );
   if (!supervisorResult.ok) {

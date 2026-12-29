@@ -50,7 +50,9 @@ distinct deployment choice from the **one-host-per-team** model in
   re-adopted from the Redis registry — SC-006).
 - **supervisor** owns the single inbound TCP listener, authenticates requests,
   resolves the target tenant, **lazy-spawns** that tenant's worker on first use,
-  and reverse-proxies over the tenant's Unix-domain socket.
+  and reverse-proxies over the tenant's Unix-domain socket. It also starts a worker
+  without a request when a tenant has a run to finish (see
+  [When a worker runs](#when-a-worker-runs)).
 - **worker** is `createHost` bound to exactly one tenant, serving on
   `/run/fugue/<tenant>.sock` (0600). It resolves ITS tenant's secrets inside its
   own process and discovers ITS team's DAGs only.
@@ -254,16 +256,34 @@ Field notes:
 | `fsRoot` | Tenant-owned `/srv/<tenantId>` documents root or canonical descendant; also the recursive path the grace-window purge reclaims on deregister. |
 | `admission.maxConcurrentRuns` / `maxQueuedRuns` | Per-tenant ceilings. `maxQueuedRuns` is also the worker's HITL queue-depth gate (forwarded as `FUGUE_MAX_QUEUED_RUNS`). |
 | `keycloakClientMapping` | Per-tenant realm/clientId + `dagId → agent client id` for downstream capability minting. |
-| `eagerPin` | `true` keeps the worker hot (never idle-evicted) — use for latency-sensitive teams. |
+| `eagerPin` | `true` starts the worker with the pod and never stops it for being idle — use for latency-sensitive teams. |
 | `teamsBotAppId` | Optional. The application id of the tenant's own Teams bot, the same as `BOT_APP_ID` in its secrets file. Without it Approve and Reject in Teams are refused. See [Reviews in Teams](#reviews-in-teams). |
 
-The worker is **lazy-spawned** on the tenant's first request (or eagerly if
-`eagerPin`). Verify:
+The worker is **lazy-spawned** on the tenant's first request (or without one, if
+`eagerPin`, within `HITL_RECONCILE_INTERVAL_MS`). Verify:
 
 ```bash
 oc logs -l app=fugue-host | grep "Fugue worker is running"
 # → {"msg":"Fugue worker is running","tenant":"cx","socketPath":"/run/fugue/cx.sock"}
 ```
+
+### When a worker runs
+
+| The tenant has | Its worker |
+|---|---|
+| a request | starts at once, and stays for at least `WORKER_IDLE_EVICT_MS` after the last one |
+| a run that is queued, running, or has a decision waiting to be acted on | is started if there is none, and is not stopped for being idle (ADR-0135) |
+| only runs waiting for a person | may stop. The decision is a request and starts it again |
+| `eagerPin` | always runs |
+
+The supervisor looks for tenants that need a worker when it starts and every
+`HITL_RECONCILE_INTERVAL_MS`, so a new pod carries on with the runs of the one before.
+It logs `starting a worker without a request` with the reason, `unfinished-runs` or `eager-pin`,
+and `worker is idle — stopping it` when it stops one. Runs started with a synchronous request
+are not kept anywhere, so they do not count.
+
+`SUPERVISOR_MAX_LIVE_WORKERS` holds for these workers too. At the cap a tenant with an unfinished
+run waits for a free slot, and the supervisor logs a warning at every sweep.
 
 ### Reviews in Teams
 
@@ -417,7 +437,8 @@ override applies). Defaults shown where the schema has one.
 | `FUGUE_TOKEN_STORE_LEGACY_READ` | `true` | Read unkeyed SHA-256 records and move each to the active digest on use. `false` once the boot census shows none; needs the keyring. |
 | `WORKER_HEAP_CAP_MB` | (unset) | Per-worker V8 heap cap (AD-9) — bounds one tenant's blast radius. |
 | `SUPERVISOR_MAX_LIVE_WORKERS` | (unset) | Max simultaneously-live workers (FR-033). |
-| `WORKER_IDLE_EVICT_MS` | `900000` | Idle TTL before a non-pinned worker is evicted. |
+| `WORKER_IDLE_EVICT_MS` | `900000` | Time without a request before a non-pinned worker is stopped, if its tenant has no run with something to do (see [When a worker runs](#when-a-worker-runs)). It gets `DRAIN_TIMEOUT_MS` to stop. |
+| `HITL_RECONCILE_INTERVAL_MS` | `30000` | How often a worker looks for runs that lost their wakeup, and the supervisor for tenants that need a worker. |
 | `SUPERVISOR_REDIS_ACL_ENABLED` | `false` | Per-tenant Redis ACL minting (needs ACL-admin `REDIS_URL`). |
 | `DRAIN_TIMEOUT_MS` | `30000` | In-flight drain budget on shutdown: for the runs in the workers, and for the requests waiting at the supervisor. |
 | `THIN_INIT_SHUTDOWN_GRACE_MS` | `DRAIN_TIMEOUT_MS` + 15 s | Longest wait of PID 1 after SIGTERM. It exits earlier, as soon as the supervisor and all workers have. A value below the default can kill workers before they are done and is warned about at boot. Keep it `< terminationGracePeriodSeconds`. |

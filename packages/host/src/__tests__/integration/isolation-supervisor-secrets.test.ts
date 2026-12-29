@@ -50,6 +50,7 @@ import { createWorkerRegistry, createInMemoryWorkerRedisFake } from "../../super
 import type { SpawnPort, ProcManagePort, WorkerSpawnSpec, WorkerHandle } from "../../supervisor/lifecycle/spawn-port.js";
 import { buildWorkerBootstrap } from "../../worker-main.js";
 import { tid } from "../fixtures/tenant-id.js";
+import { quietWorkers } from "../fixtures/worker-lifecycle-fake.js";
 
 // ── Fixtures ───────────────────────────────────────────────────────────────
 
@@ -93,6 +94,7 @@ const makeCapturingSpawn = () => {
  * appears in any ref.
  */
 const tenantsView = (tenants: readonly string[]): TenantSpawnConfigView => ({
+  activeTenantIds: () => tenants.map(tid),
   spawnConfigFor: (tenant) => {
     if (!tenants.includes(tenant)) return undefined;
     return { secretsRef: markSecretsRef(`vault://${tenant}/env`), eagerPin: false };
@@ -116,26 +118,32 @@ const fixedClock = () => {
   return { clock: () => t, advance: (ms: number) => { t += ms; } };
 };
 
+/** Three tenants with a live worker each, and every spec the supervisor spawned them with. */
+const threeLiveTenants = async () => {
+  const fake = createInMemoryWorkerRedisFake();
+  const reg = createWorkerRegistry(fake.redis, async () => true);
+  const { spawn, proc, specs } = makeCapturingSpawn();
+  const tenants = ["acme", "globex", "initech"];
+  const lc = createWorkerLifecycle({
+    spawn, proc, registry: reg, ...quietWorkers,
+    tenants: tenantsView(tenants),
+    clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
+  });
+
+  for (const t of tenants) {
+    const r = await lc.ensureWorker(tid(t));
+    expect(r.ok).toBe(true);
+  }
+  return { lc, specs, tenants };
+};
+
 // ───────────────────────────────────────────────────────────────────────────
 // A. Supervisor-secrets-absence (SC-002, NFR-011)
 // ───────────────────────────────────────────────────────────────────────────
 
 describe("Supervisor-secrets-absence: handles refs only, never secret material (SC-002, NFR-011)", () => {
   it("every WorkerSpawnSpec the supervisor emits carries a SecretsRef, NEVER a resolved value", async () => {
-    const fake = createInMemoryWorkerRedisFake();
-    const reg = createWorkerRegistry(fake.redis, async () => true);
-    const { spawn, proc, specs } = makeCapturingSpawn();
-    const tenants = ["acme", "globex", "initech"];
-    const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
-      tenants: tenantsView(tenants),
-      clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
-    });
-
-    for (const t of tenants) {
-      const r = await lc.ensureWorker(tid(t));
-      expect(r.ok).toBe(true);
-    }
+    const { specs, tenants } = await threeLiveTenants();
 
     // Inspect EVERY spawn spec the supervisor produced over its lifetime: each
     // carries only the tenant's branded ref pointer — ZERO actual secret bytes.
@@ -256,20 +264,7 @@ describe("Supervisor-secrets-absence: handles refs only, never secret material (
 
 describe("One-tenant-per-worker: every live worker holds EXACTLY one tenant (SC-003, FR-007)", () => {
   it("sweeps all spawned workers — each spec names exactly ONE tenant with its OWN ref + OWN socket", async () => {
-    const fake = createInMemoryWorkerRedisFake();
-    const reg = createWorkerRegistry(fake.redis, async () => true);
-    const { spawn, proc, specs } = makeCapturingSpawn();
-    const tenants = ["acme", "globex", "initech"];
-    const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
-      tenants: tenantsView(tenants),
-      clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
-    });
-
-    for (const t of tenants) {
-      const r = await lc.ensureWorker(tid(t));
-      expect(r.ok).toBe(true);
-    }
+    const { lc, specs, tenants } = await threeLiveTenants();
 
     // THE SWEEP: one spawn per tenant, each bound to exactly its own tenant.
     expect(specs.length).toBe(tenants.length);
@@ -304,7 +299,7 @@ describe("One-tenant-per-worker: every live worker holds EXACTLY one tenant (SC-
     const { spawn, proc } = makeCapturingSpawn();
     const tenants = ["acme", "globex"];
     const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
+      spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView(tenants),
       clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
     });
@@ -338,7 +333,7 @@ describe("One-tenant-per-worker: every live worker holds EXACTLY one tenant (SC-
     const reg = createWorkerRegistry(fake.redis, async () => true);
     const { spawn, proc, specs } = makeCapturingSpawn();
     const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
+      spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView(["acme"]), // only acme is configured
       clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
     });
