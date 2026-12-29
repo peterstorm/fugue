@@ -38,12 +38,19 @@ const RUN_EXECUTION_FENCE: unique symbol = Symbol("RunExecutionFence");
  */
 export type RunLease = Readonly<{
   runId: RunId;
+  /** Aborted once ownership is lost or cannot be verified: the holder may write nothing more. */
   signal: AbortSignal;
+  /**
+   * Aborted when the host is stopping and the holder should hand the run over
+   * (ADR-0134). The lease is still owned and renewed, so what the running step
+   * produces is saved.
+   */
+  handover: AbortSignal;
   [RUN_LEASE]: true;
 }>;
 
 export type RunLeaseIssuer = Readonly<{
-  issue: (runId: RunId, ownerToken: string, signal: AbortSignal) => RunLease;
+  issue: (runId: RunId, ownerToken: string, signal: AbortSignal, handover: AbortSignal) => RunLease;
 }>;
 
 export type RunLeaseVerifier = Readonly<{
@@ -86,13 +93,14 @@ export const createRunExecutionFenceAuthority = (): RunExecutionFenceAuthority =
 /** One lease authority per host composition: queue code gets only `issuer`, stores only `verifier`. */
 export const createRunLeaseAuthority = (): RunLeaseAuthority => {
   const owners = new WeakMap<object, string>();
-  const issue: RunLeaseIssuer["issue"] = (runId, ownerToken, signal) => {
+  const issue: RunLeaseIssuer["issue"] = (runId, ownerToken, signal, handover) => {
     if (ownerToken.length === 0) {
       throw new RangeError("RunLease owner token must be non-empty");
     }
     const lease: RunLease = Object.freeze({
       runId,
       signal,
+      handover,
       [RUN_LEASE]: true as const,
     });
     owners.set(lease, ownerToken);
@@ -253,7 +261,12 @@ export type RunExecOutcome =
   | { readonly kind: "completed"; readonly output: unknown }
   | { readonly kind: "suspended"; readonly nodeId: NodeId; readonly prompt: NonEmptyString }
   | AwaitingReauthorizationStatus
-  | { readonly kind: "failed"; readonly error: FrameworkError };
+  | { readonly kind: "failed"; readonly error: FrameworkError }
+  /** Stopped at the request's `handover`: the run goes on from its last checkpoint, on another host. */
+  | { readonly kind: "handed-over" };
+
+/** What a slice settles a run as; a handed-over run is not settled. */
+export type SettledRunOutcome = Exclude<RunExecOutcome, { readonly kind: "handed-over" }>;
 
 export interface RunExecutionJob {
   /** Arm a fresh durable deadline fence before exposing the slice's JobLike. */
@@ -271,6 +284,8 @@ export interface RunExecutionRequest {
   readonly authority: BoundAuthority;
   /** Aborted immediately when queue lease ownership can no longer be trusted. */
   readonly signal: AbortSignal;
+  /** Aborted when the slice should stop as soon as its running step has returned. */
+  readonly handover: AbortSignal;
   readonly job: RunExecutionJob;
   /** Read-only: resolves a gate by reading the recorded decision, never consuming it. */
   readonly onHumanReview: (req: {

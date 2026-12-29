@@ -16,8 +16,9 @@ pre-1.0, so a minor bump may carry breaking changes.
   ([ADR-0134](../../docs/adr/0134-a-stopping-host-hands-its-running-runs-over.md)). The host waited
   for the step to finish, however long that took. If it was killed first, the run stood still for up
   to `HITL_LOCK_TTL_SEC` (5 minutes). The step that is cut off runs again from its start.
-  A step that ignores `ctx.signal` still holds the host until it is done.
-- `RunQueuePort` has a new method, `isHeld`.
+  A step that ignores `ctx.signal` still holds the host until it is done, and its result is saved.
+- A stopping host takes no more wakeups from the start of its shutdown, not only once its open
+  requests are done.
 
 ### Fixed
 

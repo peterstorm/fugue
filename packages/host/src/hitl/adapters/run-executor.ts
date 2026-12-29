@@ -58,7 +58,7 @@ import { requirementsOf } from "../../domain/run-authority-views.js";
 import type { AuthorityChange, AuthorityChanged } from "../../domain/run-authority-contract.js";
 import { mintingAuthorityOf } from "../../adapters/run-authority-lifecycle.js";
 import type { TenantId } from "../../domain/tenant.js";
-import type { RunExecutorPort, RunExecOutcome, RunExecutionRequest, RunExecutionJob } from "../ports.js";
+import type { RunExecutorPort, RunExecOutcome, RunExecutionRequest } from "../ports.js";
 import { logWithoutThrowing } from "../../diagnostic-logging.js";
 import { settleBeforeDeadline } from "../../domain/settle-before-deadline.js";
 import type { DeadlineDiagnostics } from "../../domain/settle-before-deadline.js";
@@ -201,26 +201,21 @@ const dagNoLongerRegistered = (dagId: string): RunExecOutcome => ({
 
 /**
  * The cancellation and durable-write fence of one slice: the signal aborts on
- * queue lease loss or at the deadline; once expired, every durable write
- * through the fenced job is refused.
+ * queue lease loss, at a handover or at the deadline; once expired, every
+ * durable write through the fenced job is refused.
  */
 interface SliceFence {
   readonly signal: AbortSignal;
   readonly assertAuthorized: () => void;
   readonly expire: () => void;
-  /** Detach the lease-loss listener once the slice has settled. */
-  readonly release: () => void;
 }
 
-const openSliceFence = (leaseSignal: AbortSignal): SliceFence => {
-  const controller = new AbortController();
-  const abortForLeaseLoss = (): void => controller.abort(leaseSignal.reason);
-  if (leaseSignal.aborted) abortForLeaseLoss();
-  else leaseSignal.addEventListener("abort", abortForLeaseLoss, { once: true });
+const openSliceFence = (stops: Pick<RunExecutionRequest, "signal" | "handover">): SliceFence => {
+  const deadline = new AbortController();
   const SLICE_TIMEOUT = Symbol("hitl-slice-timeout");
   let executionAuthorized = true;
   return {
-    signal: controller.signal,
+    signal: AbortSignal.any([stops.signal, stops.handover, deadline.signal]),
     assertAuthorized: () => {
       if (!executionAuthorized) {
         throw new Error("HITL execution slice attempted durable work after its deadline");
@@ -228,9 +223,8 @@ const openSliceFence = (leaseSignal: AbortSignal): SliceFence => {
     },
     expire: () => {
       executionAuthorized = false;
-      controller.abort(SLICE_TIMEOUT);
+      deadline.abort(SLICE_TIMEOUT);
     },
-    release: () => leaseSignal.removeEventListener("abort", abortForLeaseLoss),
   };
 };
 
@@ -286,6 +280,8 @@ export const sliceRunOptions = (
   jobLike: job,
   parkOn: isReauthorizationRequired,
   fanConcurrencyCap: operatorFanCap,
+  // A step that ignored the stop is saved first, then the run stops here.
+  beforeExecute: () => !req.handover.aborted,
   onHumanReview: async (review) => {
     fence.assertAuthorized();
     return req.onHumanReview(review);
@@ -486,19 +482,28 @@ const checkpointFailClosed = (
 };
 
 /**
- * Checkpoint infrastructure failures fail closed first; any other throw becomes
- * a terminal failed outcome carrying the original message as the operator's
- * durable diagnostic.
+ * Checkpoint infrastructure failures fail closed first. After a handover any
+ * other throw is taken for the stop itself: a step reports its abort as it
+ * likes, and one that failed on its own fails again on the next host. The rest
+ * become a terminal failed outcome carrying the original message as the
+ * operator's durable diagnostic.
  */
 const settleSliceFailure = (
   sliceError: unknown,
-  job: RunExecutionJob,
+  req: RunExecutionRequest,
   { phase, spendFailure }: SliceProgress,
   logger: LogPort | undefined,
-  attribution: SliceAttribution,
 ): RunExecOutcome => {
-  const closed = checkpointFailClosed(sliceError, () => spendFailure ?? job.checkpointFailure(), logger, attribution);
+  const attribution: SliceAttribution = { runId: req.runId, dagId: req.dagId };
+  const closed = checkpointFailClosed(sliceError, () => spendFailure ?? req.job.checkpointFailure(), logger, attribution);
   if (closed !== null) return closed;
+  if (req.handover.aborted) {
+    logWithoutThrowing(logger, "info", "hitl: run slice stopped for a handover", {
+      ...attribution,
+      error: safeErrorMessage(sliceError),
+    });
+    return { kind: "handed-over" };
+  }
   logWithoutThrowing(
     logger,
     "error",
@@ -522,7 +527,7 @@ const runSlice = async (
 
   const { logger } = deps;
   const timeoutMs = registered.config.timeout;
-  const fence = openSliceFence(req.signal);
+  const fence = openSliceFence(req);
   const progress: SliceProgress = { phase: "setup", spendFailure: null };
   try {
     const startedJob = await req.job.startSlice(timeoutMs);
@@ -541,11 +546,7 @@ const runSlice = async (
       settlement.kind === "ran" ? toSettledOutcome(settlement.outcome) : authorityChangedOutcome(deps, req, settlement.changed),
     );
   } catch (e) {
-    // Without the lease the slice settles nothing: another worker resumes the run.
-    if (req.signal.aborted) return err({ kind: "run-lease-lost", runId: req.runId });
-    return ok(settleSliceFailure(e, req.job, progress, logger, attribution));
-  } finally {
-    fence.release();
+    return ok(settleSliceFailure(e, req, progress, logger));
   }
 };
 

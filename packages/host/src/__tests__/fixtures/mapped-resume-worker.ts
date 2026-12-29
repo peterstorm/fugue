@@ -126,7 +126,7 @@ try {
   const owner = crypto.randomUUID();
   const signal = new AbortController().signal;
   await observer.set(`fugue:${tenant}:hitl:lock:${id}`, owner, "EX", RUN_RETENTION_SEC);
-  const lease = authority.issuer.issue(id, owner, signal);
+  const lease = authority.issuer.issue(id, owner, signal, new AbortController().signal);
   // The harness's review hook stands in for the service's: it delivers the
   // admin's decision of each gate, which the job records with the checkpoint
   // past that gate (FR-028).
@@ -134,7 +134,7 @@ try {
   const decide = (gate: NodeId, action: DecidedAction): HumanReviewOutcome =>
     job.deliver(gate, { channel: "http", approver: { kind: "admin" }, action, decidedAtMs: epochMsOf(Date.now()) });
   const outcome = await executor.run({
-    runId: id, dagId: registered.id, input: {}, authority: boundFromRecord(record), signal, job,
+    runId: id, dagId: registered.id, input: {}, authority: boundFromRecord(record), signal, handover: lease.handover, job,
     onHumanReview: async ({ nodeId: gate, output }) => {
       const visit = await increment(reviewKey, "visits");
       await observer.hset(reviewKey, `output:${visit}`, JSON.stringify(output));

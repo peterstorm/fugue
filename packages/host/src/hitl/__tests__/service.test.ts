@@ -82,6 +82,7 @@ import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { admittedOf } from "../../domain/__tests__/fixtures/admitted-run.js";
 import { unwrap } from "./fixtures/identity-generators.js";
 import { delegatedAccessOf } from "./fixtures/delegated-access.js";
+import { collectLogs } from "../../adapters/__tests__/fixtures/log-capture.js";
 import { BINDING_RUN_AUTHORITY } from "./fixtures/run-authority-owner.js";
 import type { HitlRunAuthority } from "./fixtures/run-authority-owner.js";
 
@@ -819,6 +820,55 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     await queue.drain();
 
     expect(store.runs.get(runId)?.status).toEqual({ kind: "completed", output: "done" });
+  });
+
+  it("a handed-over run stays running, is ended by nobody, and completes on the wakeup put back for it", async () => {
+    const dag = oneNodeDag();
+    const real = realExecutor(dag);
+    let handOver = true;
+    const { logger, logs } = collectLogs();
+    const { service, store, queue } = setup(dag, {
+      logger,
+      executor: { ...real, run: async (req) => (handOver ? ok({ kind: "handed-over" }) : real.run(req)) },
+    });
+    const runId = await startRunOrThrow(service);
+    queue.pending.length = 0;
+
+    expect(await service.processRun(store.acquireLease(runId))).toEqual(ok(undefined));
+
+    expect(store.runs.get(runId)?.status).toEqual({ kind: "running" });
+    expect(queue.pending).toEqual([runId]);
+    // An ordinary part of a deploy: nothing at warn or error level.
+    expect(logs).toEqual([{ level: "info", msg: "hitl: host stopping — handing the run over to another host", data: { runId } }]);
+
+    handOver = false;
+    await queue.drain();
+    expect(store.runs.get(runId)?.status).toEqual({ kind: "completed", output: "done" });
+  });
+
+  it("a run claimed by a host that is already handing over is put back untouched", async () => {
+    const { service, store, queue } = setup(oneNodeDag(), {
+      executor: { ...realExecutor(oneNodeDag()), run: async () => { throw new Error("the executor may not run"); } },
+    });
+    const runId = await startRunOrThrow(service);
+    queue.pending.length = 0;
+    const lease: RunLease = { ...store.acquireLease(runId), handover: AbortSignal.abort() };
+
+    expect(await service.processRun(lease)).toEqual(ok(undefined));
+
+    expect(store.runs.get(runId)?.status).toEqual({ kind: "queued" });
+    expect(queue.pending).toEqual([runId]);
+  });
+
+  it("a handover whose wakeup cannot be put back is an error, so the queue delivers its own again", async () => {
+    const down: HostError = { kind: "redis-unavailable", operation: "enqueue" };
+    const { service, store, queue } = setup(oneNodeDag(), {
+      executor: { ...realExecutor(oneNodeDag()), run: async () => ok({ kind: "handed-over" }) },
+    });
+    const runId = await startRunOrThrow(service);
+    queue.port.enqueue = async () => err(down);
+
+    expect(await service.processRun(store.acquireLease(runId))).toEqual(err(down));
   });
 
   it("fails closed before executor invocation when the durable running write fails", async () => {

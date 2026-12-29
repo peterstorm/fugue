@@ -37,6 +37,7 @@ import {
 import { composeRunAuthorityWiring, type RunAuthorityWiring } from "./adapters/run-authority-wiring.js";
 import { fetchIdentityTransports } from "./adapters/fetch-identity-transports.js";
 import { epochMsOf } from "./domain/duration.js";
+import type { EpochMs } from "./domain/primitives.js";
 import { removeDeadSocket } from "./adapters/dead-socket.js";
 import { createRedisTokenStore, reportTokenStoreAtBoot, tokenStoreRedisOf } from "./adapters/token-store.js";
 import { tenantId } from "./domain/tenant.js";
@@ -705,7 +706,7 @@ export const buildRouterDeps = (
 };
 
 /** One `DRAIN_TIMEOUT_MS`, shared by the open requests and the running slices. */
-const drainDeadlineOf = (deps: Pick<HostDeps, "config">): number => Date.now() + deps.config.DRAIN_TIMEOUT_MS;
+const drainDeadlineOf = (deps: Pick<HostDeps, "config">): EpochMs => epochMsOf(Date.now() + deps.config.DRAIN_TIMEOUT_MS);
 
 /** Records each teardown failure (logged, never thrown) so every later step still runs. */
 interface TeardownRecorder {
@@ -733,13 +734,13 @@ const createTeardownRecorder = (logger: LogPort): TeardownRecorder => {
 
 /**
  * The engine is taken first, so teardown stays idempotent even if a port throws.
- * A slice still running at `drainDeadline` is handed over to another host.
+ * A slice still running at `drainDeadline` is asked to hand its run over.
  */
 const stopHitlEngine = async (
   hitl: Owned<DurableRunEngine>,
   rec: TeardownRecorder,
   context: string,
-  drainDeadline: number,
+  drainDeadline: EpochMs,
 ): Promise<void> => {
   const engine = hitl.take();
   if (engine === undefined) return;
@@ -787,7 +788,7 @@ const teardownAfterServerStop = async (
   deps: HostDeps,
   resources: AcquiredBeforeServer,
   context: string,
-  drainDeadline: number,
+  drainDeadline: EpochMs,
 ): Promise<readonly unknown[]> => {
   const rec = createTeardownRecorder(deps.logger);
   await stopHitlEngine(resources.hitl, rec, context, drainDeadline);
@@ -1066,7 +1067,7 @@ const drainInflightRequests = async (
   deps: HostDeps,
   runtime: HostRuntime,
   rec: ShutdownRecorder,
-  drainDeadline: number,
+  drainDeadline: EpochMs,
 ): Promise<void> => {
   const inflight = (): number => runtime.concurrency.get().global.current;
   const drainResult = beginDrain(runtime.hostState.get(), inflight(), Date.now());
@@ -1113,7 +1114,13 @@ const performShutdown = async (deps: HostDeps, runtime: HostRuntime, resources: 
     deps.logger.info("Shutdown initiated — draining in-flight requests..."));
   const drainDeadline = drainDeadlineOf(deps);
   stopBackgroundLoops(resources, rec);
-  await drainInflightRequests(deps, runtime, rec, drainDeadline);
+  // Alongside the requests, so a stopping host starts no more runs only to hand them over.
+  const engineTeardown = createTeardownRecorder(deps.logger);
+  await Promise.all([
+    drainInflightRequests(deps, runtime, rec, drainDeadline),
+    stopHitlEngine(resources.hitl, engineTeardown, "shutdown", drainDeadline),
+  ]);
+  rec.failures.push(...engineTeardown.failures);
 
   const server = resources.server.take();
   if (server !== undefined) {

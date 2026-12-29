@@ -13,8 +13,10 @@ Before the first live host was upgraded, published versions from 0.7.1 to 0.19.0
 
 ## Decision
 
-- **A slice still running when `DRAIN_TIMEOUT_MS` is up is handed over.** Its lease is aborted, which is what already happens when a lease is lost: the node's signal aborts and nothing more is saved. When the slice has stopped, the lease is released and the wakeup goes back to the queue. Another host resumes the run from its last checkpoint, at once.
-- **Open requests and running slices share the one drain time.** They are waited for in turn, and the deadline is set once, when the shutdown starts.
+- **A slice still running when `DRAIN_TIMEOUT_MS` is up is handed over.** The node's signal aborts, and no further step starts. When the running step has returned, the host puts a new wakeup in the queue and releases the lease. Another host resumes the run from its last checkpoint.
+- **A handover is not a lost lease.** The stopping host still owns the run, so it keeps renewing the lease until the step has returned. A step that finishes all the same has its result saved. If it was the last one, the run completes.
+- **What ends a run still ends it during a handover.** A step that outlasts `config.timeout` fails the run, as does a checkpoint that cannot be written. Handing those over would start the step a second time beside the first, or repeat one that is done. Any other error after the stop counts as the stop itself, because a step reports its abort in its own way. It is logged, and a step that failed for a reason of its own fails again on the next host.
+- **Open requests and running slices share the one drain time.** It starts with the shutdown. The host stops taking wakeups then too, so it does not start a run only to hand it over.
 - **A sweep skips a run whose lease is held.** Such a run has not lost its wakeup. A worker that died holds its lease until it expires, and the first sweep after that wakes the run.
 
 Not chosen:
@@ -25,15 +27,19 @@ Not chosen:
 ## Consequences
 
 - A step that is cut off runs again from its start on the next host. That was already so for a host that was killed. A step with an outside effect needs its idempotency key either way.
-- The lease is released only when the step's own code has returned, so two hosts never work on one step. A step that ignores its abort signal therefore holds the stopping host until it is done or the host is killed, and after a kill the wait for the lease applies. HTTP calls given `ctx.signal` stop at once. A database query does not listen to it.
+- A handover does not put two hosts on one step, because the lease is held and renewed until the step's own code has returned. A step that ignores its abort signal therefore holds the stopping host until it is done, `config.timeout` is up or the host is killed. After a kill the wait for the lease applies. HTTP calls given `ctx.signal` stop at once. A database query does not listen to it.
+- A lease that is really lost, because Redis was away for longer than the lease lasts, can still overlap with a step that ignores its signal. That was so before.
 - After a handover the next host may get two wakeups for the run, the returned one and that of its first sweep. The second retries once a second until the slice ends. It stays at one.
-- Checkpoints are saved per node, and per child of a map. A run made of steps that each take longer than the drain time still finishes, because the next host gives the step a full `config.timeout`.
-- A handover is logged at info level, since every deploy can cause one. The slice no longer logs `hitl: run slice failed` when it lost its lease: it did not fail.
+- Checkpoints are saved per node, and per child of a map. A run whose steps each take longer than the drain time gets on as long as some host stays up for the length of a step: the next host starts the step from its beginning, with a full `config.timeout`.
+- A handover is logged at info level, since every deploy can cause one. The error the step stopped with is on that line.
+- A step with retries uses one of them up if it reports the stop as a failure of its own.
+- A host of version 0.19.0 or older does not hand over. Stopping one goes as described under Context.
 - After a hard kill (out of memory, a lost node) the wait for the lease remains.
 
 ## Verified by
 
-- `packages/host/src/hitl/adapters/__tests__/run-queue.test.ts`: the handover, a slice that finishes in time, and a wakeup claimed too late.
+- `packages/host/src/hitl/adapters/__tests__/run-queue.test.ts`: the lease is held and renewed until the step returns, a slice that finishes in time, a wakeup claimed too late, and a close that gives up.
+- `packages/host/src/hitl/adapters/__tests__/run-executor.test.ts`: a step that follows its signal, one that ignores it, the last step, a failed checkpoint and `config.timeout`.
 - `packages/host/src/__tests__/integration/run-handover.test.ts`: two hosts on real Redis and BullMQ, with a lease far longer than the test.
 - `packages/host/src/__tests__/hitl-reconciliation-lifecycle.test.ts`: the host's own shutdown keeps to `DRAIN_TIMEOUT_MS`.
-- `packages/host/src/hitl/__tests__/service.test.ts`: a sweep leaves a held run alone and wakes it once it is free.
+- `packages/host/src/hitl/__tests__/service.test.ts`: a handed-over run stays running and completes on its new wakeup, and a sweep leaves a held run alone and wakes it once it is free.

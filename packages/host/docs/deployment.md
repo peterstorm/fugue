@@ -854,11 +854,15 @@ oc rollout status deployment/fugue-host
 
 **What happens to runs.** On SIGTERM the host finishes its open requests and its
 running slices, for at most `DRAIN_TIMEOUT_MS` in all. A slice that is still going
-then is handed over: it stops, and the next host resumes the run from its last
-checkpoint at once (ADR-0134). The step that was cut off runs again from its start,
-so a step with an outside effect needs its idempotency key. Two hosts never work on
-one step: a step that ignores `ctx.signal` keeps the old host waiting until it is
-done, or until the host is killed.
+then is handed over: its `ctx.signal` aborts, and once the step has returned the next
+host resumes the run from its last checkpoint (ADR-0134). The step that was cut off
+runs again from its start, so a step with an outside effect needs its idempotency key.
+A step that ignores `ctx.signal` keeps the old host waiting until it is done, its
+`config.timeout` is up or the host is killed. Its result is saved if it finishes.
+
+This needs a version after 0.19.0 on the host that stops. When 0.19.0 or older is
+stopped it waits for the step, and the last row below applies if it is killed first.
+That includes the first upgrade away from it.
 
 | The run is | What an upgrade or a rollback does to it |
 |---|---|

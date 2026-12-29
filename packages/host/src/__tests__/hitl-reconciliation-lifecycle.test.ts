@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { err } from "@fuguejs/framework";
-import type { QueueBackend, WorkerHandle } from "@fuguejs/framework";
+import { z } from "zod";
+import { DAG_INPUT, createFetchNode, createTransformNode, dagId, defineDag, err, ok, withHumanReview } from "@fuguejs/framework";
+import type { DagDef, QueueBackend, Result, WorkerHandle } from "@fuguejs/framework";
 import { createHost, type HostInstance } from "../host.js";
+import type { LoadResult } from "../ports.js";
 import {
   fakeGit,
   fakeInfra,
@@ -16,6 +18,11 @@ import {
 } from "./fixtures/host-boot-fakes.js";
 import { hostErrorMessage } from "./fixtures/host-error-message.js";
 import { fakeCapabilityHandle } from "./fixtures/capability-handle-fake.js";
+
+const unwrapOk = <T, E>(result: Result<T, E>): T => {
+  if (!result.ok) throw new Error(JSON.stringify(result.error));
+  return result.value;
+};
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -231,62 +238,144 @@ describe("createHost — HITL reconciliation lifecycle", () => {
     release();
   }, 15_000);
 
-  it("hands a running slice over once DRAIN_TIMEOUT_MS is up", async () => {
-    socketPath = join(tmpdir(), `fugue-hitl-handover-${crypto.randomUUID()}.sock`);
+  let webhook: ReturnType<typeof Bun.serve> | undefined;
+  afterEach(() => {
+    webhook?.stop(true);
+    webhook = undefined;
+  });
+
+  /**
+   * A booted host with a run in `slow`, the first step of a reviewed DAG, over a
+   * queue that delivers at once. `openRequest` leaves a synchronous request open.
+   */
+  const hostRunning = async (drainTimeoutMs: number, slow: (signal: AbortSignal) => Promise<void>) => {
+    const socket = join(tmpdir(), `fugue-hitl-handover-${crypto.randomUUID()}.sock`);
+    socketPath = socket;
     const base = fakeRedis();
-    const sliceStarted = Promise.withResolvers<void>();
-    const sliceStuck = Promise.withResolvers<void>();
-    const redis = {
-      ...base.redis,
-      async get(key: string) {
-        if (key.includes(":hitl:run:")) {
-          sliceStarted.resolve();
-          await sliceStuck.promise;
-        }
-        return base.redis.get(key);
-      },
-    };
-    let deliver: ((job: { readonly data: unknown }) => Promise<void>) | undefined;
-    let delivery: Promise<unknown> = Promise.resolve();
-    const queue = lifecycleQueue([]);
-    const tenant = mkTenant("acme");
-    // The slice is stuck, so it ends only when it learns that its lease is gone.
-    const infoLines: string[] = [];
-    const infra = fakeInfra(redis);
-    const booted = await createHost({
-      config: makeConfig({ TEAMS_WEBHOOK_URL: "https://teams.example.test/hook", DRAIN_TIMEOUT_MS: "1000" }),
-      git: fakeGit(),
-      loader: fakeLoader(),
-      redis: base.port,
-      sharedInfra: {
-        ...infra,
-        logger: {
-          ...infra.logger,
-          info: (msg) => {
-            infoLines.push(msg);
-            if (msg.includes("handing the running slice over")) sliceStuck.resolve();
+    const started = Promise.withResolvers<void>();
+    const dag = defineDag({
+      id: "slow-review",
+      nodes: {
+        slow: createFetchNode({
+          id: "slow", inputSchema: z.unknown(), outputSchema: z.string(),
+          fetch: async (_input, ctx) => {
+            started.resolve();
+            await slow(ctx.signal!);
+            return ok("done");
           },
-        },
+        }),
+        review: withHumanReview(
+          createTransformNode({ id: "review", inputSchema: z.string(), outputSchema: z.string(), transform: (x) => ok(x) }),
+          { prompt: "Good?" },
+        ),
       },
+      edges: [{ from: DAG_INPUT, to: "slow" }, { from: "slow", to: "review" }],
+      outputNodeId: "review",
+    });
+    const answered = Promise.withResolvers<void>();
+    const openDag = defineDag({
+      id: "open-request",
+      nodes: {
+        only: createFetchNode({
+          id: "only", inputSchema: z.unknown(), outputSchema: z.string(),
+          fetch: async () => { await answered.promise; return ok("late"); },
+        }),
+      },
+      edges: [{ from: DAG_INPUT, to: "only" }],
+      outputNodeId: "only",
+    });
+    const loadedOf = (loaded: DagDef): LoadResult => ({
+      id: dagId(loaded.id),
+      registration: { dag: loaded, inputSchema: z.unknown(), config: { timeoutMs: 60_000 }, meta: { description: "handover", version: "1.0.0" } },
+      modulePath: `/tmp/test-dags/dags/acme/${loaded.id}/dag.ts`,
+      prompts: new Map(),
+      team: "acme",
+    });
+    const cards = Bun.serve({ port: 0, fetch: () => new Response("ok") });
+    webhook = cards;
+    let deliver: ((job: { readonly data: unknown }) => Promise<void>) | undefined;
+    const deliveries: Promise<void>[] = [];
+    let closing = false;
+    /** Wakeups put into the queue once the worker had begun to close. */
+    const putBack: unknown[] = [];
+    const queue = lifecycleQueue([]);
+    const booted = await createHost({
+      // Set after parsing, which takes https only.
+      config: { ...makeConfig({ DRAIN_TIMEOUT_MS: String(drainTimeoutMs) }), TEAMS_WEBHOOK_URL: cards.url.href },
+      git: fakeGit(),
+      loader: { ...fakeLoader(), loadAll: async () => ({ loaded: [loadedOf(dag), loadedOf(openDag)], errors: [] }) },
+      redis: base.port,
+      sharedInfra: fakeInfra(base.redis),
       logger: testLogger(),
-      tenant,
-      bind: { unix: socketPath },
+      tenant: mkTenant("acme"),
+      bind: { unix: socket },
       queueBackend: {
         ...queue,
+        createQueue: () => ({
+          enqueue: async (_id: string, data: unknown) => {
+            if (closing) putBack.push(data);
+            else deliveries.push(deliver!({ data }));
+          },
+          drain: async () => {},
+          close: async () => {},
+        }) as never,
         createWorker: (name, process, opts) => {
           deliver = process as unknown as typeof deliver;
-          return { ...queue.createWorker(name, process, opts), close: async () => { await delivery; } };
+          return { ...queue.createWorker(name, process, opts), close: async () => { closing = true; await Promise.all(deliveries); } };
         },
       },
     });
     if (!booted.ok) throw new Error(hostErrorMessage(booted.error));
-    delivery = deliver!({ data: { state: "slow-run", context: { tenant } } }).catch((error: unknown) => error);
-    await sliceStarted.promise;
+    const requestRun = (id: string): Promise<Response> => fetch(`http://uds.fugue.internal/dags/${id}/run`, {
+      method: "POST", body: "{}", unix: socket,
+      headers: { authorization: "Bearer test-admin-token-long-enough", "content-type": "application/json" },
+    } as RequestInit & { unix: string });
+    const openRequest = async (): Promise<() => Promise<void>> => {
+      const response = requestRun("open-request").then(() => undefined, () => undefined);
+      while (booted.value.getConcurrency().global.current === 0) await wait(5);
+      return async () => { answered.resolve(); await response; };
+    };
+    const response = await requestRun("slow-review");
+    expect(response.status).toBe(202);
+    const { runId } = z.object({ runId: z.string() }).parse(await response.json());
+    await started.promise;
+    const statusOf = async (): Promise<unknown> => {
+      const record = unwrapOk(await base.redis.get(`fugue:acme:hitl:run:${runId}`));
+      return record === null ? undefined : JSON.parse(record).status.kind;
+    };
+    return { host: booted.value, putBack, statusOf, openRequest };
+  };
 
-    await booted.value.shutdown();
+  it("hands a running slice over when DRAIN_TIMEOUT_MS is up, not before, also with a request still open", async () => {
+    let stoppedAt = 0;
+    const running = await hostRunning(1_000, async (signal) => {
+      await new Promise<void>((resolve) => signal.addEventListener("abort", () => { stoppedAt = Date.now(); resolve(); }, { once: true }));
+      throw new Error("stopped");
+    });
+    const answerRequest = await running.openRequest();
+    const shutdownAt = Date.now();
 
-    expect(infoLines).toContain("hitl: host stopping — handing the running slice over to another worker");
-    expect(String(await delivery)).toContain("handed over");
+    await running.host.shutdown();
+
+    await answerRequest();
+    expect(stoppedAt - shutdownAt).toBeGreaterThanOrEqual(950);
+    expect(stoppedAt - shutdownAt).toBeLessThan(1_900);
+    expect(await running.statusOf()).toBe("running");
+    expect(running.putBack).toHaveLength(1);
+  }, 15_000);
+
+  it("lets a slice finish that needs less than DRAIN_TIMEOUT_MS", async () => {
+    let aborted: boolean | undefined;
+    const running = await hostRunning(10_000, async (signal) => {
+      await wait(300);
+      aborted = signal.aborted;
+    });
+
+    await running.host.shutdown();
+
+    expect(aborted).toBe(false);
+    expect(await running.statusOf()).toBe("suspended");
+    expect(running.putBack).toEqual([]);
   }, 15_000);
 
   it("continues all teardown when the HTTP listener stop throws", async () => {

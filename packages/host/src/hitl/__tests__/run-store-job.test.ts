@@ -46,6 +46,7 @@ const LEASE = createRunLeaseAuthority().issuer.issue(
   RUN,
   "test-owner",
   new AbortController().signal,
+  new AbortController().signal,
 );
 const ordinal = (n: number): TransitionOrdinal => unwrap(parseTransitionOrdinal(n));
 const initial = toJson(checkpointAt("pending"));

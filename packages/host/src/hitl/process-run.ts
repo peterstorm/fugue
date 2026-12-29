@@ -8,6 +8,9 @@
  * run failed{authority-unavailable{reauthorization-required}}, audited `expired`
  * once, and ends it.
  *
+ * A run handed over by a stopping host (ADR-0134) is not settled: it stays
+ * `running`, and its wakeup is put back for the next host.
+ *
  * A run that failed once it had reached a review, other than by a reviewer's
  * rejection, tells its owner team so, last (ADR-0131).
  *
@@ -28,7 +31,7 @@ import type {
 import type { EpochMs } from "../domain/primitives.js";
 import type { UserDelegatedAuthority } from "../domain/run-authority-contract.js";
 import { boundFromRecord } from "../domain/bound-authority.js";
-import type { RunExecOutcome, RunLease, RunStorePort } from "./ports.js";
+import type { RunExecOutcome, RunLease, RunStorePort, SettledRunOutcome } from "./ports.js";
 import type { RunMetadata, RunRecord } from "./types.js";
 import { actingPrincipalOf, delegatedRunOf, reauthorizationViewOf, reauthorizationWindowOpen } from "./run-view.js";
 import { notifyFailedRun, notifyReauthorization } from "./run-notices.js";
@@ -40,7 +43,7 @@ import { auditReauthorization, AWAITING_WITHOUT_DELEGATION, failureOfCall, prese
 import type { HitlRunContext } from "./run-service-context.js";
 
 type ExecuteCtx = Pick<HitlRunContext, "runStore" | "decisions" | "notifier" | "executor" | "clock" | "delegatedAudience" | "audit" | "logger">;
-type ProcessCtx = ExecuteCtx & Pick<HitlRunContext, "runAuthority">;
+type ProcessCtx = ExecuteCtx & Pick<HitlRunContext, "runAuthority" | "runQueue">;
 
 /**
  * The failure a parked delegated run settles with once its window has closed.
@@ -77,7 +80,7 @@ const asRunFailure = (hostError: HostError): FrameworkError => ({
 const settleRunOutcome = (
   runStore: RunStorePort,
   lease: RunLease,
-  outcome: RunExecOutcome,
+  outcome: SettledRunOutcome,
 ): Promise<Result<void, HostError>> =>
   match(outcome)
     .with({ kind: "completed" }, (o) =>
@@ -93,17 +96,20 @@ const settleRunOutcome = (
 
 /**
  * What one worker pass left a run as (INV-4 sibling): `continuing` keeps its
- * custody; `ended` is handed to the lifecycle's `endRun` exactly once. A typed
- * infrastructure error is neither: the queue retries the pass.
+ * custody; `handed-over` does too, and needs another pass; `ended` is handed to
+ * the lifecycle's `endRun` exactly once. A typed infrastructure error is none
+ * of these: the queue retries the pass.
  */
 type ProcessRunOutcome =
   | { readonly kind: "continuing" }
+  | { readonly kind: "handed-over" }
   | { readonly kind: "ended"; readonly ending: HitlRunEnding };
 
 const CONTINUING: ProcessRunOutcome = { kind: "continuing" };
+const HANDED_OVER: ProcessRunOutcome = { kind: "handed-over" };
 const endedAs = (outcome: HitlRunEnding["outcome"]): ProcessRunOutcome => ({ kind: "ended", ending: { outcome } });
 
-const processOutcomeOf = (outcome: RunExecOutcome): ProcessRunOutcome =>
+const processOutcomeOf = (outcome: SettledRunOutcome): ProcessRunOutcome =>
   match(outcome)
     .returnType<ProcessRunOutcome>()
     .with({ kind: "completed" }, () => endedAs("completed"))
@@ -140,6 +146,7 @@ const executeRun = async (
     input: record.input,
     authority: boundFromRecord(record),
     signal: lease.signal,
+    handover: lease.handover,
     job,
     onHumanReview,
     onDecisionConsumed,
@@ -201,6 +208,7 @@ const settleSlice = async (
   job: RunStoreJob,
   outcome: RunExecOutcome,
 ): Promise<Result<ProcessRunOutcome, HostError>> => {
+  if (outcome.kind === "handed-over") return ok(HANDED_OVER);
   if (outcome.kind === "awaiting-reauthorization") return settlePark(ctx, lease, record, outcome);
   const rejectedAt = rejectedGateOf(outcome);
   if (rejectedAt !== undefined) {
@@ -217,7 +225,7 @@ const settleSlice = async (
   return ok(processOutcomeOf(outcome));
 };
 
-const rejectedGateOf = (outcome: RunExecOutcome): NodeId | undefined =>
+const rejectedGateOf = (outcome: SettledRunOutcome): NodeId | undefined =>
   outcome.kind === "failed" && outcome.error.kind === "rejected" ? outcome.error.nodeId : undefined;
 
 /** Logged, never raised: the run already ended, and a decision left for a terminal run resolves nothing. */
@@ -275,6 +283,7 @@ const processLeasedRun = async (ctx: ExecuteCtx, lease: RunLease): Promise<Resul
     return ok(CONTINUING);
   }
   if (slice.kind === "expire") return expireParkedRun(ctx, lease, record, slice.status);
+  if (lease.handover.aborted) return ok(HANDED_OVER);
 
   // Fail closed: the running write proves writability and lease ownership before any side effect.
   const marked = await runStore.setStatus(lease, { kind: "running" });
@@ -319,6 +328,10 @@ const abandonProcessing = async (ctx: ExecuteCtx, lease: RunLease, thrown: unkno
 export const processRun = async (ctx: ProcessCtx, lease: RunLease): Promise<Result<void, HostError>> => {
   const processed = await processLeasedRun(ctx, lease).catch((thrown: unknown) => abandonProcessing(ctx, lease, thrown));
   if (!processed.ok) return processed;
+  if (processed.value.kind === "handed-over") {
+    logWithoutThrowing(ctx.logger, "info", "hitl: host stopping — handing the run over to another host", { runId: lease.runId });
+    return ctx.runQueue.enqueue(lease.runId);
+  }
   if (processed.value.kind === "ended") {
     const { ending } = processed.value;
     await ctx.runAuthority.endRun(lease.runId, ending);

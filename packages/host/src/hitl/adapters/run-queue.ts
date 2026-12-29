@@ -72,8 +72,8 @@ interface RunQueueDeps {
   readonly tenant: TenantId;
   readonly queueName?: string;
   /**
-   * Bounds how long a crashed worker's lock blocks a run. Should exceed the
-   * longest execution slice (resume to next gate), not the human wait.
+   * How long a killed worker's lock still blocks its run. Renewed while the
+   * slice runs, so it does not limit the slice.
    */
   readonly lockTtlSec: number;
   /** Delay before a wakeup that lost the lock is re-enqueued (avoids a hot loop). Default 1000ms. */
@@ -87,8 +87,8 @@ interface RunQueueDeps {
 export interface RunWorker {
   /**
    * Take no more wakeups and let the running slices finish. One still running
-   * after `drainMs` is handed over: aborted, its lease released and its wakeup
-   * put back, so another worker resumes it from its last checkpoint (ADR-0134).
+   * after `drainMs` is asked to hand its run over (`RunLease.handover`). It
+   * keeps its lease, renewed, until its step has returned (ADR-0134).
    */
   close(drainMs: number): Promise<void>;
 }
@@ -108,8 +108,7 @@ export const hitlQueueName = (tenant: TenantId, configured?: string): string => 
 };
 
 type ProcessRunFn = (lease: RunLease) => Promise<Result<void, HostError>>;
-/** Why a slice lost its lease before it settled. */
-type LeaseLoss = HostError | "ownership-lost" | "handed-over";
+type LeaseFailure = HostError | "ownership-lost";
 type Enqueue = (runId: RunId, opts?: { delayMs?: number }) => Promise<Result<void, HostError>>;
 
 interface WakeupContext {
@@ -123,22 +122,8 @@ interface WakeupContext {
   readonly logger: LogPort | undefined;
 }
 
-const describeLeaseLoss = (loss: LeaseLoss): string =>
-  match(loss)
-    .with("handed-over", () => "slice handed over because the host is stopping")
-    .with("ownership-lost", (lost) => `lock renewal failed: ${lost}`)
-    .otherwise((failure) => `lock renewal failed: ${failure.kind}`);
-
-const logLeaseLoss = (logger: LogPort | undefined, runId: RunId, loss: LeaseLoss): void => {
-  if (loss === "handed-over") {
-    logWithoutThrowing(logger, "info", "hitl: host stopping — handing the running slice over to another worker", { runId });
-    return;
-  }
-  logWithoutThrowing(logger, "error", "hitl: lock renewal failed — aborting run slice for retry", {
-    runId,
-    error: loss === "ownership-lost" ? loss : loss.kind,
-  });
-};
+const leaseFailureDetail = (failure: LeaseFailure): string =>
+  failure === "ownership-lost" ? failure : failure.kind;
 
 const createEnqueue = (
   handle: QueueHandle<RunId, { readonly tenant: TenantId }>,
@@ -191,40 +176,39 @@ const acquireRunLockOrDefer = async (ctx: WakeupContext, runId: RunId): Promise<
 interface LeaseRenewal {
   readonly lease: RunLease;
   readonly drain: () => Promise<void>;
-  readonly loss: () => LeaseLoss | undefined;
+  readonly failure: () => LeaseFailure | undefined;
   readonly stop: () => void;
 }
 
 /**
  * A lock is a lease, not a permanent mutex. Renew before half its TTL
  * elapses, always with the owner token, and fail closed if ownership
- * cannot be verified by the construction-validated lease port. `handover` gives
- * the lease up while it is still owned.
+ * cannot be verified by the construction-validated lease port. A handover does
+ * not stop the renewal: the slice may still be in a step.
  */
 const startLeaseRenewal = (ctx: WakeupContext, runId: RunId, lockToken: string, handover: AbortSignal): LeaseRenewal => {
   const renewEveryMs = Math.max(1, Math.floor(ctx.lockTtlSec * 500));
   const leaseController = new AbortController();
-  const lease = ctx.leaseIssuer.issue(runId, lockToken, leaseController.signal);
-  let loss: LeaseLoss | undefined;
+  const lease = ctx.leaseIssuer.issue(runId, lockToken, leaseController.signal, handover);
+  let renewalFailure: LeaseFailure | undefined;
   let renewalTail: Promise<void> = Promise.resolve();
-  const loseLease = (cause: LeaseLoss): void => {
-    if (loss !== undefined) return;
-    loss = cause;
-    logLeaseLoss(ctx.logger, runId, cause);
-    leaseController.abort(cause);
+  const failLease = (failure: LeaseFailure): void => {
+    renewalFailure = failure;
+    logWithoutThrowing(ctx.logger, "error", "hitl: lock renewal failed — aborting run slice for retry", {
+      runId,
+      error: leaseFailureDetail(failure),
+    });
+    leaseController.abort(failure);
   };
-  const handOver = (): void => loseLease("handed-over");
-  if (handover.aborted) handOver();
-  else handover.addEventListener("abort", handOver, { once: true });
   const renewLease = (): void => {
     renewalTail = renewalTail.then(async () => {
-      if (loss !== undefined) return;
+      if (renewalFailure !== undefined) return;
       try {
         const renewed = await ctx.redis.compareAndExpire(runLeaseKey(ctx.tenant, runId), lockToken, ctx.lockTtlSec);
-        if (!renewed.ok) loseLease(renewed.error);
-        else if (!renewed.value) loseLease("ownership-lost");
+        if (!renewed.ok) failLease(renewed.error);
+        else if (!renewed.value) failLease("ownership-lost");
       } catch (error) {
-        loseLease({ kind: "redis-unavailable", operation: `HITL lease renewal: ${safeErrorMessage(error)}` });
+        failLease({ kind: "redis-unavailable", operation: `HITL lease renewal: ${safeErrorMessage(error)}` });
       }
     });
   };
@@ -232,11 +216,8 @@ const startLeaseRenewal = (ctx: WakeupContext, runId: RunId, lockToken: string, 
   return {
     lease,
     drain: () => renewalTail,
-    loss: () => loss,
-    stop: () => {
-      clearInterval(renewalTimer);
-      handover.removeEventListener("abort", handOver);
-    },
+    failure: () => renewalFailure,
+    stop: () => clearInterval(renewalTimer),
   };
 };
 
@@ -269,9 +250,10 @@ const processRunUnderLock = async (
   try {
     const result = await processRun(renewal.lease);
     await renewal.drain();
-    const loss = renewal.loss();
-    // Thrown, so the queue delivers the wakeup again.
-    if (loss !== undefined) throw new Error(`hitl: run ${runId}: ${describeLeaseLoss(loss)}`);
+    const renewalFailure = renewal.failure();
+    if (renewalFailure !== undefined) {
+      throw new Error(`hitl: lock renewal failed for ${runId}: ${leaseFailureDetail(renewalFailure)}`);
+    }
     if (!result.ok) {
       // A host-infra failure before the run settled: throw so the queue
       // retries. (A run that settled `failed` returns `ok`.)
@@ -336,6 +318,8 @@ const startRunWorker = (
         await worker.close();
       } finally {
         clearTimeout(drained);
+        // Without Redis the close gives up on running slices: they may not run on over closed capabilities.
+        handover.abort();
       }
     },
   };

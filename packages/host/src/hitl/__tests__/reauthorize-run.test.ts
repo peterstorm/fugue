@@ -276,7 +276,7 @@ const buildWorld = () => {
     const owner = `worker-${++leaseCount}`;
     const lockKey = `fugue:${tenant}:hitl:lock:${id}`;
     await redis.setNx(lockKey, owner, { expiresInSec: 60 });
-    const lease: RunLease = leases.issuer.issue(id, owner, new AbortController().signal);
+    const lease: RunLease = leases.issuer.issue(id, owner, new AbortController().signal, new AbortController().signal);
     const processed = await service.processRun(lease);
     await redis.compareAndDelete(lockKey, owner);
     if (!processed.ok) throw new Error(`processRun failed: ${JSON.stringify(processed.error)}`);
