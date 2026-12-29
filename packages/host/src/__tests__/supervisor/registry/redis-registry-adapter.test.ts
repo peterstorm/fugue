@@ -609,8 +609,8 @@ describe("redis tenant registry — hydrate rejects corrupt records without a pa
   });
 
   it("rejects a record whose eagerPin is a non-boolean (never truthy-coerce)", async () => {
-    // eagerPin is the authoritative pin source (AD-7): idleEvict/isIdleEvictable
-    // consume it TRUTHILY, so a coercion like `Boolean(o.eagerPin)` would turn the
+    // eagerPin is the authoritative pin source (AD-7): the worker sweeps act on
+    // it, so a coercion like `Boolean(o.eagerPin)` would turn the
     // string "false" into a pinned-forever worker. The guard must skip-as-corrupt,
     // not coerce. The "false" case specifically pins the dangerous Boolean("false")
     // → true regression.

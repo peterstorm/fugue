@@ -30,6 +30,9 @@ const world = () => {
   const leases = createRunLeaseAuthority();
   const store = createRedisRunStore(memory.port, TENANT, TTL, leases.verifier);
   const decisions = createRedisDecisionStore(memory.port, TENANT, TTL);
+  const logged: { readonly msg: string; readonly data: Record<string, unknown> | undefined }[] = [];
+  const log = (msg: string, data?: Record<string, unknown>): void => void logged.push({ msg, data });
+  const logger = { info: log, warn: log, error: log };
   /** A run brought through `statuses` by a worker that still holds its lease. */
   const run = async (name: string, ...statuses: readonly WorkerStatusUpdate[]): Promise<RunId> => {
     const id = runId(name);
@@ -42,8 +45,8 @@ const world = () => {
     for (const status of statuses) unwrap(await store.setStatus(leases.issuer.issue(id, "worker", never, never), status));
     return id;
   };
-  const workOver = (redis: RedisPort) => createTenantRunWork(redis, { ...TTL, clock: () => 1 });
-  return { memory, decisions, run, workOver, hasWork: () => workOver(memory.port)(TENANT) };
+  const workOver = (redis: RedisPort) => createTenantRunWork(redis, { ...TTL, clock: () => 1, logger });
+  return { memory, decisions, logged, run, workOver, hasWork: () => workOver(memory.port)(TENANT) };
 };
 
 describe("createTenantRunWork (ADR-0135)", () => {
@@ -75,12 +78,15 @@ describe("createTenantRunWork (ADR-0135)", () => {
     expect(await hasWork()).toEqual(ok(true));
   });
 
-  test("one run with work is enough, whatever the others do; an unreadable record is none", async () => {
-    const { memory, run, hasWork } = world();
+  test("one run with work is enough, whatever the others do; an unreadable record is none, and is reported", async () => {
+    const { memory, run, hasWork, logged } = world();
     const corrupt = await run("a-corrupt");
     memory.seed(`fugue:${TENANT}:hitl:run:${corrupt}`, "{");
     await run("b-waiting", RUNNING, SUSPENDED);
     expect(await hasWork()).toEqual(ok(false));
+    expect(logged).toContainEqual({
+      msg: expect.stringContaining("corrupt run metadata"), data: expect.objectContaining({ tenant: TENANT, runId: corrupt }),
+    });
     await run("c-queued");
     expect(await hasWork()).toEqual(ok(true));
   });

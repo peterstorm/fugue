@@ -86,8 +86,9 @@ export interface WorkerLifecyclePort {
   /**
    * Start a worker for every tenant that needs one without a request: it is
    * eager-pinned, or has a run with work (ADR-0135). Otherwise such a run would
-   * wait for the tenant's next request, for example after a new pod. Call it only
-   * after `reconcileReadopt`. Returns the tenants it started.
+   * wait for the tenant's next request, for example after a new pod. Starts
+   * nothing until `reconcileReadopt` has succeeded: it would put a second worker
+   * beside a surviving one. Returns the tenants it started.
    */
   readonly startNeededWorkers: () => Promise<readonly TenantId[]>;
   /**

@@ -39,7 +39,7 @@ import type { AppliedAclCredential } from "../secrets/redis-acl-provisioner.js";
 import type { SpawnPort, ProcManagePort, WorkerLifecyclePort, WorkerHandle, EnsuredWorker } from "./spawn-port.js";
 import type { WorkerRegistry, WorkerRecord, UdsLivenessProbe } from "./worker-registry-redis.js";
 
-/** The authoritative source of `eagerPin` (AD-7, C3), never defaulted. */
+/** The only source of `eagerPin` (AD-7, C3), never defaulted. */
 export interface TenantSpawnConfig extends SpawnEnvSources {
   readonly secretsRef: SecretsRef;
   readonly eagerPin: boolean;
@@ -124,8 +124,10 @@ interface LifecycleState {
    * entry; an overlapping tick is skipped, not joined.
    */
   readonly livenessSweeps: SkipIfRunning<readonly TenantId[]>;
-  /** A boot can outlast the interval; a second sweep would only queue behind the first. */
+  /** A boot can outlast the interval; an overlapping sweep would boot the next tenant at the same time. */
   readonly startSweeps: SkipIfRunning<readonly TenantId[]>;
+  /** Until the surviving workers are in the table, a tenant without an entry may still have one. */
+  readonly readoption: { done: boolean };
   /** See `WorkerLifecyclePort.stopSpawning`. */
   readonly podStop: { begun: boolean };
 }
@@ -326,7 +328,6 @@ const markWorkerLive = async (
   tenant: TenantId,
   handle: WorkerHandle,
   udsPath: string,
-  eagerPin: boolean,
 ): Promise<Result<WorkerState, HostError>> => {
   const { logger, clock } = ctx;
   const probeRecord: WorkerRecord = {
@@ -335,7 +336,6 @@ const markWorkerLive = async (
     udsPath,
     startedAt: clock(),
     health: "live",
-    eagerPin,
   };
   const boot = await waitForUds(ctx, probeRecord);
   if (boot !== "ready") {
@@ -434,7 +434,7 @@ const lazySpawn = async (ctx: LifecycleCtx, tenant: TenantId): Promise<Result<En
   // Bun's single thread (multi-tenant spec FR-033): distinct cold tenants would
   // otherwise all read the same `liveCount()` across the ACL await and overshoot
   // the cap. Every later failure releases the slot.
-  const claim = ctx.workers.reserve(ctx.lifecycle.requestWorker(tenant, spawnCfg.eagerPin, ctx.clock()));
+  const claim = ctx.workers.reserve(ctx.lifecycle.requestWorker(tenant, ctx.clock()));
   if (claim.kind === "blocked") {
     ctx.logger.warn("[worker-lifecycle] tenant's worker still holds its socket — refusing a replacement until it exits", {
       tenant,
@@ -450,7 +450,7 @@ const lazySpawn = async (ctx: LifecycleCtx, tenant: TenantId): Promise<Result<En
   if (!spawned.ok) return spawned;
   const handle = spawned.value;
 
-  const live = await markWorkerLive(ctx, tenant, handle, udsPath, spawnCfg.eagerPin);
+  const live = await markWorkerLive(ctx, tenant, handle, udsPath);
   if (!live.ok) return live;
   const persisted = await persistLiveOrAbort(ctx, tenant, handle.pid, live.value);
   if (!persisted.ok) return persisted;
@@ -572,8 +572,7 @@ const reconcileReadopt = async (
   if (!result.ok) return err(result.error);
   const adoptedTenants: TenantId[] = [];
   for (const { record } of result.value.adopted) {
-    // Registry eagerPin is authoritative (C3).
-    ctx.workers.replace(adoptedState(record, ctx.tenants.spawnConfigFor(record.tenant)?.eagerPin, ctx.clock()));
+    ctx.workers.replace(adoptedState(record, ctx.clock()));
     adoptedTenants.push(record.tenant);
   }
   // The table is empty after a restart, but a re-run must drop stale entries.
@@ -581,18 +580,25 @@ const reconcileReadopt = async (
     const cur = ctx.workers.get(tenant);
     if (cur !== undefined && !lifecycleAdt.holdsProcess(cur)) ctx.workers.release(tenant);
   }
+  ctx.readoption.done = true;
   return ok({ adopted: adoptedTenants, pruned: result.value.pruned });
 };
 
-/** `undefined` is unknown: logged, and no reason to stop or start a worker. */
-const runWorkOf = async (ctx: LifecycleCtx, tenant: TenantId): Promise<boolean | undefined> => {
+/**
+ * Why a tenant needs a worker without a request: the one question both sweeps ask,
+ * so neither stops what the other would start. `unknown` stops and starts nothing.
+ */
+type WorkerNeed = "eager-pin" | "unfinished-runs" | "none" | "unknown";
+
+const workerNeedOf = async (ctx: LifecycleCtx, tenant: TenantId): Promise<WorkerNeed> => {
+  if (ctx.tenants.spawnConfigFor(tenant)?.eagerPin === true) return "eager-pin";
   const work = await ctx.hasRunWork(tenant);
-  if (work.ok) return work.value;
+  if (work.ok) return work.value ? "unfinished-runs" : "none";
   ctx.logger.warn("[worker-lifecycle] could not read the tenant's runs — leaving its worker as it is until the next sweep", {
     tenant,
     error: formatHostError(work.error),
   });
-  return undefined;
+  return "unknown";
 };
 
 /**
@@ -602,11 +608,11 @@ const runWorkOf = async (ctx: LifecycleCtx, tenant: TenantId): Promise<boolean |
 const idleEvictSweep = async (ctx: LifecycleCtx): Promise<readonly TenantId[]> => {
   const { lifecycle, config } = ctx;
   const isIdle = (state: WorkerState | undefined): boolean =>
-    state !== undefined && lifecycle.isIdleEvictable(state, config.idleEvictMs, ctx.clock());
+    state !== undefined && lifecycle.isIdle(state, config.idleEvictMs, ctx.clock());
   const evicted: TenantId[] = [];
   for (const [tenant] of ctx.workers.snapshot()) {
     if (!isIdle(ctx.workers.get(tenant))) continue;
-    if ((await runWorkOf(ctx, tenant)) !== false) continue;
+    if ((await workerNeedOf(ctx, tenant)) !== "none") continue;
     // Again after the await: a request may have arrived.
     if (!isIdle(ctx.workers.get(tenant))) continue;
     ctx.logger.info("[worker-lifecycle] worker is idle — stopping it", { tenant, idleEvictMs: config.idleEvictMs });
@@ -616,22 +622,19 @@ const idleEvictSweep = async (ctx: LifecycleCtx): Promise<readonly TenantId[]> =
   return evicted;
 };
 
-type WorkerNeed = "eager-pin" | "unfinished-runs";
-
-const workerNeedOf = async (ctx: LifecycleCtx, tenant: TenantId): Promise<WorkerNeed | undefined> => {
-  if (ctx.tenants.spawnConfigFor(tenant)?.eagerPin === true) return "eager-pin";
-  return (await runWorkOf(ctx, tenant)) === true ? "unfinished-runs" : undefined;
-};
-
 /** One at a time, so a pod with many tenants does not boot them all at once. See `WorkerLifecyclePort.startNeededWorkers`. */
 const startNeededWorkers = async (ctx: LifecycleCtx): Promise<readonly TenantId[]> => {
+  if (!ctx.readoption.done) {
+    ctx.logger.warn("[worker-lifecycle] surviving workers are not re-adopted yet — starting none without a request");
+    return [];
+  }
   const started: TenantId[] = [];
   for (const tenant of ctx.tenants.activeTenantIds()) {
     if (ctx.podStop.begun) break;
     if (ctx.workers.get(tenant) !== undefined) continue;
     const need = await workerNeedOf(ctx, tenant);
     // Again after the await: a request may have started one.
-    if (need === undefined || ctx.workers.get(tenant) !== undefined) continue;
+    if (need === "none" || need === "unknown" || ctx.workers.get(tenant) !== undefined) continue;
     ctx.logger.info("[worker-lifecycle] starting a worker without a request", { tenant, need });
     // A refusal is logged where it is decided; the next sweep tries again.
     if ((await spawnSingleFlight(ctx, tenant)).ok) started.push(tenant);
@@ -728,6 +731,7 @@ export const createWorkerLifecycle = (deps: WorkerLifecycleDeps): WorkerLifecycl
     spawns: singleFlight(),
     livenessSweeps: skipIfRunning(),
     startSweeps: skipIfRunning(),
+    readoption: { done: false },
     podStop: { begun: false },
   };
 

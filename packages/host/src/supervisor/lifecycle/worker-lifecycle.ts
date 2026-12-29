@@ -13,7 +13,7 @@
  * @satisfies multi-tenant spec FR-014 — spawn / crash-detect+restart / drain transitions modelled.
  * @satisfies multi-tenant spec FR-015 — crash→restart is per-worker; nothing here references other tenants.
  * @satisfies multi-tenant spec FR-017 — drain (live→draining→evicted) lets in-flight work finish first.
- * @satisfies AD-7   — lazy spawn (requestWorker→spawning→live); `isIdleEvictable` honours eager-pin.
+ * @satisfies AD-7   — lazy spawn (requestWorker→spawning→live).
  * @satisfies AD-9   — OOM is just a `crash`; containment is structural (per-worker ADT).
  */
 
@@ -45,24 +45,24 @@ const invalidWorkerTransition = (
 });
 
 /**
- * `eagerPin` (AD-7: never idle-evicted) rides on every state so legality needs no
- * lookup. `udsPath` exists only where a socket does (`live`, `draining`).
+ * `udsPath` exists only where a socket does (`live`, `draining`). Whether the
+ * tenant is eager-pinned is its config's to say and can change while a worker
+ * runs, so no state carries it (ADR-0135).
  */
 export type WorkerState =
-  | { readonly phase: "spawning"; readonly tenant: TenantId; readonly eagerPin: boolean; readonly requestedAt: number }
-  | { readonly phase: "live"; readonly tenant: TenantId; readonly eagerPin: boolean; readonly pid: number; readonly udsPath: string; readonly startedAt: number; readonly lastActivityAt: number }
-  | { readonly phase: "draining"; readonly tenant: TenantId; readonly eagerPin: boolean; readonly pid: number; readonly udsPath: string; readonly drainStartedAt: number }
-  | { readonly phase: "crashed"; readonly tenant: TenantId; readonly eagerPin: boolean; readonly crashedAt: number; readonly exitCode: number | null }
-  | { readonly phase: "evicted"; readonly tenant: TenantId; readonly eagerPin: boolean; readonly evictedAt: number };
+  | { readonly phase: "spawning"; readonly tenant: TenantId; readonly requestedAt: number }
+  | { readonly phase: "live"; readonly tenant: TenantId; readonly pid: number; readonly udsPath: string; readonly startedAt: number; readonly lastActivityAt: number }
+  | { readonly phase: "draining"; readonly tenant: TenantId; readonly pid: number; readonly udsPath: string; readonly drainStartedAt: number }
+  | { readonly phase: "crashed"; readonly tenant: TenantId; readonly crashedAt: number; readonly exitCode: number | null }
+  | { readonly phase: "evicted"; readonly tenant: TenantId; readonly evictedAt: number };
 
 /** The only state a slot reservation may hold. */
 export type SpawningState = Extract<WorkerState, { readonly phase: "spawning" }>;
 
 /** Lazy spawn (AD-7). A constructor: "no worker" is the absence of a table entry. */
-export const requestWorker = (tenant: TenantId, eagerPin: boolean, now: number): SpawningState => ({
+export const requestWorker = (tenant: TenantId, now: number): SpawningState => ({
   phase: "spawning",
   tenant,
-  eagerPin,
   requestedAt: now,
 });
 
@@ -78,7 +78,6 @@ export const workerLive = (
   return ok({
     phase: "live",
     tenant: state.tenant,
-    eagerPin: state.eagerPin,
     pid,
     udsPath,
     startedAt: now,
@@ -89,7 +88,6 @@ export const workerLive = (
 /** Re-adoption after a supervisor restart (multi-tenant spec SC-006, FR-019/FR-020). */
 export const adoptLive = (
   tenant: TenantId,
-  eagerPin: boolean,
   pid: number,
   udsPath: string,
   startedAt: number,
@@ -97,7 +95,6 @@ export const adoptLive = (
 ): WorkerState => ({
   phase: "live",
   tenant,
-  eagerPin,
   pid,
   udsPath,
   startedAt,
@@ -111,14 +108,12 @@ export const adoptLive = (
  */
 export const adoptDraining = (
   tenant: TenantId,
-  eagerPin: boolean,
   pid: number,
   udsPath: string,
   drainStartedAt: number,
 ): WorkerState => ({
   phase: "draining",
   tenant,
-  eagerPin,
   pid,
   udsPath,
   drainStartedAt,
@@ -135,9 +130,9 @@ export const touch = (
   return ok({ ...state, lastActivityAt: now });
 };
 
-/** Whether idle eviction may drain it (AD-7): live, unpinned, and no request for at least `idleTtlMs`. */
-export const isIdleEvictable = (state: WorkerState, idleTtlMs: number, now: number): boolean =>
-  state.phase === "live" && !state.eagerPin && now - state.lastActivityAt >= idleTtlMs;
+/** Live, and no request for at least `idleTtlMs` (AD-7). Whether it is still needed is the manager's question. */
+export const isIdle = (state: WorkerState, idleTtlMs: number, now: number): boolean =>
+  state.phase === "live" && now - state.lastActivityAt >= idleTtlMs;
 
 /** Graceful drain (AD-7, multi-tenant spec FR-017): no new work; in-flight runs finish. */
 export const beginDrain = (
@@ -150,7 +145,6 @@ export const beginDrain = (
   return ok({
     phase: "draining",
     tenant: state.tenant,
-    eagerPin: state.eagerPin,
     pid: state.pid,
     udsPath: state.udsPath,
     drainStartedAt: now,
@@ -164,7 +158,7 @@ export const drainComplete = (
   if (state.phase !== "draining") {
     return err(invalidWorkerTransition(state.tenant, state.phase, "evicted"));
   }
-  return ok({ phase: "evicted", tenant: state.tenant, eagerPin: state.eagerPin, evictedAt: now });
+  return ok({ phase: "evicted", tenant: state.tenant, evictedAt: now });
 };
 
 /** Includes OOM (AD-8/AD-9, multi-tenant spec FR-014/FR-015). `exitCode` is null for a signal kill. */
@@ -176,7 +170,7 @@ export const crash = (
   match<WorkerState, Result<WorkerState, WorkerTransitionError>>(state)
     .with(
       { phase: P.union("live", "draining") },
-      (s) => ok({ phase: "crashed", tenant: s.tenant, eagerPin: s.eagerPin, crashedAt: now, exitCode }),
+      (s) => ok({ phase: "crashed", tenant: s.tenant, crashedAt: now, exitCode }),
     )
     .with({ phase: "spawning" }, (s) => err(invalidWorkerTransition(s.tenant, s.phase, "crashed")))
     .with({ phase: "crashed" }, (s) => err(invalidWorkerTransition(s.tenant, s.phase, "crashed")))

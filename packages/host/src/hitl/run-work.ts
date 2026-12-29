@@ -7,7 +7,7 @@
 
 import { match } from "ts-pattern";
 import { ok } from "@fuguejs/framework";
-import type { Result } from "@fuguejs/framework";
+import type { Result, RunId } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
 import type { EpochMs } from "../domain/primitives.js";
 import type { DecisionStorePort, RunStorePort } from "./ports.js";
@@ -39,25 +39,28 @@ interface TenantRunStores {
   readonly decisions: Decisions;
 }
 
-/**
- * Whether any run of the tenant has work, held or not. An Err means Redis could
- * not say. A record that cannot be read is no work: a worker could only report
- * it, and does whenever it runs.
- */
-export const tenantHasWork = async (
+const workOf = async (
   { runStore, decisions }: TenantRunStores,
+  runId: RunId,
   nowMs: EpochMs,
 ): Promise<Result<boolean, HostError>> => {
-  const active = await runStore.listActiveRunIds();
+  const record = await runStore.getMetadata(runId);
+  if (!record.ok) return record;
+  return record.value === null ? ok(false) : runHasWork(decisions, record.value, nowMs);
+};
+
+/**
+ * Whether any run of the tenant has work, held or not. An Err means the stores
+ * could not say. A stored value they refuse to parse (`internal-invariant-violated`)
+ * is no work: a worker could only report it, as the store does here.
+ */
+export const tenantHasWork = async (stores: TenantRunStores, nowMs: EpochMs): Promise<Result<boolean, HostError>> => {
+  const active = await stores.runStore.listActiveRunIds();
   if (!active.ok) return active;
   for (const runId of active.value) {
-    const record = await runStore.getMetadata(runId);
-    const work = record.ok && record.value !== null ? await runHasWork(decisions, record.value, nowMs) : record;
-    if (!work.ok) {
-      if (work.error.kind === "redis-unavailable") return work;
-      continue;
-    }
-    if (work.value === true) return ok(true);
+    const work = await workOf(stores, runId, nowMs);
+    if (work.ok && work.value) return work;
+    if (!work.ok && work.error.kind !== "internal-invariant-violated") return work;
   }
   return ok(false);
 };

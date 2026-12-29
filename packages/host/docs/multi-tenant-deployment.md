@@ -437,7 +437,7 @@ override applies). Defaults shown where the schema has one.
 | `FUGUE_TOKEN_STORE_LEGACY_READ` | `true` | Read unkeyed SHA-256 records and move each to the active digest on use. `false` once the boot census shows none; needs the keyring. |
 | `WORKER_HEAP_CAP_MB` | (unset) | Per-worker V8 heap cap (AD-9) — bounds one tenant's blast radius. |
 | `SUPERVISOR_MAX_LIVE_WORKERS` | (unset) | Max simultaneously-live workers (FR-033). |
-| `WORKER_IDLE_EVICT_MS` | `900000` | Time without a request before a non-pinned worker is stopped, if its tenant has no unfinished run. It gets `DRAIN_TIMEOUT_MS` to stop. |
+| `WORKER_IDLE_EVICT_MS` | `900000` | Time without a request before a non-pinned worker is stopped, if its tenant has no run with something to do (see [When a worker runs](#when-a-worker-runs)). It gets `DRAIN_TIMEOUT_MS` to stop. |
 | `HITL_RECONCILE_INTERVAL_MS` | `30000` | How often a worker looks for runs that lost their wakeup, and the supervisor for tenants that need a worker. |
 | `SUPERVISOR_REDIS_ACL_ENABLED` | `false` | Per-tenant Redis ACL minting (needs ACL-admin `REDIS_URL`). |
 | `DRAIN_TIMEOUT_MS` | `30000` | In-flight drain budget on shutdown: for the runs in the workers, and for the requests waiting at the supervisor. |

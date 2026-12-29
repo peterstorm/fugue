@@ -31,14 +31,12 @@ const rec = (
   tenant: string,
   pid: number,
   health: "live" | "draining" = "live",
-  eagerPin = false,
 ): WorkerRecord => ({
   tenant: tid(tenant),
   pid,
   udsPath: `/run/fugue/${tenant}.sock`,
   startedAt: 1000,
   health,
-  eagerPin,
 });
 
 const alwaysLive: UdsLivenessProbe = async () => true;
@@ -109,30 +107,16 @@ describe("worker-registry: put / get / remove", () => {
     if (got.ok) expect(got.value).toBeNull();
   });
 
-  test("eagerPin round-trips (AD-7 belt-and-suspenders, C3)", async () => {
+  test("a record of an earlier version is read without its eagerPin (ADR-0135)", async () => {
     const fake = createInMemoryWorkerRedisFake();
-    const reg = createWorkerRegistry(fake.redis, alwaysLive);
-    await reg.put(rec("acme", 7, "live", true));
-    const got = await reg.get(tid("acme"));
-    expect(got.ok).toBe(true);
-    if (got.ok) expect(got.value?.eagerPin).toBe(true);
-  });
-
-  test("a record missing eagerPin coerces to false (older record stays adoptable)", async () => {
-    const fake = createInMemoryWorkerRedisFake();
-    fake.store.set(`${WORKER_KEY_PREFIX}acme`, JSON.stringify({ pid: 9, udsPath: "/run/fugue/acme.sock", startedAt: 1000, health: "live" }));
-    const reg = createWorkerRegistry(fake.redis, alwaysLive);
-    const got = await reg.get(tid("acme"));
-    expect(got.ok).toBe(true);
-    if (got.ok) {
-      expect(got.value).not.toBeNull();
-      expect(got.value?.eagerPin).toBe(false);
-    }
+    const { tenant, ...stored } = rec("acme", 9);
+    fake.store.set(`${WORKER_KEY_PREFIX}acme`, JSON.stringify({ ...stored, eagerPin: true }));
+    expect(await createWorkerRegistry(fake.redis, alwaysLive).get(tenant)).toEqual(ok({ tenant, ...stored }));
   });
 
   test("deserialize rejects pid <= 0 (corrupt → null)", async () => {
     const fake = createInMemoryWorkerRedisFake();
-    fake.store.set(`${WORKER_KEY_PREFIX}acme`, JSON.stringify({ pid: 0, udsPath: "/run/fugue/acme.sock", startedAt: 1000, health: "live", eagerPin: false }));
+    fake.store.set(`${WORKER_KEY_PREFIX}acme`, JSON.stringify({ pid: 0, udsPath: "/run/fugue/acme.sock", startedAt: 1000, health: "live" }));
     const reg = createWorkerRegistry(fake.redis, alwaysLive);
     const got = await reg.get(tid("acme"));
     if (got.ok) expect(got.value).toBeNull();
@@ -140,7 +124,7 @@ describe("worker-registry: put / get / remove", () => {
 
   test("deserialize rejects negative / non-finite startedAt (corrupt → null)", async () => {
     const fake = createInMemoryWorkerRedisFake();
-    fake.store.set(`${WORKER_KEY_PREFIX}neg`, JSON.stringify({ pid: 1, udsPath: "/run/fugue/neg.sock", startedAt: -5, health: "live", eagerPin: false }));
+    fake.store.set(`${WORKER_KEY_PREFIX}neg`, JSON.stringify({ pid: 1, udsPath: "/run/fugue/neg.sock", startedAt: -5, health: "live" }));
     const reg = createWorkerRegistry(fake.redis, alwaysLive);
     const got = await reg.get(tid("neg"));
     if (got.ok) expect(got.value).toBeNull();

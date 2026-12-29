@@ -196,7 +196,7 @@ const buildWorkerLifecycle = (
     registry: workerRegistry,
     probe: udsProbe,
     tenants: createSpawnConfigView(() => registry.snapshot()),
-    hasRunWork: createTenantRunWork(redis, { ttlSec: config.HITL_RUN_TTL_SEC, clock: () => Date.now() }),
+    hasRunWork: createTenantRunWork(redis, { ttlSec: config.HITL_RUN_TTL_SEC, clock: () => Date.now(), logger }),
     clock: () => Date.now(),
     // ADR-0067: a fresh scoped credential per spawn over the admin connection.
     ...(config.SUPERVISOR_REDIS_ACL_ENABLED
@@ -248,9 +248,9 @@ const startLifecycleSweeps = (config: SupervisorConfig, lifecycle: Lifecycle, lo
 };
 
 /**
- * Now and then at the workers' own reconciliation interval: a new pod takes over
- * the runs of the one before without waiting for a request (ADR-0135). Only after
- * re-adoption, or it would start a second worker beside a surviving one.
+ * Once at boot, after re-adoption, and then as often as the workers reconcile: a
+ * new pod takes over the runs of the one before without waiting for a request
+ * (ADR-0135).
  */
 const startNeededWorkersSweep = (config: SupervisorConfig, lifecycle: Lifecycle, logger: LogPort): ReturnType<typeof setInterval> => {
   const label = "needed-workers sweep";

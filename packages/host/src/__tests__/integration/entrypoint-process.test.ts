@@ -125,35 +125,66 @@ const queueRun = async (url: string, tenant: TenantId): Promise<void> => {
   required(created, "queued run");
 };
 
+const CLAIM_KEY = "fugue:entrytest-claim";
+
+/**
+ * A logical database for one test: a supervisor serves every tenant registered in
+ * the one it is given. A killed run leaves its keys behind, and a claim that
+ * expires; a database with anyone else's keys is never touched.
+ */
+const claimDatabase = async (): Promise<string> => {
+  for (let db = 15; db > 0; db--) {
+    const url = new URL(redisUrl!);
+    url.pathname = `/${db}`;
+    const redis = new Redis(url.href);
+    const clearLeftovers = async () => {
+      const own = (await redis.keys("*entrytest-*")).filter((key) => key !== CLAIM_KEY);
+      if (own.length > 0) await redis.del(...own);
+    };
+    if ((await redis.set(CLAIM_KEY, "1", "EX", 120, "NX")) === "OK") {
+      if ((await redis.keys("*")).every((key) => key.includes("entrytest-"))) {
+        await clearLeftovers();
+        cleanups.push(async () => {
+          await clearLeftovers();
+          await redis.del(CLAIM_KEY);
+          await redis.quit();
+        });
+        return url.href;
+      }
+      await redis.del(CLAIM_KEY);
+    }
+    await redis.quit();
+  }
+  throw new Error("every logical database of the test Redis is in use");
+};
+
 /** A supervisor with three tenants on a Redis database of its own. */
 const supervisorOver = async () => {
   const dir = scratch();
-  const port = freePort();
-  // Its own logical database: the supervisor serves every tenant registered in the one it is given.
-  const url = new URL(redisUrl!);
-  url.pathname = "/9";
-  const redis = new Redis(url.href);
-  const suffix = crypto.randomUUID().slice(0, 8);
-  const [busy, pinned, quiet] = [tid(`busy-${suffix}`), tid(`pinned-${suffix}`), tid(`quiet-${suffix}`)];
-  cleanups.push(async () => {
-    const keys = (await redis.keys("*")).filter((key) => key.includes(suffix));
-    if (keys.length > 0) await redis.del(...keys);
-    await redis.quit();
-  });
-  const tenants = [busy, pinned, quiet].map((id) => ({ id, ...validTenantBody(id), eagerPin: id === pinned }));
-  const env = { ...baseEnv(dir), REDIS_URL: url.href, PORT: String(port), WORKER_UDS_DIR: dir, TENANTS_BOOTSTRAP: JSON.stringify(tenants) };
-  return { env, url: url.href, busy, pinned, quiet };
+  const url = await claimDatabase();
+  const [busy, pinned, quiet] = [tid("entrytest-busy"), tid("entrytest-pinned"), tid("entrytest-quiet")];
+  // `quiet` first: the sweep has passed it by when it starts a worker for the next.
+  const tenants = [quiet, busy, pinned].map((id) => ({ id, ...validTenantBody(id), eagerPin: id === pinned }));
+  const env = {
+    ...baseEnv(dir), REDIS_URL: url, PORT: String(freePort()), WORKER_UDS_DIR: dir,
+    TENANTS_BOOTSTRAP: JSON.stringify(tenants), HITL_RECONCILE_INTERVAL_MS: "1000",
+  };
+  return { env, url, busy, pinned, quiet };
 };
 
-/**
- * Start `entrypoint`; the after-each hook kills whatever is still running.
- * `detached` gives it a process group, so that the workers it starts go with it.
- */
-const spawnBinary = <Out extends "pipe" | number>(entrypoint: string, env: Record<string, string>, stdout: Out, detached = false) => {
-  const child = Bun.spawn([process.execPath, join(import.meta.dir, "..", "..", entrypoint)], { env, stdin: "ignore", stdout, stderr: "pipe", detached });
+const childrenOf = (pid: number): readonly number[] =>
+  Bun.spawnSync(["ps", "-A", "-o", "pid=,ppid="]).stdout.toString().split("\n")
+    .map((line) => line.trim().split(/\s+/).map(Number))
+    .flatMap(([child, parent]) => (child !== undefined && parent === pid ? [child] : []));
+
+/** Start `entrypoint`; the after-each hook kills whatever is still running, with the workers a supervisor leaves behind (AD-2). */
+const spawnBinary = <Out extends "pipe" | number>(entrypoint: string, env: Record<string, string>, stdout: Out) => {
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, "..", "..", entrypoint)], { env, stdin: "ignore", stdout, stderr: "pipe" });
   cleanups.push(async () => {
-    if (detached) process.kill(-child.pid, "SIGKILL");
-    else child.kill("SIGKILL");
+    child.kill("SIGSTOP"); // so that it starts none after they are listed
+    const workers = childrenOf(child.pid);
+    child.kill("SIGKILL");
+    for (const pid of workers) process.kill(pid, "SIGKILL");
     await child.exited;
   });
   return child;
@@ -202,16 +233,19 @@ describe.skipIf(redisUrl === undefined)("the host binaries as processes", () => 
     expect(await (await answered(next, () => request("/health"))).json()).toMatchObject({ status: "ok" });
   }, 60_000);
 
-  it("main-supervisor.ts starts a worker at boot for a tenant with an unfinished run and for a pinned one, without a request (ADR-0135)", async () => {
+  it("main-supervisor.ts starts a worker without a request for a pinned tenant and for an unfinished run, at boot and later (ADR-0135)", async () => {
     const { env, url, busy, pinned, quiet } = await supervisorOver();
     await queueRun(url, busy);
-    const child = spawnBinary("main-supervisor.ts", env, "pipe", true);
+    const child = spawnBinary("main-supervisor.ts", env, "pipe");
     const { lines, seen } = linesOf(child, [child.stdout, child.stderr]);
 
     await seen(`"tenant":"${busy}","need":"unfinished-runs"`);
     await seen(`"tenant":"${pinned}","need":"eager-pin"`);
     await seen("[supervisor] running");
     expect(lines.filter((line) => line.includes("without a request") && line.includes(quiet))).toEqual([]);
+
+    await queueRun(url, quiet);
+    await seen(`"tenant":"${quiet}","need":"unfinished-runs"`);
   }, 60_000);
 
   it.skipIf(!existsSync(FULL_DEVICE)).each(BINARIES)("%s counts and announces an audit record its full stdout refuses", async (entrypoint, start) => {
