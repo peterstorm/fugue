@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-12-29
+
 ### Changed
 
 - A host starts when `CAPABILITY_AUTHORITY` marks a capability delegated but delegation is turned
@@ -18,7 +20,7 @@ pre-1.0, so a minor bump may carry breaking changes.
   capability with 503 `delegation-unconfigured`. A run already waiting for review fails for good if
   it is approved while delegation is off. The host never uses the agent's own rights instead. The
   boot fault for this case is gone.
-- The host logs Entra's error codes when it refuses a stored credential (`entra-refresh-refused`).
+- The host logs Entra's error codes when Entra refuses a stored credential (`entra-refresh-refused`).
 
 ### Fixed
 
