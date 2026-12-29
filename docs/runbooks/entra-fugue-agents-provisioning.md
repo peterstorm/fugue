@@ -700,7 +700,7 @@ How often this happens in a tenant is the D8 (d) measurement.
 
 ## 15. Delegated cut-offs
 
-Entra evaluates every refresh. A password change or reset does NOT revoke the delegated refresh credential, so it is not a cut-off. To stop a delegated run from acting for a user:
+Entra evaluates every refresh. A password change or reset does NOT revoke the delegated refresh credential, so it is not a cut-off, even when it signs the user out of their own apps. To stop a delegated run from acting for a user:
 
 | Cut-off | How | Effect |
 |---|---|---|
