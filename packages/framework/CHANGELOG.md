@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.20.0] — 2026-12-29
+
 ### Changed
 
 - A stopping host hands a run that is still going after `DRAIN_TIMEOUT_MS` to the next host, which

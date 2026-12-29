@@ -860,7 +860,7 @@ runs again from its start, so a step with an outside effect needs its idempotenc
 A step that ignores `ctx.signal` keeps the old host waiting until it is done, its
 `config.timeout` is up or the host is killed. Its result is saved if it finishes.
 
-This needs a version after 0.19.0 on the host that stops. When 0.19.0 or older is
+This needs 0.20.0 or newer on the host that stops. When 0.19.0 or older is
 stopped it waits for the step, and the last row below applies if it is killed first.
 That includes the first upgrade away from it.
 
@@ -879,9 +879,9 @@ last row applies instead of the third.
 rollout, and a rollback puts the old one back. This was tested with the published
 packages, in both directions, with runs started, approved and rejected on either side:
 
-| From | To 0.19.0 and back |
+| From | To 0.20.0 and back |
 |---|---|
-| 0.8.1, 0.9.4, 0.12.0, 0.15.0, 0.18.1 | Works |
+| 0.8.1, 0.9.4, 0.12.0, 0.15.0, 0.18.1, 0.19.0 | Works |
 | 0.7.x | Waiting runs are lost: let every run finish or be decided first. A run left behind is reported as corrupt until it expires |
 
 One case does not carry over between 0.9 or older and 0.10 or newer: a run stopped
