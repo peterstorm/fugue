@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.22.0] — 2026-12-29
+
 ### Security
 
 - `TRACE_CONTENT=redacted`, the default, sent content to the trace backends all the same: the arguments
