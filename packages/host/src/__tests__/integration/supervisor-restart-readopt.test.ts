@@ -51,6 +51,8 @@ import type {
   WorkerHandle,
 } from "../../supervisor/lifecycle/spawn-port.js";
 import { teamToken, tenantTokenStore } from "../fixtures/team-token.js";
+import { tid } from "../fixtures/tenant-id.js";
+import { noRunWork, quietWorkers } from "../fixtures/worker-lifecycle-fake.js";
 import { UDS_DIR, aliveRedis, baseConfig, makeTenant, silentLog, noTeamsBot } from "../fixtures/supervisor-world.js";
 
 const makeSpawn = (startPid: number) => {
@@ -71,6 +73,7 @@ const makeSpawn = (startPid: number) => {
 };
 
 const tenantsView = (ids: readonly string[]): TenantSpawnConfigView => ({
+  activeTenantIds: () => ids.map(tid),
   spawnConfigFor: (tenant) =>
     ids.includes(tenant as unknown as string)
       ? { secretsRef: markSecretsRef(`vault://${tenant}/env`), eagerPin: false }
@@ -130,7 +133,7 @@ describe("Integration — supervisor restart re-adoption (SC-006, NFR-021, US7)"
       spawn: first.spawn,
       proc: first.proc,
       registry: regForFirst,
-      probe: async () => true,
+      ...quietWorkers,
       tenants: tenantsView(ids),
       clock: () => Date.now(),
       config: lifecycleConfig(),
@@ -179,6 +182,7 @@ describe("Integration — supervisor restart re-adoption (SC-006, NFR-021, US7)"
       proc: second.proc,
       registry: regForSecond,
       probe: async () => true, // every previously-live worker still answers its UDS
+      hasRunWork: noRunWork,
       tenants: tenantsView(ids),
       clock: () => Date.now(),
       config: lifecycleConfig(),

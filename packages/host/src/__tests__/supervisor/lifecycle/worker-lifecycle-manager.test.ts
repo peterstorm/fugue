@@ -34,8 +34,10 @@ import {
   type WorkerRecord,
   type WorkerRegistry,
 } from "../../../supervisor/lifecycle/worker-registry-redis.js";
+import type { AppliedAclCredential } from "../../../supervisor/secrets/redis-acl-provisioner.js";
 import type { SpawnPort, ProcManagePort, WorkerSpawnSpec, WorkerHandle } from "../../../supervisor/lifecycle/spawn-port.js";
 import { tid } from "../../fixtures/tenant-id.js";
+import { noRunWork, quietWorkers } from "../../fixtures/worker-lifecycle-fake.js";
 
 const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
 
@@ -112,6 +114,7 @@ const flushMicrotasks = async (): Promise<void> => {
 const tenantsView = (
   entries: Record<string, { eagerPin: boolean; maxQueuedRuns?: number; dagsRoot?: string }>,
 ): TenantSpawnConfigView => ({
+  activeTenantIds: () => Object.keys(entries).map(tid),
   spawnConfigFor: (tenant) => {
     const e = entries[tenant as unknown as string];
     if (!e) return undefined;
@@ -150,17 +153,25 @@ const seedRecord = (fake: ReturnType<typeof createInMemoryWorkerRedisFake>, rec:
 };
 
 /** One unpinned tenant `acme` over an in-memory registry, a fixed clock and a silent log, unless overridden. */
-const acmeLifecycle = (over: Partial<Pick<Parameters<typeof createWorkerLifecycle>[0], "logger" | "probe" | "provisionRedisAcl">> = {}) => {
+const acmeLifecycle = (over: Partial<Pick<Parameters<typeof createWorkerLifecycle>[0], "logger" | "probe" | "provisionRedisAcl" | "tenants" | "hasRunWork" | "clock" | "config">> = {}, spawnOptions: Parameters<typeof makeSpawn>[0] = {}) => {
   const fake = createInMemoryWorkerRedisFake();
   const registry = createWorkerRegistry(fake.redis, async () => true);
-  const { spawn, proc, spawned, signalled } = makeSpawn();
+  const { spawn, proc, spawned, signalled } = makeSpawn(spawnOptions);
   const lc = createWorkerLifecycle({
-    spawn, proc, registry, probe: async () => true,
+    spawn, proc, registry, ...quietWorkers,
     tenants: tenantsView({ acme: { eagerPin: false } }),
     clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
     ...over,
   });
   return { fake, lc, spawned, signalled };
+};
+
+const acmeAndGlobexLive = async () => {
+  const world = acmeLifecycle({ tenants: tenantsView({ acme: { eagerPin: false }, globex: { eagerPin: false } }) });
+  await world.lc.ensureWorker(tid("acme"));
+  await world.lc.ensureWorker(tid("globex"));
+  expect(world.spawned.length).toBe(2);
+  return world;
 };
 
 // ── ensureWorker: lazy spawn + reuse ───────────────────────────────────────────
@@ -210,7 +221,7 @@ describe("createWorkerLifecycle: ensureWorker (FR-014, AD-7, FR-004)", () => {
     const reg = createWorkerRegistry(fake.redis, async () => true);
     const { spawn, proc } = makeSpawn({ fail: true });
     const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
+      spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
     });
@@ -227,6 +238,7 @@ describe("createWorkerLifecycle: ensureWorker (FR-014, AD-7, FR-004)", () => {
     const clk = fixedClock();
     const lc = createWorkerLifecycle({
       spawn, proc, registry: reg, probe: async () => false,
+      hasRunWork: noRunWork,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: clk.clock, config: baseConfig({ spawnReadyTimeoutMs: 0 }), logger: silentLog,
     });
@@ -242,7 +254,7 @@ describe("createWorkerLifecycle: ensureWorker (FR-014, AD-7, FR-004)", () => {
     const reg = createWorkerRegistry(fake.redis, async () => true);
     const { spawn, proc, spawned } = makeSpawn();
     const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
+      spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({}), // no config for anyone
       clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
     });
@@ -256,7 +268,7 @@ describe("createWorkerLifecycle: ensureWorker (FR-014, AD-7, FR-004)", () => {
     const reg = createWorkerRegistry(fake.redis, async () => true);
     const { spawn, proc } = makeSpawn();
     const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
+      spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ a: { eagerPin: false }, b: { eagerPin: false } }),
       clock: fixedClock().clock, config: baseConfig({ maxLiveWorkers: 1 }), logger: silentLog,
     });
@@ -271,17 +283,7 @@ describe("createWorkerLifecycle: ensureWorker (FR-014, AD-7, FR-004)", () => {
 
 describe("createWorkerLifecycle: onCrash (FR-015, AD-8 containment)", () => {
   test("crashing one tenant restarts ONLY that tenant; another stays live", async () => {
-    const fake = createInMemoryWorkerRedisFake();
-    const reg = createWorkerRegistry(fake.redis, async () => true);
-    const { spawn, proc, spawned } = makeSpawn();
-    const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
-      tenants: tenantsView({ acme: { eagerPin: false }, globex: { eagerPin: false } }),
-      clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
-    });
-    await lc.ensureWorker(tid("acme"));
-    await lc.ensureWorker(tid("globex"));
-    expect(spawned.length).toBe(2);
+    const { lc, spawned } = await acmeAndGlobexLive();
 
     const r = await lc.onCrash(tid("acme"), 137); // OOM-ish exit
     expect(r.ok).toBe(true);
@@ -296,7 +298,7 @@ describe("createWorkerLifecycle: onCrash (FR-015, AD-8 containment)", () => {
     const reg = createWorkerRegistry(fake.redis, async () => true);
     const { spawn, proc } = makeSpawn();
     const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
+      spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({}), clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
     });
     expect((await lc.onCrash(tid("nobody"), null)).ok).toBe(true);
@@ -309,7 +311,7 @@ describe("createWorkerLifecycle: onCrash (FR-015, AD-8 containment)", () => {
     const log = recordingLog();
     // Fixed clock → the window never slides, so the budget is purely count-based.
     const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
+      spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: fixedClock().clock,
       config: baseConfig({ maxRestartsPerWindow: 2, restartWindowMs: 60_000 }),
@@ -337,7 +339,7 @@ describe("createWorkerLifecycle: onCrash (FR-015, AD-8 containment)", () => {
     const { spawn, proc, spawned } = makeSpawn();
     const clk = fixedClock();
     const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
+      spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: clk.clock,
       config: baseConfig({ maxRestartsPerWindow: 2, restartWindowMs: 1000 }),
@@ -368,7 +370,7 @@ describe("createWorkerLifecycle: spawn env handoff and Redis ACL provisioning", 
     const { spawn, proc, spawned } = makeSpawn();
     const provisioned: TenantId[] = [];
     const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
+      spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false, maxQueuedRuns: 7, dagsRoot: "/dags/acme" } }),
       clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
       provisionRedisAcl: async (tenant) => {
@@ -401,7 +403,7 @@ describe("createWorkerLifecycle: spawn env handoff and Redis ACL provisioning", 
     const reg = createWorkerRegistry(fake.redis, async () => true);
     const { spawn, proc, spawned } = makeSpawn();
     const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
+      spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
       provisionRedisAcl: async () => err({ kind: "redis-unavailable", operation: "acl-apply" }),
@@ -431,7 +433,7 @@ describe("createWorkerLifecycle: spawn env handoff and Redis ACL provisioning", 
     const reg = createWorkerRegistry(fake.redis, async () => true);
     const { spawn, proc, spawned } = makeSpawn();
     const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
+      spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView(Object.fromEntries(tenantNames.map((n) => [n, { eagerPin: false }]))),
       clock: fixedClock().clock, config: baseConfig({ maxLiveWorkers: K }), logger: silentLog,
       // GENUINELY yields the event loop before resolving ok: under the OLD order
@@ -474,7 +476,7 @@ describe("createWorkerLifecycle: reconcileReadopt (SC-006, C3 eager-pin)", () =>
     // the registry is authoritative (a pin toggled while the supervisor was down).
     seedRecord(fake, { tenant: tid("acme"), pid: 5, udsPath: "/run/fugue/acme.sock", startedAt: 1000, health: "live", eagerPin: false });
     const lc = createWorkerLifecycle({
-      spawn: makeSpawn().spawn, proc: makeSpawn().proc, registry: reg, probe: async () => true,
+      spawn: makeSpawn().spawn, proc: makeSpawn().proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: true } }),
       clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
     });
@@ -490,7 +492,7 @@ describe("createWorkerLifecycle: reconcileReadopt (SC-006, C3 eager-pin)", () =>
     seedRecord(fake, { tenant: tid("acme"), pid: 5, udsPath: "/run/fugue/acme.sock", startedAt: 0, health: "live", eagerPin: false });
     const clk = fixedClock();
     const lc = createWorkerLifecycle({
-      spawn: makeSpawn().spawn, proc: makeSpawn().proc, registry: reg, probe: async () => true,
+      spawn: makeSpawn().spawn, proc: makeSpawn().proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: true } }), // authoritative pin = TRUE
       clock: clk.clock, config: baseConfig({ idleEvictMs: 1000 }), logger: silentLog,
     }) as ReturnType<typeof createWorkerLifecycle> & { idleEvictSweep: () => Promise<readonly TenantId[]> };
@@ -508,7 +510,7 @@ describe("createWorkerLifecycle: reconcileReadopt (SC-006, C3 eager-pin)", () =>
     seedRecord(fake, { tenant: tid("acme"), pid: 5, udsPath: "/run/fugue/acme.sock", startedAt: 0, health: "live", eagerPin: false });
     const clk = fixedClock();
     const lc = createWorkerLifecycle({
-      spawn: makeSpawn().spawn, proc: makeSpawn().proc, registry: reg, probe: async () => true,
+      spawn: makeSpawn().spawn, proc: makeSpawn().proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: clk.clock, config: baseConfig({ idleEvictMs: 1000 }), logger: silentLog,
     }) as ReturnType<typeof createWorkerLifecycle> & { idleEvictSweep: () => Promise<readonly TenantId[]> };
@@ -516,7 +518,7 @@ describe("createWorkerLifecycle: reconcileReadopt (SC-006, C3 eager-pin)", () =>
     clk.advance(10_000);
     const evicted = await lc.idleEvictSweep();
     expect(evicted).toEqual([tid("acme")]);
-    expect(lc.liveWorkerCount()).toBe(0);
+    expect(lc.liveWorkerCount()).toBe(1); // it drains, and holds its slot until it has exited
   });
 
   test("re-adopts a DRAINING record as draining (NOT live) so it is not served new traffic (FR-017)", async () => {
@@ -527,7 +529,7 @@ describe("createWorkerLifecycle: reconcileReadopt (SC-006, C3 eager-pin)", () =>
     // still answering its UDS (probe true) → it is re-adopted.
     seedRecord(fake, { tenant: tid("acme"), pid: 5, udsPath: "/run/fugue/acme.sock", startedAt: 0, health: "draining", eagerPin: false });
     const lc = createWorkerLifecycle({
-      spawn: base.spawn, proc: base.proc, registry: reg, probe: async () => true,
+      spawn: base.spawn, proc: base.proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
     });
@@ -552,17 +554,7 @@ describe("createWorkerLifecycle: reconcileReadopt (SC-006, C3 eager-pin)", () =>
 
 describe("createWorkerLifecycle: crash-exit watcher (FR-014/FR-015, AD-8)", () => {
   test("a worker whose handle.exited resolves is respawned; another tenant is untouched (containment)", async () => {
-    const fake = createInMemoryWorkerRedisFake();
-    const reg = createWorkerRegistry(fake.redis, async () => true);
-    const { spawn, proc, spawned } = makeSpawn();
-    const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
-      tenants: tenantsView({ acme: { eagerPin: false }, globex: { eagerPin: false } }),
-      clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
-    });
-    await lc.ensureWorker(tid("acme"));
-    await lc.ensureWorker(tid("globex"));
-    expect(spawned.length).toBe(2);
+    const { lc, spawned } = await acmeAndGlobexLive();
 
     // Simulate ONLY acme's worker crashing (its `handle.exited` resolves).
     const acmeRec = spawned.find((s) => (s.spec.tenant as unknown as string) === "acme")!;
@@ -598,7 +590,7 @@ describe("createWorkerLifecycle: crash-exit watcher (FR-014/FR-015, AD-8)", () =
     const { spawn, proc, spawned } = makeSpawn();
     const clk = fixedClock();
     const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
+      spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: clk.clock, config: baseConfig({ idleEvictMs: 1000 }), logger: silentLog,
     });
@@ -687,7 +679,7 @@ describe("createWorkerLifecycle: crash-exit watcher (FR-014/FR-015, AD-8)", () =
     const { spawn, proc, spawned } = makeSpawn();
     const log = recordingLog();
     const lc = createWorkerLifecycle({
-      spawn, proc, registry, probe: async () => true,
+      spawn, proc, registry, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: fixedClock().clock, config: baseConfig(), logger: log,
     });
@@ -736,7 +728,7 @@ describe("createWorkerLifecycle: liveness sweep for re-adopted workers (SC-006, 
     // Eager-pinned: also proves the never-idle-evicted wedge case recovers.
     seedRecord(fake, { tenant: tid("acme"), pid: 5, udsPath: "/run/fugue/acme.sock", startedAt: 0, health: "live", eagerPin: true });
     const lc = createWorkerLifecycle({
-      spawn: base.spawn, proc, registry: reg, probe: async () => true,
+      spawn: base.spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: true } }),
       clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
     });
@@ -760,7 +752,7 @@ describe("createWorkerLifecycle: liveness sweep for re-adopted workers (SC-006, 
     const { proc } = controllableProc(base.proc); // nothing killed → all alive
     seedRecord(fake, { tenant: tid("acme"), pid: 5, udsPath: "/run/fugue/acme.sock", startedAt: 0, health: "live", eagerPin: false });
     const lc = createWorkerLifecycle({
-      spawn: base.spawn, proc, registry: reg, probe: async () => true,
+      spawn: base.spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
     });
@@ -777,7 +769,7 @@ describe("createWorkerLifecycle: liveness sweep for re-adopted workers (SC-006, 
     const base = makeSpawn();
     const { proc, kill } = controllableProc(base.proc);
     const lc = createWorkerLifecycle({
-      spawn: base.spawn, proc, registry: reg, probe: async () => true,
+      spawn: base.spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
     });
@@ -809,7 +801,7 @@ describe("createWorkerLifecycle: liveness sweep for re-adopted workers (SC-006, 
     };
     seedRecord(fake, { tenant: tid("acme"), pid: 5, udsPath: "/run/fugue/acme.sock", startedAt: 0, health: "live", eagerPin: true });
     const lc = createWorkerLifecycle({
-      spawn: base.spawn, proc, registry: reg, probe: async () => true,
+      spawn: base.spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: true } }),
       clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
     });
@@ -838,7 +830,7 @@ describe("createWorkerLifecycle: liveness sweep for re-adopted workers (SC-006, 
     // Re-adopted as DRAINING (a worker SIGTERM'd to drain that survived the restart).
     seedRecord(fake, { tenant: tid("acme"), pid: 7, udsPath: "/run/fugue/acme.sock", startedAt: 0, health: "draining", eagerPin: false });
     const lc = createWorkerLifecycle({
-      spawn: base.spawn, proc, registry: reg, probe: async () => true,
+      spawn: base.spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: fixedClock().clock, config: baseConfig(), logger: silentLog,
     });
@@ -949,7 +941,7 @@ describe("createWorkerLifecycle: drain kill deadline (FR-017, FR-004)", () => {
     const clk = fixedClock();
     const log = recordingLog();
     const lc = createWorkerLifecycle({
-      spawn, proc, registry, probe: async () => true,
+      spawn, proc, registry, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: clk.clock, config: baseConfig({ drainKillAfterMs: 1_000 }), logger: log,
     });
@@ -975,7 +967,7 @@ describe("createWorkerLifecycle: drain kill deadline (FR-017, FR-004)", () => {
     const clk = fixedClock(500);
     seedRecord(fake, { tenant: tid("acme"), pid: 7, udsPath: "/run/fugue/acme.sock", startedAt: 500, health: "draining", eagerPin: false });
     const lc = createWorkerLifecycle({
-      spawn, proc, registry, probe: async () => true,
+      spawn, proc, registry, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: clk.clock, config: baseConfig({ drainKillAfterMs: 1_000 }), logger: silentLog,
     });
@@ -1018,14 +1010,7 @@ describe("createWorkerLifecycle: drain kill deadline (FR-017, FR-004)", () => {
 
 describe("createWorkerLifecycle: restart at SUPERVISOR_MAX_LIVE_WORKERS (FR-015)", () => {
   test("at maxLiveWorkers=1 and AT the cap, crashing the sole tenant respawns it (no self-block)", async () => {
-    const fake = createInMemoryWorkerRedisFake();
-    const reg = createWorkerRegistry(fake.redis, async () => true);
-    const { spawn, proc, spawned } = makeSpawn();
-    const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
-      tenants: tenantsView({ acme: { eagerPin: false } }),
-      clock: fixedClock().clock, config: baseConfig({ maxLiveWorkers: 1 }), logger: silentLog,
-    });
+    const { lc, spawned } = acmeLifecycle({ config: baseConfig({ maxLiveWorkers: 1 }) });
     await lc.ensureWorker(tid("acme"));
     expect(lc.liveWorkerCount()).toBe(1); // at the cap
 
@@ -1038,14 +1023,7 @@ describe("createWorkerLifecycle: restart at SUPERVISOR_MAX_LIVE_WORKERS (FR-015)
   });
 
   test("crash-exit watcher path also respawns the sole tenant at the cap", async () => {
-    const fake = createInMemoryWorkerRedisFake();
-    const reg = createWorkerRegistry(fake.redis, async () => true);
-    const { spawn, proc, spawned } = makeSpawn();
-    const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
-      tenants: tenantsView({ acme: { eagerPin: false } }),
-      clock: fixedClock().clock, config: baseConfig({ maxLiveWorkers: 1 }), logger: silentLog,
-    });
+    const { lc, spawned } = acmeLifecycle({ config: baseConfig({ maxLiveWorkers: 1 }) });
     await lc.ensureWorker(tid("acme"));
     spawned[0]!.exit(137);
     await flushMicrotasks();
@@ -1065,15 +1043,8 @@ describe("createWorkerLifecycle: restart at SUPERVISOR_MAX_LIVE_WORKERS (FR-015)
 
 describe("createWorkerLifecycle: failed kills surface via the logger (T9 Fix 1)", () => {
   test("evict: a failed SIGKILL after slot reclaim is logged at ERROR (orphan risk)", async () => {
-    const fake = createInMemoryWorkerRedisFake();
-    const reg = createWorkerRegistry(fake.redis, async () => true);
-    const { spawn, proc } = makeSpawn({ signalFails: true });
     const log = recordingLog();
-    const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
-      tenants: tenantsView({ acme: { eagerPin: false } }),
-      clock: fixedClock().clock, config: baseConfig(), logger: log,
-    });
+    const { lc } = acmeLifecycle({ logger: log }, { signalFails: true });
     await lc.ensureWorker(tid("acme"));
     await lc.evict(tid("acme"));
     // The SIGKILL (the slot-reclaiming kill) failed → ERROR with full context.
@@ -1083,38 +1054,9 @@ describe("createWorkerLifecycle: failed kills surface via the logger (T9 Fix 1)"
     expect((orphanLine!.ctx as { error: string }).error).toContain("EPERM");
   });
 
-  test("idle-evict sweep: a failed SIGKILL after slot reclaim is logged at ERROR (orphan risk)", async () => {
-    const fake = createInMemoryWorkerRedisFake();
-    const reg = createWorkerRegistry(fake.redis, async () => true);
-    const { spawn, proc } = makeSpawn({ signalFails: true });
-    const clk = fixedClock();
-    const log = recordingLog();
-    const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
-      tenants: tenantsView({ acme: { eagerPin: false } }),
-      clock: clk.clock, config: baseConfig({ idleEvictMs: 1000 }), logger: log,
-    }) as ReturnType<typeof createWorkerLifecycle> & { idleEvictSweep: () => Promise<readonly TenantId[]> };
-    await lc.ensureWorker(tid("acme"));
-    clk.advance(10_000);
-    const evicted = await lc.idleEvictSweep();
-    expect(evicted).toEqual([tid("acme")]); // the eviction itself still proceeds (best-effort)
-    // Idle-evict now drains then force-stops (SIGTERM → SIGKILL). The SIGKILL is
-    // the slot-reclaiming kill, so its failure is the orphan-risk ERROR.
-    const orphanLine = log.errors.find((l) => l.msg.includes("may be orphaned"));
-    expect(orphanLine).toBeDefined();
-    expect(orphanLine!.ctx).toMatchObject({ tenant: tid("acme"), sig: "SIGKILL" });
-  });
-
   test("drain: a failed SIGTERM (no slot reclaim) is logged at WARN", async () => {
-    const fake = createInMemoryWorkerRedisFake();
-    const reg = createWorkerRegistry(fake.redis, async () => true);
-    const { spawn, proc } = makeSpawn({ signalFails: true });
     const log = recordingLog();
-    const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
-      tenants: tenantsView({ acme: { eagerPin: false } }),
-      clock: fixedClock().clock, config: baseConfig(), logger: log,
-    });
+    const { lc } = acmeLifecycle({ logger: log }, { signalFails: true });
     await lc.ensureWorker(tid("acme"));
     const r = await lc.drain(tid("acme"));
     expect(r.ok).toBe(true); // best-effort: drain reports success
@@ -1132,6 +1074,7 @@ describe("createWorkerLifecycle: failed kills surface via the logger (T9 Fix 1)"
     const log = recordingLog();
     const lc = createWorkerLifecycle({
       spawn, proc, registry: reg, probe: async () => false,
+      hasRunWork: noRunWork,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: fixedClock().clock, config: baseConfig({ spawnReadyTimeoutMs: 0 }), logger: log,
     });
@@ -1169,7 +1112,7 @@ describe("createWorkerLifecycle: beginDrain invariant rejection surfaces (T9 Fix
     const { spawn, proc } = makeSpawn();
     const log = recordingLog();
     const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
+      spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: fixedClock().clock, config: baseConfig(), logger: log,
       lifecycle: { ...lifecycleAdt, beginDrain: () => err(signalErr) as never },
@@ -1193,7 +1136,7 @@ describe("createWorkerLifecycle: beginDrain invariant rejection surfaces (T9 Fix
     const { spawn, proc } = makeSpawn();
     const log = recordingLog();
     const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
+      spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: fixedClock().clock, config: baseConfig(), logger: log,
     });
@@ -1219,7 +1162,7 @@ describe("createWorkerLifecycle: drainComplete invariant rejection still frees t
     const { spawn, proc, spawned } = makeSpawn();
     const log = recordingLog();
     const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
+      spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: fixedClock().clock, config: baseConfig(), logger: log,
       lifecycle: rejectingDrainComplete,
@@ -1247,7 +1190,7 @@ describe("createWorkerLifecycle: drainComplete invariant rejection still frees t
     seedRecord(fake, { tenant: tid("acme"), pid: 7, udsPath: "/run/fugue/acme.sock", startedAt: 0, health: "draining", eagerPin: false });
     const log = recordingLog();
     const lc = createWorkerLifecycle({
-      spawn: base.spawn, proc, registry: reg, probe: async () => true,
+      spawn: base.spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: fixedClock().clock, config: baseConfig(), logger: log,
       lifecycle: rejectingDrainComplete,
@@ -1299,7 +1242,7 @@ describe("createWorkerLifecycle: registry-write failures", () => {
       // The health probe SUCCEEDS: the worker reached `live` and is answering.
       // This is the post-live branch — distinct from the pre-live aborts
       // (UDS-not-ready, health-check timeout) the existing tests cover.
-      probe: async () => true,
+      ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: fixedClock().clock, config: baseConfig(), logger: log,
     });
@@ -1323,7 +1266,7 @@ describe("createWorkerLifecycle: registry-write failures", () => {
     const { spawn, proc } = makeSpawn({ signalFails: true });
     const log = recordingLog();
     const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
+      spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: fixedClock().clock, config: baseConfig(), logger: log,
     });
@@ -1344,7 +1287,7 @@ describe("createWorkerLifecycle: registry-write failures", () => {
     // Spawn succeeds (live put lands), then the DRAINING put fails.
     const reg = registryFailingPutFor(inner, "draining");
     const lc = createWorkerLifecycle({
-      spawn, proc, registry: reg, probe: async () => true,
+      spawn, proc, registry: reg, ...quietWorkers,
       tenants: tenantsView({ acme: { eagerPin: false } }),
       clock: fixedClock().clock, config: baseConfig(), logger: log,
     });
@@ -1360,5 +1303,143 @@ describe("createWorkerLifecycle: registry-write failures", () => {
     // Warned, not errored: this is a tolerated inconsistency, not a fail-closed.
     expect(log.warns.some((w) => w.msg.includes("registry put failed for a draining worker"))).toBe(true);
     expect(log.errors.length).toBe(0);
+  });
+});
+
+// ── a worker is judged by its tenant's runs, not only by requests (ADR-0135) ────
+
+describe("createWorkerLifecycle: idle eviction asks for the tenant's runs (ADR-0135)", () => {
+  /** acme's worker, live and past the idle limit; `work` answers for its runs. */
+  const idleAcme = async (work: () => Promise<Result<boolean, HostError>>) => {
+    const clk = fixedClock();
+    const log = recordingLog();
+    const world = acmeLifecycle({ clock: clk.clock, config: baseConfig({ idleEvictMs: 1_000, drainKillAfterMs: 5_000 }), logger: log, hasRunWork: work });
+    await world.lc.ensureWorker(tid("acme"));
+    clk.advance(1_000);
+    return { ...world, clk, log };
+  };
+
+  test("a worker with a run to do is kept, and stopped by the first sweep after the run", async () => {
+    let work = true;
+    const { lc, signalled } = await idleAcme(async () => ok(work));
+    expect(await lc.idleEvictSweep()).toEqual([]);
+    expect(signalled).toEqual([]);
+
+    work = false;
+    expect(await lc.idleEvictSweep()).toEqual([tid("acme")]);
+    expect(signalled.map((s) => s.sig)).toEqual(["SIGTERM"]);
+  });
+
+  test("the stop is a drain: no SIGKILL unless the worker outlives it", async () => {
+    const { lc, signalled, clk } = await idleAcme(noRunWork);
+    await lc.idleEvictSweep();
+    clk.advance(4_999);
+    await lc.livenessSweep();
+    expect(signalled.map((s) => s.sig)).toEqual(["SIGTERM"]);
+
+    clk.advance(1);
+    expect(await lc.livenessSweep()).toEqual([tid("acme")]);
+    expect(signalled.map((s) => s.sig)).toEqual(["SIGTERM", "SIGTERM", "SIGKILL"]);
+  });
+
+  test("a worker is kept, with a warning, while its runs cannot be read", async () => {
+    const { lc, signalled, log } = await idleAcme(async () => err(redisUnavailable("SMEMBERS")));
+    expect(await lc.idleEvictSweep()).toEqual([]);
+    expect(signalled).toEqual([]);
+    expect(log.warns.map((l) => l.ctx)).toEqual([{ tenant: tid("acme"), error: expect.stringContaining("SMEMBERS") }]);
+  });
+
+  test("a request that arrives while the runs are read keeps the worker", async () => {
+    const answer = Promise.withResolvers<Result<boolean, HostError>>();
+    const { lc, signalled } = await idleAcme(() => answer.promise);
+    const sweep = lc.idleEvictSweep();
+    await lc.ensureWorker(tid("acme"));
+    answer.resolve(ok(false));
+    expect(await sweep).toEqual([]);
+    expect(signalled).toEqual([]);
+  });
+
+  test("two overlapping sweeps stop the worker once", async () => {
+    const { lc, signalled } = await idleAcme(noRunWork);
+    const swept = await Promise.all([lc.idleEvictSweep(), lc.idleEvictSweep()]);
+    expect(swept.flat()).toEqual([tid("acme")]);
+    expect(signalled.map((s) => s.sig)).toEqual(["SIGTERM"]);
+  });
+});
+
+describe("createWorkerLifecycle: startNeededWorkers (ADR-0135)", () => {
+  const spawnedTenants = (spawned: readonly SpawnRecord[]): string[] => spawned.map((s) => s.spec.tenant);
+
+  test("starts a worker for the tenants with a run to do, and no other", async () => {
+    const { lc, spawned } = acmeLifecycle({
+      tenants: tenantsView({ idle: { eagerPin: false }, busy: { eagerPin: false }, unread: { eagerPin: false } }),
+      hasRunWork: async (tenant) => (tenant === tid("unread") ? err(redisUnavailable("GET")) : ok(tenant === tid("busy"))),
+    });
+    expect(await lc.startNeededWorkers()).toEqual([tid("busy")]);
+    expect(spawnedTenants(spawned)).toEqual(["busy"]);
+    // It now has one.
+    expect(await lc.startNeededWorkers()).toEqual([]);
+    expect(spawned.length).toBe(1);
+  });
+
+  test("starts a pinned tenant's worker without asking for its runs", async () => {
+    const { lc, spawned } = acmeLifecycle({
+      tenants: tenantsView({ pinned: { eagerPin: true } }),
+      hasRunWork: async () => { throw new Error("asked"); },
+    });
+    expect(await lc.startNeededWorkers()).toEqual([tid("pinned")]);
+    expect(spawned.length).toBe(1);
+  });
+
+  test("a tenant whose worker does not start does not hold up the next", async () => {
+    const { lc } = acmeLifecycle({
+      tenants: tenantsView({ broken: { eagerPin: true }, fine: { eagerPin: true } }),
+      provisionRedisAcl: async (tenant) =>
+        tenant === tid("broken") ? err(redisUnavailable("ACL SETUSER")) : ok({ username: "u", password: "p" } as AppliedAclCredential),
+    });
+    expect(await lc.startNeededWorkers()).toEqual([tid("fine")]);
+    expect(lc.liveWorkerCount()).toBe(1);
+  });
+
+  test("a request that starts the worker while the runs are read wins", async () => {
+    const answer = Promise.withResolvers<Result<boolean, HostError>>();
+    const log = recordingLog();
+    const { lc, spawned } = acmeLifecycle({ logger: log, hasRunWork: () => answer.promise });
+    const sweep = lc.startNeededWorkers();
+    await lc.ensureWorker(tid("acme"));
+    answer.resolve(ok(true));
+    expect(await sweep).toEqual([]);
+    expect([...log.infos, ...log.warns]).toEqual([]); // neither announced nor refused
+    expect(spawned.length).toBe(1);
+  });
+
+  test("a tick during a running sweep is skipped", async () => {
+    const answer = Promise.withResolvers<Result<boolean, HostError>>();
+    const { lc, spawned } = acmeLifecycle({ hasRunWork: () => answer.promise });
+    const sweep = lc.startNeededWorkers();
+    expect(await lc.startNeededWorkers()).toEqual([]);
+    answer.resolve(ok(true));
+    expect(await sweep).toEqual([tid("acme")]);
+    expect(spawned.length).toBe(1);
+  });
+
+  test("starts nothing once the pod is stopping", async () => {
+    const log = recordingLog();
+    const { lc, spawned } = acmeLifecycle({ logger: log, hasRunWork: async () => ok(true) });
+    lc.stopSpawning();
+    expect(await lc.startNeededWorkers()).toEqual([]);
+    expect(spawned).toEqual([]);
+    expect(log.infos).toEqual([]);
+  });
+
+  test("a draining worker is not replaced before it has exited", async () => {
+    const { lc, spawned } = acmeLifecycle({ hasRunWork: async () => ok(true) });
+    await lc.ensureWorker(tid("acme"));
+    await lc.drain(tid("acme"));
+    expect(await lc.startNeededWorkers()).toEqual([]);
+
+    spawned[0]!.exit(0);
+    await flushMicrotasks();
+    expect(await lc.startNeededWorkers()).toEqual([tid("acme")]);
   });
 });

@@ -59,4 +59,5 @@ export const createSpawnConfigView = (snapshot: () => TenantRegistry): TenantSpa
       teamsBotAppId: cfg.teamsBotAppId,
     };
   },
+  activeTenantIds: () => activeTenants(snapshot()).map((cfg) => cfg.id),
 });

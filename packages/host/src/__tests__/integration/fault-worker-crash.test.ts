@@ -52,6 +52,7 @@ import type {
 import { teamToken, tenantTokenStore } from "../fixtures/team-token.js";
 import { KEY, UDS_DIR, aliveRedis, baseConfig, makeTenant, silentLog, noTeamsBot } from "../fixtures/supervisor-world.js";
 import { tid } from "../fixtures/tenant-id.js";
+import { quietWorkers } from "../fixtures/worker-lifecycle-fake.js";
 
 // ── Controllable spawn/proc fakes (the ONLY crash seam) ──────────────────────
 
@@ -82,6 +83,7 @@ const makeSpawn = () => {
 };
 
 const tenantsView = (ids: readonly string[]): TenantSpawnConfigView => ({
+  activeTenantIds: () => ids.map(tid),
   spawnConfigFor: (tenant) =>
     ids.includes(tenant as unknown as string)
       ? { secretsRef: markSecretsRef(`vault://${tenant}/env`), eagerPin: false }
@@ -162,7 +164,7 @@ describe("Integration — worker-crash containment (SC-005, NFR-020, US4)", () =
       spawn,
       proc,
       registry: reg,
-      probe: async () => true,
+      ...quietWorkers,
       tenants: tenantsView(tenants.map((t) => t.id)),
       clock: () => Date.now(),
       config: lifecycleConfig(),

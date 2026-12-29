@@ -2,7 +2,9 @@
 
 ## Status
 
-Accepted
+Accepted. Amended by [0135](0135-a-tenants-worker-lives-as-long-as-its-runs-need-it.md): idle eviction
+is a drain and spares a tenant with an unfinished run, its own transition is gone, and a worker is also
+started for such a run and for an eager pin.
 
 ## Date
 
@@ -116,7 +118,7 @@ Concretely:
   and waits, bounded, for UDS readiness, failing closed to
   `worker-unavailable(tenant)` (503) — contained to that one tenant.
 
-- **Idle-evict (AD-7, FR-017, FR-033)** — `idleEvict` moves `live → evicted` only
+- **Idle-evict (AD-7, FR-017, FR-033)** — the idleEvict transition moves `live → evicted` only
   when `!eagerPin` *and* `now - lastActivityAt >= idleTtlMs`; the eager-pin check is
   enforced *inside the pure transition*, so a pinned worker is structurally never
   idle-evicted. `isIdleEvictable` mirrors that gate as a pure query so the

@@ -16,7 +16,6 @@ import {
   adoptLive,
   adoptDraining,
   touch,
-  idleEvict,
   isIdleEvictable,
   beginDrain,
   drainComplete,
@@ -122,21 +121,16 @@ describe("worker-lifecycle: idle-evict respects eager-pin + TTL", () => {
   test("evicts a non-pinned worker idle past the TTL", () => {
     const live = unwrap(workerLive(requestWorker(T, false, 0), 1, "/s", 0));
     expect(isIdleEvictable(live, TTL, TTL)).toBe(true);
-    const evicted = unwrap(idleEvict(live, TTL, TTL));
-    expect(evicted.phase).toBe("evicted");
   });
 
   test("NEVER evicts an eager-pinned worker (AD-7)", () => {
     const pinned = unwrap(workerLive(requestWorker(T, true, 0), 1, "/s", 0));
     expect(isIdleEvictable(pinned, TTL, TTL * 10)).toBe(false);
-    const r = idleEvict(pinned, TTL, TTL * 10);
-    expect(r.ok).toBe(false);
   });
 
   test("does NOT evict before the TTL elapses", () => {
     const live = unwrap(workerLive(requestWorker(T, false, 0), 1, "/s", 0));
     expect(isIdleEvictable(live, TTL, TTL - 1)).toBe(false);
-    expect(idleEvict(live, TTL, TTL - 1).ok).toBe(false);
   });
 
   test("touch refreshes the idle clock, deferring eviction", () => {
@@ -226,7 +220,6 @@ describe("worker-lifecycle: property — transitions are total (never throw)", (
         const results = [
           workerLive(state, 1, "/s", now),
           touch(state, now),
-          idleEvict(state, ttl, now),
           beginDrain(state, now),
           drainComplete(state, now),
           crash(state, 0, now),
@@ -235,6 +228,7 @@ describe("worker-lifecycle: property — transitions are total (never throw)", (
           expect(typeof r.ok).toBe("boolean");
         }
         // Queries are total too.
+        expect(typeof isIdleEvictable(state, ttl, now)).toBe("boolean");
         expect(typeof canServe(state)).toBe("boolean");
         expect(typeof occupiesSlot(state)).toBe("boolean");
         return true;
@@ -249,7 +243,6 @@ describe("worker-lifecycle: property — transitions are total (never throw)", (
         const live = unwrap(workerLive(requestWorker(T, true, start), 1, "/s", start));
         const now = start + elapsed;
         expect(isIdleEvictable(live, ttl, now)).toBe(false);
-        expect(idleEvict(live, ttl, now).ok).toBe(false);
         return true;
       }),
       { numRuns: 300 },

@@ -4,7 +4,10 @@
  * that booted its host without owning the process, or through a port that is
  * not the process's, would die of the signal instead.
  *
- * Each is also run with a stdout that refuses every write, as on a full disk:
+ * The supervisor binary is run for the one thing only it wires: starting workers
+ * for runs a stopped pod left behind.
+ *
+ * The two are also run with a stdout that refuses every write, as on a full disk:
  * the audit records it loses must reach `/health` and stderr (ADR-0129). Only
  * the real binary shows that, because its ordinary log drops such lines in silence.
  */
@@ -13,6 +16,18 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { closeSync, existsSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { dagId, runId } from "@fuguejs/framework";
+import Redis from "ioredis";
+import { createRedisConnectivity, requireHitlRedisPort } from "../../adapters/redis-connectivity.js";
+import { UNBROKERED_AUTHORITY } from "../../domain/__tests__/fixtures/admitted-run.js";
+import { markTeam } from "../../domain/auth.js";
+import type { TenantId } from "../../domain/tenant.js";
+import { createRedisRunStore } from "../../hitl/adapters/run-store.js";
+import { createRunLeaseAuthority } from "../../hitl/ports.js";
+import { tryRunTimestampMs } from "../../hitl/types.js";
+import { required } from "../fixtures/delegation-fixtures.js";
+import { validTenantBody } from "../fixtures/tenant-body.js";
+import { tid } from "../fixtures/tenant-id.js";
 
 const redisUrl = process.env.REDIS_URL;
 const BOOT_TIMEOUT_MS = 30_000;
@@ -96,10 +111,51 @@ const BINARIES: [string, () => Started][] = [
   ["worker-main.ts", workerOnASocket],
 ];
 
-/** Start `entrypoint`; the after-each hook kills whatever is still running. */
-const spawnBinary = <Out extends "pipe" | number>(entrypoint: string, env: Record<string, string>, stdout: Out) => {
-  const child = Bun.spawn([process.execPath, join(import.meta.dir, "..", "..", entrypoint)], { env, stdin: "ignore", stdout, stderr: "pipe" });
-  cleanups.push(async () => { child.kill("SIGKILL"); await child.exited; });
+/** Leave a queued run of `tenant` behind, as a pod that has stopped would. */
+const queueRun = async (url: string, tenant: TenantId): Promise<void> => {
+  const connected = await createRedisConnectivity(url);
+  if (!connected.ok) throw new Error("no Redis");
+  const store = createRedisRunStore(requireHitlRedisPort(connected.value.redis), tenant, { ttlSec: 60 }, createRunLeaseAuthority().verifier);
+  const at = required(tryRunTimestampMs(1), "timestamp");
+  const created = await store.create({
+    runId: runId(crypto.randomUUID()), dagId: dagId("left-behind"), ownerTeam: markTeam("t"), input: null, authority: UNBROKERED_AUTHORITY,
+    status: { kind: "queued" }, checkpoint: "{}", createdAtMs: at, updatedAtMs: at,
+  });
+  await connected.value.disconnect();
+  required(created, "queued run");
+};
+
+/** A supervisor with three tenants on a Redis database of its own. */
+const supervisorOver = async () => {
+  const dir = scratch();
+  const port = freePort();
+  // Its own logical database: the supervisor serves every tenant registered in the one it is given.
+  const url = new URL(redisUrl!);
+  url.pathname = "/9";
+  const redis = new Redis(url.href);
+  const suffix = crypto.randomUUID().slice(0, 8);
+  const [busy, pinned, quiet] = [tid(`busy-${suffix}`), tid(`pinned-${suffix}`), tid(`quiet-${suffix}`)];
+  cleanups.push(async () => {
+    const keys = (await redis.keys("*")).filter((key) => key.includes(suffix));
+    if (keys.length > 0) await redis.del(...keys);
+    await redis.quit();
+  });
+  const tenants = [busy, pinned, quiet].map((id) => ({ id, ...validTenantBody(id), eagerPin: id === pinned }));
+  const env = { ...baseEnv(dir), REDIS_URL: url.href, PORT: String(port), WORKER_UDS_DIR: dir, TENANTS_BOOTSTRAP: JSON.stringify(tenants) };
+  return { env, url: url.href, busy, pinned, quiet };
+};
+
+/**
+ * Start `entrypoint`; the after-each hook kills whatever is still running.
+ * `detached` gives it a process group, so that the workers it starts go with it.
+ */
+const spawnBinary = <Out extends "pipe" | number>(entrypoint: string, env: Record<string, string>, stdout: Out, detached = false) => {
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, "..", "..", entrypoint)], { env, stdin: "ignore", stdout, stderr: "pipe", detached });
+  cleanups.push(async () => {
+    if (detached) process.kill(-child.pid, "SIGKILL");
+    else child.kill("SIGKILL");
+    await child.exited;
+  });
   return child;
 };
 
@@ -144,6 +200,18 @@ describe.skipIf(redisUrl === undefined)("the host binaries as processes", () => 
 
     const next = spawnBinary("worker-main.ts", env, "pipe");
     expect(await (await answered(next, () => request("/health"))).json()).toMatchObject({ status: "ok" });
+  }, 60_000);
+
+  it("main-supervisor.ts starts a worker at boot for a tenant with an unfinished run and for a pinned one, without a request (ADR-0135)", async () => {
+    const { env, url, busy, pinned, quiet } = await supervisorOver();
+    await queueRun(url, busy);
+    const child = spawnBinary("main-supervisor.ts", env, "pipe", true);
+    const { lines, seen } = linesOf(child, [child.stdout, child.stderr]);
+
+    await seen(`"tenant":"${busy}","need":"unfinished-runs"`);
+    await seen(`"tenant":"${pinned}","need":"eager-pin"`);
+    await seen("[supervisor] running");
+    expect(lines.filter((line) => line.includes("without a request") && line.includes(quiet))).toEqual([]);
   }, 60_000);
 
   it.skipIf(!existsSync(FULL_DEVICE)).each(BINARIES)("%s counts and announces an audit record its full stdout refuses", async (entrypoint, start) => {

@@ -4,7 +4,6 @@
  * ones are an `invalid-worker-transition` error, never a throw or a silent no-op.
  *
  *   (none) --requestWorker--> spawning --workerLive--> live
- *   live --idleEvict--> evicted          (not when eager-pinned, AD-7)
  *   live --beginDrain--> draining --drainComplete--> evicted (multi-tenant spec FR-017)
  *   live | draining --crash--> crashed
  *
@@ -14,7 +13,7 @@
  * @satisfies multi-tenant spec FR-014 — spawn / crash-detect+restart / drain transitions modelled.
  * @satisfies multi-tenant spec FR-015 — crash→restart is per-worker; nothing here references other tenants.
  * @satisfies multi-tenant spec FR-017 — drain (live→draining→evicted) lets in-flight work finish first.
- * @satisfies AD-7   — lazy spawn (requestWorker→spawning→live); idle-evict honours eager-pin.
+ * @satisfies AD-7   — lazy spawn (requestWorker→spawning→live); `isIdleEvictable` honours eager-pin.
  * @satisfies AD-9   — OOM is just a `crash`; containment is structural (per-worker ADT).
  */
 
@@ -136,25 +135,7 @@ export const touch = (
   return ok({ ...state, lastActivityAt: now });
 };
 
-/** Idle-evict (AD-7). Valid only from live, unpinned, and idle for at least `idleTtlMs`. */
-export const idleEvict = (
-  state: WorkerState,
-  idleTtlMs: number,
-  now: number,
-): Result<WorkerState, WorkerTransitionError> => {
-  if (state.phase !== "live") {
-    return err(invalidWorkerTransition(state.tenant, state.phase, "evicted"));
-  }
-  if (state.eagerPin) {
-    return err(invalidWorkerTransition(state.tenant, "live", "evicted"));
-  }
-  if (now - state.lastActivityAt < idleTtlMs) {
-    return err(invalidWorkerTransition(state.tenant, "live", "evicted"));
-  }
-  return ok({ phase: "evicted", tenant: state.tenant, eagerPin: state.eagerPin, evictedAt: now });
-};
-
-/** Mirrors `idleEvict`'s gate without producing an error. */
+/** Whether idle eviction may drain it (AD-7): live, unpinned, and no request for at least `idleTtlMs`. */
 export const isIdleEvictable = (state: WorkerState, idleTtlMs: number, now: number): boolean =>
   state.phase === "live" && !state.eagerPin && now - state.lastActivityAt >= idleTtlMs;
 
