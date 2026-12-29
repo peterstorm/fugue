@@ -68,7 +68,7 @@ describe("a run in the host's Redis", () => {
       }));
     }
     unwrap(await redis.setNx("fugue:tenant-a:hitl:lock:started", "owner", { expiresInSec: 60 }));
-    const lease = authority.issuer.issue(runIds[1]!, "owner", new AbortController().signal);
+    const lease = authority.issuer.issue(runIds[1]!, "owner", new AbortController().signal, new AbortController().signal);
     const fence = unwrap(await store.beginExecution(lease, 30_000));
     unwrap(await store.saveCheckpoint(lease, fence, { checkpoint: checkpoint(), approvals: [] }));
 

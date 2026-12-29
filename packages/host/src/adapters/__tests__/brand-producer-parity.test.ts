@@ -288,7 +288,7 @@ const redisStore = (): StoreWorld => {
     acquire: async (runId) => {
       const locked = unwrap(await redis.setNx(`fugue:${PARITY_TENANT}:hitl:lock:${runId}`, LEASE_OWNER, { expiresInSec: 60 }));
       if (!locked) throw new Error(`fixture: the lock on ${runId} is already held`);
-      return REDIS_LEASES.issuer.issue(runId, LEASE_OWNER, new AbortController().signal);
+      return REDIS_LEASES.issuer.issue(runId, LEASE_OWNER, new AbortController().signal, new AbortController().signal);
     },
   };
 };

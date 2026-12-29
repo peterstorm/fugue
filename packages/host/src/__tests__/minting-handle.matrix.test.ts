@@ -591,6 +591,7 @@ const queuedSlice = async (dag: ReturnType<typeof chainDag>, bound: BoundAuthori
     input: 0,
     authority: bound,
     signal: new AbortController().signal,
+    handover: new AbortController().signal,
     job: job.value,
     onHumanReview: async () => {
       throw new Error("the chain has no human gate");

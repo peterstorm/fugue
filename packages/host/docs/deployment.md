@@ -254,7 +254,7 @@ with 501 when neither transport is configured. See [`hitl-teams.md`](./hitl-team
 | `HITL_APPROVER_GROUPS` | bot transport, or `HITL_APPROVER_TEAMS` | JSON map from Entra group id to team ids: its members approve in Teams for those teams (ADR-0128). Needs the tenant's `BOT_TOKEN_URL` and two Graph permissions; the host refuses to boot with both settings |
 | `HITL_APPROVER_TEAMS` | bot transport, or `HITL_APPROVER_GROUPS` | JSON map from user object id to team ids, kept by hand |
 | `HITL_RUN_TTL_SEC` | optional | TTL for persisted runs/decisions (default 604800 = 7 days) |
-| `HITL_LOCK_TTL_SEC` | optional | Single-flight lock TTL per run slice (default 300) |
+| `HITL_LOCK_TTL_SEC` | optional | Single-flight lock TTL per run slice (default 300). Renewed while the slice runs, so it is not a time limit. It is how long a run stands still after its host was killed |
 | `HITL_WORKER_CONCURRENCY` | optional | Concurrent HITL run slices the worker processes (default 4) |
 
 **Identity-scoped capabilities (per-agent Entra identity).** `REALM_JWT_ISSUER`
@@ -395,7 +395,8 @@ spec:
             preStop:
               exec:
                 command: ["sleep", "5"]
-      terminationGracePeriodSeconds: 45
+      # preStop (5) + DRAIN_TIMEOUT_MS (30) + teardown (15), with some room
+      terminationGracePeriodSeconds: 60
 ---
 apiVersion: v1
 kind: Service
@@ -851,7 +852,51 @@ oc set image deployment/fugue-host fugue-host=your-registry.example.com/fugue/ho
 oc rollout status deployment/fugue-host
 ```
 
-Graceful shutdown: SIGTERM → stop accepting → drain in-flight → close Redis → exit.
+**What happens to runs.** On SIGTERM the host finishes its open requests and its
+running slices, for at most `DRAIN_TIMEOUT_MS` in all. A slice that is still going
+then is handed over: its `ctx.signal` aborts, and once the step has returned the next
+host resumes the run from its last checkpoint (ADR-0134). The step that was cut off
+runs again from its start, so a step with an outside effect needs its idempotency key.
+A step that ignores `ctx.signal` keeps the old host waiting until it is done, its
+`config.timeout` is up or the host is killed. Its result is saved if it finishes.
+
+This needs a version after 0.19.0 on the host that stops. When 0.19.0 or older is
+stopped it waits for the step, and the last row below applies if it is killed first.
+That includes the first upgrade away from it.
+
+| The run is | What an upgrade or a rollback does to it |
+|---|---|
+| waiting for a review or for re-authorization | Nothing. It is approved or rejected on the new host |
+| running, and done within `DRAIN_TIMEOUT_MS` | Finishes on the old host |
+| running for longer | Continues on the new host, from its last checkpoint |
+| running when the host is killed outright | Continues on another host once its lease expires, up to `HITL_LOCK_TTL_SEC` later |
+
+Give the pod time for this: `terminationGracePeriodSeconds` has to cover the
+pre-stop sleep, `DRAIN_TIMEOUT_MS` and 15 seconds of teardown. Below that the
+last row applies instead of the third.
+
+**Versions that can share a Redis.** Old and new hosts run side by side during a
+rollout, and a rollback puts the old one back. This was tested with the published
+packages, in both directions, with runs started, approved and rejected on either side:
+
+| From | To 0.19.0 and back |
+|---|---|
+| 0.8.1, 0.9.4, 0.12.0, 0.15.0, 0.18.1 | Works |
+| 0.7.x | Waiting runs are lost: let every run finish or be decided first. A run left behind is reported as corrupt until it expires |
+
+One case does not carry over between 0.9 or older and 0.10 or newer: a run stopped
+in the middle of a map whose items hold a `Date`, `Map` or `Set`. It fails when it
+resumes. Let such maps finish first.
+
+**Check before moving a host from 0.12 or older:**
+
+- `BOT_APP_ID` is the app's GUID, and each tenant that reviews in Teams names its
+  bot's id in its tenant record (`teamsBotAppId`, ADR-0132).
+- `REDIS_URL` sets no `replyMapping` other than `legacy`.
+- `THIN_INIT_SHUTDOWN_GRACE_MS` is unset, or at least `DRAIN_TIMEOUT_MS` plus 15 seconds.
+- `ENTRA_CLIENT_ID` is unset. The host refuses to start with it.
+
+The changelog's **Changed** entries between the two versions have the rest.
 
 ### DAG upgrades (no restart)
 

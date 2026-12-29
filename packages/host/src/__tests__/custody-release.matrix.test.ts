@@ -401,7 +401,7 @@ const hitlServiceOver = (world: World, behavior: SliceBehavior = "completed", op
   let now = T0;
   const service = hitlServiceOf({
     runStore,
-    runQueue: { enqueue: async (id) => { woken.push(id); return ok(undefined); } },
+    runQueue: { enqueue: async (id) => { woken.push(id); return ok(undefined); }, isHeld: async () => ok(false) },
     decisions: {
       preparePending: async () => ok({ kind: "notified" }),
       markNotified: async () => ok(true),

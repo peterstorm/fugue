@@ -213,7 +213,7 @@ export const createInMemoryRunLeaseAuthority = (
   return {
     acquire(runId, ownerToken = newOwnerToken(), signal = new AbortController().signal) {
       owners.set(runId, ownerToken);
-      return authority.issuer.issue(runId, ownerToken, signal);
+      return authority.issuer.issue(runId, ownerToken, signal, new AbortController().signal);
     },
     owns(lease) {
       const ownerToken = authority.verifier.ownerToken(lease);

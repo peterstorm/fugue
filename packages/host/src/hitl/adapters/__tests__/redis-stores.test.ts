@@ -136,7 +136,7 @@ const acquireLease = async (
 ): Promise<RunLease> => {
   const acquired = await redis.setNx(`fugue:${tenant}:hitl:lock:${runId}`, ownerToken, { expiresInSec: 60 });
   if (!acquired.ok || !acquired.value) throw new Error(`failed to acquire test lease for ${runId}`);
-  return leaseAuthority.issuer.issue(runId, ownerToken, new AbortController().signal);
+  return leaseAuthority.issuer.issue(runId, ownerToken, new AbortController().signal, new AbortController().signal);
 };
 
 const saveCheckpoint = async (
@@ -1321,7 +1321,7 @@ describe("RedisRunStore", () => {
     const r = record();
     await store.create(r);
     await redis.setNx(`fugue:${TENANT}:hitl:lock:${r.runId}`, "foreign-owner", { expiresInSec: 60 });
-    const foreign = createRunLeaseAuthority().issuer.issue(r.runId, "foreign-owner", new AbortController().signal);
+    const foreign = createRunLeaseAuthority().issuer.issue(r.runId, "foreign-owner", new AbortController().signal, new AbortController().signal);
     expect(await store.setStatus(foreign, { kind: "running" })).toEqual(err({ kind: "run-lease-lost", runId: r.runId }));
     expect(guardedWrites).toEqual([]);
     const unchanged = await store.get(r.runId);

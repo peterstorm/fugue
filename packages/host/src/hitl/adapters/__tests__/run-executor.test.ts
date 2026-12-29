@@ -20,6 +20,7 @@ import {
   err,
   toJson,
   defineDag,
+  withHumanReview,
   dagFingerprint,
   DAG_INPUT,
   noopTracer, noopObserver,
@@ -60,6 +61,7 @@ import type {
 import type { RedisPort, SharedInfra } from "../../../ports.js";
 import { createMemoryRedis } from "../../../adapters/__tests__/fixtures/memory-redis.js";
 import type { RegisteredDag } from "../../../domain/registry.js";
+import { collectLogs } from "../../../adapters/__tests__/fixtures/log-capture.js";
 import { DEFAULT_HOST_TIMEOUT_DEFAULTS } from "../../../domain/dag-factory.js";
 import { tryRunTimestampMs } from "../../types.js";
 import { CA_CLAIMS } from "../../../domain/__tests__/fixtures/claims-challenge.js";
@@ -334,6 +336,7 @@ const runReq = (dag: DagDef, jobLike: RunExecutionJob, input: unknown) => ({
   input,
   authority: boundOf(),
   signal: new AbortController().signal,
+  handover: new AbortController().signal,
   job: jobLike,
   onHumanReview: async () => ({ kind: "approve" }) as never,
   onDecisionConsumed: async () => {},
@@ -1419,6 +1422,128 @@ describe("createRunExecutor — slice timeout (AbortController wiring)", () => {
 
     expect(observedAbort).toBe(true);
     expect(result.ok && result.value.kind).toBe("failed");
+  });
+
+  it("aborts the running step's signal when config.timeout is up", async () => {
+    const stopped = Promise.withResolvers<void>();
+    const dag = singleNodeDag((async (_i: unknown, ctx: NodeContext) => {
+      ctx.signal?.addEventListener("abort", () => stopped.resolve(), { once: true });
+      await stopped.promise;
+      return ok("late");
+    }) as never);
+    const reg = registered(dag, SLICE_BUDGET_MS);
+    const exec = makeExecutor({ sharedInfra: sharedInfra(), getRegisteredDag: () => reg });
+
+    const result = await exec.run(runReq(dag, await seedJobLike(dag, null), null));
+
+    expect(result.ok && result.value.kind).toBe("failed");
+    await stopped.promise;
+  });
+
+  describe("a handover (ADR-0134)", () => {
+    const twoStepDag = (first: TestNodeDef["run"], second: TestNodeDef["run"]): DagDef =>
+      defineDag({
+        id: "exec-dag",
+        nodes: { first: makeNode("first", { run: first }), second: makeNode("second", { run: second }) },
+        edges: [{ from: DAG_INPUT, to: "first" }, { from: "first", to: "second" }],
+        outputNodeId: "second",
+      });
+
+    /** Run `dag`'s slice under a handover signal its steps abort themselves. */
+    const runUnderHandover = async (
+      dag: DagDef,
+      handover: AbortController,
+      opts: { readonly timeout?: number; readonly failCheckpoint?: boolean } = {},
+    ) => {
+      const { logger, logs } = collectLogs();
+      const reg = registered(dag, opts.timeout ?? 60_000);
+      const exec = makeExecutor({ sharedInfra: sharedInfra(), getRegisteredDag: () => reg, logger });
+      const job = await seedJobLike(dag, null, opts);
+      const result = await exec.run({ ...runReq(dag, job, null), handover: handover.signal });
+      return { result, logs, checkpoint: job.persistedCheckpoint() };
+    };
+
+    it("stops a step that follows its signal, and settles nothing", async () => {
+      const handover = new AbortController();
+      const { result, logs } = await runUnderHandover(singleNodeDag((async (_i: unknown, ctx: NodeContext) => {
+        handover.abort();
+        ctx.signal?.throwIfAborted();
+        return ok("not reached");
+      }) as never), handover);
+
+      expect(result).toEqual(ok({ kind: "handed-over" }));
+      expect(logs.map(({ level, msg }) => ({ level, msg }))).toEqual([{ level: "info", msg: "hitl: run slice stopped for a handover" }]);
+    });
+
+    it("saves a step that ignored its signal, and does not start the next one", async () => {
+      const handover = new AbortController();
+      let secondRan = false;
+      const { result, checkpoint } = await runUnderHandover(twoStepDag(
+        (async () => { handover.abort(); return ok("first-output"); }) as never,
+        (async () => { secondRan = true; return ok("second-output"); }) as never,
+      ), handover);
+
+      expect(result).toEqual(ok({ kind: "handed-over" }));
+      expect(secondRan).toBe(false);
+      expect(checkpoint).toContain("first-output");
+    });
+
+    it("completes the run when the last step finishes all the same", async () => {
+      const handover = new AbortController();
+      const { result } = await runUnderHandover(singleNodeDag((async () => { handover.abort(); return ok("done"); }) as never), handover);
+      expect(result).toEqual(ok({ kind: "completed", output: "done" }));
+    });
+
+    it("starts no step when the handover came first", async () => {
+      const handover = new AbortController();
+      handover.abort();
+      let ran = false;
+      const { result } = await runUnderHandover(singleNodeDag((async () => { ran = true; return ok("x"); }) as never), handover);
+      expect(result).toEqual(ok({ kind: "handed-over" }));
+      expect(ran).toBe(false);
+    });
+
+    it("still fails a run whose checkpoint could not be written: the next host would repeat the step", async () => {
+      const handover = new AbortController();
+      const { result } = await runUnderHandover(
+        singleNodeDag((async () => { handover.abort(); return ok("done"); }) as never), handover, { failCheckpoint: true },
+      );
+      expect(result.ok && result.value.kind).toBe("failed");
+    });
+
+    it("still fails a run whose used decision could not be cleared: the next host would apply it to a new review", async () => {
+      const handover = new AbortController();
+      const dag = defineDag({
+        id: "exec-dag",
+        nodes: { only: withHumanReview(makeNode("only", { run: (async () => ok("draft")) as never }), { prompt: "Good?" }) },
+        edges: [{ from: DAG_INPUT, to: "only" }],
+        outputNodeId: "only",
+      });
+      const exec = makeExecutor({ sharedInfra: sharedInfra(), getRegisteredDag: () => registered(dag) });
+      const job = await seedJobLike(dag, null);
+
+      const result = await exec.run({
+        ...runReq(dag, job, null),
+        handover: handover.signal,
+        onHumanReview: approveThrough(job),
+        onDecisionConsumed: async () => {
+          handover.abort();
+          throw new Error("consumed decision cleanup failed");
+        },
+      });
+
+      expect(result.ok && result.value.kind).toBe("failed");
+    });
+
+    it("still fails a run whose step outlasts config.timeout, so no other host starts it beside that step", async () => {
+      const handover = new AbortController();
+      const { result } = await runUnderHandover(singleNodeDag((async () => {
+        handover.abort();
+        await Bun.sleep(2 * SLICE_BUDGET_MS);
+        return ok("late");
+      }) as never), handover, { timeout: SLICE_BUDGET_MS });
+      expect(result.ok && result.value.kind === "failed" && result.value.error.kind).toBe("aborted");
+    });
   });
 
   it("a fast slice under config.timeout completes normally (timeout does not fire)", async () => {

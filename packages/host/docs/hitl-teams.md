@@ -94,7 +94,7 @@ decision goes to the current gate.
 | `HITL_APPROVER_TEAMS` | bot transport, or the groups | User object id → team ids, kept by hand |
 | `HITL_TEAM_CHANNELS` | optional | Teams team id → team, for each team's own review channel |
 | `HITL_RUN_TTL_SEC` | optional | TTL for persisted runs/decisions (default 7 days) |
-| `HITL_LOCK_TTL_SEC` | optional | Single-flight lock TTL per execution slice (default 300s) |
+| `HITL_LOCK_TTL_SEC` | optional | Single-flight lock TTL per execution slice, renewed while it runs (default 300s). How long a run stands still after its host was killed |
 | `HITL_WORKER_CONCURRENCY` | optional | Concurrent run slices (default 4) |
 
 Setting any HITL transport also requires Redis (already a host dependency) and

@@ -581,7 +581,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
     }));
     const locked = unwrap(await memory.redis.setNx(lockKey, "worker", { expiresInSec: 60 }));
     if (!locked) throw new Error("could not take the run lock");
-    const lease = leases.issuer.issue(runIdOf("run-1"), "worker", new AbortController().signal);
+    const lease = leases.issuer.issue(runIdOf("run-1"), "worker", new AbortController().signal, new AbortController().signal);
     /** The record as it sits at rest, parsed from the raw record bytes. */
     const recordAtRest = async (): Promise<Readonly<Record<string, unknown>>> => {
       const raw = unwrap(await memory.redis.get(runKey));

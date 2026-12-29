@@ -83,7 +83,7 @@ export const approvalServiceOver = (record: RunMetadata | null, options: Approva
   const silent = () => {};
   const service = createHitlRunService({
     runStore: storeOf(record),
-    runQueue: { enqueue: async () => ok(undefined) },
+    runQueue: { enqueue: async () => ok(undefined), isHeld: async () => ok(false) },
     decisions: withOpenGates(decisions, record, options.openGates ?? gatesOf(record)),
     notifier: { notify: unreached("the notifier") },
     executor: { seedCheckpoint: unreached("the executor"), run: unreached("the executor") },

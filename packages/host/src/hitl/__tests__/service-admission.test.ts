@@ -138,7 +138,7 @@ describe("createHitlRunService — admission I/O", () => {
         return activeOverride === undefined ? store.countActiveRuns() : ok(activeOverride);
       },
     };
-    const runQueue: RunQueuePort = { enqueue: async () => ok(undefined) };
+    const runQueue: RunQueuePort = { enqueue: async () => ok(undefined), isHeld: async () => ok(false) };
     const unused = (): never => { throw new Error("not reached by startRun"); };
     const decisions: DecisionStorePort = {
       preparePending: unused,

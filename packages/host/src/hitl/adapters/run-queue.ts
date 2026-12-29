@@ -8,7 +8,7 @@
 
 import { match } from "ts-pattern";
 import { ok, err, safeErrorMessage, tryRunId } from "@fuguejs/framework";
-import type { Result, RunId, QueueBackend, QueueHandle, WorkerHandle } from "@fuguejs/framework";
+import type { Result, RunId, QueueBackend, QueueHandle } from "@fuguejs/framework";
 import type { HostError } from "../../domain/host-error.js";
 import { formatHostError, internalInvariantViolated } from "../../domain/host-error.js";
 import { tenantId } from "../../domain/tenant.js";
@@ -72,8 +72,8 @@ interface RunQueueDeps {
   readonly tenant: TenantId;
   readonly queueName?: string;
   /**
-   * Bounds how long a crashed worker's lock blocks a run. Should exceed the
-   * longest execution slice (resume to next gate), not the human wait.
+   * How long a killed worker's lock still blocks its run. Renewed while the
+   * slice runs, so it does not limit the slice.
    */
   readonly lockTtlSec: number;
   /** Delay before a wakeup that lost the lock is re-enqueued (avoids a hot loop). Default 1000ms. */
@@ -84,10 +84,19 @@ interface RunQueueDeps {
   readonly logger?: LogPort;
 }
 
+export interface RunWorker {
+  /**
+   * Take no more wakeups and let the running slices finish. One still running
+   * after `drainMs` is asked to hand its run over (`RunLease.handover`). It
+   * keeps its lease, renewed, until its step has returned (ADR-0134).
+   */
+  close(drainMs: number): Promise<void>;
+}
+
 interface RunQueueHandle {
   readonly queue: RunQueuePort;
   /** Start the worker; the processor is `HitlRunService.processRun`. */
-  startWorker(processRun: ProcessRunFn, opts?: { concurrency?: number }): WorkerHandle;
+  startWorker(processRun: ProcessRunFn, opts?: { concurrency?: number }): RunWorker;
 }
 
 export const hitlQueueName = (tenant: TenantId, configured?: string): string => {
@@ -174,16 +183,16 @@ interface LeaseRenewal {
 /**
  * A lock is a lease, not a permanent mutex. Renew before half its TTL
  * elapses, always with the owner token, and fail closed if ownership
- * cannot be verified by the construction-validated lease port.
+ * cannot be verified by the construction-validated lease port. A handover does
+ * not stop the renewal: the slice may still be in a step.
  */
-const startLeaseRenewal = (ctx: WakeupContext, runId: RunId, lockToken: string): LeaseRenewal => {
+const startLeaseRenewal = (ctx: WakeupContext, runId: RunId, lockToken: string, handover: AbortSignal): LeaseRenewal => {
   const renewEveryMs = Math.max(1, Math.floor(ctx.lockTtlSec * 500));
   const leaseController = new AbortController();
-  const lease = ctx.leaseIssuer.issue(runId, lockToken, leaseController.signal);
+  const lease = ctx.leaseIssuer.issue(runId, lockToken, leaseController.signal, handover);
   let renewalFailure: LeaseFailure | undefined;
   let renewalTail: Promise<void> = Promise.resolve();
   const failLease = (failure: LeaseFailure): void => {
-    if (renewalFailure !== undefined) return;
     renewalFailure = failure;
     logWithoutThrowing(ctx.logger, "error", "hitl: lock renewal failed — aborting run slice for retry", {
       runId,
@@ -235,8 +244,9 @@ const processRunUnderLock = async (
   runId: RunId,
   lockToken: string,
   processRun: ProcessRunFn,
+  handover: AbortSignal,
 ): Promise<void> => {
-  const renewal = startLeaseRenewal(ctx, runId, lockToken);
+  const renewal = startLeaseRenewal(ctx, runId, lockToken, handover);
   try {
     const result = await processRun(renewal.lease);
     await renewal.drain();
@@ -264,6 +274,7 @@ const processWakeup = async (
   ctx: WakeupContext,
   data: unknown,
   processRun: ProcessRunFn,
+  handover: AbortSignal,
 ): Promise<void> => {
   const trigger = parseRunTrigger(data, ctx.tenant);
   if (!trigger.ok) {
@@ -274,9 +285,44 @@ const processWakeup = async (
   const runId = trigger.value.state;
   const claim = await acquireRunLockOrDefer(ctx, runId);
   await match(claim)
-    .with({ kind: "acquired" }, ({ lockToken }) => processRunUnderLock(ctx, runId, lockToken, processRun))
+    .with({ kind: "acquired" }, ({ lockToken }) => processRunUnderLock(ctx, runId, lockToken, processRun, handover))
     .with({ kind: "deferred" }, () => undefined)
     .exhaustive();
+};
+
+const startRunWorker = (
+  ctx: WakeupContext,
+  backend: QueueBackend,
+  queueName: string,
+  processRun: ProcessRunFn,
+  concurrency: number,
+): RunWorker => {
+  const handover = new AbortController();
+  const worker = backend.createWorker<RunId, { readonly tenant: TenantId }>(
+    queueName,
+    (job) => processWakeup(ctx, job.data, processRun, handover.signal),
+    { concurrency },
+  );
+  // Reconciliation wakes an unfinished run again, so this is a trail for the operator.
+  worker.onExhausted((jobId, error, attempts) => {
+    logWithoutThrowing(ctx.logger, "error", "hitl: wakeup gave up after its last attempt", {
+      jobId,
+      attempts,
+      error: safeErrorMessage(error),
+    });
+  });
+  return {
+    close: async (drainMs) => {
+      const drained = setTimeout(() => handover.abort(), drainMs);
+      try {
+        await worker.close();
+      } finally {
+        clearTimeout(drained);
+        // Without Redis the close gives up on running slices: they may not run on over closed capabilities.
+        handover.abort();
+      }
+    },
+  };
 };
 
 export const createRunQueue = (deps: RunQueueDeps): RunQueueHandle => {
@@ -297,27 +343,16 @@ export const createRunQueue = (deps: RunQueueDeps): RunQueueHandle => {
     logger,
   };
 
-  const queue: RunQueuePort = { enqueue: (runId) => enqueue(runId) };
-
-  const startWorker = (
-    processRun: ProcessRunFn,
-    opts?: { concurrency?: number },
-  ): WorkerHandle => {
-    const worker = backend.createWorker<RunId, { readonly tenant: TenantId }>(
-      name,
-      (job) => processWakeup(ctx, job.data, processRun),
-      { concurrency: opts?.concurrency ?? 4 },
-    );
-    // Reconciliation wakes an unfinished run again, so this is a trail for the operator.
-    worker.onExhausted((jobId, error, attempts) => {
-      logWithoutThrowing(logger, "error", "hitl: wakeup gave up after its last attempt", {
-        jobId,
-        attempts,
-        error: safeErrorMessage(error),
-      });
-    });
-    return worker;
+  const queue: RunQueuePort = {
+    enqueue: (runId) => enqueue(runId),
+    isHeld: async (runId) => {
+      const owner = await deps.redis.get(runLeaseKey(tenant, runId));
+      return owner.ok ? ok(owner.value !== null) : owner;
+    },
   };
 
-  return { queue, startWorker };
+  return {
+    queue,
+    startWorker: (processRun, opts) => startRunWorker(ctx, backend, name, processRun, opts?.concurrency ?? 4),
+  };
 };

@@ -441,7 +441,7 @@ describe("INV-7 sibling rows (LC-2): no status write, wake or runs route re-esta
       await memory.redis.del(lockKey);
       const locked = await memory.redis.setNx(lockKey, owner, { expiresInSec: 60 });
       if (!locked.ok || !locked.value) throw new Error("could not take the run lock");
-      return leases.issuer.issue(bound.runId, owner, new AbortController().signal);
+      return leases.issuer.issue(bound.runId, owner, new AbortController().signal, new AbortController().signal);
     };
     await parkRun({
       runStore,
@@ -466,6 +466,7 @@ describe("INV-7 sibling rows (LC-2): no status write, wake or runs route re-esta
           enqueued.push(rid);
           return ok(undefined);
         },
+        isHeld: async () => ok(false),
       },
       decisions: refuse("decisions"),
       notifier: refuse("notifier"),

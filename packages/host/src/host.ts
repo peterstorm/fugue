@@ -37,6 +37,7 @@ import {
 import { composeRunAuthorityWiring, type RunAuthorityWiring } from "./adapters/run-authority-wiring.js";
 import { fetchIdentityTransports } from "./adapters/fetch-identity-transports.js";
 import { epochMsOf } from "./domain/duration.js";
+import type { EpochMs } from "./domain/primitives.js";
 import { removeDeadSocket } from "./adapters/dead-socket.js";
 import { createRedisTokenStore, reportTokenStoreAtBoot, tokenStoreRedisOf } from "./adapters/token-store.js";
 import { tenantId } from "./domain/tenant.js";
@@ -59,7 +60,7 @@ import { unbrokeredIdentityWarning, undelegatedOverridesWarning, unwiredLegsWarn
 import { createRouter } from "./http/router.js";
 import { configuredReviewPage, reviewPageSettingsOf } from "./http/review-page.js";
 import type { RouterDeps } from "./http/router.js";
-import type { QueueBackend, WorkerHandle } from "@fuguejs/framework";
+import type { QueueBackend } from "@fuguejs/framework";
 import { createAuditChannel } from "./audit-channel.js";
 import type { AuditChannel } from "./audit-channel.js";
 import { logWithoutThrowing } from "./diagnostic-logging.js";
@@ -73,6 +74,7 @@ import { checkBotCredential, describeUnusableCertificate } from "./hitl/adapters
 import { createBotTokenVerifier } from "./hitl/adapters/bot/verify.js";
 import { createRedisConversationStore } from "./hitl/adapters/bot/conversation-store.js";
 import type { ConversationStorePort } from "./hitl/adapters/bot/ports.js";
+import type { RunWorker } from "./hitl/adapters/run-queue.js";
 import { createRedisReviewCardStore } from "./hitl/adapters/bot/review-card-store.js";
 import { createReviewCards } from "./hitl/adapters/bot/review-cards.js";
 import type { ReviewCards } from "./hitl/adapters/bot/review-cards.js";
@@ -307,7 +309,7 @@ type TeamsBotHandle = (input: { authHeader: string | undefined; activity: unknow
 
 interface DurableRunEngine {
   readonly service: HitlRunService;
-  readonly worker: WorkerHandle;
+  readonly worker: RunWorker;
   readonly reconciliation: HitlReconciliationHandle;
 }
 
@@ -703,6 +705,9 @@ export const buildRouterDeps = (
   };
 };
 
+/** One `DRAIN_TIMEOUT_MS`, shared by the open requests and the running slices. */
+const drainDeadlineOf = (deps: Pick<HostDeps, "config">): EpochMs => epochMsOf(Date.now() + deps.config.DRAIN_TIMEOUT_MS);
+
 /** Records each teardown failure (logged, never thrown) so every later step still runs. */
 interface TeardownRecorder {
   readonly failures: unknown[];
@@ -727,11 +732,15 @@ const createTeardownRecorder = (logger: LogPort): TeardownRecorder => {
   return { failures, recordFailure, attempt };
 };
 
-/** The engine is taken first, so teardown stays idempotent even if a port throws. */
+/**
+ * The engine is taken first, so teardown stays idempotent even if a port throws.
+ * A slice still running at `drainDeadline` is asked to hand its run over.
+ */
 const stopHitlEngine = async (
   hitl: Owned<DurableRunEngine>,
   rec: TeardownRecorder,
   context: string,
+  drainDeadline: EpochMs,
 ): Promise<void> => {
   const engine = hitl.take();
   if (engine === undefined) return;
@@ -744,7 +753,8 @@ const stopHitlEngine = async (
     `Failed to settle HITL reconciliation during ${context}`,
     () => reconciliation.settle(),
   );
-  await rec.attempt(`Failed to close HITL worker during ${context}`, () => worker.close());
+  await rec.attempt(`Failed to close HITL worker during ${context}`, () =>
+    worker.close(Math.max(0, drainDeadline - Date.now())));
 };
 
 const closeCapabilityHandles = async (
@@ -772,15 +782,16 @@ const closeCapabilityHandles = async (
  * Reverse acquisition order: HITL engine → capabilities → `onShutdown`. Shared
  * by boot abort and shutdown so they cannot drift. No failure, not even a broken
  * logger, aborts the remaining teardown. Callers stop the server first, each in
- * its own way.
+ * its own way. `drainDeadline` bounds the wait for running slices.
  */
 const teardownAfterServerStop = async (
   deps: HostDeps,
   resources: AcquiredBeforeServer,
   context: string,
+  drainDeadline: EpochMs,
 ): Promise<readonly unknown[]> => {
   const rec = createTeardownRecorder(deps.logger);
-  await stopHitlEngine(resources.hitl, rec, context);
+  await stopHitlEngine(resources.hitl, rec, context, drainDeadline);
   await closeCapabilityHandles(resources.capabilities, deps.logger, rec, context);
 
   // Captured so the closure keeps the narrowing.
@@ -866,6 +877,7 @@ const abortBootAfterBindFailure = async (
     deps,
     resources,
     "boot abort after server bind failure",
+    drainDeadlineOf(deps),
   );
   const primary: HostError = {
     kind: "internal-invariant-violated",
@@ -1051,11 +1063,11 @@ const stopBackgroundLoops = (
   }
 };
 
-/** Bounded by `DRAIN_TIMEOUT_MS`. */
 const drainInflightRequests = async (
   deps: HostDeps,
   runtime: HostRuntime,
   rec: ShutdownRecorder,
+  drainDeadline: EpochMs,
 ): Promise<void> => {
   const inflight = (): number => runtime.concurrency.get().global.current;
   const drainResult = beginDrain(runtime.hostState.get(), inflight(), Date.now());
@@ -1066,7 +1078,6 @@ const drainInflightRequests = async (
     rec.recordFailure("transition host to draining", transitionError);
   }
 
-  const drainDeadline = Date.now() + deps.config.DRAIN_TIMEOUT_MS;
   while (inflight() > 0 && Date.now() < drainDeadline) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
@@ -1101,15 +1112,22 @@ const performShutdown = async (deps: HostDeps, runtime: HostRuntime, resources: 
 
   rec.attempt("log shutdown start", () =>
     deps.logger.info("Shutdown initiated — draining in-flight requests..."));
+  const drainDeadline = drainDeadlineOf(deps);
   stopBackgroundLoops(resources, rec);
-  await drainInflightRequests(deps, runtime, rec);
+  // Alongside the requests, so a stopping host starts no more runs only to hand them over.
+  const engineTeardown = createTeardownRecorder(deps.logger);
+  await Promise.all([
+    drainInflightRequests(deps, runtime, rec, drainDeadline),
+    stopHitlEngine(resources.hitl, engineTeardown, "shutdown", drainDeadline),
+  ]);
+  rec.failures.push(...engineTeardown.failures);
 
   const server = resources.server.take();
   if (server !== undefined) {
     rec.attempt("stop HTTP server", () => server.stop());
   }
 
-  rec.failures.push(...await teardownAfterServerStop(deps, resources, "shutdown"));
+  rec.failures.push(...await teardownAfterServerStop(deps, resources, "shutdown", drainDeadline));
   completeShutdown(deps, runtime, rec);
 };
 
