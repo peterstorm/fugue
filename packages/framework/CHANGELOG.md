@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.21.0] — 2026-12-29
+
 ### Changed
 
 - `eagerPin` starts a tenant's worker with the pod, as the deployment guide said. Until now it only
