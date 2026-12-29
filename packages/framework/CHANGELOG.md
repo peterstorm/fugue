@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.18.1] — 2026-12-29
+
 ### Fixed
 
 - A realm token signed with a key the realm does not publish, such as another realm's token, is
