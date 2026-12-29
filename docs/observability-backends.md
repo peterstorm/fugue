@@ -132,6 +132,6 @@ For the exact policy and counters (`childFailureCounts`, rate-limited logging), 
 An application that calls `runDag` itself composes the same pieces the host does (`packages/host/src/adapters/observability.ts` is the reference):
 
 1. Build the exporters: `createMlflowExporter({ url, experimentId })`, `createAzureMonitorExporter({ auth })`, or both.
-2. Build one `PersistencePolicy` and call `initTracing({ exporter: [...], policy, contentFilter, resource })`; `resource` names the service, and `contentFilter` is the one your runs' `NodeContext` has.
+2. Build one `PersistencePolicy` and call `initTracing({ exporter: [...], policy, contentFilter, resource })`; `resource` names the service, and `contentFilter` decides what text the exporters may see. Build the runs' `NodeContext` with the handle's `contentFilter`.
 3. For Foundry, build a `FoundryTelemetrySink` adapter (the framework never imports `applicationinsights`), and pass `new BufferedObserver(new FoundryRunSummaryObserver(sink), policy)` — **the same policy instance** — as the run's observer, `otelTracer` as its tracer.
 4. On shutdown: the tracing handle's `shutdown()` (it releases the OTel globals even if it rejects), then the observers' `close()`, then the sink's `flush()`.

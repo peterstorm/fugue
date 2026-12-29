@@ -73,6 +73,9 @@ export type {
 export { createSpanAttributeRegistry } from "./span-attribute-registry.js";
 export type { SpanAttributeRegistry, SpanAttributes } from "./span-attribute-registry.js";
 
+// The content gate, for a pipeline built without `initTracing`, which applies it itself
+export { withContentGate } from "./content-gate.js";
+
 // Content filter / PII scrubber
 export type { ContentFilter } from "./content-filter.js";
 export { piiScrubber, IDENTITY_FILTER, composeFilters, resolveContentFilter } from "./content-filter.js";

@@ -69,6 +69,19 @@ describe("piiScrubber", () => {
   });
 });
 
+describe("piiScrubber and numbers", () => {
+  it("leaves the digits of a fraction, so the JSON around a score stays valid", () => {
+    const json = JSON.stringify({ score: 0.8571428571428571 });
+    expect(piiScrubber(json)).toBe(json);
+  });
+
+  it("still finds a card number after a full stop, a digit or a separated 0.", () => {
+    expect(piiScrubber("no.4111111111111111")).toBe("no.[CREDIT_CARD]");
+    expect(piiScrubber("1.4111111111111111")).toBe("1.[CREDIT_CARD]");
+    expect(piiScrubber("0.4111-1111-1111-1111")).toBe("0.[CREDIT_CARD]");
+  });
+});
+
 describe("piiScrubber is idempotent", () => {
   it("scrubs what an earlier replacement uncovers", () => {
     expect(piiScrubber("(555) 123-456710.0.0.11")).toBe("[PHONE][IP]");

@@ -1,4 +1,5 @@
-// node-span.ts — the node OTel span wrapper and the pure guardrail classifier.
+// node-span.ts — the node OTel span wrapper, `markSpanFailed` for node and run
+// spans, and the pure guardrail classifier.
 // `classifyGuardrailOutcome` has no OTel dependency; `withTracedNodeSpan` calls
 // it so a failed guardrail tags the span it owns.
 
@@ -10,6 +11,7 @@ import type { FrameworkError } from "../types/errors.js";
 import type { EvalJudgeResult } from "../nodes/eval-judge.js";
 import type { ContentFilter } from "../tracing/content-filter.js";
 import {
+  AI_ERROR_KIND,
   AI_NODE_ID,
   AI_NODE_KIND,
   AI_SPAN_TYPE,
@@ -17,8 +19,6 @@ import {
   AI_NODE_SIDE_EFFECTS_KIND,
   AI_NODE_SIDE_EFFECTS_RESOURCE,
   AI_NODE_IDEMPOTENCY_KEY,
-  AI_ERROR_KIND,
-  ERROR_KIND_GUARDRAIL_FAILED,
   EVENT_NODE_INPUT,
   EVENT_NODE_OUTPUT,
   NODE_KIND_TO_SPAN_TYPE,
@@ -55,9 +55,32 @@ export const createDagRunMeta = (): DagRunMeta => ({
   evalJudgeResults: [],
 });
 
+const SCOPE = "[withTracedNodeSpan]";
+
 /** Diagnostics are secondary to the modeled node outcome (see `best-effort.ts`). */
 const bestEffortTelemetry = (operation: string, effect: () => void): void =>
-  bestEffort("[withTracedNodeSpan]", operation, effect);
+  bestEffort(SCOPE, operation, effect);
+
+/** A framework error's kind, or a failure that is not a framework error. Never a message: it is always exported. */
+export type FailureKind =
+  | FrameworkError["kind"]
+  | "guardrail-failed"
+  | "eval-judge-failed"
+  | "finalize-failed";
+
+/**
+ * The one way a node or run span is marked failed, so its kind is always there
+ * when the content gate withholds its message (ADR-0136). Two best-effort steps,
+ * each reported under `scope`, so neither can block the other.
+ */
+export const markSpanFailed = (scope: string, span: Span, kind: FailureKind, message: string): void => {
+  bestEffort(scope, "span.setStatus", () => {
+    span.setStatus({ code: SpanStatusCode.ERROR, message });
+  });
+  bestEffort(scope, "ai.error.kind attribute", () => {
+    span.setAttribute(AI_ERROR_KIND, kind);
+  });
+};
 
 const FALLBACK_NODE_SPAN = trace.wrapSpanContext(INVALID_SPAN_CONTEXT);
 
@@ -121,21 +144,11 @@ const baseSpanAttributes = (
 const contentEventAttributes = (contentFilter: ContentFilter | null, value: unknown) =>
   contentFilter ? { data: contentFilter(JSON.stringify(value)) } : { data_redacted: "true" };
 
-/** Mark the span failed. The kind is always exported; the message only as far as the content gate allows. */
-const failSpan = (span: Span, errorKind: string, message: string): void => {
-  bestEffortTelemetry("span.setStatus", () => {
-    span.setStatus({ code: SpanStatusCode.ERROR, message });
-  });
-  bestEffortTelemetry("ai.error.kind attribute", () => {
-    span.setAttribute(AI_ERROR_KIND, errorKind);
-  });
-};
-
 // A throwing node body becomes a retriable `node-crash`; the span carries the error status.
 const recordNodeCrash = (span: Span, nodeId: string, error: unknown): TracedNodeOutcome => {
   const message = safeErrorMessage(error);
   const stack = safeErrorStack(error);
-  failSpan(span, "node-crash", message);
+  markSpanFailed(SCOPE, span, "node-crash", message);
   return {
     result: err({
       kind: "node-crash" as const,
@@ -152,7 +165,7 @@ const recordNodeFailure = (
   span: Span,
   result: Extract<Result<unknown, FrameworkError>, { readonly ok: false }>,
 ): TracedNodeOutcome => {
-  failSpan(span, result.error.kind, safeErrorMessage(result.error));
+  markSpanFailed(SCOPE, span, result.error.kind, safeErrorMessage(result.error));
   return { result, outcome: EMPTY_OUTCOME };
 };
 
@@ -169,7 +182,7 @@ const recordNodeSuccess = (
   });
   const outcome = classifyGuardrailOutcome(kind, result);
   if (outcome.guardrailFailed) {
-    failSpan(span, ERROR_KIND_GUARDRAIL_FAILED, `Guardrail failed: ${outcome.guardrailWarnings.join("; ")}`);
+    markSpanFailed(SCOPE, span, "guardrail-failed", `Guardrail failed: ${outcome.guardrailWarnings.join("; ")}`);
     bestEffortTelemetry("guardrail span attribute", () => {
       span.setAttribute(AI_GUARDRAIL_PASSED, false);
     });

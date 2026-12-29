@@ -1,7 +1,7 @@
 // Run-level telemetry: root-span lifecycle and observer run-start/run-end events,
 // one span-close vocabulary shared by the orchestrator and `finalizeRunWithJudges`.
 
-import { INVALID_SPAN_CONTEXT, type Span, SpanStatusCode, trace } from "@opentelemetry/api";
+import { INVALID_SPAN_CONTEXT, type Span, trace } from "@opentelemetry/api";
 import { match } from "ts-pattern";
 import { fwTracer } from "../tracing/global-tracer.js";
 import { fwLogger } from "../logger.js";
@@ -13,14 +13,11 @@ import type { DagId, RunId } from "../types/ids.js";
 import type { FrameworkError } from "../types/errors.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 import { type EvalJudgeResult, judgePassed } from "../nodes/eval-judge.js";
-import type { DagRunMeta } from "./node-span.js";
+import { type DagRunMeta, markSpanFailed } from "./node-span.js";
 import {
   AI_DAG_ID,
   AI_RUN_ID,
   AI_SPAN_TYPE,
-  AI_ERROR_KIND,
-  ERROR_KIND_EVAL_JUDGE_FAILED,
-  ERROR_KIND_GUARDRAIL_FAILED,
   EVENT_NODE_INPUT,
   EVENT_NODE_OUTPUT,
   GEN_AI_AGENT_ID,
@@ -32,9 +29,11 @@ import {
 
 const FALLBACK_ROOT_SPAN = trace.wrapSpanContext(INVALID_SPAN_CONTEXT);
 
+const SCOPE = "[runTelemetry]";
+
 /** Diagnostics are secondary to the modeled DAG outcome (see `best-effort.ts`). */
 const bestEffortRootTelemetry = (operation: string, effect: () => void): void =>
-  bestEffort("[runTelemetry]", operation, effect);
+  bestEffort(SCOPE, operation, effect);
 
 interface RunTelemetry {
   /** Emit `run-end` with elapsed `duration` and the supplied status. */
@@ -145,22 +144,12 @@ const closeOk = (rootSpan: Span): void => {
   });
 };
 
-/** Mark the run failed. The kind is always exported; the message only as far as the content gate allows. */
-const failRootSpan = (rootSpan: Span, errorKind: string, message: string): void => {
-  bestEffortRootTelemetry("root span status", () => {
-    rootSpan.setStatus({ code: SpanStatusCode.ERROR, message });
-  });
-  bestEffortRootTelemetry("root span ai.error.kind", () => {
-    rootSpan.setAttribute(AI_ERROR_KIND, errorKind);
-  });
-};
-
 const closeEvalFailed = (
   rootSpan: Span,
   failedCriteria: readonly string[],
   evalJudgeResults: readonly EvalJudgeResult[],
 ): void => {
-  failRootSpan(rootSpan, ERROR_KIND_EVAL_JUDGE_FAILED, `Eval-judge failed: ${failedCriteria.join(", ")}`);
+  markSpanFailed(SCOPE, rootSpan, "eval-judge-failed", `Eval-judge failed: ${failedCriteria.join(", ")}`);
   bestEffortRootTelemetry("eval output event", () => {
     rootSpan.addEvent(EVENT_NODE_OUTPUT, {
       status: "ok",
@@ -171,7 +160,7 @@ const closeEvalFailed = (
 };
 
 const closeGuardrailFailed = (rootSpan: Span, warnings: readonly string[]): void => {
-  failRootSpan(rootSpan, ERROR_KIND_GUARDRAIL_FAILED, `Guardrail failed: ${warnings.join("; ")}`);
+  markSpanFailed(SCOPE, rootSpan, "guardrail-failed", `Guardrail failed: ${warnings.join("; ")}`);
   bestEffortRootTelemetry("guardrail output event", () => {
     rootSpan.addEvent(EVENT_NODE_OUTPUT, {
       status: "ok",
@@ -181,7 +170,7 @@ const closeGuardrailFailed = (rootSpan: Span, warnings: readonly string[]): void
 };
 
 const closeError = (rootSpan: Span, error: FrameworkError): void => {
-  failRootSpan(rootSpan, error.kind, safeErrorMessage(error));
+  markSpanFailed(SCOPE, rootSpan, error.kind, safeErrorMessage(error));
   bestEffortRootTelemetry("error output event", () => {
     rootSpan.addEvent(EVENT_NODE_OUTPUT, {
       status: "error",

@@ -15,13 +15,11 @@ export const AI_DAG_ID = "ai.dag.id";
 export const AI_RUN_ID = "ai.run.id";
 
 /**
- * What failed, by class, on a failed node or run span: the framework error's
- * kind, or one of the two values below. Never the message, which may quote
- * data. Not `error.type`: the Azure Monitor exporter drops that name.
+ * What failed, by class, on a failed node or run span (`FailureKind` in
+ * `dag-runtime/node-span.ts`). Not `error.type`: the Azure Monitor exporter
+ * drops that name.
  */
 export const AI_ERROR_KIND = "ai.error.kind";
-export const ERROR_KIND_GUARDRAIL_FAILED = "guardrail-failed";
-export const ERROR_KIND_EVAL_JUDGE_FAILED = "eval-judge-failed";
 
 export const AI_LLM_COST_USD = "ai.llm.cost_usd";
 export const AI_LLM_COST_PRICED = "ai.llm.cost_priced";
@@ -99,7 +97,8 @@ export const ERROR_TYPE = "error.type";
 /**
  * The span attributes that quote a run's data. The content gate
  * (`content-gate.ts`) filters or withholds these, so a new attribute that
- * carries a prompt, a tool's input or an author's value belongs here.
+ * carries a prompt, a tool's input or an author's value belongs here. The
+ * idempotency key does not: the span carries its digest.
  */
 export const CONTENT_ATTRIBUTES: ReadonlySet<string> = new Set([
   GEN_AI_TOOL_CALL_ARGUMENTS,

@@ -16,9 +16,12 @@ pre-1.0, so a minor bump may carry breaking changes.
   eval-judge reasoning. `pii-scrubbed` sent them unscrubbed. Only prompts and node input and output were
   held back. One gate in front of every exporter now applies the setting to all of it
   ([ADR-0136](../../docs/adr/0136-one-gate-decides-what-text-a-trace-may-carry.md)). Traces already sent
-  to MLflow or Application Insights keep what they have. The host's own log still has the error messages.
+  to MLflow or Application Insights keep what they have. The
+  host still logs the message of a run that ends in a server fault. The text of a guardrail warning or a
+  judge's reason is not kept with `redacted`; `ai.error.kind` says which it was.
 - `piiScrubber` scrubs until nothing is left to find. One replacement could hide the next: of a phone
-  number with an IP address right after it, the address stayed.
+  number with an IP address right after it, the address stayed. It no longer takes a long fraction such as
+  a score of 0.8571428571428571 for a card number.
 
 ### Changed
 
@@ -26,13 +29,16 @@ pre-1.0, so a minor bump may carry breaking changes.
   filter your runs' `NodeContext` has: `null` withholds, `piiScrubber` scrubs, `IDENTITY_FILTER` lets
   everything through. Nothing to do on a host.
 - With content withheld, a tool call's `gen_ai.tool.call.arguments` and `.result` become
-  `…_redacted: "true"`, and a failed span has a status without a message.
+  `…_redacted: "true"`, an exception's message and stack become `[redacted]`, and a failed span has a
+  status without a message.
 
 ### Added
 
-- `ai.error.kind` on a failed node or run span: the error's kind, `guardrail-failed` or
-  `eval-judge-failed`. `ai.eval_judge.outcome` and `ai.eval_judge.score` on a judge's span. They say what
+- `ai.error.kind` on a failed node or run span: the error's kind, `guardrail-failed`,
+  `eval-judge-failed` or `finalize-failed`. `ai.eval_judge.outcome` and `ai.eval_judge.score` on a judge's span. They say what
   failed when the message is withheld.
+- `TracingHandle.contentFilter`, to build the runs' `NodeContext` with, and `withContentGate`, for a trace
+  pipeline built without `initTracing`.
 
 ## [0.21.0] — 2026-12-29
 

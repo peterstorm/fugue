@@ -12,8 +12,9 @@ export const IDENTITY_FILTER: ContentFilter = (s) => s;
 
 /** Patterns matched by the built-in PII scrubber. Order matters — more specific patterns first. */
 const PII_PATTERNS: readonly { regex: RegExp; replacement: string }[] = [
-  // Credit card numbers (13-19 digits, optionally separated by dashes/spaces)
-  { regex: /\b\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{1,7}\b/g, replacement: "[CREDIT_CARD]" },
+  // Credit card numbers (13-19 digits, optionally separated by dashes/spaces).
+  // Not the digits of a fraction such as the score 0.8571428571428571: that would break the JSON around it.
+  { regex: /(?<!\b0\.(?=\d{13}))\b\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{1,7}\b/g, replacement: "[CREDIT_CARD]" },
   // Email addresses
   { regex: /[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/g, replacement: "[EMAIL]" },
   // US Social Security Numbers (XXX-XX-XXXX, with or without dashes)
@@ -39,11 +40,20 @@ const scrubOnce: ContentFilter = (content) =>
  * replacement removes a digit or an `@` and adds neither.
  */
 export const piiScrubber: ContentFilter = (content) => {
-  const scrubbed = scrubOnce(content);
-  return scrubbed === content ? content : piiScrubber(scrubbed);
+  let text = content;
+  let scrubbed = scrubOnce(text);
+  while (scrubbed !== text) {
+    text = scrubbed;
+    scrubbed = scrubOnce(text);
+  }
+  return text;
 };
 
-/** Compose filters left-to-right: `composeFilters(a, b)` applies `a` first. */
+/**
+ * Compose filters left-to-right: `composeFilters(a, b)` applies `a` first. The
+ * composition must be idempotent as a whole ({@link ContentFilter}), which
+ * idempotent parts do not guarantee: put the scrubber last.
+ */
 export const composeFilters = (...filters: ContentFilter[]): ContentFilter =>
   (content: string) => filters.reduce((acc, f) => f(acc), content);
 

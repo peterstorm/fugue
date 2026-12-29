@@ -118,15 +118,25 @@ What text may leave the process is decided once, between the tail sampler and th
 
 | On a span | `null` (`redacted`) | a filter (`pii-scrubbed`, `full`) |
 |------|---------|---------|
-| Prompts, thinking, node input and output, judge results, error events, exception message and stack | withheld, marked `<name>_redacted` | the filter's result |
+| Strings on span events and links: prompts, thinking, node input and output, judge results, errors, exception message and stack | withheld, marked `<name>_redacted` | the filter's result |
 | Tool call arguments and result, freshness witness values | withheld, marked `<name>_redacted` | the filter's result |
 | Status message of a failed span | withheld | the filter's result |
-| Names, ids, kinds, models, token counts, cost, `ai.error.kind`, exception type | exported | exported |
+| Names, ids, kinds, models, token counts, cost, `ai.error.kind`, exception type, the digest of an idempotency key | exported | exported |
 | Attributes that application code sets on a span | exported | exported |
 
-So application code must not put a run's data in a span name or a span attribute. A string in a span event is always treated as content. A filter that throws withholds the text.
+So application code must not put a run's data in a span name or a span attribute. A string on an event that application code adds is always content; only the framework's own events have strings that pass, such as `status` and `role`. A filter that throws withholds the text.
 
-With the message withheld, a failed node or run still says what failed: `ai.error.kind` is the error's kind, `guardrail-failed` or `eval-judge-failed`. The message itself is in the host's log, under the same run id.
+With the message withheld, a failed node or run still says what failed: `ai.error.kind` is the error's kind, `guardrail-failed`, `eval-judge-failed` or `finalize-failed`. Whether the message can be read elsewhere depends on the failure:
+
+| Failure | With content withheld, the message is |
+|------|---------|
+| A run that ends in a server fault | in the host's log, under the run id |
+| A run whose error the caller may read, such as a rejection or a refused policy | in the caller's answer |
+| A guardrail that did not pass, a judge that scored too low, an attempt that a retry made good | not kept |
+
+To keep those last ones, trace with `pii-scrubbed` or have the node log them.
+
+A pipeline built without `initTracing` has no gate: wrap its exporter in `withContentGate(exporter, contentFilter)`.
 
 ## Key Files
 
