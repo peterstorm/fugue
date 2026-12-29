@@ -1,4 +1,5 @@
 import { describe, it, expect } from "bun:test";
+import * as fc from "fast-check";
 import { piiScrubber, IDENTITY_FILTER, composeFilters, resolveContentFilter } from "../tracing/content-filter.js";
 
 describe("piiScrubber", () => {
@@ -65,6 +66,25 @@ describe("piiScrubber", () => {
     expect(piiScrubber("Ref: 011390-1234")).toBe("Ref: 011390-1234");
     // Day 32 is invalid
     expect(piiScrubber("Ref: 320190-1234")).toBe("Ref: 320190-1234");
+  });
+});
+
+describe("piiScrubber is idempotent", () => {
+  it("scrubs what an earlier replacement uncovers", () => {
+    expect(piiScrubber("(555) 123-456710.0.0.11")).toBe("[PHONE][IP]");
+  });
+
+  // Fragments that match, nearly match, and join up with their neighbours.
+  const fragment = fc.oneof(
+    fc.constantFrom("a@b.dk", "+45 1234 5678", "010190-1234", "4111 1111 1111 1111", "123-45-6789", "10.0.0.1", "(555) 123-4567"),
+    fc.constantFrom("@", ".", "-", " ", "+", "(", ")", "[", "]"),
+    fc.stringMatching(/^[0-9a-z]{1,6}$/),
+  );
+
+  it("scrubbing scrubbed text changes nothing", async () => {
+    await fc.assert(fc.property(fc.array(fragment, { maxLength: 12 }).map((parts) => parts.join("")), (text) => {
+      expect(piiScrubber(piiScrubber(text))).toBe(piiScrubber(text));
+    }), { numRuns: 2000 });
   });
 });
 

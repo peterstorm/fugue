@@ -95,7 +95,7 @@ Domain event bus (typed). Tracing-specific concerns (OTel exporters, span helper
 
 ### `src/tracing/`
 
-- `TracingConfig`, `TracingHandle`, `initTracing` — OpenTelemetry SDK wiring with env-driven sample ratio.
+- `TracingConfig`, `TracingHandle`, `initTracing` — OpenTelemetry SDK wiring; `contentFilter` decides what text the exporters may see.
 - `MlflowOtlpExporter`, `createMlflowExporter`, `MlflowOtlpExporterConfig` — MLflow-shaped OTLP exporter.
 - `enrichLlmSpan`, `EnrichLlmSpanOpts` — span-enrichment helper.
 - Re-exports from `semantic-conventions.js` — GenAI/MLflow attribute keys.

@@ -13,6 +13,8 @@ import { fwLogger } from "../logger.js";
 import { fwTracer } from "../tracing/global-tracer.js";
 import { resolveContentFilter } from "../tracing/content-filter.js";
 import {
+  AI_EVAL_JUDGE_OUTCOME,
+  AI_EVAL_JUDGE_SCORE,
   AI_SPAN_TYPE,
   EVENT_NODE_INPUT,
   EVENT_NODE_OUTPUT,
@@ -69,6 +71,10 @@ const executeJudge = async (
 
   if (span) {
     bestEffort(() => span.addEvent(EVENT_NODE_OUTPUT, { data: JSON.stringify(result) }));
+    bestEffort(() => span.setAttributes({
+      [AI_EVAL_JUDGE_OUTCOME]: result.outcome,
+      ...(result.score === null ? {} : { [AI_EVAL_JUDGE_SCORE]: result.score }),
+    }));
     if (!judgePassed(result)) {
       bestEffort(() => span.setStatus({
         code: SpanStatusCode.ERROR,

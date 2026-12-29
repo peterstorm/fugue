@@ -17,6 +17,8 @@ import {
   AI_NODE_SIDE_EFFECTS_KIND,
   AI_NODE_SIDE_EFFECTS_RESOURCE,
   AI_NODE_IDEMPOTENCY_KEY,
+  AI_ERROR_KIND,
+  ERROR_KIND_GUARDRAIL_FAILED,
   EVENT_NODE_INPUT,
   EVENT_NODE_OUTPUT,
   NODE_KIND_TO_SPAN_TYPE,
@@ -119,13 +121,21 @@ const baseSpanAttributes = (
 const contentEventAttributes = (contentFilter: ContentFilter | null, value: unknown) =>
   contentFilter ? { data: contentFilter(JSON.stringify(value)) } : { data_redacted: "true" };
 
+/** Mark the span failed. The kind is always exported; the message only as far as the content gate allows. */
+const failSpan = (span: Span, errorKind: string, message: string): void => {
+  bestEffortTelemetry("span.setStatus", () => {
+    span.setStatus({ code: SpanStatusCode.ERROR, message });
+  });
+  bestEffortTelemetry("ai.error.kind attribute", () => {
+    span.setAttribute(AI_ERROR_KIND, errorKind);
+  });
+};
+
 // A throwing node body becomes a retriable `node-crash`; the span carries the error status.
 const recordNodeCrash = (span: Span, nodeId: string, error: unknown): TracedNodeOutcome => {
   const message = safeErrorMessage(error);
   const stack = safeErrorStack(error);
-  bestEffortTelemetry("span.setStatus", () => {
-    span.setStatus({ code: SpanStatusCode.ERROR, message });
-  });
+  failSpan(span, "node-crash", message);
   return {
     result: err({
       kind: "node-crash" as const,
@@ -142,12 +152,7 @@ const recordNodeFailure = (
   span: Span,
   result: Extract<Result<unknown, FrameworkError>, { readonly ok: false }>,
 ): TracedNodeOutcome => {
-  bestEffortTelemetry("span.setStatus", () => {
-    span.setStatus({
-      code: SpanStatusCode.ERROR,
-      message: safeErrorMessage(result.error),
-    });
-  });
+  failSpan(span, result.error.kind, safeErrorMessage(result.error));
   return { result, outcome: EMPTY_OUTCOME };
 };
 
@@ -164,12 +169,7 @@ const recordNodeSuccess = (
   });
   const outcome = classifyGuardrailOutcome(kind, result);
   if (outcome.guardrailFailed) {
-    bestEffortTelemetry("guardrail span status", () => {
-      span.setStatus({
-        code: SpanStatusCode.ERROR,
-        message: `Guardrail failed: ${outcome.guardrailWarnings.join("; ")}`,
-      });
-    });
+    failSpan(span, ERROR_KIND_GUARDRAIL_FAILED, `Guardrail failed: ${outcome.guardrailWarnings.join("; ")}`);
     bestEffortTelemetry("guardrail span attribute", () => {
       span.setAttribute(AI_GUARDRAIL_PASSED, false);
     });

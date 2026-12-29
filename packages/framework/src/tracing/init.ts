@@ -10,6 +10,8 @@ import { resourceFromAttributes, type Resource } from "@opentelemetry/resources"
 import { TailSamplingProcessor } from "../observer/tail-sampling-processor.js";
 import type { PersistencePolicy } from "../observer/policy.js";
 import { CompositeSpanExporter, type ChildFailureCount } from "./composite-exporter.js";
+import { withContentGate } from "./content-gate.js";
+import { resolveContentFilter, type ContentFilter } from "./content-filter.js";
 import type { NonEmptyString } from "../types/non-empty-string.js";
 
 /**
@@ -47,6 +49,13 @@ export interface TracingConfig {
   readonly exporter: SpanExporter | readonly [SpanExporter, ...SpanExporter[]];
   /** Persistence policy for tail-based sampling */
   readonly policy: PersistencePolicy;
+  /**
+   * What text the exporters may see (ADR-0136): `null` withholds prompts,
+   * outputs, tool input and results, and error messages; a filter
+   * (`piiScrubber`, `IDENTITY_FILTER`) lets its result through. Required, so
+   * that exporting content is a decision. Give the runs' `NodeContext` the same one.
+   */
+  readonly contentFilter: ContentFilter | null;
   /**
    * The resource the spans carry. Absent → the OTel SDK's detected default
    * (`unknown_service:<runtime>` unless `OTEL_SERVICE_NAME` is set).
@@ -126,7 +135,10 @@ let activePipeline: symbol | null = null;
 export async function initTracing(config: TracingConfig): Promise<TracingHandle> {
   const exporter = normalizeExporter(config.exporter);
   const composite = exporter instanceof CompositeSpanExporter ? exporter : null;
-  const tailProcessor = new TailSamplingProcessor(exporter, config.policy);
+  const tailProcessor = new TailSamplingProcessor(
+    withContentGate(exporter, resolveContentFilter(config)),
+    config.policy,
+  );
 
   const sdk = new NodeSDK({
     spanProcessors: [tailProcessor],

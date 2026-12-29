@@ -14,11 +14,24 @@ export const AI_SPAN_TYPE = "ai.span.type";
 export const AI_DAG_ID = "ai.dag.id";
 export const AI_RUN_ID = "ai.run.id";
 
+/**
+ * What failed, by class, on a failed node or run span: the framework error's
+ * kind, or one of the two values below. Never the message, which may quote
+ * data. Not `error.type`: the Azure Monitor exporter drops that name.
+ */
+export const AI_ERROR_KIND = "ai.error.kind";
+export const ERROR_KIND_GUARDRAIL_FAILED = "guardrail-failed";
+export const ERROR_KIND_EVAL_JUDGE_FAILED = "eval-judge-failed";
+
 export const AI_LLM_COST_USD = "ai.llm.cost_usd";
 export const AI_LLM_COST_PRICED = "ai.llm.cost_priced";
 export const AI_LLM_HAS_THINKING = "ai.llm.has_thinking";
 
 export const AI_GUARDRAIL_PASSED = "ai.guardrail.passed";
+
+/** How a judge ended (`passed`, `failed`, `skipped-llm-failure`, `crash`) and its score, on the judge's span. */
+export const AI_EVAL_JUDGE_OUTCOME = "ai.eval_judge.outcome";
+export const AI_EVAL_JUDGE_SCORE = "ai.eval_judge.score";
 
 export const AI_NODE_SIDE_EFFECTS_KIND = "ai.node.side_effects.kind";
 export const AI_NODE_SIDE_EFFECTS_RESOURCE = "ai.node.side_effects.resource";
@@ -82,6 +95,18 @@ export const GEN_AI_TOOL_TYPE = "gen_ai.tool.type";
 export const GEN_AI_TOOL_CALL_ARGUMENTS = "gen_ai.tool.call.arguments";
 export const GEN_AI_TOOL_CALL_RESULT = "gen_ai.tool.call.result";
 export const ERROR_TYPE = "error.type";
+
+/**
+ * The span attributes that quote a run's data. The content gate
+ * (`content-gate.ts`) filters or withholds these, so a new attribute that
+ * carries a prompt, a tool's input or an author's value belongs here.
+ */
+export const CONTENT_ATTRIBUTES: ReadonlySet<string> = new Set([
+  GEN_AI_TOOL_CALL_ARGUMENTS,
+  GEN_AI_TOOL_CALL_RESULT,
+  AI_FRESHNESS_WITNESS_VALUE,
+  AI_FRESHNESS_CONDITIONED_ON_VALUE,
+]);
 
 /**
  * The `gen_ai.system` value for a `gen_ai.provider.name`: the same name, but

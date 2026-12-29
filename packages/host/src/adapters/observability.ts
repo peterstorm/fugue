@@ -90,7 +90,7 @@ const defaultSeams: ObservabilitySeams = {
   foundrySink: (connection, resource) => createAppInsightsSink(connection, resource),
 };
 
-/** What span events may carry, as the framework's content filter (`null` redacts). */
+/** What text spans may carry, as the framework's content filter (`null` redacts). */
 export const contentFilterOf = (content: TraceContent): ContentFilter | null =>
   match(content)
     .with("redacted", () => null)
@@ -205,11 +205,13 @@ export const startObservability = async (
   }
 
   const policy = anyOf(errorOnly(), hadRetry(), ratio(plan.sampleRatio));
+  const contentFilter = contentFilterOf(plan.content);
   let tracing: TracingHandle;
   try {
     tracing = await effective.initTracing({
       exporter: [first.exporter, ...rest.map((b) => b.exporter)],
       policy,
+      contentFilter,
       resource,
     });
   } catch (error) {
@@ -231,7 +233,7 @@ export const startObservability = async (
   return {
     tracer: otelTracer,
     observer: events.observer,
-    contentFilter: contentFilterOf(plan.content),
+    contentFilter,
     backends,
     shutdown: once(async () => {
       // Spans first: the tail-sampler's final flush may still complete runs.

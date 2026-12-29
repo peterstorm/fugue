@@ -112,6 +112,22 @@ This enables decisions based on the complete trace outcome (errors, retries, cos
 
 The policy is the caller's choice. A typical one is `anyOf(errorOnly(), hadRetry(), ratio(0.1))`: traces with errors or retries always flush, and the rest are sampled at 10%.
 
+## The Content Gate
+
+What text may leave the process is decided once, between the tail sampler and the exporters, from `TracingConfig.contentFilter` ([ADR-0136](adr/0136-one-gate-decides-what-text-a-trace-may-carry.md)). On a host that is `TRACE_CONTENT`.
+
+| On a span | `null` (`redacted`) | a filter (`pii-scrubbed`, `full`) |
+|------|---------|---------|
+| Prompts, thinking, node input and output, judge results, error events, exception message and stack | withheld, marked `<name>_redacted` | the filter's result |
+| Tool call arguments and result, freshness witness values | withheld, marked `<name>_redacted` | the filter's result |
+| Status message of a failed span | withheld | the filter's result |
+| Names, ids, kinds, models, token counts, cost, `ai.error.kind`, exception type | exported | exported |
+| Attributes that application code sets on a span | exported | exported |
+
+So application code must not put a run's data in a span name or a span attribute. A string in a span event is always treated as content. A filter that throws withholds the text.
+
+With the message withheld, a failed node or run still says what failed: `ai.error.kind` is the error's kind, `guardrail-failed` or `eval-judge-failed`. The message itself is in the host's log, under the same run id.
+
 ## Key Files
 
 | File | Purpose |
@@ -122,6 +138,7 @@ The policy is the caller's choice. A typical one is `anyOf(errorOnly(), hadRetry
 | `packages/framework/src/tracing/azure-monitor-exporter.ts` | Azure AI Foundry (Application Insights) pass-through exporter + auth |
 | `packages/framework/src/tracing/composite-exporter.ts` | Multi-backend fan-out with per-child fault isolation (FR-002) |
 | `packages/framework/src/observer/tail-sampling-processor.ts` | Buffers spans, applies persistence policy |
+| `packages/framework/src/tracing/content-gate.ts` | Filters or withholds content on every span before any exporter sees it |
 | `packages/framework/src/tracing/init.ts` | Wires pipeline; `normalizeExporter` (single / `[1]`-unwrap / `[N]`-composite) |
 | `packages/framework/src/tracing/span-enrich.ts` | Emits cost + prompt events on the active LLM span |
 | `packages/framework/src/llm/spans.ts` | `withLlmSpan`/`withToolSpan` + GenAI attribute helpers |
@@ -129,17 +146,18 @@ The policy is the caller's choice. A typical one is `anyOf(errorOnly(), hadRetry
 ## Configuration
 
 ```typescript
-import { initTracing, createMlflowExporter, anyOf, errorOnly, hadRetry, ratio } from "@fuguejs/framework";
+import { initTracing, createMlflowExporter, anyOf, errorOnly, hadRetry, piiScrubber, ratio } from "@fuguejs/framework";
 
 const exporter = createMlflowExporter({ url: "http://mlflow:5000", experimentId: "0" });
 
 const handle = await initTracing({
   exporter,
   policy: anyOf(errorOnly(), hadRetry(), ratio(0.1)),
+  contentFilter: piiScrubber, // null withholds content, IDENTITY_FILTER exports it as it is
 });
 ```
 
-`TracingConfig` takes `{ exporter, policy }` — there is no trackingUri/`experimentId` on it. The MLflow tracking server and experiment are configured on the exporter: `createMlflowExporter({ url, experimentId })`. The exporter's `url` is the OTLP endpoint base — the exporter POSTs to `{url}/v1/traces` — and `experimentId` is sent as the `x-mlflow-experiment-id` header. The `exporter` field also accepts a non-empty list of exporters for multi-backend export (see [Multi-Backend Trace Export](#multi-backend-trace-export-mlflow--azure-ai-foundry)).
+`TracingConfig` takes `{ exporter, policy, contentFilter }` and an optional `resource` — there is no trackingUri/`experimentId` on it. The MLflow tracking server and experiment are configured on the exporter: `createMlflowExporter({ url, experimentId })`. The exporter's `url` is the OTLP endpoint base — the exporter POSTs to `{url}/v1/traces` — and `experimentId` is sent as the `x-mlflow-experiment-id` header. The `exporter` field also accepts a non-empty list of exporters for multi-backend export (see [Multi-Backend Trace Export](#multi-backend-trace-export-mlflow--azure-ai-foundry)).
 
 ## Why Not Use MlflowSpanExporter?
 
@@ -182,7 +200,7 @@ TailSamplingProcessor  ─── flush ──▶  normalizeExporter(config.expor
 `createAzureMonitorExporter` wraps the official `AzureMonitorTraceExporter` and forwards spans to an Application Insights resource — Foundry's Tracing tab reads from Application Insights. Unlike the MLflow exporter, this is a **pure pass-through**:
 
 - Foundry consumes the framework's vendor-neutral `gen_ai.*` semantic attributes and framework-owned `ai.*` enrichment (cost, node identity, DAG/run identity) **natively** — no translation, no per-node instrumentation changes (FR-008/FR-009). The exporter forwards spans unmodified.
-- It **does NOT re-filter content**. Content-capture / PII gating (FR-012) is applied **upstream** in `span-enrich.ts` via the configured `ContentFilter`; by the time a span reaches `export()`, redaction has already happened.
+- It **does NOT re-filter content**. The [content gate](#the-content-gate) in front of every exporter has already done so (FR-012).
 - Failure contract is **log-but-propagate**: on an inner failure it warns via `fwLogger` then forwards the original `ExportResult` unchanged, so the OTel SDK's own retry/backoff still sees the true outcome.
 
 Auth is a discriminated-union config (`{ auth } | { createInner }`) so the empty-auth state is unrepresentable at compile time. See [observability-backends.md](./observability-backends.md) for the connection-string (default) vs. Entra ID (opt-in) auth modes.

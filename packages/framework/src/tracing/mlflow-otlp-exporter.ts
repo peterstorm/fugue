@@ -39,6 +39,7 @@ import {
   type SpanAttributeRegistry,
   type SpanAttributes,
 } from "./span-attribute-registry.js";
+import { viewSpan } from "./span-view.js";
 import { fwLogger } from "../logger.js";
 
 export interface MlflowOtlpExporterConfig {
@@ -142,14 +143,8 @@ const logParseFailure = (counter: { count: number }, field: string, traceId: str
 
 /** Wrap a span so that `attributes` reads merge an extra object on top. */
 const withMergedAttrs = (span: ReadableSpan, extra: SpanAttributes): ReadableSpan =>
-  new Proxy(span, {
-    get(target, prop, receiver) {
-      if (prop === "attributes") {
-        return { ...(target.attributes as Record<string, unknown>), ...extra };
-      }
-      return Reflect.get(target, prop, receiver);
-    },
-  });
+  // The object-valued extras are outside OTel's attribute type; the OTLP transformer encodes them.
+  viewSpan(span, { attributes: { ...span.attributes, ...extra } as ReadableSpan["attributes"] });
 
 type RawSpanAttrs = Readonly<Record<string, unknown>>;
 type DerivedAttrs = Record<string, unknown>;

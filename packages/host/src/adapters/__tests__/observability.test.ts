@@ -49,7 +49,8 @@ const CONNECTION = nes(CONNECTION_STRING) as AppInsightsConnectionString;
 const MLFLOW: TraceTarget = { kind: "mlflow", trackingUri: nes("http://localhost:5000") as TrackingUri, experimentId: nes("0") };
 const FOUNDRY: TraceTarget = { kind: "foundry", connectionString: CONNECTION, auth: "connection-string" };
 
-const exporting = (targets: readonly [TraceTarget, ...TraceTarget[]], sampleRatio = 1): ObservabilityPlan => ({
+type ExportingPlan = Extract<ObservabilityPlan, { kind: "exporting" }>;
+const exporting = (targets: readonly [TraceTarget, ...TraceTarget[]], sampleRatio = 1): ExportingPlan => ({
   kind: "exporting",
   targets,
   sampleRatio: sampleRatio as SampleRatio,
@@ -263,6 +264,14 @@ describe("startObservability — exporting", () => {
     expect(contentFilterOf("redacted")).toBeNull();
     expect(contentFilterOf("pii-scrubbed")).toBe(piiScrubber);
     expect(contentFilterOf("full")).toBe(IDENTITY_FILTER);
+  });
+
+  it.each(["redacted", "pii-scrubbed", "full"] as const)("%s: the exporters and the runs get the same filter", async (content) => {
+    const { seams, configs } = fakeSeams(recordingSink().sink);
+    const plan = { ...exporting([MLFLOW]), content };
+    const runtime = await startObservability(plan, RESOURCE, recordingLogger().logger, seams);
+    expect(configs[0]?.contentFilter).toBe(contentFilterOf(content));
+    expect(runtime.contentFilter).toBe(contentFilterOf(content));
   });
 });
 

@@ -27,16 +27,20 @@ const PII_PATTERNS: readonly { regex: RegExp; replacement: string }[] = [
   { regex: /\(\d{3}\)\s?\d{3}[-.\s]?\d{4}/g, replacement: "[PHONE]" },
 ];
 
+const scrubOnce: ContentFilter = (content) =>
+  PII_PATTERNS.reduce((text, { regex, replacement }) => text.replace(regex, replacement), content);
+
 /**
  * Built-in regex PII scrubber. Not exhaustive — for medical/financial data,
  * consider a purpose-built NER-based scrubber.
+ *
+ * Repeats until nothing changes: one replacement can uncover the next, as with
+ * an IP address written straight after a phone number. It ends because each
+ * replacement removes a digit or an `@` and adds neither.
  */
-export const piiScrubber: ContentFilter = (content: string): string => {
-  let result = content;
-  for (const { regex, replacement } of PII_PATTERNS) {
-    result = result.replace(regex, replacement);
-  }
-  return result;
+export const piiScrubber: ContentFilter = (content) => {
+  const scrubbed = scrubOnce(content);
+  return scrubbed === content ? content : piiScrubber(scrubbed);
 };
 
 /** Compose filters left-to-right: `composeFilters(a, b)` applies `a` first. */

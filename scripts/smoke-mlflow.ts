@@ -7,6 +7,7 @@
  */
 import { initTracing } from "../packages/framework/src/tracing/init.js";
 import { createMlflowExporter } from "../packages/framework/src/tracing/mlflow-otlp-exporter.js";
+import { IDENTITY_FILTER } from "../packages/framework/src/tracing/content-filter.js";
 import { alwaysOn } from "../packages/framework/src/observer/policy.js";
 import {
   AI_SPAN_TYPE,
@@ -156,7 +157,7 @@ async function main() {
 
   // Spin up tracing with the real MLflow OTLP exporter
   const exporter = createMlflowExporter({ url: MLFLOW_URL, experimentId });
-  const handle = await initTracing({ exporter, policy: alwaysOn() });
+  const handle = await initTracing({ exporter, policy: alwaysOn(), contentFilter: IDENTITY_FILTER });
   const tracer = trace.getTracer("fugue-smoke-test", "0.0.1");
 
   // Emit a root (CHAIN) span with two child spans

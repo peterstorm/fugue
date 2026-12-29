@@ -10,6 +10,7 @@ import { dispatchEvent } from "../observer/dispatch.js";
 import type { NodeContext } from "../types/node.js";
 import type { DagDef } from "../types/dag.js";
 import type { DagId, RunId } from "../types/ids.js";
+import type { FrameworkError } from "../types/errors.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 import { type EvalJudgeResult, judgePassed } from "../nodes/eval-judge.js";
 import type { DagRunMeta } from "./node-span.js";
@@ -17,6 +18,9 @@ import {
   AI_DAG_ID,
   AI_RUN_ID,
   AI_SPAN_TYPE,
+  AI_ERROR_KIND,
+  ERROR_KIND_EVAL_JUDGE_FAILED,
+  ERROR_KIND_GUARDRAIL_FAILED,
   EVENT_NODE_INPUT,
   EVENT_NODE_OUTPUT,
   GEN_AI_AGENT_ID,
@@ -133,11 +137,21 @@ type RootSpanOutcome =
       readonly kind: "ok-guardrail-failed";
       readonly warnings: readonly string[];
     }
-  | { readonly kind: "error"; readonly error: unknown };
+  | { readonly kind: "error"; readonly error: FrameworkError };
 
 const closeOk = (rootSpan: Span): void => {
   bestEffortRootTelemetry("output event", () => {
     rootSpan.addEvent(EVENT_NODE_OUTPUT, { status: "ok" });
+  });
+};
+
+/** Mark the run failed. The kind is always exported; the message only as far as the content gate allows. */
+const failRootSpan = (rootSpan: Span, errorKind: string, message: string): void => {
+  bestEffortRootTelemetry("root span status", () => {
+    rootSpan.setStatus({ code: SpanStatusCode.ERROR, message });
+  });
+  bestEffortRootTelemetry("root span ai.error.kind", () => {
+    rootSpan.setAttribute(AI_ERROR_KIND, errorKind);
   });
 };
 
@@ -146,12 +160,7 @@ const closeEvalFailed = (
   failedCriteria: readonly string[],
   evalJudgeResults: readonly EvalJudgeResult[],
 ): void => {
-  bestEffortRootTelemetry("eval status", () => {
-    rootSpan.setStatus({
-      code: SpanStatusCode.ERROR,
-      message: `Eval-judge failed: ${failedCriteria.join(", ")}`,
-    });
-  });
+  failRootSpan(rootSpan, ERROR_KIND_EVAL_JUDGE_FAILED, `Eval-judge failed: ${failedCriteria.join(", ")}`);
   bestEffortRootTelemetry("eval output event", () => {
     rootSpan.addEvent(EVENT_NODE_OUTPUT, {
       status: "ok",
@@ -162,12 +171,7 @@ const closeEvalFailed = (
 };
 
 const closeGuardrailFailed = (rootSpan: Span, warnings: readonly string[]): void => {
-  bestEffortRootTelemetry("guardrail status", () => {
-    rootSpan.setStatus({
-      code: SpanStatusCode.ERROR,
-      message: `Guardrail failed: ${warnings.join("; ")}`,
-    });
-  });
+  failRootSpan(rootSpan, ERROR_KIND_GUARDRAIL_FAILED, `Guardrail failed: ${warnings.join("; ")}`);
   bestEffortRootTelemetry("guardrail output event", () => {
     rootSpan.addEvent(EVENT_NODE_OUTPUT, {
       status: "ok",
@@ -176,10 +180,8 @@ const closeGuardrailFailed = (rootSpan: Span, warnings: readonly string[]): void
   });
 };
 
-const closeError = (rootSpan: Span, error: unknown): void => {
-  bestEffortRootTelemetry("error status", () => {
-    rootSpan.setStatus({ code: SpanStatusCode.ERROR, message: safeErrorMessage(error) });
-  });
+const closeError = (rootSpan: Span, error: FrameworkError): void => {
+  failRootSpan(rootSpan, error.kind, safeErrorMessage(error));
   bestEffortRootTelemetry("error output event", () => {
     rootSpan.addEvent(EVENT_NODE_OUTPUT, {
       status: "error",
