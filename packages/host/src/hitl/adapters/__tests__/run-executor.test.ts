@@ -20,6 +20,7 @@ import {
   err,
   toJson,
   defineDag,
+  withHumanReview,
   dagFingerprint,
   DAG_INPUT,
   noopTracer, noopObserver,
@@ -1507,6 +1508,30 @@ describe("createRunExecutor — slice timeout (AbortController wiring)", () => {
       const { result } = await runUnderHandover(
         singleNodeDag((async () => { handover.abort(); return ok("done"); }) as never), handover, { failCheckpoint: true },
       );
+      expect(result.ok && result.value.kind).toBe("failed");
+    });
+
+    it("still fails a run whose used decision could not be cleared: the next host would apply it to a new review", async () => {
+      const handover = new AbortController();
+      const dag = defineDag({
+        id: "exec-dag",
+        nodes: { only: withHumanReview(makeNode("only", { run: (async () => ok("draft")) as never }), { prompt: "Good?" }) },
+        edges: [{ from: DAG_INPUT, to: "only" }],
+        outputNodeId: "only",
+      });
+      const exec = makeExecutor({ sharedInfra: sharedInfra(), getRegisteredDag: () => registered(dag) });
+      const job = await seedJobLike(dag, null);
+
+      const result = await exec.run({
+        ...runReq(dag, job, null),
+        handover: handover.signal,
+        onHumanReview: approveThrough(job),
+        onDecisionConsumed: async () => {
+          handover.abort();
+          throw new Error("consumed decision cleanup failed");
+        },
+      });
+
       expect(result.ok && result.value.kind).toBe("failed");
     });
 

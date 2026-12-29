@@ -26,3 +26,11 @@ Four critical findings with one root cause, and fourteen advisory findings, all 
 - Repair group `group.handover-keeps-lease`: the four criticals. Check `project:host-test`. Declared historical red: on `23abe896` the new test "asks for a handover when the drain time is up, and holds and renews the lease until the step returns" fails, because the renewals stop. Siblings: the other place where the slice returned before its step, `config.timeout`, is repaired in the same group.
 - Extra simplification: the slice's signal is `AbortSignal.any` of lease loss, handover and deadline, so there are no listeners to detach.
 - Validation: `lint`, `typecheck`, `check:docs`, `check:identity-docs`, the three host test shards with Redis, `change-check --base HEAD --fix`.
+
+# Fix Review (run.pr196-r2)
+
+One critical finding, upheld by all three verifiers, no advisories.
+
+- `silent-failure-hunter-1`: a used review decision that could not be cleared was taken for the stop itself during a handover, so the next host could apply it to a new review of the same gate. The slice now notes it (`SliceProgress.usedDecisionRemains`) and the run fails, as it does without a handover.
+- Repair group `group.used-decision-fails-run`, check `project:host-test`. Declared historical red: on `fe8e8414` the new test "still fails a run whose used decision could not be cleared" got `handed-over`; this was observed before the repair.
+- Siblings looked at, none to repair: a failed review notice and a rejection leave the decision unused, so the next host does them again from the same checkpoint; a failed event append is recorded as a checkpoint failure and already fails the run.

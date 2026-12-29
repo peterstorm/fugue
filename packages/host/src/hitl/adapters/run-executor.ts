@@ -344,7 +344,23 @@ interface SliceProgress {
   phase: SlicePhase;
   /** Why the run's spend could not be renewed: the save it preceded did not happen. */
   spendFailure: HostError | null;
+  /** A used review decision could not be cleared: a resumed run could apply it to a new review of the same gate. */
+  usedDecisionRemains: boolean;
 }
+
+/** Notes a used decision that could not be cleared, so a handover does not resume the run beside it. */
+const notingRemainingDecision = (
+  onDecisionConsumed: RunExecutionRequest["onDecisionConsumed"],
+  progress: SliceProgress,
+): RunExecutionRequest["onDecisionConsumed"] =>
+  async (nodeId) => {
+    try {
+      await onDecisionConsumed(nodeId);
+    } catch (error) {
+      progress.usedDecisionRemains = true;
+      throw error;
+    }
+  };
 
 const executeSlice = async (
   deps: RunExecutorDeps,
@@ -363,11 +379,12 @@ const executeSlice = async (
     const retaining = spendRetainingJob(job, retainSpend, (failure) => {
       progress.spendFailure = failure;
     });
+    const noting = { ...req, onDecisionConsumed: notingRemainingDecision(req.onDecisionConsumed, progress) };
     return runResumableDagJob<unknown, unknown, ParkableReauthorizationFailure>(
       registered.dag,
       req.input,
       ctx,
-      sliceRunOptions(deps.fanConcurrencyCap, req, retaining, fence, mintingAuthorityOf(run, meterMintedLlm)),
+      sliceRunOptions(deps.fanConcurrencyCap, noting, retaining, fence, mintingAuthorityOf(run, meterMintedLlm)),
     );
   });
   return settled.ok ? { kind: "ran", outcome: settled.value } : { kind: "authority-changed", changed: settled.error };
@@ -482,22 +499,22 @@ const checkpointFailClosed = (
 };
 
 /**
- * Checkpoint infrastructure failures fail closed first. After a handover any
- * other throw is taken for the stop itself: a step reports its abort as it
- * likes, and one that failed on its own fails again on the next host. The rest
- * become a terminal failed outcome carrying the original message as the
- * operator's durable diagnostic.
+ * Checkpoint infrastructure failures fail closed first, and a used decision that
+ * remains fails the run too. After a handover any other throw is taken for the
+ * stop itself: a step reports its abort as it likes, and one that failed on its
+ * own fails again on the next host. The rest become a terminal failed outcome
+ * carrying the original message as the operator's durable diagnostic.
  */
 const settleSliceFailure = (
   sliceError: unknown,
   req: RunExecutionRequest,
-  { phase, spendFailure }: SliceProgress,
+  { phase, spendFailure, usedDecisionRemains }: SliceProgress,
   logger: LogPort | undefined,
 ): RunExecOutcome => {
   const attribution: SliceAttribution = { runId: req.runId, dagId: req.dagId };
   const closed = checkpointFailClosed(sliceError, () => spendFailure ?? req.job.checkpointFailure(), logger, attribution);
   if (closed !== null) return closed;
-  if (req.handover.aborted) {
+  if (req.handover.aborted && !usedDecisionRemains) {
     logWithoutThrowing(logger, "info", "hitl: run slice stopped for a handover", {
       ...attribution,
       error: safeErrorMessage(sliceError),
@@ -528,7 +545,7 @@ const runSlice = async (
   const { logger } = deps;
   const timeoutMs = registered.config.timeout;
   const fence = openSliceFence(req);
-  const progress: SliceProgress = { phase: "setup", spendFailure: null };
+  const progress: SliceProgress = { phase: "setup", spendFailure: null, usedDecisionRemains: false };
   try {
     const startedJob = await req.job.startSlice(timeoutMs);
     if (!startedJob.ok) return err(startedJob.error);
