@@ -9,6 +9,12 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- A run waiting for a review could refuse an approval that named no gate with a 409, about a second after it
+  parked. A late wakeup, for example after a host was stopped, ran the gate again for a moment. A wakeup that
+  brings no decision now leaves the run alone, and no longer restarts the time its review is open.
+
 ## [0.23.0] — 2026-12-30
 
 ### Fixed

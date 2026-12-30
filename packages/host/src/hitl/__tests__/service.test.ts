@@ -493,19 +493,55 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     expect(notif.sent).toHaveLength(1);
   });
 
-  it("a re-park (resume with still no decision) does not re-notify", async () => {
-    const dag = twoWaveDag();
-    const { service, store, queue, notif } = setup(dag);
-
+  it("a wake that brings no decision leaves the parked run as it is", async () => {
+    const { service, store, queue, notif } = setup(twoWaveDag());
     const runId = await startRunOrThrow(service);
+    await queue.drain();
+    const parked = structuredClone(store.runs.get(runId)!);
+    const statuses: string[] = [];
+    const { setStatus } = store.port;
+    store.port.setStatus = async (lease, status) => {
+      statuses.push(status.kind);
+      return setStatus(lease, status);
+    };
 
-    await queue.drain(); // park + notify (1)
-    // Re-enqueue WITHOUT recording a decision (e.g. a spurious wake-up).
     await queue.port.enqueue(runId);
-    await queue.drain(); // resume → still pending → re-park
+    await queue.drain();
+
+    // Never `running` in between: an approval naming no gate would be refused then (409).
+    expect(statuses).toEqual([]);
+    expect(store.runs.get(runId)).toEqual(parked);
+    expect(notif.sent).toHaveLength(1);
+
+    await service.decide(runId, "review" as NodeId, { kind: "approve" });
+    await queue.drain();
+    expect(store.runs.get(runId)!.status.kind).toBe("completed");
+  });
+
+  it.each([
+    ["Redis is away: the wake is retried and the run stays parked", { kind: "redis-unavailable", operation: "GET decision" }, false, "suspended"],
+    ["the stored decision is corrupt: the gate runs and reports it", { kind: "internal-invariant-violated", message: "corrupt decision", context: {} }, true, "failed"],
+  ] as const)("a wake whose decision cannot be read, %s", async (_why, error, settled, status) => {
+    const { service, store, dec } = setup(twoWaveDag());
+    const runId = await startRunOrThrow(service);
+    expect((await service.processRun(store.acquireLease(runId))).ok).toBe(true);
+    dec.port.getDecision = async () => err(error);
+
+    expect((await service.processRun(store.acquireLease(runId))).ok).toBe(settled);
+    expect(store.runs.get(runId)!.status.kind).toBe(status);
+  });
+
+  it("a slice that stopped after it asked for the review parks again without asking twice", async () => {
+    const { service, store, queue, notif } = setup(twoWaveDag());
+    const runId = await startRunOrThrow(service);
+    await queue.drain();
+    await store.port.setStatus(store.acquireLease(runId), { kind: "running" });
+
+    await queue.port.enqueue(runId);
+    await queue.drain();
 
     expect(store.runs.get(runId)!.status.kind).toBe("suspended");
-    expect(notif.sent).toHaveLength(1); // not re-notified
+    expect(notif.sent).toHaveLength(1);
   });
 
   it("approve-with-edit on resume completes with the edited output", async () => {

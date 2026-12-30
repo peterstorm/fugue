@@ -10,6 +10,7 @@
  *
  * A review nobody decided while it was open (ADR-0137) settles its run failed
  * `review-expired`; a decision recorded before the gate was closed still counts.
+ * Until then a wake with no decision to act on leaves the run as it is.
  *
  * A run handed over by a stopping host (ADR-0134) is not settled: it stays
  * `running`, and its wakeup is put back for the next host.
@@ -39,6 +40,7 @@ import type { RunMetadata, RunRecord } from "./types.js";
 import { actingPrincipalOf, delegatedRunOf, reauthorizationViewOf, reauthorizationWindowOpen } from "./run-view.js";
 import { reviewWindowClosed } from "./review-window.js";
 import { notifyFailedRun, notifyReauthorization } from "./run-notices.js";
+import { runHasWork } from "./run-work.js";
 import { makeRunStoreJobLike } from "./run-store-job.js";
 import type { RunStoreJob } from "./run-store-job.js";
 import { makeOnDecisionConsumed, makeOnHumanReview } from "./human-review-hook.js";
@@ -264,13 +266,14 @@ type Slice =
   | { readonly kind: "execute" }
   | { readonly kind: "ignore"; readonly warning: string }
   | { readonly kind: "expire"; readonly status: AwaitingReauthorizationStatus }
+  | { readonly kind: "resume-review" }
   | { readonly kind: "close-review"; readonly nodeId: NodeId };
 
 const sliceOf = (record: RunMetadata, reviewWindow: DurationMs, nowMs: EpochMs): Slice =>
   match(record.status)
     .with({ kind: "queued" }, { kind: "running" }, { kind: "reauthorized" }, (): Slice => ({ kind: "execute" }))
     .with({ kind: "suspended" }, ({ nodeId }): Slice =>
-      reviewWindowClosed(record, reviewWindow, nowMs) ? { kind: "close-review", nodeId } : { kind: "execute" },
+      reviewWindowClosed(record, reviewWindow, nowMs) ? { kind: "close-review", nodeId } : { kind: "resume-review" },
     )
     .with({ kind: "completed" }, { kind: "failed" }, (): Slice => ({
       kind: "ignore",
@@ -308,6 +311,23 @@ const startSlice = async (ctx: ExecuteCtx, lease: RunLease, record: RunRecord): 
   return executeRun(ctx, lease, record, jobLikeResult.value);
 };
 
+/**
+ * A wake can come without a decision: a stopping host's, or a retried one. Running
+ * the gate again would only park the run again, and an approval naming no gate that
+ * arrives meanwhile would be refused. A decision written after this read brings its
+ * own wake. A stored decision nobody can read is left to the gate, which reports it.
+ */
+const resumeReview = async (
+  ctx: ExecuteCtx,
+  lease: RunLease,
+  record: RunRecord,
+  nowMs: EpochMs,
+): Promise<Result<ProcessRunOutcome, HostError>> => {
+  const work = await runHasWork(ctx.decisions, record, { nowMs, reviewWindow: ctx.runTtl });
+  if (!work.ok && work.error.kind !== "internal-invariant-violated") return work;
+  return work.ok && !work.value ? ok(CONTINUING) : startSlice(ctx, lease, record);
+};
+
 /** Closed before it is judged: a decision recorded first is resumed on, and none can be recorded after. */
 const closeReview = async (
   ctx: ExecuteCtx,
@@ -343,6 +363,7 @@ const processLeasedRun = async (ctx: ExecuteCtx, lease: RunLease): Promise<Resul
       return ok(CONTINUING);
     })
     .with({ kind: "expire" }, ({ status }) => expireParkedRun(ctx, lease, record, status))
+    .with({ kind: "resume-review" }, () => resumeReview(ctx, lease, record, now.value))
     .with({ kind: "close-review" }, ({ nodeId }) => closeReview(ctx, lease, record, nodeId))
     .exhaustive();
 };
