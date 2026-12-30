@@ -37,7 +37,9 @@ interface Keyed<I> {
   /**
    * Names the command, from the input alone, so that a repeat has the same key.
    * The node or tool reads it, scoped by the framework, as `ctx.idempotencyKey` and
-   * passes it to the system that deduplicates (ADR-0118).
+   * passes it to the system that deduplicates (ADR-0118). A tool's input is
+   * chosen by the model: use what identifies the command, such as an order id,
+   * and leave free text out, which a retry can word differently (ADR-0140).
    */
   readonly idempotencyKey: (input: I) => string;
   readonly safeToRepeat?: never;

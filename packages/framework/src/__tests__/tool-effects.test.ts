@@ -14,6 +14,7 @@ import { ensureToolEffects, tool, toolName } from "../llm/tools.js";
 import { createFetchNode } from "../nodes/fetch.js";
 import { createLlmWithToolsNode } from "../nodes/llm-with-tools.js";
 import { createMapNode } from "../nodes/map.js";
+import { RecordingObserver } from "../observer/observer.js";
 import { toolIdempotencyKeyFor, type KeyScope } from "../shared/idempotency-key.js";
 import { makeNodeContext } from "../shared/make-node-context.js";
 import {
@@ -144,6 +145,22 @@ describe("the key a tool receives", () => {
     expect(new Set(sent).size).toBe(2);
   });
 
+  it("is scoped by the node that runs, not by the node id its request names", async () => {
+    const { refund, sent } = refunding();
+    const helper = (id: string) => createFetchNode({
+      id, inputSchema: Order, outputSchema: Said, requires: ["llm"] as const,
+      fetch: async (_input, ctx) => {
+        const answer = await ctx.llm.sendWithTools({ system: "", user: "", model: "m", tools: [refund], schema: Said, nodeId: N("shared") }, ctx);
+        return answer.ok ? ok(answer.value.output) : answer;
+      },
+    });
+    for (const id of ["first", "second"]) {
+      const dag = defineDag({ id: "support", nodes: { [id]: helper(id) }, edges: [{ from: DAG_INPUT, to: id }], outputNodeId: id });
+      expect((await runDag(dag, ORDER, contextOf(dag))).ok).toBe(true);
+    }
+    expect(new Set(sent).size).toBe(2);
+  });
+
   it("differs for every pair of scopes that differ", async () => {
     const text = fc.constantFrom("a", "b", "a\",\"b");
     const scope = fc.record({ tenant: fc.option(text, { nil: undefined }), node: fc.constantFrom("a", "b"), tool: fc.constantFrom("a", "b"), key: text });
@@ -175,14 +192,35 @@ describe("the key a tool receives", () => {
   });
 });
 
+describe("the context a tool receives", () => {
+  it("can be copied with its key, and a tool that throws is reported to the observer", async () => {
+    const copied: unknown[] = [];
+    const failing = tool({
+      name: "refund", description: "", inputSchema: Order, outputSchema: Said, sideEffects: BY_ORDER,
+      run: async (_input, ctx) => {
+        copied.push({ ...ctx });
+        throw new Error("declined");
+      },
+    });
+    const observer = new RecordingObserver();
+    const ctx = testNodeContext({ llm: stubLlmClient, observer });
+    const result = await dispatchToolCall({ id: "c", name: "refund", input: ORDER }, [failing], ctx, N("agent"));
+    expect(result).toMatchObject({ isError: true, content: { error: "declined" } });
+    expect(copied).toMatchObject([{ runId: ctx.runId, idempotencyKey: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
+    expect(observer.events).toMatchObject([{ type: "sub-span", attributes: { "tool.error_message": "declined" } }]);
+  });
+});
+
 describe("a tool without a usable key", () => {
   it.each([
     ["an empty key", () => " "],
     ["a key function that throws", () => { throw new Error("no order"); }],
   ])("%s: the effect is not performed, and the model is told", async (_name, idempotencyKey) => {
     const { refund, sent } = refunding("refund", { kind: "writes", resource: PSP, idempotencyKey });
-    const result = await dispatchToolCall({ id: "c", name: "refund", input: ORDER }, [refund], testNodeContext({ llm: stubLlmClient }), N("agent"));
+    const observer = new RecordingObserver();
+    const result = await dispatchToolCall({ id: "c", name: "refund", input: ORDER }, [refund], testNodeContext({ llm: stubLlmClient, observer }), N("agent"));
     expect(sent).toEqual([]);
+    expect(observer.events).toMatchObject([{ type: "sub-span", attributes: { "tool.error": true, "tool.name": "refund" } }]);
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain("invalid_idempotency_key");
   });
@@ -232,6 +270,28 @@ describe("the Response Cache", () => {
     },
   );
 
+  it("stays out when one tool of several acts, also when it was added to the caller's list later", async () => {
+    const look = refunding("look", { kind: "reads", resource: PSP });
+    const { refund, sent } = refunding();
+    const { cache, stored } = memory();
+    const mixed = dagOf(agent([look.refund, refund]));
+    for (const run of ["run-1", "run-2"]) expect((await runDag(mixed, ORDER, contextOf(mixed, { cache, run }))).ok).toBe(true);
+    expect(sent).toHaveLength(2);
+    expect(stored.size).toBe(0);
+
+    const list: AnyToolDef[] = [look.refund];
+    const later = dagOf(agent(list));
+    list.push(refund);
+    const toolResults: unknown[] = [];
+    const script: FakeWithToolsScript = (_req, seen) => {
+      toolResults.push(...seen.toolResults);
+      return seen.turn === 0 ? call() : { type: "final", content: { said: "refunded" } };
+    };
+    await runDag(later, ORDER, contextOf(later, { script, cache }));
+    expect(toolResults).toMatchObject([{ isError: true, content: { error: "unknown_tool: refund" } }]);
+    expect(sent).toHaveLength(2);
+  });
+
   it("cannot be asked for with a tool that acts", () => {
     const { refund } = refunding();
     const config = { id: "agent", inputSchema: Order, outputSchema: Said, model: "m", tools: [refund], buildUser: () => "", computeCacheKey: () => "k" };
@@ -246,8 +306,10 @@ describe("a tool that does not say what it does", () => {
     ["nothing at all", undefined, /must declare sideEffects/],
     ["an unknown kind", { kind: "toString" }, /must declare sideEffects/],
     ["an effect only", { kind: "writes", resource: PSP }, /runs twice/],
-    ["both answers", { kind: "writes", resource: PSP, idempotencyKey: () => "k", safeToRepeat: "upsert" }, /keep one/],
+    ["both answers", { kind: "writes", resource: PSP, idempotencyKey: (): string => "k", safeToRepeat: "upsert" }, /keep one/],
     ["a key that is no function", { kind: "external-call", resource: PSP, idempotencyKey: "k" }, /must be a function/],
+    ["a read with a key", { kind: "reads", resource: PSP, idempotencyKey: (): string => "k" }, /changes nothing outside/],
+    ["no effect, with a reason", { kind: "none", safeToRepeat: "upsert" }, /changes nothing outside/],
     ["an empty reason", { kind: "writes", resource: PSP, safeToRepeat: " " }, /must say why/],
   ])("%s is refused by the constructor, the node and the loop", async (_name, sideEffects, problem) => {
     const untyped = { ...plain, name: toolName("t"), sideEffects: sideEffects as ToolSideEffects };

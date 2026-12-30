@@ -26,13 +26,15 @@ No DAG we know of has a tool with an effect yet, so requiring a declaration cost
 Option 3.
 
 - **Every `ToolDef` has `sideEffects`**: `none`, `reads`, `writes` or `external-call`. The last two carry `idempotencyKey` or `safeToRepeat`, never both. It does not compile without, and `tool()`, `createLlmWithToolsNode` and the loop refuse it at run time. Freshness extractors are not part of it: a tool has no place in the run's event log.
-- **A declared key reaches the tool as `ctx.idempotencyKey`**, scoped to tenant, DAG, node, map item and tool. As in ADR-0118 the run is not in the scope.
+- **A declared key reaches the tool as `ctx.idempotencyKey`**, scoped to tenant, DAG, node, map item and tool. As in ADR-0118 the run is not in the scope. The runtime puts the DAG and the node on the context; the node id in a request is the caller's word, and two nodes that share a helper could give the same one.
 - **The key is made from the input the model chose.** On a retry the model can word its call differently, so the key function should name the command by what identifies it, such as an order id, and leave free text out.
-- **An unusable key does not fail the node.** The effect is not performed, and the model is told why, as with an invalid input. A node's key comes from the DAG's data, but here an empty id is the model's own mistake, which it can correct.
-- **A node with a tool that writes or makes an external call does not use the Response Cache**, and refuses `computeCacheKey`. A cached answer would claim an effect that did not happen. Nodes whose tools only read are cached as before.
+- **An unusable key does not fail the node.** The effect is not performed, and the model is told why, as with an invalid input. The run's observer hears of it as of a tool that threw. A node's key comes from the DAG's data, but here an empty id is the model's own mistake, which it can correct.
+- **A node with a tool that writes or makes an external call does not use the Response Cache**, and refuses `computeCacheKey`. A cached answer would claim an effect that did not happen. Nodes whose tools only read are cached as before. The node copies its list of tools, so an effect cannot be added after this was decided.
 - **A tool never sees the key of the node that runs it.** A hand-written node can have an effect of its own and also run a loop. Two effects with one key would be taken for one command.
 - **The tool's span says what it does** and holds the key's digest, so a trace can be matched with the receiving system's log.
 - **The declaration is not part of the behaviour manifest or the cache key.** The model does not see it, and stored outputs stay valid.
+
+- **An `LlmClient` outside the framework runs its tools through `dispatchToolCallsWithSpans`**, which is exported for that. A tool in a list cannot be called without a cast.
 
 ## Consequences
 
@@ -43,4 +45,4 @@ Option 3.
 
 ## Verified by
 
-- `packages/framework/src/__tests__/tool-effects.test.ts`: the same key over retries with a differently worded call; other keys for another tenant, DAG, node, map item and tool; the Response Cache per kind; every bad declaration refused in all three places.
+- `packages/framework/src/__tests__/tool-effects.test.ts`: the same key over retries with a differently worded call; the node's own id wins over the request's; other keys for another tenant, DAG, node, map item and tool; the Response Cache per kind; every bad declaration refused in all three places.

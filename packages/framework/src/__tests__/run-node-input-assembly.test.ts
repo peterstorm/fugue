@@ -1,14 +1,17 @@
-// Input assembly at the actual node-dispatch seam: 0/1/many required sources
-// and optional sources. A plain child-dispatch fake refuses unexpected maps.
+// The node-dispatch seam called directly: input assembly from 0/1/many required
+// and optional sources, and what each refusal returns and emits. A plain
+// child-dispatch fake refuses unexpected maps.
 import { describe, it, expect } from "bun:test";
 import { z } from "zod";
 import { N, D } from "./_id-helpers.js";
 import { runNodeShared } from "../dag-runtime/run-node.js";
-import { ok } from "../types/result.js";
-import type { NodeDef } from "../types/node.js";
+import { err, ok } from "../types/result.js";
+import type { Capability, NodeDef } from "../types/node.js";
+import type { FrameworkError } from "../types/errors.js";
 import type { NodeId } from "../types/ids.js";
 import { makeNodeContext } from "../shared/index.js";
 import { validateCapabilities } from "../shared/capabilities.js";
+import { RecordingObserver } from "../observer/observer.js";
 import { ordinaryExecution } from "./_execution-scope.js";
 
 const echoNode: NodeDef<unknown, unknown> = {
@@ -41,5 +44,51 @@ describe("runNodeShared input assembly", () => {
     const { result } = await runNodeShared(echoNode, ctx, D("d"), outputs,
       { required: test.required, optional: test.optional }, ordinaryExecution);
     expect(result).toEqual(ok(test.expected));
+  });
+});
+
+describe("runNodeShared refusals", () => {
+  const run = async (over: Partial<NodeDef<unknown, unknown, FrameworkError, readonly Capability[]>>, opts: Parameters<typeof runNodeShared>[6]) => {
+    const observer = new RecordingObserver();
+    const { result } = await runNodeShared({ ...echoNode, ...over }, { ...ctx, observer }, D("d"), new Map(),
+      { required: [], optional: [] }, ordinaryExecution, opts);
+    return { result, events: observer.events };
+  };
+
+  it("returns the checkpointed value without running the node, and refuses one its schema no longer accepts", async () => {
+    let runs = 0;
+    const node = { outputSchema: z.number(), run: async () => { runs += 1; return ok(0); } };
+
+    const replayed = await run(node, { checkpoint: new Map([["echo", 7]]) });
+    expect(replayed.result).toEqual(ok(7));
+    expect(replayed.events).toMatchObject([{ type: "node-skipped", reason: "checkpoint" }]);
+
+    const refused = await run(node, { checkpoint: new Map([["echo", "seven"]]) });
+    expect(refused.result).toMatchObject({ ok: false, error: { kind: "validation", nodeId: "echo" } });
+    expect(refused.events).toMatchObject([{ type: "node-error", error: expect.stringContaining("checkpoint replay rejected") }]);
+    expect(runs).toBe(0);
+  });
+
+  it("emits the error a node returned", async () => {
+    const error = { kind: "transient", nodeId: N("echo"), message: "later" } as const;
+    const failed = await run({ run: async () => err(error) }, {});
+    expect(failed.result).toEqual(err(error));
+    expect(failed.events).toMatchObject([{ type: "node-start" }, { type: "node-error", frameworkError: error }]);
+  });
+
+  it("refuses the node when the broker throws on being asked what it provides", async () => {
+    let ran = false;
+    const failed = await run({ requires: ["http"], run: async () => { ran = true; return ok(1); } }, {
+      minting: {
+        broker: { provides: () => { throw new Error("hostile provides"); }, mintFor: async () => { throw new Error("minted"); } },
+        origin: { kind: "agent", agentClientId: "agent-x" },
+        meterLlm: () => { throw new Error("metered"); },
+      },
+    });
+    expect(failed.result).toMatchObject({ ok: false, error: {
+      kind: "node-crash", retriability: "non-retriable", message: expect.stringContaining("hostile provides"),
+    } });
+    expect(failed.events).toMatchObject([{ type: "node-start" }, { type: "node-error" }]);
+    expect(ran).toBe(false);
   });
 });

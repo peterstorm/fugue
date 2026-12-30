@@ -27,6 +27,8 @@ export {
 } from "./prompt-cache.js";
 export type { ToolDefInput } from "./tools.js";
 export { assertValidToolName, ensureToolEffects, ensureToolNames, tool, toolName } from "./tools.js";
+export type { ToolCall, ToolDispatchResult } from "./tool-dispatch.js";
+export { dispatchToolCallsWithSpans } from "./tool-dispatch.js";
 export {
   withLlmSpan,
   withToolSpan,

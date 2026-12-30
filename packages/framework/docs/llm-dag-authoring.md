@@ -734,7 +734,8 @@ const refundOrder = tool({
 
 - **Leave free text out of the key.** The model chooses the input, and can word
   `note` differently on a retry. A key made from it would refund twice.
-- The key is scoped like a node's, and also to the tool.
+- The key is scoped like a node's, and also to the tool's name. Renaming a tool
+  changes its keys, so let runs in flight finish first.
 - With a key that is empty, or a key function that throws, the tool does not run
   and the model is told why.
 - A node with such a tool does not use the Response Cache, since a cached answer

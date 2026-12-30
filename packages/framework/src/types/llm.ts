@@ -111,7 +111,9 @@ export interface LlmResponse<O> extends TokenUsage {
 
 /**
  * The context passed to a tool body. Tools run inside an LLM node, so `ctx.llm`
- * is non-null; `ctx.idempotencyKey` is there when the tool declares a key.
+ * is non-null. `ctx.idempotencyKey` is there when the tool declares a key; it is
+ * scoped like a node's and also to the tool, and is the same on a retry when
+ * the key function returns the same string for what the model asked then.
  */
 export type ToolContext<S extends ToolSideEffects<never> = UnkeyedToolSideEffects> =
   EffectNodeContext<readonly ["llm"], S>;
@@ -174,7 +176,10 @@ export interface SendWithToolsRequest<O> {
    * `any` forces a tool call on the first turn; `none` disables tools.
    */
   readonly toolChoice?: "auto" | "any" | "none" | undefined;
-  /** DAG node identifier for error attribution. */
+  /**
+   * The DAG node that runs the loop, for error attribution. Tool keys use the
+   * context's `nodeId`, and this one only outside a DAG.
+   */
   readonly nodeId: NodeId;
 }
 

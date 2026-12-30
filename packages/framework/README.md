@@ -73,7 +73,7 @@ Built-in node factories (each declares its capability `requires`):
 - `LlmClient`, `LlmRequest`, `LlmResponse`, `SendWithToolsRequest` — client contracts.
 - `AnthropicLlmClient`, `OpenAILlmClient` — production clients. Both map provider-specific rate-limit errors to `Err({ kind: "transient" })`.
 - `FakeLlmClient` plus `FakeResponseProvider`, `FakeToolUseTurn`, `FakeFinalTurn`, `FakeWithToolsScript` — deterministic test client.
-- `ToolDef`, `AnyToolDef`, `tool`, `assertValidToolName`, `ensureToolNames`, `ensureToolEffects` — typed tool-call surface (ADR 0012, ADR 0140).
+- `ToolDef`, `AnyToolDef`, `tool`, `assertValidToolName`, `ensureToolNames`, `ensureToolEffects`, `dispatchToolCallsWithSpans` — typed tool-call surface (ADR 0012, ADR 0140).
 - `withLlmSpan`, `withToolSpan`, `setLlmUsageAttributes`, `setToolIoAttributes`, `LlmSpanMeta`, `ToolSpanMeta` — span helpers for custom LLM integrations.
 - `computeCostUsd`, `PRICE_TABLE` — cost-attribution utilities.
 

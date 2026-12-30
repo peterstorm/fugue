@@ -126,7 +126,7 @@ const parseCache = (
     : err(requestBoundaryError("request.cache is not a valid cache policy"));
 };
 
-/** Typed over the tool's own fields: one that is added there fails to compile until it is parsed here. */
+/** The fields a tool has. A new one fails to compile until it is listed here; parse it in `parseTool` too. */
 const TOOL_FIELDS: Readonly<Record<keyof AnyToolDef, true>> = {
   name: true, description: true, inputSchema: true, outputSchema: true, sideEffects: true, run: true,
 };
@@ -158,39 +158,44 @@ const parseTool = (value: unknown, index: number): Result<unknown, FrameworkErro
 
 type RequestKind = "structured" | "tools";
 
-const snapshotRequest = <T extends LlmRequest<unknown> | SendWithToolsRequest<unknown>>(
-  request: T,
-  kind: RequestKind,
-): Result<T, FrameworkError> => {
-  const outer = snapshotDataObject(request, "request");
-  if (!outer.ok) return outer;
-  const source = outer.value;
-  const replacements = new Map<PropertyKey, unknown>();
+type RequestFields = Readonly<Record<PropertyKey, unknown>>;
 
+/** Fields whose parsed value replaces the caller's in the snapshot. */
+type Replacements = ReadonlyMap<PropertyKey, unknown>;
+
+const checkTextFields = (source: RequestFields): FrameworkError | undefined => {
   for (const key of ["system", "user", "model"] as const) {
     const value = requiredData(source, key);
-    if (!value.ok) return value;
+    if (!value.ok) return value.error;
     if (typeof value.value !== "string" || (key === "model" && value.value.length === 0)) {
-      return err(requestBoundaryError(
+      return requestBoundaryError(
         `request.${key} must be ${key === "model" ? "a non-empty string" : "a string"}`,
-      ));
+      );
     }
   }
+  return undefined;
+};
 
-  const rawNodeId = requiredData(source, "nodeId");
-  if (!rawNodeId.ok) return rawNodeId;
-  if (typeof rawNodeId.value !== "string") {
-    return err(requestBoundaryError("request.nodeId must be a string"));
-  }
-  const parsedNodeId = tryNodeId(rawNodeId.value);
-  if (!parsedNodeId.ok) return err(requestBoundaryError(`request.nodeId invalid: ${parsedNodeId.error}`));
-  replacements.set("nodeId", parsedNodeId.value);
+const parseRequestNodeId = (source: RequestFields): Result<unknown, FrameworkError> => {
+  const raw = requiredData(source, "nodeId");
+  if (!raw.ok) return raw;
+  if (typeof raw.value !== "string") return err(requestBoundaryError("request.nodeId must be a string"));
+  const parsed = tryNodeId(raw.value);
+  return parsed.ok ? parsed : err(requestBoundaryError(`request.nodeId invalid: ${parsed.error}`));
+};
 
+/** The fields both operations have. */
+const parseCommonFields = (source: RequestFields, kind: RequestKind): Result<Replacements, FrameworkError> => {
+  const textProblem = checkTextFields(source);
+  if (textProblem !== undefined) return err(textProblem);
+  const nodeId = parseRequestNodeId(source);
+  if (!nodeId.ok) return nodeId;
   const rawSchema = requiredData(source, "schema");
   if (!rawSchema.ok) return rawSchema;
   const schema = parseSchema(rawSchema.value);
   if (!schema.ok) return schema;
 
+  const replacements = new Map<PropertyKey, unknown>([["nodeId", nodeId.value]]);
   if (source.thinking !== undefined) {
     const thinking = parseThinking(source.thinking);
     if (!thinking.ok) return thinking;
@@ -201,51 +206,72 @@ const snapshotRequest = <T extends LlmRequest<unknown> | SendWithToolsRequest<un
     if (!cache.ok) return cache;
     replacements.set("cache", cache.value);
   }
-  if (source.signal !== undefined &&
-      (typeof source.signal !== "object" || source.signal === null)) {
-    return err(requestBoundaryError("request.signal must be an object when present"));
+  return source.signal !== undefined && (typeof source.signal !== "object" || source.signal === null)
+    ? err(requestBoundaryError("request.signal must be an object when present"))
+    : ok(replacements);
+};
+
+const parseStructuredFields = (source: RequestFields): Result<Replacements, FrameworkError> => {
+  if (source.temperature !== undefined &&
+      (typeof source.temperature !== "number" ||
+        !Number.isFinite(source.temperature) ||
+        source.temperature < 0 ||
+        source.temperature > 1)) {
+    return err(requestBoundaryError("request.temperature must be finite and between 0 and 1"));
   }
-
-  if (kind === "structured") {
-    if (source.temperature !== undefined &&
-        (typeof source.temperature !== "number" ||
-          !Number.isFinite(source.temperature) ||
-          source.temperature < 0 ||
-          source.temperature > 1)) {
-      return err(requestBoundaryError("request.temperature must be finite and between 0 and 1"));
-    }
-    if (source.tracer !== undefined && source.tracer !== null && typeof source.tracer !== "object") {
-      return err(requestBoundaryError("request.tracer must be an object or null when present"));
-    }
-  } else {
-    const rawTools = requiredData(source, "tools");
-    if (!rawTools.ok) return rawTools;
-    const tools = snapshotDataArray(rawTools.value, "request.tools");
-    if (!tools.ok) return tools;
-    const parsedTools: unknown[] = [];
-    for (const [index, tool] of tools.value.entries()) {
-      const parsed = parseTool(tool, index);
-      if (!parsed.ok) return parsed;
-      parsedTools.push(parsed.value);
-    }
-    replacements.set("tools", Object.freeze(parsedTools));
-
-    if (source.maxIterations !== undefined &&
-        (!Number.isSafeInteger(source.maxIterations) || (source.maxIterations as number) <= 0)) {
-      return err(requestBoundaryError("request.maxIterations must be a positive safe integer"));
-    }
-    if (source.deadlineMs !== undefined &&
-        (typeof source.deadlineMs !== "number" ||
-          !Number.isFinite(source.deadlineMs) ||
-          source.deadlineMs <= 0)) {
-      return err(requestBoundaryError("request.deadlineMs must be a positive finite number"));
-    }
-    if (source.toolChoice !== undefined &&
-        source.toolChoice !== "auto" && source.toolChoice !== "any" && source.toolChoice !== "none") {
-      return err(requestBoundaryError("request.toolChoice must be auto, any, or none"));
-    }
+  if (source.tracer !== undefined && source.tracer !== null && typeof source.tracer !== "object") {
+    return err(requestBoundaryError("request.tracer must be an object or null when present"));
   }
+  return ok(new Map());
+};
 
+const parseTools = (source: RequestFields): Result<readonly unknown[], FrameworkError> => {
+  const raw = requiredData(source, "tools");
+  if (!raw.ok) return raw;
+  const tools = snapshotDataArray(raw.value, "request.tools");
+  if (!tools.ok) return tools;
+  const parsedTools: unknown[] = [];
+  for (const [index, tool] of tools.value.entries()) {
+    const parsed = parseTool(tool, index);
+    if (!parsed.ok) return parsed;
+    parsedTools.push(parsed.value);
+  }
+  return ok(Object.freeze(parsedTools));
+};
+
+const parseToolLoopFields = (source: RequestFields): Result<Replacements, FrameworkError> => {
+  const tools = parseTools(source);
+  if (!tools.ok) return tools;
+  if (source.maxIterations !== undefined &&
+      (!Number.isSafeInteger(source.maxIterations) || (source.maxIterations as number) <= 0)) {
+    return err(requestBoundaryError("request.maxIterations must be a positive safe integer"));
+  }
+  if (source.deadlineMs !== undefined &&
+      (typeof source.deadlineMs !== "number" ||
+        !Number.isFinite(source.deadlineMs) ||
+        source.deadlineMs <= 0)) {
+    return err(requestBoundaryError("request.deadlineMs must be a positive finite number"));
+  }
+  if (source.toolChoice !== undefined &&
+      source.toolChoice !== "auto" && source.toolChoice !== "any" && source.toolChoice !== "none") {
+    return err(requestBoundaryError("request.toolChoice must be auto, any, or none"));
+  }
+  return ok(new Map([["tools", tools.value]]));
+};
+
+const snapshotRequest = <T extends LlmRequest<unknown> | SendWithToolsRequest<unknown>>(
+  request: T,
+  kind: RequestKind,
+): Result<T, FrameworkError> => {
+  const outer = snapshotDataObject(request, "request");
+  if (!outer.ok) return outer;
+  const source = outer.value;
+  const common = parseCommonFields(source, kind);
+  if (!common.ok) return common;
+  const own = kind === "structured" ? parseStructuredFields(source) : parseToolLoopFields(source);
+  if (!own.ok) return own;
+
+  const replacements: Replacements = new Map([...common.value, ...own.value]);
   const snapshot: Record<PropertyKey, unknown> = Object.create(null);
   for (const key of Reflect.ownKeys(source)) {
     Object.defineProperty(snapshot, key, {
@@ -290,6 +316,7 @@ const snapshotPricingModel = (pricingModel: LlmPricingModel): LlmPricingModel =>
   }
   if (kind === "fixed" && hasExactly(["kind", "model"])) {
     const model = tryLlmModelId(dataValue("model"));
+    // unread-failure: the throw below names both shapes that are accepted
     if (model.ok) return Object.freeze({ kind: "fixed", model: model.value });
   }
   throw new TypeError("LLM pricing model must be exactly request or fixed with a non-empty model");

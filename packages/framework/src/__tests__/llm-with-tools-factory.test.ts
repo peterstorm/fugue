@@ -5,23 +5,15 @@ import { createLlmWithToolsNode } from "../nodes/llm-with-tools.js";
 import { createLlmNode } from "../nodes/llm.js";
 import { ok } from "../types/result.js";
 import type { NodeContext } from "../types/node.js";
-import type { LlmClient, ToolDef } from "../types/llm.js";
-import { tool } from "../llm/tools.js";
-import { stubSendWithTools } from "./_llm-mocks.js";
+import type { LlmClient } from "../types/llm.js";
+import { lookupTool, stubSendWithTools } from "./_llm-mocks.js";
 import { N } from "./_id-helpers.js";
 import { testNodeContext } from "./_context-factories.js";
 
 const InputSchema = z.object({ customerId: z.string() });
 const OutputSchema = z.object({ greeting: z.string() });
 
-const makeTool = (): ToolDef<unknown, unknown> => tool({
-  name: "lookup",
-  description: "test tool",
-  inputSchema: z.object({ id: z.string() }),
-  outputSchema: z.object({ found: z.boolean() }),
-  sideEffects: { kind: "none" },
-  run: async () => ({ found: true }),
-}) as ToolDef<unknown, unknown>;
+const lookup = lookupTool("lookup", async () => ({ found: true }));
 
 describe("createLlmWithToolsNode — factory", () => {
   it("returns cached value without calling sendWithTools when cache hit", async () => {
@@ -46,7 +38,7 @@ describe("createLlmWithToolsNode — factory", () => {
       inputSchema: InputSchema,
       outputSchema: OutputSchema,
       model: "fake-model",
-      tools: [makeTool()],
+      tools: [lookup],
       system: "You are a greeter.",
       buildUser: (input) => `say hi to ${input.customerId}`,
     });
@@ -98,7 +90,7 @@ describe("createLlmWithToolsNode — factory", () => {
       inputSchema: InputSchema,
       outputSchema: OutputSchema,
       model: "fake-model",
-      tools: [makeTool()],
+      tools: [lookup],
       system: "You are a greeter.",
       buildUser: (input) => `say hi to ${input.customerId}`,
     });
@@ -165,7 +157,7 @@ describe("node factories — the `cache` config reaches the request (FR-PC-001)"
       inputSchema: InputSchema,
       outputSchema: OutputSchema,
       model: "fake-model",
-      tools: [makeTool()],
+      tools: [lookup],
       system: "You are a greeter.",
       buildUser: (input) => `say hi to ${input.customerId}`,
       cache: policy,
@@ -182,7 +174,7 @@ describe("node factories — the `cache` config reaches the request (FR-PC-001)"
       inputSchema: InputSchema,
       outputSchema: OutputSchema,
       model: "fake-model",
-      tools: [makeTool()],
+      tools: [lookup],
       system: "You are a greeter.",
       buildUser: (input) => `say hi to ${input.customerId}`,
     });

@@ -125,10 +125,19 @@ describe("toolUseLoop", () => {
     if (result.ok) expect(result.value.output).toEqual({ answer: "fenced" });
   });
 
+  test("a tool that does not say what a repeat does is refused before the model is asked", async () => {
+    let asked = 0;
+    const provider: ToolLoopProvider = { ...infiniteToolProvider(), call: async () => { asked++; throw new Error("asked"); } };
+    const undeclared = { ...someTool, sideEffects: { kind: "writes", resource: "db" } as never };
+    const result = await toolUseLoop(provider, { ...fiveTurns, tools: [undeclared] }, makeCtx());
+    expect(result).toMatchObject({ ok: false, error: { kind: "validation", message: expect.stringContaining("runs twice") } });
+    expect(asked).toBe(0);
+  });
+
   test("iteration limit exhausted → non-retriable error, carrying accumulated usage", async () => {
     const result = await toolUseLoop(
       infiniteToolProvider(), // 5 in / 5 out per turn
-      { nodeId: N("n1"), model: "m", schema, tools: [{ name: toolName("tool"), description: "t", inputSchema: z.object({}), outputSchema: z.string(), sideEffects: { kind: "none" }, run: async () => ok("") }], maxIterations: 3 },
+      { ...fiveTurns, maxIterations: 3 },
       makeCtx(),
     );
     expect(result.ok).toBe(false);
@@ -163,10 +172,7 @@ describe("toolUseLoop", () => {
     const result = await toolUseLoop(
       provider,
       {
-        nodeId: N("n1"),
-        model: "m",
-        schema,
-        tools: [{ name: toolName("tool"), description: "t", inputSchema: z.object({}), outputSchema: z.string(), sideEffects: { kind: "none" }, run: async () => ok("") }],
+        ...fiveTurns,
         maxIterations: 100,
         deadlineMs: 1200, // deadline at time 2200
         now: nowFn,

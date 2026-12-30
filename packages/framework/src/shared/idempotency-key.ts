@@ -1,6 +1,7 @@
 // The key a node, or a tool that a model calls, receives for its declared effect
-// (ADR-0118, ADR-0140). Everything in its scope is the same on a retry and on a
-// resume, so the key is too.
+// (ADR-0118, ADR-0140). Its scope is the same on a retry and on a resume, so the
+// key is too when the author's function returns the same string. A tool's input
+// is chosen by the model and can differ.
 
 import { createHash } from "node:crypto";
 import type { FrameworkError } from "../types/errors.js";

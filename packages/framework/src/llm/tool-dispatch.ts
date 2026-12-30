@@ -13,7 +13,8 @@ import { dispatchEvent } from "../observer/dispatch.js";
  * `requires: ["llm"]`, so a null `ctx.llm` fails here with a clear message
  * instead of as a `null.method()` crash deep inside a tool. The key replaces the
  * one a hand-written node may hold for its own effect: two effects with one key
- * would be taken for the same command.
+ * would be taken for the same command. That key is not read here, because
+ * `crashMatrix` reports a node that never reads its own.
  */
 const asToolContext = (ctx: NodeContext, idempotencyKey: string | undefined): ToolContext<ToolSideEffects<never>> => {
   if (!ctx.llm) {
@@ -22,7 +23,11 @@ const asToolContext = (ctx: NodeContext, idempotencyKey: string | undefined): To
         `The LLM-with-tools node must declare requires: ["llm"].`,
     );
   }
-  return { ...ctx, idempotencyKey } as ToolContext<ToolSideEffects<never>>;
+  const fields = Object.getOwnPropertyDescriptors(ctx);
+  return Object.create(Object.getPrototypeOf(ctx), {
+    ...fields,
+    idempotencyKey: { value: idempotencyKey, enumerable: true },
+  }) as ToolContext<ToolSideEffects<never>>;
 };
 
 export interface ToolCall {
@@ -48,6 +53,25 @@ const errResult = (
   isError: true,
 });
 
+/** Tell the run's observer that a tool did not do what the model asked. */
+const reportToolError = (call: ToolCall, ctx: NodeContext, message: string): void =>
+  // dispatchEvent isolates observer failures from the original tool error.
+  dispatchEvent(ctx.observer, {
+    type: "sub-span",
+    runId: ctx.runId,
+    dagId: ctx.dagId,
+    nodeId: nodeId(`tool:${call.name}`),
+    parentSpanId: call.id,
+    kind: "CHAIN",
+    timestamp: new Date(),
+    duration: 0,
+    attributes: {
+      "tool.error": true,
+      "tool.name": call.name,
+      "tool.error_message": message,
+    },
+  });
+
 /**
  * Run a single tool call through Zod input validation, its idempotency key,
  * execution, and Zod output validation. Failures at any stage become an
@@ -72,10 +96,11 @@ export async function dispatchToolCall(
   // The tool's own schema parsed it, so it is the input its functions take.
   const input = inputParse.data as never;
 
-  const keyed = toolIdempotencyKeyFor(ctx, caller, tool, input);
+  const keyed = toolIdempotencyKeyFor(ctx, ctx.nodeId ?? caller, tool, input);
   if (!keyed.ok) {
     const message = formatFrameworkError(keyed.error);
     ctx.logger.warn(`[tool-dispatch] Tool '${call.name}' was not run: ${message}`);
+    reportToolError(call, ctx, message);
     return errResult(call, `invalid_idempotency_key: ${message}`);
   }
   setToolEffectAttributes(tool.sideEffects, keyed.value);
@@ -99,27 +124,17 @@ export async function dispatchToolCall(
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     ctx.logger.warn(`[tool-dispatch] Tool '${call.name}' threw: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
-    // dispatchEvent isolates observer failures from the original tool error.
-    dispatchEvent(ctx.observer, {
-      type: "sub-span",
-      runId: ctx.runId,
-      dagId: ctx.dagId,
-      nodeId: nodeId(`tool:${call.name}`),
-      parentSpanId: call.id,
-      kind: "CHAIN",
-      timestamp: new Date(),
-      duration: 0,
-      attributes: {
-        "tool.error": true,
-        "tool.name": call.name,
-        "tool.error_message": message,
-      },
-    });
+    reportToolError(call, ctx, message);
     return errResult(call, message);
   }
 }
 
-/** Dispatch a batch of `opts.nodeId`'s tool calls in parallel, each under a TOOL span carrying its I/O. */
+/**
+ * Dispatch a batch of tool calls in parallel, each under a TOOL span carrying
+ * its I/O. An `LlmClient` of your own runs its tools with this: it parses the
+ * input and gives each tool its scoped key. `opts.nodeId` scopes the keys only
+ * when `ctx` comes from outside a DAG.
+ */
 export async function dispatchToolCallsWithSpans(
   calls: readonly ToolCall[],
   tools: readonly AnyToolDef[],
