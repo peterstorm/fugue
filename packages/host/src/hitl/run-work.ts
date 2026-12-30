@@ -1,7 +1,7 @@
 /**
  * Whether a run has something to do now: the one rule behind the worker's own
- * reconciliation (which run to wake) and the supervisor's (which tenant needs a
- * worker, ADR-0135). Two copies would leave a run that one side waits for and the
+ * reconciliation (which run to wake), its handling of a wake at a review, and the
+ * supervisor's (which tenant needs a worker, ADR-0135). Two copies would leave a run that one side waits for and the
  * other never starts.
  */
 
