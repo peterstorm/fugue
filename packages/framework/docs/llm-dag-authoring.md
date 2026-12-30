@@ -437,12 +437,14 @@ createLlmNode<I, O>({
 The provider holds the model to `outputSchema` while it writes, and Zod checks the
 answer. With Claude this covers objects, arrays, enums, unions and nullable or
 optional fields. A range, length or pattern is told to the model, and only Zod
-checks it. Some schemas cannot be enforced and are written into the prompt as a
-whole:
+checks it. A schema that converts is asked for as what it takes in: the string
+of a string-to-boolean codec. With Claude, a schema that cannot be enforced is written into the
+prompt as a whole. The OpenAI client has no such fallback. This is so for:
 
 - `z.record`, `z.looseObject` and `.catchall`: use an array of `{ key, value }`;
 - `z.date`, `z.unknown` and `z.any`: use `z.iso.date()`, or a real type;
-- `z.tuple`, recursive schemas and schemas with a `.meta({ id })`.
+- `z.tuple`, recursive schemas and schemas with a `.meta({ id })`;
+- an intersection that Zod cannot merge into one object: use `.extend`.
 
 Prefer a required `.nullable()` field to an optional one: a model can leave out an
 optional field although it had a value for it. Write enum values in lower case:

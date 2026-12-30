@@ -18,7 +18,7 @@ const STRING_FORMATS: ReadonlySet<unknown> = new Set([
  */
 const NOT_EXPRESSIBLE = ["$ref", "allOf", "not", "prefixItems"] as const;
 
-/** Keywords that the translated schema carries itself; every other one becomes a note. */
+/** Keywords that a shape always carries itself, or refuses. `isNote` decides about the others. */
 const CARRIED: ReadonlySet<string> = new Set([
   "type", "enum", "const", "properties", "required", "additionalProperties", "items", "anyOf", "oneOf",
   "title", "description", "default",

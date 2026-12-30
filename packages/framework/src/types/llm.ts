@@ -27,9 +27,9 @@ export type ToolName = string & { readonly [__toolNameBrand]: void };
 export type CacheTtl = "5m" | "1h";
 
 /**
- * Cache policy for a single-shot call. `static-prefix` asserts the tools and
- * system prompt are stable across calls (caching is a prefix match over
- * `tools → system → messages`). Omitted or `none` emits no `cache_control`
+ * Cache policy for a single-shot call. `static-prefix` asserts the system
+ * prompt, and a tool loop's tools, are stable across calls (caching is a prefix
+ * match over `tools → system → messages`). Omitted or `none` emits no `cache_control`
  * (FR-PC-004); opt-in because a unique prefix pays the write premium for nothing.
  */
 export type SingleShotCachePolicy =
@@ -174,7 +174,8 @@ export interface SendWithToolsRequest<O> {
   readonly cache?: ConversationCachePolicy | undefined;
   /**
    * Tool-choice hint. Default `auto` (model decides).
-   * `any` forces a tool call on the first turn; `none` disables tools. Claude
+   * `any` forces a tool call on every turn, so the loop cannot end with an
+   * answer; `none` disables tools. Claude
    * models from Opus 5.5, Sonnet 5.5 and Fable 5.1 on refuse `any` with a 400:
    * ask for the tool in the prompt.
    */

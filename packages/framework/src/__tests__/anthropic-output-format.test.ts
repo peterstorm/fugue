@@ -2,9 +2,9 @@ import { describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
 import { z } from "zod";
 import { anthropicOutputFormat } from "../llm/anthropic-output-format.js";
-import { zodToJsonSchema } from "../llm/zod-schema.js";
+import { zodToJsonSchema, zodToWrittenSchema } from "../llm/zod-schema.js";
 
-const formatOf = (schema: z.ZodType) => anthropicOutputFormat(zodToJsonSchema(schema))?.schema;
+const formatOf = (schema: z.ZodType) => anthropicOutputFormat(zodToWrittenSchema(schema))?.schema;
 
 /** The translated schema of one field, for the tests that are about a field. */
 const fieldOf = (field: z.ZodType) => {
@@ -48,6 +48,27 @@ describe("anthropicOutputFormat", () => {
     expect(fieldOf(field)).toEqual(expected);
   });
 
+  // Zod reads the input, so asking for the output type would fail every answer.
+  it.each<[string, z.ZodType, unknown]>([
+    ["stringbool", z.stringbool(), { type: "string" }],
+    ["a transform", z.string().transform((text) => text.length), { type: "string" }],
+    ["a pipe to another type", z.string().transform(Number).pipe(z.number()), { type: "string" }],
+    ["a default before a transform", z.string().default("x").transform(Number), { type: "string", default: "x" }],
+  ])("asks for the input of %s", (_, field, expected) => {
+    expect(fieldOf(field)).toEqual(expected);
+  });
+
+  it("asks for every field with a default, and closes nested objects", () => {
+    const field = z.object({
+      a: z.string().default("x"),
+      b: z.string().optional(),
+      c: z.string(),
+      d: z.string().default("x").optional(),
+      e: z.string().transform((text): string | undefined => text).pipe(z.string().optional()),
+    });
+    expect(fieldOf(field)).toMatchObject({ required: ["a", "c", "e"], additionalProperties: false });
+  });
+
   it("enforces a date-time, and says which zone Zod wants", () => {
     expect(fieldOf(z.iso.datetime())).toEqual({
       type: "string",
@@ -85,6 +106,7 @@ describe("anthropicOutputFormat", () => {
     ["an object with open keys", z.looseObject({ a: z.string() })],
     ["an object with a catchall", z.object({ a: z.string() }).catchall(z.number())],
     ["a tuple", z.tuple([z.string(), z.number()])],
+    ["a tuple with a rest", z.tuple([z.string()], z.number())],
     ["a recursive type", Tree],
     ["a value that cannot exist", z.never()],
   ];
@@ -118,12 +140,13 @@ describe("anthropicOutputFormat", () => {
       fc.integer({ min: 0, max: 9 }).map((value): Case => ({ schema: z.int().min(0).max(9), value })),
       fc.constantFrom("x", "y").map((value): Case => ({ schema: z.enum(["x", "y"]), value })),
       fc.boolean().map((value): Case => ({ schema: z.boolean(), value })),
+      tie("node").map(({ schema, value }): Case => ({ schema: schema.default(value), value })),
       tie("node").chain(({ schema, value }) =>
         fc.array(fc.constant(value), { maxLength: 3 }).map((values): Case => ({ schema: z.array(schema).max(3), value: values }))),
       fc.tuple(tie("node"), fc.boolean()).map(([{ schema, value }, isNull]): Case => ({ schema: schema.nullable(), value: isNull ? null : value })),
       fc.tuple(tie("node"), tie("node")).map(([left, right]): Case => ({ schema: z.union([left.schema, right.schema]), value: right.value })),
-      fc.dictionary(key, fc.tuple(tie("node"), fc.boolean()), { maxKeys: 4 }).map((fields): Case => ({
-        schema: z.object(Object.fromEntries(Object.entries(fields).map(([name, [{ schema }, optional]]) => [name, optional ? schema.optional() : schema]))),
+      fc.tuple(fc.dictionary(key, fc.tuple(tie("node"), fc.boolean()), { maxKeys: 4 }), fc.constantFrom(z.object, z.strictObject)).map(([fields, object]): Case => ({
+        schema: object(Object.fromEntries(Object.entries(fields).map(([name, [{ schema }, optional]]) => [name, optional ? schema.optional() : schema]))),
         value: Object.fromEntries(Object.entries(fields).filter(([, [, optional]]) => !optional).map(([name, [{ value }]]) => [name, value])),
       })),
     ),
@@ -136,6 +159,19 @@ describe("anthropicOutputFormat", () => {
         const format = formatOf(schema);
         if (format === undefined) throw new Error("every generated schema is expressible");
         expect(z.fromJSONSchema(format as Parameters<typeof z.fromJSONSchema>[0]).safeParse(value).success).toBe(true);
+      }),
+    );
+  });
+
+  it("keeps the key order of a strict object, which a prompt cache matches", () => {
+    const schema = z.strictObject({ a: z.string().default("x") });
+    expect(Object.keys(zodToWrittenSchema(schema))).toEqual(Object.keys(zodToJsonSchema(schema)));
+  });
+
+  it("asks for the same as Zod's output when the schema converts nothing", async () => {
+    await fc.assert(
+      fc.property(node, ({ schema }) => {
+        expect(JSON.stringify(zodToWrittenSchema(schema))).toBe(JSON.stringify(zodToJsonSchema(schema)));
       }),
     );
   });

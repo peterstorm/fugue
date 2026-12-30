@@ -17,6 +17,9 @@ import {
   GEN_AI_AGENT_NAME,
   GEN_AI_OPERATION_NAME,
   GEN_AI_PROVIDER_NAME,
+  GEN_AI_REQUEST_MAX_TOKENS,
+  GEN_AI_REQUEST_TEMPERATURE,
+  GEN_AI_RESPONSE_FINISH_REASONS,
   GEN_AI_SYSTEM,
   genAiSystemOf,
 } from "../tracing/semantic-conventions.js";
@@ -159,6 +162,26 @@ describe("the provider reaches every LLM span", () => {
       judge.run({ q: 1 }, { a: 1 }, makeNodeContext({ runId: "r", dagId: "d", llm: client })));
     expect(attributes[GEN_AI_PROVIDER_NAME]).toBe("anthropic");
     expect(attributes[GEN_AI_SYSTEM]).toBe("anthropic");
+  });
+});
+
+describe("an Anthropic call's span", () => {
+  it("says what was asked for and why the answer ended", async () => {
+    const reply = {
+      id: "msg_1", model: "claude-served", stop_reason: "end_turn",
+      content: [{ type: "text", text: "{}" }],
+      usage: { input_tokens: 1, output_tokens: 1 },
+    };
+    const sdk = { messages: { create: async () => reply } } as unknown as AnthropicSdkLike;
+    const attributes = await attributesSetDuring(() =>
+      new AnthropicLlmClient(sdk).sendStructured({
+        system: "s", user: "u", model: "claude-asked", schema: z.object({}), nodeId: nodeId("n"), temperature: 0,
+      }));
+    expect(attributes).toMatchObject({
+      [GEN_AI_REQUEST_MAX_TOKENS]: 16384,
+      [GEN_AI_REQUEST_TEMPERATURE]: 0,
+      [GEN_AI_RESPONSE_FINISH_REASONS]: ["end_turn"],
+    });
   });
 });
 

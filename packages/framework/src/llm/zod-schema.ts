@@ -17,6 +17,34 @@ export const zodToJsonSchema = (schema: z.ZodType<any>): Record<string, unknown>
 };
 
 /**
+ * The JSON Schema of what a model has to write for `schema`: its input. The
+ * output of a schema that converts is another type, and Zod would refuse it: a
+ * string-to-number transform takes only the string. For a schema that converts
+ * nothing this equals `zodToJsonSchema`: Zod's own input rendering leaves
+ * objects open and makes a field with a default optional, but the model is
+ * asked for exactly the declared fields.
+ */
+export const zodToWrittenSchema = (schema: z.ZodType): Record<string, unknown> => {
+  const { $schema: _, ...json } = z.toJSONSchema(schema, {
+    unrepresentable: "any",
+    io: "input",
+    override: ({ zodSchema, jsonSchema }) => {
+      const { def } = zodSchema._zod;
+      if (def.type !== "object") return;
+      const asked = Object.entries(def.shape)
+        .filter(([, { _zod }]) => _zod.optin === undefined || _zod.optout === undefined)
+        .map(([key]) => key);
+      if (asked.length > 0) jsonSchema.required = asked;
+      // Set again, because key order is part of the prompt that a cache matches.
+      const { additionalProperties = false } = jsonSchema;
+      delete jsonSchema.additionalProperties;
+      jsonSchema.additionalProperties = additionalProperties;
+    },
+  }) as Record<string, unknown>;
+  return json;
+};
+
+/**
  * Render a value to its JSON Schema iff it is an introspectable Zod object
  * schema, else `null` (a non-object schema, a non-schema, or a render
  * failure). Callers treat `null` as "can't verify, skip", never risking a

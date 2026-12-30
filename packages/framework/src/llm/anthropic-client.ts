@@ -18,7 +18,7 @@ import type { TokenUsage } from "../types/token-usage.js";
 import { sanitizeCount } from "../types/token-usage.js";
 import type { ToolCall, ToolDispatchResult } from "./tool-dispatch.js";
 import { planPromptCache, type PromptCachePlan } from "./prompt-cache.js";
-import { zodToJsonSchema } from "./zod-schema.js";
+import { zodToWrittenSchema } from "./zod-schema.js";
 import { anthropicOutputFormat } from "./anthropic-output-format.js";
 import { logFrameworkWithoutThrowing } from "../logger.js";
 import {
@@ -60,7 +60,7 @@ const appendSchemaInstruction = (system: string, jsonSchema: Record<string, unkn
   `${system}\n\nWhen you have the final answer, respond with ONLY a JSON object matching this schema (no prose, no code fences):\n${JSON.stringify(jsonSchema)}`;
 
 const toolToAnthropicSpec = (tool: AnyToolDef): Anthropic.Tool => {
-  const json = zodToJsonSchema(tool.inputSchema);
+  const json = zodToWrittenSchema(tool.inputSchema);
   return {
     name: tool.name,
     description: tool.description,
@@ -199,18 +199,25 @@ type TurnOutcome = Awaited<ReturnType<ToolLoopProvider["call"]>>;
 
 type StopFailure = Pick<Extract<FrameworkError, { kind: "node-crash" }>, "message" | "retriability">;
 
+/** The SDK's stop reasons, and those that newer models give and its type does not know. */
+type StopReason = Anthropic.StopReason | "model_context_window_exceeded" | "schema_enforcement_failed";
+
 /**
- * The stop reasons that make an answer unusable whatever it contains.
- * `max_tokens` (truncated at the fixed cap) and `refusal` reproduce on the
- * identical request; `schema_enforcement_failed` need not. It is matched as a
- * string: the SDK's type does not know it.
+ * The stop reasons that make an answer unusable whatever it contains. A
+ * truncated answer (`max_tokens`, at the fixed cap, or a full context window)
+ * and a `refusal` reproduce on the identical request;
+ * `schema_enforcement_failed` need not.
  */
-const stopFailureOf = (stopReason: string | null): StopFailure | undefined =>
+const stopFailureOf = (stopReason: StopReason | null): StopFailure | undefined =>
   match(stopReason)
     .returnType<StopFailure | undefined>()
     .with("max_tokens", () => ({
       retriability: "non-retriable",
       message: `Anthropic response truncated at the ${ANTHROPIC_MAX_TOKENS}-token cap (stop_reason: max_tokens)`,
+    }))
+    .with("model_context_window_exceeded", () => ({
+      retriability: "non-retriable",
+      message: "Anthropic response truncated at the end of the context window (stop_reason: model_context_window_exceeded)",
     }))
     .with("refusal", () => ({
       retriability: "non-retriable",
@@ -221,6 +228,16 @@ const stopFailureOf = (stopReason: string | null): StopFailure | undefined =>
       message: "Anthropic could not complete the response within its schema (stop_reason: schema_enforcement_failed)",
     }))
     .otherwise(() => undefined);
+
+/** A response whose content is of no use, retriable; the message says what it was instead. */
+const unusableContent = (response: AnthropicResponse, nodeId: NodeId, what: string): Result<never, FrameworkError> =>
+  err({
+    kind: "node-crash",
+    retriability: "retriable",
+    nodeId,
+    message: `Anthropic response contained ${what} (stop_reason: ${response.stop_reason ?? "unknown"}): ${truncateErrorBody(JSON.stringify(response.content))}`,
+    usage: anthropicUsage(response.usage),
+  });
 
 /**
  * Classify one response. A stop that makes it unusable fails before its content
@@ -234,16 +251,9 @@ const toTurnOutcome = (response: AnthropicResponse, nodeId: NodeId): TurnOutcome
   if (stopFailure !== undefined) return err({ kind: "node-crash", nodeId, usage, ...stopFailure });
   const toolCalls = parseToolCalls(response);
   const textContent = toolCalls.length === 0 ? lastTextBlock(response) : undefined;
-  if (toolCalls.length === 0 && textContent === undefined) {
-    return err({
-      kind: "node-crash",
-      retriability: "retriable",
-      nodeId,
-      message: `Anthropic response contained no tool_use and no text block (stop_reason: ${response.stop_reason ?? "unknown"}): ${truncateErrorBody(JSON.stringify(response.content))}`,
-      usage,
-    });
-  }
-  return ok({ toolCalls, textContent, ...usage, thinking: thinkingOf(response) });
+  return toolCalls.length === 0 && textContent === undefined
+    ? unusableContent(response, nodeId, "no tool_use and no text block")
+    : ok({ toolCalls, textContent, ...usage, thinking: thinkingOf(response) });
 };
 
 type CreateParams = Anthropic.MessageCreateParamsNonStreaming;
@@ -272,11 +282,16 @@ const structuredParams = (
 });
 
 /**
- * A 400 about the output format: a schema over a complexity limit, which only
- * the API can judge, or a model without structured outputs.
+ * What the API said when it refused the output format: the schema is over a
+ * complexity limit, which only the API can judge, or the model has no
+ * structured outputs. `undefined` for every other error.
  */
-const isFormatRefusal = (error: FrameworkError): error is Extract<FrameworkError, { kind: "node-crash" }> =>
-  error.kind === "node-crash" && error.httpStatus === 400 && /schema|output_config|output format|structured output/i.test(error.message);
+const formatRefusalOf = (error: FrameworkError): string | undefined =>
+  error.kind === "node-crash" &&
+  error.httpStatus === 400 &&
+  /schema|output_config|output format|structured output/i.test(error.message)
+    ? error.message
+    : undefined;
 
 /** Read a single-shot answer. No tools were sent, so an answer is always text. */
 const structuredAnswer = <O>(
@@ -285,8 +300,10 @@ const structuredAnswer = <O>(
 ): Result<LlmResponse<O>, FrameworkError> => {
   const turn = toTurnOutcome(response, req.nodeId);
   if (!turn.ok) return turn;
-  const { toolCalls: _, textContent = "", thinking, ...usage } = turn.value;
-  return parseFinalAnswer(textContent, req, usage, thinking);
+  const { toolCalls: _, textContent, thinking, ...usage } = turn.value;
+  return textContent === undefined
+    ? unusableContent(response, req.nodeId, "a tool call instead of a text answer")
+    : parseFinalAnswer(textContent, req, usage, thinking);
 };
 
 interface CallContext {
@@ -337,9 +354,9 @@ export class AnthropicLlmClient implements LlmClient {
     const temperatureError = validateTemperature(req.temperature, req.nodeId);
     if (temperatureError !== null) return temperatureError;
 
-    let jsonSchema: ReturnType<typeof zodToJsonSchema>;
+    let jsonSchema: ReturnType<typeof zodToWrittenSchema>;
     try {
-      jsonSchema = zodToJsonSchema(req.schema);
+      jsonSchema = zodToWrittenSchema(req.schema);
     } catch (e) {
       return schemaConstructionError(e, req.nodeId);
     }
@@ -352,11 +369,12 @@ export class AnthropicLlmClient implements LlmClient {
       });
     const format = anthropicOutputFormat(jsonSchema);
     let response = await send(format);
-    if (!response.ok && format !== undefined && isFormatRefusal(response.error)) {
+    const refusal = response.ok || format === undefined ? undefined : formatRefusalOf(response.error);
+    if (refusal !== undefined) {
       logFrameworkWithoutThrowing("warn", "llm.output-format-refused", {
         nodeId: req.nodeId,
         model: req.model,
-        message: response.error.message,
+        message: refusal,
       });
       response = await send(undefined);
     }
@@ -368,9 +386,9 @@ export class AnthropicLlmClient implements LlmClient {
     req: SendWithToolsRequest<O>,
     ctx: NodeContext,
     base: Omit<CreateParams, "messages">,
+    plan: PromptCachePlan,
   ): ToolLoopProvider {
     const messages: AnthropicMessage[] = [{ role: "user", content: req.user }];
-    const plan = planPromptCache(req.cache);
     const turnCacheControl = plan.turnBreakpoint ? cacheControlOf(plan) : undefined;
     return {
       call: async () => {
@@ -392,15 +410,13 @@ export class AnthropicLlmClient implements LlmClient {
     req: SendWithToolsRequest<O>,
     ctx: NodeContext,
   ): Promise<Result<LlmResponse<O>, FrameworkError>> {
+    const plan = planPromptCache(req.cache);
     let base: Omit<CreateParams, "messages">;
     try {
       base = {
         model: req.model,
         max_tokens: ANTHROPIC_MAX_TOKENS,
-        system: systemParamFor(
-          appendSchemaInstruction(req.system, zodToJsonSchema(req.schema)),
-          planPromptCache(req.cache),
-        ),
+        system: systemParamFor(appendSchemaInstruction(req.system, zodToWrittenSchema(req.schema)), plan),
         tools: req.tools.map(toolToAnthropicSpec),
         tool_choice: toolChoiceToAnthropic(req.toolChoice),
       };
@@ -408,7 +424,7 @@ export class AnthropicLlmClient implements LlmClient {
       return schemaConstructionError(e, req.nodeId);
     }
 
-    return toolUseLoop(this.toolLoopProvider(req, ctx, base), {
+    return toolUseLoop(this.toolLoopProvider(req, ctx, base, plan), {
       nodeId: req.nodeId,
       model: req.model,
       schema: req.schema,

@@ -25,8 +25,11 @@ pre-1.0, so a minor bump may carry breaking changes.
 - No LLM node, LLM judge or `fugue compose` could use a current Claude model (Opus 5.5 and 5.6, Sonnet 5.5
   and 5.6, Fable 5.1 and 5.2): they refuse a forced tool with a 400. `fugue compose` also no longer sends a
   temperature, which they refuse too.
+- With `AnthropicLlmClient`, an output schema or tool input that converts, such as a string-to-boolean codec or
+  a transform, asked the model for the converted type, which Zod then refused. It now asks for what the schema
+  takes in.
 - A response that Claude could not finish within its schema (`schema_enforcement_failed`) is a retriable
-  failure, and none of its tool calls run.
+  failure, and none of its tool calls run. One that filled the context window is not retried.
 - An output schema whose own code throws, such as a transform, fails a tool-loop node with its token usage
   instead of escaping as an exception.
 

@@ -9,7 +9,7 @@ import type { FrameworkError, PartialTokenUsage } from "../types/errors.js";
 import { usageOfError } from "../types/errors.js";
 import { logFrameworkWithoutThrowing } from "../logger.js";
 import type { NodeId, RunId, DagId } from "../types/ids.js";
-import { safeErrorMessage } from "../types/safe-error.js";
+import { safeErrorMessage, safeErrorStack } from "../types/safe-error.js";
 import type { LlmResponse, AnyToolDef } from "../types/llm.js";
 import type { TokenUsage } from "../types/token-usage.js";
 import { NO_TOKENS, addUsage, totalTokens } from "../types/token-usage.js";
@@ -209,8 +209,8 @@ export const parseFinalAnswer = <O>(
   usage: TokenUsage,
   thinking: string | undefined,
 ): Result<LlmResponse<O>, FrameworkError> => {
-  const fail = (message: string): Result<never, FrameworkError> =>
-    err({ kind: "node-crash", retriability: "retriable", nodeId, message, usage });
+  const fail = (message: string, stack?: string): Result<never, FrameworkError> =>
+    err({ kind: "node-crash", retriability: "retriable", nodeId, message, usage, ...(stack === undefined ? {} : { stack }) });
   let parsed: unknown;
   try {
     parsed = JSON.parse(stripCodeFences(text));
@@ -222,7 +222,7 @@ export const parseFinalAnswer = <O>(
     validated = schema.safeParse(parsed);
   } catch (e) {
     // The author's own code, such as a transform, can throw.
-    return fail(`Schema validation threw: ${safeErrorMessage(e)}`);
+    return fail(`Schema validation threw: ${safeErrorMessage(e)}`, safeErrorStack(e));
   }
   if (!validated.success) return fail(`Schema validation failed: ${validated.error.message}`);
   return ok({ output: validated.data, ...usage, thinking, rawText: text });

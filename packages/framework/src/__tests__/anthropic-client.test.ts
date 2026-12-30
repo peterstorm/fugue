@@ -145,6 +145,12 @@ describe("AnthropicLlmClient.sendStructured", () => {
     expect(crash.message).toContain("BODY_MARKER_9f3a");
   });
 
+  it("a tool call instead of text → RETRIABLE node-crash that says so", async () => {
+    const crash = await crashOf(makeToolUseInWithToolsResponse("structured_output", { greeting: "hi" }));
+    expect(crash).toMatchObject({ retriability: "retriable", usage: tokensOnly(20, 10) });
+    expect(crash.message).toContain("a tool call instead of a text answer (stop_reason: tool_use)");
+  });
+
   it("text that is not JSON → RETRIABLE node-crash quoting it", async () => {
     const crash = await crashOf(makeTextResponse("Sure! Here you go"));
     expect(crash).toMatchObject({ retriability: "retriable", usage: tokensOnly(100, 50) });
@@ -154,6 +160,7 @@ describe("AnthropicLlmClient.sendStructured", () => {
   it.each([
     // The identical request hits the identical cap.
     ["max_tokens", "non-retriable"],
+    ["model_context_window_exceeded", "non-retriable"],
     ["refusal", "non-retriable"],
     // Resending can succeed.
     ["schema_enforcement_failed", "retriable"],
@@ -171,6 +178,7 @@ describe("AnthropicLlmClient.sendStructured", () => {
     const result = await client.sendStructured<SchemaType>({ ...structuredRequest("throws"), schema });
     expect(result).toMatchObject({ ok: false, error: { kind: "node-crash", nodeId: N("throws"), usage: tokensOnly(100, 50) } });
     expect(result.ok ? "" : JSON.stringify(result.error)).toContain("author bug");
+    expect(!result.ok && result.error.kind === "node-crash" && result.error.stack).toContain("anthropic-client.test.ts");
   });
 
   it("reads the last text block, and reports thinking only when it has text", async () => {
@@ -364,6 +372,24 @@ describe("AnthropicLlmClient.sendStructured — how the schema is sent (ADR-0141
     } finally {
       __resetFrameworkLogger();
     }
+  });
+
+  it.each([
+    "output_config: Extra inputs are not permitted",
+    "This model does not support an output format",
+    "Structured outputs are not available for this model",
+  ])("takes %p for a refusal of the format", async (message) => {
+    const { client, sent } = recording(refuse(400, message), greet);
+    expect(await client.sendStructured<SchemaType>(structuredRequest("wording"))).toMatchObject({ ok: true });
+    expect(sent.map((params) => "output_config" in params)).toEqual([true, false]);
+  });
+
+  it("asks for what the schema takes in, not for what it gives", async () => {
+    const schema = z.object({ urgent: z.stringbool() });
+    const { client, sent } = recording(() => makeAnswer({ urgent: "yes" }));
+    const result = await client.sendStructured({ ...structuredRequest("converts"), schema });
+    expect(result).toMatchObject({ ok: true, value: { output: { urgent: true } } });
+    expect(sent[0]?.output_config).toMatchObject({ format: { schema: { properties: { urgent: { type: "string" } } } } });
   });
 
   it.each([

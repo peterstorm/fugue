@@ -22,10 +22,11 @@ The Messages API has an output format (`output_config.format`) that every suppor
 
 Option 4, for `sendStructured`.
 
-- **A pure function translates the rendered schema** or finds that it cannot be expressed. The translation never rules out a value that the author's schema accepts. `oneOf` becomes `anyOf`. A limit that the API does not enforce, such as a range or a pattern, becomes a note in the field's description. Zod checks every answer as before.
+- **The schema is rendered from its input side.** That is what the model writes and Zod reads. The output side of a string-to-boolean codec is a boolean, and a model held to it would fail on every attempt. The tool loop's prompt and the inputs of its tools are rendered the same way. For a schema that converts nothing, the text is unchanged.
+- **A pure function translates the rendered schema** or finds that it cannot be expressed. The translation never rules out a value that the rendered schema accepts. `oneOf` becomes `anyOf`. A limit that the API does not enforce, such as a range or a pattern, becomes a note in the field's description. Zod checks every answer as before.
 - **One part that cannot be expressed puts the whole schema in the prompt**: an untyped value (`z.unknown`, `z.date`), a record or an object with open keys, a tuple, a reference (a recursive or a named schema). Leaving a hole in an enforced schema is worse than not enforcing it: the API answers an open record with `{}`, and Zod accepts that.
 - **When the API refuses the format, the request is sent once more with the schema in the prompt**, and `llm.output-format-refused` is logged as a warning. Only the API knows whether a schema is too complex, and the limits differ per model. A refused request is not billed. The limits are therefore not copied into Fugue.
-- **The stop reason is read before the content.** `schema_enforcement_failed`, which newer models give when they could not finish within the schema, is retriable; none of the response is used, and none of its tool calls run.
+- **The stop reason is read before the content.** `schema_enforcement_failed`, which newer models give when they could not finish within the schema, is retriable; none of the response is used, and none of its tool calls run. A full context window is a truncated answer, and not retriable, like `max_tokens`.
 - **The tool loop keeps its wire format.** It never forced its final answer. `toolChoice: "any"` is still passed on, and current models refuse it; `auto` works everywhere.
 - **`fugue compose` sends no temperature**, which the same models refuse.
 
