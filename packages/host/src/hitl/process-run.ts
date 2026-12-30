@@ -10,6 +10,7 @@
  *
  * A review nobody decided while it was open (ADR-0137) settles its run failed
  * `review-expired`; a decision recorded before the gate was closed still counts.
+ * Until then a wake with no decision to act on leaves the run as it is.
  *
  * A run handed over by a stopping host (ADR-0134) is not settled: it stays
  * `running`, and its wakeup is put back for the next host.
@@ -264,13 +265,14 @@ type Slice =
   | { readonly kind: "execute" }
   | { readonly kind: "ignore"; readonly warning: string }
   | { readonly kind: "expire"; readonly status: AwaitingReauthorizationStatus }
+  | { readonly kind: "resume-review"; readonly nodeId: NodeId }
   | { readonly kind: "close-review"; readonly nodeId: NodeId };
 
 const sliceOf = (record: RunMetadata, reviewWindow: DurationMs, nowMs: EpochMs): Slice =>
   match(record.status)
     .with({ kind: "queued" }, { kind: "running" }, { kind: "reauthorized" }, (): Slice => ({ kind: "execute" }))
     .with({ kind: "suspended" }, ({ nodeId }): Slice =>
-      reviewWindowClosed(record, reviewWindow, nowMs) ? { kind: "close-review", nodeId } : { kind: "execute" },
+      ({ kind: reviewWindowClosed(record, reviewWindow, nowMs) ? "close-review" : "resume-review", nodeId }),
     )
     .with({ kind: "completed" }, { kind: "failed" }, (): Slice => ({
       kind: "ignore",
@@ -308,6 +310,22 @@ const startSlice = async (ctx: ExecuteCtx, lease: RunLease, record: RunRecord): 
   return executeRun(ctx, lease, record, jobLikeResult.value);
 };
 
+/**
+ * A wake can come without a decision: a stopping host's, or a retried one. Running
+ * the gate again would only park the run again, and an approval of its current gate
+ * arriving meanwhile would find it at none. A decision written after this read
+ * brings its own wake. A failed read is left to the gate, which retries and reports it.
+ */
+const resumeReview = async (
+  ctx: ExecuteCtx,
+  lease: RunLease,
+  record: RunRecord,
+  nodeId: NodeId,
+): Promise<Result<ProcessRunOutcome, HostError>> => {
+  const decision = await ctx.decisions.getDecision(lease.runId, nodeId);
+  return decision.ok && decision.value === null ? ok(CONTINUING) : startSlice(ctx, lease, record);
+};
+
 /** Closed before it is judged: a decision recorded first is resumed on, and none can be recorded after. */
 const closeReview = async (
   ctx: ExecuteCtx,
@@ -343,6 +361,7 @@ const processLeasedRun = async (ctx: ExecuteCtx, lease: RunLease): Promise<Resul
       return ok(CONTINUING);
     })
     .with({ kind: "expire" }, ({ status }) => expireParkedRun(ctx, lease, record, status))
+    .with({ kind: "resume-review" }, ({ nodeId }) => resumeReview(ctx, lease, record, nodeId))
     .with({ kind: "close-review" }, ({ nodeId }) => closeReview(ctx, lease, record, nodeId))
     .exhaustive();
 };
