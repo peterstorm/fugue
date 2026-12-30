@@ -175,7 +175,7 @@ describe("runCompose", () => {
     expect(shown).toContain('dag_output(["output"])');
   });
 
-  it("pins temperature 0 on every structured drafting/repair turn (deterministic core)", async () => {
+  it("sends no temperature, which current Claude models refuse", async () => {
     const root = join(tmpRoot, "temperature");
     const temperatures: (number | undefined)[] = [];
     const queue: ComposeTurn[] = [draft({ nope: true }), draft(validDag)]; // one repair round, then clean
@@ -195,8 +195,8 @@ describe("runCompose", () => {
     const { io } = scriptedIo(["yes"]);
     const outcome = await runCompose({ intent: mustIntent("briefing"), team: assist, root }, client, io);
     if (!outcome.ok) throw new Error(`compose failed: ${JSON.stringify(outcome)}`);
-    // BOTH the drafting turn and the (schema-)repair turn ran pinned to 0.
-    expect(temperatures).toEqual([0, 0]);
+    // Neither the drafting turn nor the (schema-)repair turn.
+    expect(temperatures).toEqual([undefined, undefined]);
   });
 
   it("clarifying questions round-trips answers into the next turn's context", async () => {
@@ -1256,14 +1256,9 @@ describe("fugue compose (subprocess)", () => {
       role: "assistant",
       model: "test-model",
       content: [
-        {
-          type: "tool_use",
-          id: "tu_1",
-          name: "structured_output",
-          input: { action: "questions", questions: ["Which sources?"] },
-        },
+        { type: "text", text: JSON.stringify({ action: "questions", questions: ["Which sources?"] }) },
       ],
-      stop_reason: "tool_use",
+      stop_reason: "end_turn",
       stop_sequence: null,
       usage: { input_tokens: 1, output_tokens: 1 },
     };
@@ -1326,14 +1321,9 @@ describe("fugue compose (subprocess)", () => {
       role: "assistant",
       model: "test-model",
       content: [
-        {
-          type: "tool_use",
-          id: "tu_1",
-          name: "structured_output",
-          input: { action: "questions", questions: ["Which sources?"] },
-        },
+        { type: "text", text: JSON.stringify({ action: "questions", questions: ["Which sources?"] }) },
       ],
-      stop_reason: "tool_use",
+      stop_reason: "end_turn",
       stop_sequence: null,
       usage: { input_tokens: 1, output_tokens: 1 },
     };

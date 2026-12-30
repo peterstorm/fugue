@@ -12,6 +12,7 @@
 import { z } from "zod";
 import type { LlmClient } from "../types/llm.js";
 import { formatFrameworkError } from "../types/errors.js";
+import { err, ok, type Result } from "../types/result.js";
 import { nodeId } from "../types/ids.js";
 import { safeErrorMessage, safeErrorStack } from "../types/safe-error.js";
 import { parseAuthoredDag, type AuthoredDag } from "./authored.js";
@@ -332,18 +333,6 @@ export const classifyAnswer = (text: string): AnswerClass => {
   return { kind: "refine", text: trimmed };
 };
 
-/** The one "input stream died" outcome, shared by both prompt sites. */
-const inputClosed = (
-  rounds: ComposeRounds,
-  lastProven: AuthoredDag | null,
-): ComposeOutcome => ({
-  ok: false,
-  reason: "aborted",
-  cause: "input-closed",
-  rounds,
-  ...(lastProven !== null ? { draft: lastProven } : {}),
-});
-
 /**
  * NaN/infinity disable comparisons, fractions shift the bound, unsafe counters
  * saturate. A malformed budget is a caller bug, so this throws.
@@ -374,251 +363,273 @@ const summarize = (dag: AuthoredDag): string =>
     ...dag.nodes.map((n) => `  - ${n.id} (${n.kind}): ${n.purpose}`),
   ].join("\n");
 
+type Gauntlet = (dag: AuthoredDag, root: string) => Promise<GauntletResult>;
+
+type FailedOutcome = Extract<ComposeOutcome, { ok: false }>;
+
+/** One conversation: its fixed collaborators and budgets, and what it has used so far. */
+interface ComposeSession {
+  readonly options: ComposeOptions;
+  readonly llm: LlmClient;
+  readonly io: ComposeIo;
+  readonly gauntlet: Gauntlet;
+  readonly model: string;
+  readonly root: string;
+  readonly maxQuestions: number;
+  readonly maxRepairs: number;
+  readonly rounds: { questions: number; repairs: number; refinements: number };
+  readonly conversation: string[];
+  /** Per-draft repair budget, reset by each refinement. */
+  draftRepairs: number;
+  lastProven: AuthoredDag | null;
+}
+
+const startSession = (options: ComposeOptions, llm: LlmClient, io: ComposeIo, gauntlet: Gauntlet): ComposeSession => ({
+  options,
+  llm,
+  io,
+  gauntlet,
+  model: options.model ?? DEFAULT_MODEL,
+  root: options.root !== undefined ? resolveRoot(options.root, process.cwd()) : process.cwd(),
+  maxQuestions: requireRoundBudget(options.maxQuestionRounds ?? 2, "maxQuestionRounds"),
+  maxRepairs: requireRoundBudget(options.maxRepairRounds ?? 3, "maxRepairRounds"),
+  rounds: { questions: 0, repairs: 0, refinements: 0 },
+  conversation: [`Team: ${options.team}`, `Intent: ${options.intent}`],
+  draftRepairs: 0,
+  lastProven: null,
+});
+
+/** What every outcome after a proven draft hands back to the user. */
+const provenDraft = ({ lastProven }: ComposeSession): { readonly draft?: AuthoredDag } =>
+  lastProven !== null ? { draft: lastProven } : {};
+
+/** The one "input stream died" outcome, shared by both prompt sites. */
+const inputClosed = (session: ComposeSession): FailedOutcome => ({
+  ok: false,
+  reason: "aborted",
+  cause: "input-closed",
+  rounds: session.rounds,
+  ...provenDraft(session),
+});
+
+const failClosed = (
+  session: ComposeSession,
+  reason: "llm-error" | "repair-exhausted",
+  problems: readonly string[],
+): FailedOutcome => ({ ok: false, reason, problems, rounds: session.rounds, ...provenDraft(session) });
+
+/** One paid round: the conversation so far, plus `extra` for this round only. */
+const askModel = async (
+  { llm, model, conversation }: ComposeSession,
+  extra?: string,
+): Promise<Result<ComposeTurn, string>> => {
+  try {
+    const res = await llm.sendStructured({
+      system: SYSTEM_PROMPT,
+      user: [...conversation, ...(extra !== undefined ? [extra] : [])].join("\n\n"),
+      model,
+      schema: ComposeTurnSchema,
+      // No temperature: `--model` may name a current Claude model, which refuses one.
+      nodeId: COMPOSE_NODE_ID,
+    });
+    return res.ok ? ok(res.value.output) : err(formatFrameworkError(res.error));
+  } catch (cause) {
+    return err(caughtProblem(cause));
+  }
+};
+
+/** Take one repair round from the draft's budget; `false` when none is left. */
+const takeRepair = (session: ComposeSession): boolean => {
+  if (session.draftRepairs >= session.maxRepairs) return false;
+  session.draftRepairs++;
+  session.rounds.repairs++;
+  return true;
+};
+
+/**
+ * Schema gate. A schema failure is a repair round like a gauntlet failure
+ * (mutual recursion with `correctedDraft`, bounded by the budget). `--team` is
+ * enforced here: it reaches the model only as prose, and a drifting draft would
+ * otherwise write to `dags/<the model's team>/`.
+ */
+const parseDraftWithRepairs = async (
+  session: ComposeSession,
+  first: Extract<ComposeTurn, { action: "draft" }>,
+): Promise<Result<AuthoredDag, FailedOutcome>> => {
+  const { team } = session.options;
+  const parsed = parseAuthoredDag(first.dag);
+  if (parsed.ok && parsed.dag.team === team) return ok(parsed.dag);
+  const problems = parsed.ok
+    ? [`team must be '${team}' (from --team), got '${parsed.dag.team}'`]
+    : parsed.problems;
+  if (!takeRepair(session)) return err(failClosed(session, "repair-exhausted", problems));
+  return correctedDraft(
+    session,
+    `Your draft failed schema validation. Problems:\n${promptJson(problems)}\n` +
+      `Current draft:\n${promptJson(first.dag)}\n` +
+      `Return a corrected {"action":"draft","dag":{...}}.`,
+  );
+};
+
+/**
+ * Send a repair/refinement prompt; fail closed on a transport error or a
+ * questions turn, else push the draft through the schema gate.
+ */
+const correctedDraft = async (
+  session: ComposeSession,
+  prompt: string,
+  expected: "corrected" | "refined" = "corrected",
+): Promise<Result<AuthoredDag, FailedOutcome>> => {
+  const turn = await askModel(session, prompt);
+  if (!turn.ok) return err(failClosed(session, "llm-error", [turn.error]));
+  return turn.value.action === "draft"
+    ? parseDraftWithRepairs(session, turn.value)
+    : err(failClosed(session, "llm-error", [`expected a ${expected} draft, got questions`]));
+};
+
+/** Ask the model's questions, up to the limit, until it drafts. */
+const interview = async (session: ComposeSession): Promise<Result<AuthoredDag, FailedOutcome>> => {
+  for (;;) {
+    const mustDraft = session.rounds.questions >= session.maxQuestions;
+    const turn = await askModel(session, mustDraft ? "No more questions — produce the draft now." : undefined);
+    if (!turn.ok) return err(failClosed(session, "llm-error", [turn.error]));
+    if (turn.value.action === "draft") return parseDraftWithRepairs(session, turn.value);
+    if (mustDraft) {
+      return err(failClosed(session, "llm-error", ["model kept asking questions past the round limit"]));
+    }
+    session.rounds.questions++;
+    for (const question of turn.value.questions) {
+      const answer = await session.io.ask(question);
+      if (answer.kind === "closed") return err(inputClosed(session));
+      session.conversation.push(`Q: ${question}\nA: ${answer.text}`);
+    }
+  }
+};
+
+/** Run the gauntlet once. A throw or an error no redraft can fix is an environment failure. */
+const prove = async (
+  { gauntlet, root, rounds }: ComposeSession,
+  draft: AuthoredDag,
+): Promise<Result<GauntletResult, FailedOutcome>> => {
+  const failed = (cause: "threw" | "unrepairable-errors", problems: readonly string[]) =>
+    err<FailedOutcome>({ ok: false, reason: "gauntlet-failed", cause, problems, rounds, draft });
+  let verdict: GauntletResult;
+  try {
+    verdict = await gauntlet(draft, root);
+  } catch (e) {
+    return failed("threw", [caughtProblem(e)]);
+  }
+  if (verdict.ok || verdict.errors.every(isRepairable)) return ok(verdict);
+  const unrepairable = verdict.errors.filter((e) => !isRepairable(e));
+  return failed("unrepairable-errors", [...unrepairable, ...verdict.errors.filter(isRepairable)].map(formatLintError));
+};
+
+interface ProvenDraft {
+  readonly draft: AuthoredDag;
+  readonly verdict: Extract<GauntletResult, { ok: true }>;
+}
+
+/** Prove a draft, letting the model repair it within the budget. */
+const proveWithRepairs = async (
+  session: ComposeSession,
+  first: AuthoredDag,
+): Promise<Result<ProvenDraft, FailedOutcome>> => {
+  let draft = first;
+  for (;;) {
+    const proven = await prove(session, draft);
+    if (!proven.ok) return proven;
+    const verdict = proven.value;
+    if (verdict.ok) {
+      session.lastProven = draft;
+      return ok({ draft, verdict });
+    }
+    if (!takeRepair(session)) {
+      return err(failClosed(session, "repair-exhausted", verdict.errors.map(formatLintError)));
+    }
+    const repaired = await correctedDraft(
+      session,
+      `Your draft failed validation. Structured violations:\n${promptJson(verdict.errors)}\n` +
+        `Current draft:\n${promptJson(draft)}\n` +
+        `Return a corrected {"action":"draft","dag":{...}}.`,
+    );
+    if (!repaired.ok) return repaired;
+    draft = repaired.value;
+  }
+};
+
+/** Rendered from the generated code's DescribedDag: the user approves the real thing. */
+const present = (io: ComposeIo, { draft, verdict }: ProvenDraft): void => {
+  io.say(`\n${summarize(draft)}\n\n${describedToMermaid(verdict.described)}\n`);
+  if (verdict.warnings.length > 0) {
+    io.say(`Warnings:\n${verdict.warnings.map((warning) => `  - ${warning}`).join("\n")}`);
+  }
+  if (verdict.advisories.length > 0) {
+    io.say(`Advisories:\n${verdict.advisories.map((a) => `  - ${a.kind}: ${a.message}`).join("\n")}`);
+  }
+};
+
+/** A blank answer is re-asked locally, not sent as a paid refinement. */
+const askApproval = async (session: ComposeSession): Promise<Result<AnswerClass, FailedOutcome>> => {
+  for (;;) {
+    const res = await session.io.ask('Accept this DAG? ("yes" to write, "abort", or describe a refinement)');
+    if (res.kind === "closed") return err(inputClosed(session));
+    if (res.text.trim().length > 0) return ok(classifyAnswer(res.text));
+    session.io.say('Please answer "yes" to write, "abort" to quit, or describe a refinement.');
+  }
+};
+
+const writeAccepted = async (
+  { options, root, rounds }: ComposeSession,
+  { draft, verdict }: ProvenDraft,
+): Promise<ComposeOutcome> => {
+  const failed = (cause: "threw" | "rejected", problems: readonly string[]): ComposeOutcome =>
+    ({ ok: false, reason: "write-failed", cause, problems, rounds, draft });
+  try {
+    const result = await writeAuthoredScaffold(
+      draft,
+      { root, force: options.force ?? false, ...(options.owner !== undefined ? { owner: options.owner } : {}) },
+      verdict.advisories,
+      verdict.warnings,
+    );
+    return result.ok ? { ok: true, result, rounds } : failed("rejected", result.problems);
+  } catch (e) {
+    return failed("threw", [caughtProblem(e)]);
+  }
+};
+
+/** A refinement is a new draft, so it gets a fresh repair budget. */
+const refine = (session: ComposeSession, draft: AuthoredDag, request: string): Promise<Result<AuthoredDag, FailedOutcome>> => {
+  session.rounds.refinements++;
+  session.draftRepairs = 0;
+  session.conversation.push(`Refinement request: ${request}`);
+  return correctedDraft(
+    session,
+    `Current accepted-so-far draft:\n${promptJson(draft)}\n` +
+      `Apply the refinement above and return {"action":"draft","dag":{...}}.`,
+    "refined",
+  );
+};
+
 export const runCompose = async (
   options: ComposeOptions,
   llm: LlmClient,
   io: ComposeIo,
   // Injectable: the schema makes a real gauntlet-failing draft nearly unrepresentable.
-  gauntlet: (dag: AuthoredDag, root: string) => Promise<GauntletResult> = runGauntlet,
+  gauntlet: Gauntlet = runGauntlet,
 ): Promise<ComposeOutcome> => {
-  const model = options.model ?? DEFAULT_MODEL;
-  const root = options.root !== undefined
-    ? resolveRoot(options.root, process.cwd())
-    : process.cwd();
-  const maxQuestions = requireRoundBudget(options.maxQuestionRounds ?? 2, "maxQuestionRounds");
-  const maxRepairs = requireRoundBudget(options.maxRepairRounds ?? 3, "maxRepairRounds");
-
-  const rounds = { questions: 0, repairs: 0, refinements: 0 };
-  // Per-draft repair budget, reset by each refinement.
-  let draftRepairs = 0;
-
-  const conversation: string[] = [
-    `Team: ${options.team}`,
-    `Intent: ${options.intent}`,
-  ];
-
-  let lastProven: AuthoredDag | null = null;
-  const failClosed = (
-    reason: "llm-error" | "repair-exhausted",
-    problems: readonly string[],
-  ): Extract<ComposeOutcome, { reason: "llm-error" | "repair-exhausted" }> => ({
-    ok: false,
-    reason,
-    problems,
-    rounds,
-    ...(lastProven !== null ? { draft: lastProven } : {}),
-  });
-
-  const turn = async (extra?: string): Promise<ComposeTurn | { readonly error: string }> => {
-    const user = [...conversation, ...(extra !== undefined ? [extra] : [])].join("\n\n");
-    try {
-      const res = await llm.sendStructured({
-        system: SYSTEM_PROMPT,
-        user,
-        model,
-        schema: ComposeTurnSchema,
-        nodeId: COMPOSE_NODE_ID,
-        // Structured edits of a closed document: as reproducible as the provider allows.
-        temperature: 0,
-      });
-      if (!res.ok) return { error: formatFrameworkError(res.error) };
-      return res.value.output;
-    } catch (cause) {
-      return { error: caughtProblem(cause) };
-    }
-  };
-
-  type DraftAttempt =
-    | { readonly ok: true; readonly dag: AuthoredDag }
-    | { readonly ok: false; readonly outcome: Extract<ComposeOutcome, { ok: false }> };
-
-  // Schema gate. A schema failure is a repair round like a gauntlet failure
-  // (mutual recursion with `correctedDraftTurn`, bounded by the budget).
-  // `--team` is enforced here: it reaches the model only as prose, and a
-  // drifting draft would otherwise write to `dags/<the model's team>/`.
-  const parseDraftWithRepairs = async (first: Extract<ComposeTurn, { action: "draft" }>): Promise<DraftAttempt> => {
-    const parsed = parseAuthoredDag(first.dag);
-    if (parsed.ok && parsed.dag.team === options.team) return { ok: true, dag: parsed.dag };
-    const problems = parsed.ok
-      ? [`team must be '${options.team}' (from --team), got '${parsed.dag.team}'`]
-      : parsed.problems;
-    if (draftRepairs >= maxRepairs) {
-      return { ok: false, outcome: failClosed("repair-exhausted", problems) };
-    }
-    draftRepairs++;
-    rounds.repairs++;
-    return correctedDraftTurn(
-      `Your draft failed schema validation. Problems:\n${promptJson(problems)}\n` +
-        `Current draft:\n${promptJson(first.dag)}\n` +
-        `Return a corrected {"action":"draft","dag":{...}}.`,
-    );
-  };
-
-  // Send a repair/refinement prompt; fail closed on a transport error or a
-  // questions turn, else push the draft through the schema gate.
-  const correctedDraftTurn = async (
-    prompt: string,
-    expected: "corrected" | "refined" = "corrected",
-  ): Promise<DraftAttempt> => {
-    const t = await turn(prompt);
-    if ("error" in t) return { ok: false, outcome: failClosed("llm-error", [t.error]) };
-    if (t.action !== "draft") {
-      return {
-        ok: false,
-        outcome: failClosed("llm-error", [`expected a ${expected} draft, got questions`]),
-      };
-    }
-    return parseDraftWithRepairs(t);
-  };
-
-  // --- interview → first draft ---
-  let draft: AuthoredDag | null = null;
-  while (draft === null) {
-    const mustDraft = rounds.questions >= maxQuestions;
-    const t = await turn(mustDraft ? "No more questions — produce the draft now." : undefined);
-    if ("error" in t) return failClosed("llm-error", [t.error]);
-    if (t.action === "questions" && !mustDraft) {
-      rounds.questions++;
-      for (const q of t.questions) {
-        const answer = await io.ask(q);
-        if (answer.kind === "closed") return inputClosed(rounds, lastProven);
-        conversation.push(`Q: ${q}\nA: ${answer.text}`);
-      }
-      continue;
-    }
-    if (t.action !== "draft") {
-      return failClosed("llm-error", ["model kept asking questions past the round limit"]);
-    }
-    const attempt = await parseDraftWithRepairs(t);
-    if (!attempt.ok) return attempt.outcome;
-    draft = attempt.dag;
-  }
-
-  // A gauntlet throw is an environment failure; fail closed with the draft.
-  type Proven =
-    | { readonly ok: true; readonly verdict: GauntletResult }
-    | { readonly ok: false; readonly outcome: Extract<ComposeOutcome, { ok: false }> };
-  const prove = async (d: AuthoredDag): Promise<Proven> => {
-    try {
-      return { ok: true, verdict: await gauntlet(d, root) };
-    } catch (e) {
-      return {
-        ok: false,
-        outcome: {
-          ok: false,
-          reason: "gauntlet-failed",
-          cause: "threw",
-          problems: [caughtProblem(e)],
-          rounds,
-          draft: d,
-        },
-      };
-    }
-  };
-
-  // --- validate → present → refine, until accept/abort ---
+  const session = startSession(options, llm, io, gauntlet);
+  let drafted = await interview(session);
   for (;;) {
-    let proven = await prove(draft);
-    if (!proven.ok) return proven.outcome;
-    let verdict = proven.verdict;
-    while (!verdict.ok) {
-      const unrepairable = verdict.errors.filter((e) => !isRepairable(e));
-      if (unrepairable.length > 0) {
-        const repairable = verdict.errors.filter(isRepairable);
-        return {
-          ok: false,
-          reason: "gauntlet-failed",
-          cause: "unrepairable-errors",
-          problems: [...unrepairable, ...repairable].map(formatLintError),
-          rounds,
-          draft,
-        };
-      }
-      if (draftRepairs >= maxRepairs) {
-        return failClosed("repair-exhausted", verdict.errors.map(formatLintError));
-      }
-      draftRepairs++;
-      rounds.repairs++;
-      const attempt = await correctedDraftTurn(
-        `Your draft failed validation. Structured violations:\n${promptJson(verdict.errors)}\n` +
-          `Current draft:\n${promptJson(draft)}\n` +
-          `Return a corrected {"action":"draft","dag":{...}}.`,
-      );
-      if (!attempt.ok) return attempt.outcome;
-      draft = attempt.dag;
-      proven = await prove(draft);
-      if (!proven.ok) return proven.outcome;
-      verdict = proven.verdict;
+    if (!drafted.ok) return drafted.error;
+    const proven = await proveWithRepairs(session, drafted.value);
+    if (!proven.ok) return proven.error;
+    present(io, proven.value);
+    const answer = await askApproval(session);
+    if (!answer.ok) return answer.error;
+    if (answer.value.kind === "accept") return writeAccepted(session, proven.value);
+    if (answer.value.kind === "abort") {
+      return { ok: false, reason: "aborted", cause: "user", rounds: session.rounds };
     }
-    lastProven = draft;
-
-    // Rendered from the generated code's DescribedDag: the user approves the real thing.
-    io.say(`\n${summarize(draft)}\n\n${describedToMermaid(verdict.described)}\n`);
-    if (verdict.warnings.length > 0) {
-      io.say(`Warnings:\n${verdict.warnings.map((warning) => `  - ${warning}`).join("\n")}`);
-    }
-    if (verdict.advisories.length > 0) {
-      io.say(`Advisories:\n${verdict.advisories.map((a) => `  - ${a.kind}: ${a.message}`).join("\n")}`);
-    }
-
-    // A blank answer is re-asked locally, not sent as a paid refinement.
-    let answer = "";
-    for (;;) {
-      const res = await io.ask('Accept this DAG? ("yes" to write, "abort", or describe a refinement)');
-      if (res.kind === "closed") return inputClosed(rounds, lastProven);
-      answer = res.text.trim();
-      if (answer.length > 0) break;
-      io.say('Please answer "yes" to write, "abort" to quit, or describe a refinement.');
-    }
-    const classified = classifyAnswer(answer);
-    if (classified.kind === "accept") {
-      let result: NewResult;
-      try {
-        result = await writeAuthoredScaffold(
-          draft,
-          {
-            root,
-            force: options.force ?? false,
-            ...(options.owner !== undefined ? { owner: options.owner } : {}),
-          },
-          verdict.advisories,
-          verdict.warnings,
-        );
-      } catch (e) {
-        return {
-          ok: false,
-          reason: "write-failed",
-          cause: "threw",
-          problems: [caughtProblem(e)],
-          rounds,
-          draft,
-        };
-      }
-      if (!result.ok) {
-        return {
-          ok: false,
-          reason: "write-failed",
-          cause: "rejected",
-          problems: result.problems,
-          rounds,
-          draft,
-        };
-      }
-      return { ok: true, result, rounds };
-    }
-    if (classified.kind === "abort") {
-      return { ok: false, reason: "aborted", cause: "user", rounds };
-    }
-
-    rounds.refinements++;
-    draftRepairs = 0; // a refinement is a new draft — fresh repair budget
-    conversation.push(`Refinement request: ${classified.text}`);
-    const attempt = await correctedDraftTurn(
-      `Current accepted-so-far draft:\n${promptJson(draft)}\n` +
-        `Apply the refinement above and return {"action":"draft","dag":{...}}.`,
-      "refined",
-    );
-    if (!attempt.ok) return attempt.outcome;
-    draft = attempt.dag;
+    drafted = await refine(session, proven.value.draft, answer.value.text);
   }
 };

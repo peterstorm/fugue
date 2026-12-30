@@ -85,7 +85,8 @@ export interface LlmRequest<O> {
   /**
    * Sampling temperature in [0, 1], the providers' portable range; anything
    * else is a pre-flight `validation` error. Omitted means the provider's
-   * default. Cannot be combined with `thinking` on OpenAI.
+   * default. Cannot be combined with `thinking` on OpenAI. Claude models from
+   * Opus 4.7 and Sonnet 5 on refuse it with a 400.
    */
   readonly temperature?: number;
   readonly signal?: AbortSignal | undefined;
@@ -173,7 +174,9 @@ export interface SendWithToolsRequest<O> {
   readonly cache?: ConversationCachePolicy | undefined;
   /**
    * Tool-choice hint. Default `auto` (model decides).
-   * `any` forces a tool call on the first turn; `none` disables tools.
+   * `any` forces a tool call on the first turn; `none` disables tools. Claude
+   * models from Opus 5.5, Sonnet 5.5 and Fable 5.1 on refuse `any` with a 400:
+   * ask for the tool in the prompt.
    */
   readonly toolChoice?: "auto" | "any" | "none" | undefined;
   /**

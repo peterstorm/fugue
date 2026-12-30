@@ -6,6 +6,7 @@ import { APIUserAbortError } from "@anthropic-ai/sdk";
 import type Anthropic from "@anthropic-ai/sdk";
 import { AnthropicLlmClient } from "../llm/anthropic-client.js";
 import { N } from "./_id-helpers.js";
+import { __resetFrameworkLogger, setFrameworkLogger } from "../logger.js";
 
 // ---------------------------------------------------------------------------
 // Anthropic SDK stub
@@ -26,32 +27,7 @@ const baseUsage = (input = 100, output = 50) =>
     service_tier: null,
   }) as unknown as Anthropic.Message["usage"];
 
-const makeToolUseResponse = (
-  input: Record<string, unknown>,
-  inputTokens = 100,
-  outputTokens = 50,
-): Anthropic.Message =>
-  ({
-    id: "msg_1",
-    type: "message",
-    role: "assistant",
-    model: "claude-test",
-    stop_reason: "tool_use",
-    stop_sequence: null,
-    content: [
-      {
-        type: "tool_use",
-        id: "tool_1",
-        name: "structured_output",
-        input,
-      } as Anthropic.ToolUseBlock,
-    ],
-    usage: baseUsage(inputTokens, outputTokens),
-    container: null,
-    context_management: null,
-  }) as unknown as Anthropic.Message;
-
-const makeTextResponse = (text: string): Anthropic.Message =>
+const makeTextResponse = (text: string, usage = baseUsage()): Anthropic.Message =>
   ({
     id: "msg_text",
     type: "message",
@@ -60,10 +36,14 @@ const makeTextResponse = (text: string): Anthropic.Message =>
     stop_reason: "end_turn",
     stop_sequence: null,
     content: [{ type: "text", text, citations: null } as Anthropic.TextBlock],
-    usage: baseUsage(),
+    usage,
     container: null,
     context_management: null,
   }) as unknown as Anthropic.Message;
+
+/** The answer to a single-shot call. */
+const makeAnswer = (answer: unknown, inputTokens = 100, outputTokens = 50): Anthropic.Message =>
+  makeTextResponse(JSON.stringify(answer), baseUsage(inputTokens, outputTokens));
 
 const makeToolUseInWithToolsResponse = (
   toolName: string,
@@ -110,9 +90,9 @@ const structuredRequest = (node: string) => ({
 });
 
 describe("AnthropicLlmClient.sendStructured", () => {
-  it("parses tool_use input against the Zod schema and returns ok with token usage", async () => {
+  it("parses the text answer against the Zod schema and returns ok with token usage", async () => {
     const client = new AnthropicLlmClient(
-      makeStub(async () => makeToolUseResponse({ greeting: "hi" }, 12, 7)),
+      makeStub(async () => makeAnswer({ greeting: "hi" }, 12, 7)),
     );
 
     const result = await client.sendStructured<SchemaType>({ ...structuredRequest("test-node"), system: "system", user: "user" });
@@ -131,12 +111,12 @@ describe("AnthropicLlmClient.sendStructured", () => {
     const client = new AnthropicLlmClient(
       makeStub(async (params) => {
         seen.push(params);
-        return makeToolUseResponse({ greeting: "hi" });
+        return makeAnswer({ greeting: "hi" });
       }),
     );
 
     const base = structuredRequest("test-node");
-    // A pinned temperature reaches the wire (compose pins 0 for determinism)…
+    // A pinned temperature reaches the wire…
     await client.sendStructured<SchemaType>({ ...base, temperature: 0 });
     expect(seen[0]?.temperature).toBe(0);
     // …and an absent temperature stays ABSENT (provider default) — never a
@@ -145,86 +125,69 @@ describe("AnthropicLlmClient.sendStructured", () => {
     expect("temperature" in (seen[1] ?? {})).toBe(false);
   });
 
-  it("missing tool_use block → RETRIABLE node-crash naming the stop_reason + snapshotting the body", async () => {
-    // A distinctive body marker so the assertion pins the SNAPSHOT, not just
-    // the stop_reason. Dropping the `truncateErrorBody(JSON.stringify(...))`
-    // suffix (FIX 2) makes the marker vanish from the message and this fail.
-    const client = new AnthropicLlmClient(makeStub(async () => makeTextResponse("BODY_MARKER_9f3a")));
-    const result = await client.sendStructured<SchemaType>(structuredRequest("my-node"));
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error.kind).toBe("node-crash");
-      if (result.error.kind === "node-crash") {
-        expect(result.error.nodeId).toBe(N("my-node"));
-        // The stop_reason is the primary diagnostic for a tool_use-less
-        // response — the message must carry it.
-        expect(result.error.message).toContain("stop_reason: end_turn");
-        // FIX 2: the response body is snapshotted into the message (mirrors
-        // the sendWithTools residual arm) so the failure is diagnosable from
-        // the error alone, not just from the stop_reason.
-        expect(result.error.message).toContain("BODY_MARKER_9f3a");
-        expect(result.error.retriability).toBe("retriable");
-        // Fb: the malformed success still burned tokens — the in-scope
-        // response.usage rides the error (FR-001), mirroring the
-        // sendWithTools terminal arms. makeTextResponse uses baseUsage().
-        expect(result.error.usage).toEqual({ ...tokensOnly(100, 50) });
-      }
-    }
-  });
+  /** Send the base request to a client that answers with `response`, and return the crash. */
+  const crashOf = async (response: Anthropic.Message, node = "my-node") => {
+    const client = new AnthropicLlmClient(makeStub(async () => response));
+    const result = await client.sendStructured<SchemaType>(structuredRequest(node));
+    if (result.ok || result.error.kind !== "node-crash") throw new Error(`expected a node-crash, got ${JSON.stringify(result)}`);
+    return result.error;
+  };
 
-  it("stop_reason max_tokens (truncation) → NON-retriable on both the missing-tool_use and schema-failure arms", async () => {
-    // A max_tokens stop means the output was truncated at the fixed cap —
-    // retrying the identical request hits the identical cap, so spending the
-    // retry budget on it is pure waste.
-    const truncatedText = {
-      ...makeTextResponse("partial"),
-      stop_reason: "max_tokens",
-    } as Anthropic.Message;
-    const missingToolUse = new AnthropicLlmClient(makeStub(async () => truncatedText));
-    const r1 = await missingToolUse.sendStructured<SchemaType>(structuredRequest("trunc-1"));
-    expect(r1.ok).toBe(false);
-    if (!r1.ok) {
-      // Hard assertion (not a soft guard) — a reclassified arm must FAIL
-      // here, never pass vacuously by skipping the narrowed block.
-      expect(r1.error.kind).toBe("node-crash");
-      if (r1.error.kind === "node-crash") {
-        expect(r1.error.retriability).toBe("non-retriable");
-        expect(r1.error.message).toContain("stop_reason: max_tokens");
-      }
-    }
-
-    // Truncated tool input that no longer parses against the schema.
-    const truncatedToolUse = {
-      ...makeToolUseResponse({ wrong: "shape" }),
-      stop_reason: "max_tokens",
-    } as Anthropic.Message;
-    const schemaFails = new AnthropicLlmClient(makeStub(async () => truncatedToolUse));
-    const r2 = await schemaFails.sendStructured<SchemaType>(structuredRequest("trunc-2"));
-    expect(r2.ok).toBe(false);
-    if (!r2.ok) {
-      expect(r2.error.kind).toBe("node-crash");
-      if (r2.error.kind === "node-crash") {
-        expect(r2.error.retriability).toBe("non-retriable");
-        expect(r2.error.message).toContain("stop_reason: max_tokens");
-      }
-    }
-  });
-
-  it("stop_reason refusal → NON-retriable node-crash (sendStructured)", async () => {
-    const refused = {
+  it("no text block → RETRIABLE node-crash naming the stop_reason + snapshotting the body", async () => {
+    // The body marker pins the snapshot, not just the stop_reason.
+    const crash = await crashOf({
       ...makeTextResponse(""),
-      content: [],
-      stop_reason: "refusal",
-    } as unknown as Anthropic.Message;
-    const client = new AnthropicLlmClient(makeStub(async () => refused));
-    const result = await client.sendStructured<SchemaType>(structuredRequest("refuse-struct"));
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error.kind).toBe("node-crash");
-      if (result.error.kind === "node-crash") {
-        expect(result.error.retriability).toBe("non-retriable");
-        expect(result.error.message).toContain("stop_reason: refusal");
-      }
+      content: [{ type: "thinking", thinking: "BODY_MARKER_9f3a", signature: "s" }],
+      stop_reason: "pause_turn",
+    } as unknown as Anthropic.Message);
+    expect(crash).toMatchObject({ nodeId: N("my-node"), retriability: "retriable", usage: tokensOnly(100, 50) });
+    expect(crash.message).toContain("stop_reason: pause_turn");
+    expect(crash.message).toContain("BODY_MARKER_9f3a");
+  });
+
+  it("text that is not JSON → RETRIABLE node-crash quoting it", async () => {
+    const crash = await crashOf(makeTextResponse("Sure! Here you go"));
+    expect(crash).toMatchObject({ retriability: "retriable", usage: tokensOnly(100, 50) });
+    expect(crash.message).toContain("Sure! Here you go");
+  });
+
+  it.each([
+    // The identical request hits the identical cap.
+    ["max_tokens", "non-retriable"],
+    ["refusal", "non-retriable"],
+    // Resending can succeed.
+    ["schema_enforcement_failed", "retriable"],
+  ] as const)("stop_reason %s → %s, even when the text is a valid answer", async (stopReason, retriability) => {
+    const crash = await crashOf({ ...makeAnswer({ greeting: "hi" }), stop_reason: stopReason } as Anthropic.Message);
+    expect(crash).toMatchObject({ retriability, usage: tokensOnly(100, 50) });
+    expect(crash.message).toContain(`stop_reason: ${stopReason}`);
+  });
+
+  it("a schema whose own code throws → node-crash that keeps the usage", async () => {
+    const client = new AnthropicLlmClient(makeStub(async () => makeAnswer({ greeting: "hi" })));
+    const schema = Schema.transform((): SchemaType => {
+      throw new Error("author bug");
+    });
+    const result = await client.sendStructured<SchemaType>({ ...structuredRequest("throws"), schema });
+    expect(result).toMatchObject({ ok: false, error: { kind: "node-crash", nodeId: N("throws"), usage: tokensOnly(100, 50) } });
+    expect(result.ok ? "" : JSON.stringify(result.error)).toContain("author bug");
+  });
+
+  it("reads the last text block, and reports thinking only when it has text", async () => {
+    const answerAfter = (thinking: string) =>
+      ({
+        ...makeTextResponse(""),
+        content: [
+          { type: "thinking", thinking, signature: "s" },
+          { type: "text", text: "Let me see.", citations: null },
+          { type: "text", text: '{"greeting":"last"}', citations: null },
+        ],
+      }) as unknown as Anthropic.Message;
+    for (const [thinking, reported] of [["because", "because"], ["", undefined]] as const) {
+      const client = new AnthropicLlmClient(makeStub(async () => answerAfter(thinking)));
+      const result = await client.sendStructured<SchemaType>(structuredRequest("blocks"));
+      expect(result).toMatchObject({ ok: true, value: { output: { greeting: "last" } } });
+      expect(result.ok && result.value.thinking).toBe(reported);
     }
   });
 
@@ -233,7 +196,7 @@ describe("AnthropicLlmClient.sendStructured", () => {
     const client = new AnthropicLlmClient(
       makeStub(async () => {
         calls++;
-        return makeToolUseResponse({ greeting: "hi" });
+        return makeAnswer({ greeting: "hi" });
       }),
     );
     for (const temperature of [Number.NaN, Number.POSITIVE_INFINITY, -0.1, 1.5]) {
@@ -264,7 +227,7 @@ describe("AnthropicLlmClient.sendStructured", () => {
     const client = new AnthropicLlmClient(
       makeStub(async () => {
         calls++;
-        return makeToolUseResponse({ greeting: "hi" });
+        return makeAnswer({ greeting: "hi" });
       }),
     );
     const result = await client.sendStructured<SchemaType>({ ...structuredRequest("bad-schema"), schema: {} as unknown as z.ZodType<SchemaType> });
@@ -281,7 +244,7 @@ describe("AnthropicLlmClient.sendStructured", () => {
 
   it("schema validation failure → node-crash with nodeId, carrying the turn's usage", async () => {
     const client = new AnthropicLlmClient(
-      makeStub(async () => makeToolUseResponse({ wrong: "shape" }, 12, 7)),
+      makeStub(async () => makeAnswer({ wrong: "shape" }, 12, 7)),
     );
     const result = await client.sendStructured<SchemaType>(structuredRequest("schema-node"));
     expect(result.ok).toBe(false);
@@ -335,6 +298,90 @@ describe("AnthropicLlmClient.sendStructured", () => {
       expect(result.error.message).toMatch(/network down/);
       expect(result.error.stack).toBeDefined();
     }
+  });
+});
+
+describe("AnthropicLlmClient.sendStructured — how the schema is sent (ADR-0141)", () => {
+  /** A client that records each request and answers the n-th with `replies[n]`. */
+  const recording = (...replies: readonly (() => Anthropic.Message)[]) => {
+    const sent: Anthropic.MessageCreateParams[] = [];
+    const client = new AnthropicLlmClient(
+      makeStub(async (params) => {
+        const reply = replies[sent.length];
+        sent.push(params);
+        if (reply === undefined) throw new Error("more requests than replies");
+        return reply();
+      }),
+    );
+    return { client, sent };
+  };
+  const refuse = (status: number, message: string) => (): never => {
+    throw Object.assign(new Error(message), { status });
+  };
+  const greet = () => makeAnswer({ greeting: "hi" });
+
+  it("holds the answer to the schema, forces no tool, and leaves the prompt alone", async () => {
+    const { client, sent } = recording(greet);
+    await client.sendStructured<SchemaType>(structuredRequest("format"));
+    expect(sent[0]?.output_config).toEqual({
+      format: {
+        type: "json_schema",
+        schema: {
+          type: "object",
+          properties: { greeting: { type: "string" } },
+          required: ["greeting"],
+          additionalProperties: false,
+        },
+      },
+    });
+    expect(sent[0]?.system).toBe("s");
+    expect(sent[0]).not.toHaveProperty("tools");
+    expect(sent[0]).not.toHaveProperty("tool_choice");
+  });
+
+  it("writes a schema that the format cannot express into the prompt", async () => {
+    const schema = z.object({ counts: z.record(z.string(), z.number()) });
+    const { client, sent } = recording(() => makeAnswer({ counts: { a: 1 } }));
+    const result = await client.sendStructured({ ...structuredRequest("record"), schema });
+    expect(result).toMatchObject({ ok: true, value: { output: { counts: { a: 1 } } } });
+    expect(sent[0]).not.toHaveProperty("output_config");
+    expect(sent[0]?.system).toContain('"counts"');
+  });
+
+  it("writes the schema into the prompt, and says so, when the API refuses the format", async () => {
+    const warnings: unknown[][] = [];
+    setFrameworkLogger({ debug() {}, info() {}, error() {}, warn: (...args: unknown[]) => void warnings.push(args) });
+    try {
+      const { client, sent } = recording(refuse(400, "Schema is too complex for compilation."), greet);
+      const result = await client.sendStructured<SchemaType>(structuredRequest("complex"));
+      expect(result).toMatchObject({ ok: true, value: { output: { greeting: "hi" } } });
+      expect(sent.map((params) => "output_config" in params)).toEqual([true, false]);
+      expect(sent[1]?.system).toContain('"greeting"');
+      expect(warnings).toEqual([[
+        "llm.output-format-refused",
+        { nodeId: N("complex"), model: "claude-test", message: "Schema is too complex for compilation." },
+      ]]);
+    } finally {
+      __resetFrameworkLogger();
+    }
+  });
+
+  it.each([
+    ["another 400", 400, "messages: at least one message is required"],
+    ["a server error that names the schema", 500, "schema service unavailable"],
+    ["a rate limit that names the schema", 429, "too many schema compilations"],
+  ])("does not send again after %s", async (_, status, message) => {
+    const { client, sent } = recording(refuse(status, message));
+    const result = await client.sendStructured<SchemaType>(structuredRequest("other"));
+    expect(result).toMatchObject({ ok: false, error: { httpStatus: status } });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("reports the second refusal when the request without a format fails too", async () => {
+    const { client, sent } = recording(refuse(400, "output_config.format: bad schema"), refuse(400, "schema again"));
+    const result = await client.sendStructured<SchemaType>(structuredRequest("twice"));
+    expect(result).toMatchObject({ ok: false, error: { kind: "node-crash", retriability: "non-retriable", message: "schema again" } });
+    expect(sent).toHaveLength(2);
   });
 });
 
@@ -605,6 +652,24 @@ describe("AnthropicLlmClient.sendWithTools", () => {
         expect(result.error.usage).toEqual({ ...tokensOnly(100, 50) });
       }
     }
+  });
+
+  it("stop_reason schema_enforcement_failed → retriable, and none of its tool calls run", async () => {
+    let toolRan = 0;
+    const tool = lookupTool("lookup", async () => {
+      toolRan++;
+      return { found: true };
+    });
+    const client = new AnthropicLlmClient(makeStub(async () => ({
+      ...makeToolUseInWithToolsResponse("lookup", { id: "abc" }),
+      stop_reason: "schema_enforcement_failed",
+    }) as unknown as Anthropic.Message));
+    const result = await client.sendWithTools<SchemaType>(
+      { system: "s", user: "u", model: "claude-test", tools: [tool], schema: Schema, nodeId: "unenforced" as NodeId },
+      RUNTIME,
+    );
+    expect(result).toMatchObject({ ok: false, error: { kind: "node-crash", retriability: "retriable", usage: tokensOnly(20, 10) } });
+    expect(toolRan).toBe(0);
   });
 
   it("residual stop_reason with no content (e.g. pause_turn) → node-crash naming the stop_reason + body snapshot", async () => {

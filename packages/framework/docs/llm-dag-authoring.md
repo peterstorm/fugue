@@ -434,6 +434,22 @@ createLlmNode<I, O>({
 })
 ```
 
+The provider holds the model to `outputSchema` while it writes, and Zod checks the
+answer. With Claude this covers objects, arrays, enums, unions and nullable or
+optional fields. A range, length or pattern is told to the model, and only Zod
+checks it. Some schemas cannot be enforced and are written into the prompt as a
+whole:
+
+- `z.record`, `z.looseObject` and `.catchall`: use an array of `{ key, value }`;
+- `z.date`, `z.unknown` and `z.any`: use `z.iso.date()`, or a real type;
+- `z.tuple`, recursive schemas and schemas with a `.meta({ id })`.
+
+Prefer a required `.nullable()` field to an optional one: a model can leave out an
+optional field although it had a value for it. Write enum values in lower case:
+Claude models up to 5.5 can change the capitals of a value with several words.
+A schema that is too complex for the API works too, but costs an extra request
+each time; look for the warning `llm.output-format-refused`.
+
 ### `createLlmWithToolsNode` — LLM with tool-use loop
 
 ```ts
@@ -446,7 +462,7 @@ createLlmWithToolsNode<I, O>({
   buildUser: (input: I) => string,       // user message builder
   system?: string,
   promptName?: string,                   // optional registry lookup
-  toolChoice?: "auto" | "any" | "none",
+  toolChoice?: "auto" | "any" | "none",  // current Claude models refuse "any"
   maxIterations?: number,                // default: 10
   thinking?: { type: "enabled"; budgetTokens: number },
   skipWhen?: (input: I) => boolean,

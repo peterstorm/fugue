@@ -1,7 +1,6 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { APIUserAbortError } from "@anthropic-ai/sdk";
 import { match } from "ts-pattern";
-import { z } from "zod";
 import { ok, err } from "../types/result.js";
 import type { Result } from "../types/result.js";
 import type { FrameworkError } from "../types/errors.js";
@@ -14,12 +13,14 @@ import type {
   SendWithToolsRequest,
   AnyToolDef,
 } from "../types/llm.js";
-import type { NodeContext } from "../types/node.js";
+import type { NodeContext, Tracer } from "../types/node.js";
 import type { TokenUsage } from "../types/token-usage.js";
 import { sanitizeCount } from "../types/token-usage.js";
 import type { ToolCall, ToolDispatchResult } from "./tool-dispatch.js";
 import { planPromptCache, type PromptCachePlan } from "./prompt-cache.js";
 import { zodToJsonSchema } from "./zod-schema.js";
+import { anthropicOutputFormat } from "./anthropic-output-format.js";
+import { logFrameworkWithoutThrowing } from "../logger.js";
 import {
   withLlmSpan,
   setLlmUsageAttributes,
@@ -33,7 +34,7 @@ import {
   validateTemperature,
 } from "./llm-errors.js";
 import { createTimeoutSignal } from "./with-timeout.js";
-import { toolUseLoop, type ToolLoopProvider } from "./tool-use-loop.js";
+import { parseFinalAnswer, toolUseLoop, type ToolLoopProvider } from "./tool-use-loop.js";
 
 /**
  * Structural interface for the Anthropic SDK client: avoids TypeScript's
@@ -55,10 +56,8 @@ type AnthropicMessage = Anthropic.MessageParam;
 type AnthropicResponse = Anthropic.Message;
 
 /** Append a JSON-Schema instruction to the system prompt so free-form text replies can be parsed. */
-const appendSchemaInstruction = (system: string, schema: z.ZodType<any>): string => {
-  const json = zodToJsonSchema(schema);
-  return `${system}\n\nWhen you have the final answer, respond with ONLY a JSON object matching this schema (no prose, no code fences):\n${JSON.stringify(json)}`;
-};
+const appendSchemaInstruction = (system: string, jsonSchema: Record<string, unknown>): string =>
+  `${system}\n\nWhen you have the final answer, respond with ONLY a JSON object matching this schema (no prose, no code fences):\n${JSON.stringify(jsonSchema)}`;
 
 const toolToAnthropicSpec = (tool: AnyToolDef): Anthropic.Tool => {
   const json = zodToJsonSchema(tool.inputSchema);
@@ -71,7 +70,7 @@ const toolToAnthropicSpec = (tool: AnyToolDef): Anthropic.Tool => {
 
 const toolChoiceToAnthropic = (
   choice: SendWithToolsRequest<any>["toolChoice"],
-): Anthropic.ToolChoice | undefined =>
+): Anthropic.ToolChoice =>
   match(choice)
     .with("any", () => ({ type: "any" }) as const)
     .with("none", () => ({ type: "none" }) as const)
@@ -192,36 +191,47 @@ const lastTextBlock = (response: AnthropicResponse): string | undefined => {
 const isAnthropicAbort = (e: unknown): boolean =>
   e instanceof APIUserAbortError;
 
-const thinkingOf = (response: AnthropicResponse): string | undefined => {
-  const block = response.content.find((b) => b.type === "thinking");
-  return block?.type === "thinking" ? block.thinking : undefined;
-};
+/** Newer models return a thinking block without its text; that is no thinking to report. */
+const thinkingOf = (response: AnthropicResponse): string | undefined =>
+  response.content.find((b) => b.type === "thinking")?.thinking || undefined;
 
 type TurnOutcome = Awaited<ReturnType<ToolLoopProvider["call"]>>;
 
-/**
- * `max_tokens` (truncated at the fixed cap) and `refusal` reproduce on the
- * identical request, so a failure they cause is non-retriable; every other
- * stop_reason is retriable.
- */
-const isDeterministicStop = (response: AnthropicResponse): boolean =>
-  response.stop_reason === "max_tokens" || response.stop_reason === "refusal";
+type StopFailure = Pick<Extract<FrameworkError, { kind: "node-crash" }>, "message" | "retriability">;
 
 /**
- * Classify one tool-loop turn. A deterministic stop (`isDeterministicStop`)
- * fails non-retriable with a message naming its stop_reason. A turn with
- * neither tool_use nor text (pause_turn, …) names its stop_reason instead of
- * reaching the loop's context-free "no text content" arm; it stays retriable.
- * The turn's usage rides on every error arm (FR-001).
+ * The stop reasons that make an answer unusable whatever it contains.
+ * `max_tokens` (truncated at the fixed cap) and `refusal` reproduce on the
+ * identical request; `schema_enforcement_failed` need not. It is matched as a
+ * string: the SDK's type does not know it.
+ */
+const stopFailureOf = (stopReason: string | null): StopFailure | undefined =>
+  match(stopReason)
+    .returnType<StopFailure | undefined>()
+    .with("max_tokens", () => ({
+      retriability: "non-retriable",
+      message: `Anthropic response truncated at the ${ANTHROPIC_MAX_TOKENS}-token cap (stop_reason: max_tokens)`,
+    }))
+    .with("refusal", () => ({
+      retriability: "non-retriable",
+      message: "Anthropic declined to generate a response (stop_reason: refusal)",
+    }))
+    .with("schema_enforcement_failed", () => ({
+      retriability: "retriable",
+      message: "Anthropic could not complete the response within its schema (stop_reason: schema_enforcement_failed)",
+    }))
+    .otherwise(() => undefined);
+
+/**
+ * Classify one response. A stop that makes it unusable fails before its content
+ * is read, so none of its tool calls run. One with neither tool_use nor text
+ * (pause_turn, …) names its stop_reason and stays retriable. The usage rides on
+ * every error arm (FR-001).
  */
 const toTurnOutcome = (response: AnthropicResponse, nodeId: NodeId): TurnOutcome => {
   const usage = anthropicUsage(response.usage);
-  if (isDeterministicStop(response)) {
-    const message = response.stop_reason === "max_tokens"
-      ? `Anthropic response truncated at the ${ANTHROPIC_MAX_TOKENS}-token cap (stop_reason: max_tokens)`
-      : `Anthropic declined to generate a response (stop_reason: refusal)`;
-    return err({ kind: "node-crash", retriability: "non-retriable", nodeId, message, usage });
-  }
+  const stopFailure = stopFailureOf(response.stop_reason);
+  if (stopFailure !== undefined) return err({ kind: "node-crash", nodeId, usage, ...stopFailure });
   const toolCalls = parseToolCalls(response);
   const textContent = toolCalls.length === 0 ? lastTextBlock(response) : undefined;
   if (toolCalls.length === 0 && textContent === undefined) {
@@ -236,12 +246,91 @@ const toTurnOutcome = (response: AnthropicResponse, nodeId: NodeId): TurnOutcome
   return ok({ toolCalls, textContent, ...usage, thinking: thinkingOf(response) });
 };
 
+type CreateParams = Anthropic.MessageCreateParamsNonStreaming;
+
+/**
+ * The single-shot request. With a format the API holds the answer to it; without
+ * one the system prompt states the schema, as in a tool loop. No tool is forced:
+ * current models refuse that (ADR-0141).
+ */
+const structuredParams = (
+  req: LlmRequest<unknown>,
+  jsonSchema: Record<string, unknown>,
+  format: Anthropic.JSONOutputFormat | undefined,
+): CreateParams => ({
+  model: req.model,
+  max_tokens: ANTHROPIC_MAX_TOKENS,
+  // The per-call user message renders after the system block, so a prefix
+  // breakpoint never traps volatile content (rule 3 in `prompt-cache.ts`).
+  system: systemParamFor(
+    format === undefined ? appendSchemaInstruction(req.system, jsonSchema) : req.system,
+    planPromptCache(req.cache),
+  ),
+  messages: [{ role: "user", content: req.user }],
+  ...(format === undefined ? {} : { output_config: { format } }),
+  ...(req.temperature === undefined ? {} : { temperature: req.temperature }),
+});
+
+/**
+ * A 400 about the output format: a schema over a complexity limit, which only
+ * the API can judge, or a model without structured outputs.
+ */
+const isFormatRefusal = (error: FrameworkError): error is Extract<FrameworkError, { kind: "node-crash" }> =>
+  error.kind === "node-crash" && error.httpStatus === 400 && /schema|output_config|output format|structured output/i.test(error.message);
+
+/** Read a single-shot answer. No tools were sent, so an answer is always text. */
+const structuredAnswer = <O>(
+  response: AnthropicResponse,
+  req: LlmRequest<O>,
+): Result<LlmResponse<O>, FrameworkError> => {
+  const turn = toTurnOutcome(response, req.nodeId);
+  if (!turn.ok) return turn;
+  const { toolCalls: _, textContent = "", thinking, ...usage } = turn.value;
+  return parseFinalAnswer(textContent, req, usage, thinking);
+};
+
+interface CallContext {
+  readonly nodeId: NodeId;
+  readonly tracer: Tracer | null;
+  readonly signal: AbortSignal | undefined;
+}
+
 export class AnthropicLlmClient implements LlmClient {
   readonly provider: GenAiProvider = "anthropic";
   private readonly requestTimeoutMs: number;
 
   constructor(private readonly anthropic: AnthropicSdkLike, opts?: { requestTimeoutMs?: number }) {
     this.requestTimeoutMs = opts?.requestTimeoutMs ?? 120_000;
+  }
+
+  /** One request: its span, its timeout, and its exceptions as typed errors. */
+  private async create(params: CreateParams, call: CallContext): Promise<Result<AnthropicResponse, FrameworkError>> {
+    const t = createTimeoutSignal(this.requestTimeoutMs, call.signal);
+    try {
+      return ok(await withLlmSpan(
+        call.tracer,
+        { provider: this.provider, model: params.model, operation: "chat" },
+        async () => {
+          setLlmRequestAttributes({
+            maxTokens: params.max_tokens,
+            ...(params.temperature === undefined ? {} : { temperature: params.temperature }),
+          });
+          const r = await this.anthropic.messages.create(params, { signal: t.signal });
+          setLlmUsageAttributes(anthropicUsage(r.usage));
+          setLlmResponseAttributes({ model: r.model, id: r.id, finishReasons: r.stop_reason ? [r.stop_reason] : undefined });
+          return r;
+        },
+      ));
+    } catch (error) {
+      return classifyLlmError(error, call.nodeId, {
+        timedOut: t.timedOut(),
+        callerAborted: call.signal?.aborted,
+        timeoutMs: this.requestTimeoutMs,
+        isAbortOverride: isAnthropicAbort,
+      });
+    } finally {
+      t.cleanup();
+    }
   }
 
   async sendStructured<O>(req: LlmRequest<O>): Promise<Result<LlmResponse<O>, FrameworkError>> {
@@ -255,152 +344,71 @@ export class AnthropicLlmClient implements LlmClient {
       return schemaConstructionError(e, req.nodeId);
     }
 
-    const t = createTimeoutSignal(this.requestTimeoutMs, req.signal);
-
-    try {
-      const toolDef = {
-        name: "structured_output",
-        description: "Return the structured output",
-        input_schema: jsonSchema as Anthropic.Tool["input_schema"],
-      };
-
-      // The per-call user message renders after the system block, so a prefix
-      // breakpoint never traps volatile content (rule 3 in `prompt-cache.ts`).
-      const plan = planPromptCache(req.cache);
-
-      const params: Anthropic.MessageCreateParamsNonStreaming = {
+    const send = (format: Anthropic.JSONOutputFormat | undefined) =>
+      this.create(structuredParams(req, jsonSchema, format), {
+        nodeId: req.nodeId,
+        tracer: req.tracer ?? null,
+        signal: req.signal,
+      });
+    const format = anthropicOutputFormat(jsonSchema);
+    let response = await send(format);
+    if (!response.ok && format !== undefined && isFormatRefusal(response.error)) {
+      logFrameworkWithoutThrowing("warn", "llm.output-format-refused", {
+        nodeId: req.nodeId,
         model: req.model,
-        max_tokens: ANTHROPIC_MAX_TOKENS,
-        system: systemParamFor(req.system, plan),
-        messages: [{ role: "user", content: req.user }],
-        tools: [toolDef],
-        tool_choice: { type: "tool", name: "structured_output" },
-        ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
-      };
-
-      const response = await withLlmSpan(
-        req.tracer ?? null,
-        { provider: this.provider, model: req.model, operation: "chat" },
-        async () => {
-          const r = await this.anthropic.messages.create(params, { signal: t.signal });
-          setLlmUsageAttributes(anthropicUsage(r.usage));
-          setLlmResponseAttributes({ model: r.model, id: r.id });
-          return r;
-        },
-      );
-
-      const retriability = isDeterministicStop(response) ? ("non-retriable" as const) : ("retriable" as const);
-
-      // Usage rides on both error arms below (FR-001, FR-PC-006).
-      const usage = anthropicUsage(response.usage);
-
-      const toolUseBlock = response.content.find((b) => b.type === "tool_use");
-      if (!toolUseBlock || toolUseBlock.type !== "tool_use") {
-        return err({
-          kind: "node-crash",
-          retriability,
-          nodeId: req.nodeId,
-          message: `Anthropic response did not contain a tool_use block (stop_reason: ${response.stop_reason ?? "unknown"}): ${truncateErrorBody(JSON.stringify(response.content))}`,
-          usage,
-        });
-      }
-
-      const parsed = req.schema.safeParse(toolUseBlock.input);
-      if (!parsed.success) {
-        return err({
-          kind: "node-crash",
-          retriability,
-          nodeId: req.nodeId,
-          message: `Schema validation failed (stop_reason: ${response.stop_reason ?? "unknown"}): ${parsed.error.message}`,
-          usage,
-        });
-      }
-
-      return ok({
-        output: parsed.data as O,
-        ...usage,
-        thinking: thinkingOf(response),
-        rawText: JSON.stringify(toolUseBlock.input),
+        message: response.error.message,
       });
-    } catch (error) {
-      return classifyLlmError(error, req.nodeId, {
-        timedOut: t.timedOut(),
-        callerAborted: req.signal?.aborted,
-        timeoutMs: this.requestTimeoutMs,
-        isAbortOverride: isAnthropicAbort,
-      });
-    } finally {
-      t.cleanup();
+      response = await send(undefined);
     }
+    return response.ok ? structuredAnswer(response.value, req) : response;
+  }
+
+  /** The wire side of one tool loop: it owns the message history. */
+  private toolLoopProvider<O>(
+    req: SendWithToolsRequest<O>,
+    ctx: NodeContext,
+    base: Omit<CreateParams, "messages">,
+  ): ToolLoopProvider {
+    const messages: AnthropicMessage[] = [{ role: "user", content: req.user }];
+    const plan = planPromptCache(req.cache);
+    const turnCacheControl = plan.turnBreakpoint ? cacheControlOf(plan) : undefined;
+    return {
+      call: async () => {
+        const response = await this.create(
+          { ...base, messages: [...withTurnBreakpoint(messages, turnCacheControl)] },
+          { nodeId: req.nodeId, tracer: ctx.tracer ?? null, signal: req.signal ?? ctx.signal },
+        );
+        if (!response.ok) return response;
+        messages.push({ role: "assistant", content: response.value.content });
+        return toTurnOutcome(response.value, req.nodeId);
+      },
+      appendToolResults: (results) => {
+        messages.push(buildToolResultMessage(results));
+      },
+    };
   }
 
   async sendWithTools<O>(
     req: SendWithToolsRequest<O>,
     ctx: NodeContext,
   ): Promise<Result<LlmResponse<O>, FrameworkError>> {
-    let system: string;
-    let toolSpecs: Anthropic.Tool[];
+    let base: Omit<CreateParams, "messages">;
     try {
-      system = appendSchemaInstruction(req.system, req.schema as z.ZodType<any>);
-      toolSpecs = req.tools.map(toolToAnthropicSpec);
+      base = {
+        model: req.model,
+        max_tokens: ANTHROPIC_MAX_TOKENS,
+        system: systemParamFor(
+          appendSchemaInstruction(req.system, zodToJsonSchema(req.schema)),
+          planPromptCache(req.cache),
+        ),
+        tools: req.tools.map(toolToAnthropicSpec),
+        tool_choice: toolChoiceToAnthropic(req.toolChoice),
+      };
     } catch (e) {
       return schemaConstructionError(e, req.nodeId);
     }
-    const toolChoice = toolChoiceToAnthropic(req.toolChoice);
-    const messages: AnthropicMessage[] = [{ role: "user", content: req.user }];
-    const plan = planPromptCache(req.cache);
-    const systemParam = systemParamFor(system, plan);
-    const turnCacheControl = plan.turnBreakpoint ? cacheControlOf(plan) : undefined;
 
-    const createTurn = (signal: AbortSignal): Promise<AnthropicResponse> =>
-      withLlmSpan(
-        ctx.tracer ?? null,
-        { provider: this.provider, model: req.model, operation: "chat" },
-        async () => {
-          setLlmRequestAttributes({ maxTokens: ANTHROPIC_MAX_TOKENS });
-          const r = await this.anthropic.messages.create(
-            {
-              model: req.model,
-              max_tokens: ANTHROPIC_MAX_TOKENS,
-              system: systemParam,
-              messages: [...withTurnBreakpoint(messages, turnCacheControl)],
-              tools: toolSpecs,
-              ...(toolChoice !== undefined ? { tool_choice: toolChoice } : {}),
-            },
-            { signal },
-          );
-          setLlmUsageAttributes(anthropicUsage(r.usage));
-          setLlmResponseAttributes({ model: r.model, id: r.id, finishReasons: r.stop_reason ? [r.stop_reason] : undefined });
-          return r;
-        },
-      );
-
-    const provider: ToolLoopProvider = {
-      call: async () => {
-        const turnCallerSignal = req.signal ?? ctx.signal;
-        const t = createTimeoutSignal(this.requestTimeoutMs, turnCallerSignal);
-        let response: AnthropicResponse;
-        try {
-          response = await createTurn(t.signal);
-        } catch (e) {
-          return classifyLlmError(e, req.nodeId, {
-            timedOut: t.timedOut(),
-            callerAborted: turnCallerSignal?.aborted,
-            timeoutMs: this.requestTimeoutMs,
-            isAbortOverride: isAnthropicAbort,
-          });
-        } finally {
-          t.cleanup();
-        }
-        messages.push({ role: "assistant", content: response.content });
-        return toTurnOutcome(response, req.nodeId);
-      },
-      appendToolResults: (results) => {
-        messages.push(buildToolResultMessage(results));
-      },
-    };
-
-    return toolUseLoop(provider, {
+    return toolUseLoop(this.toolLoopProvider(req, ctx, base), {
       nodeId: req.nodeId,
       model: req.model,
       schema: req.schema,

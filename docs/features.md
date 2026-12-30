@@ -637,6 +637,7 @@ const fake = new FakeLlmClient([
 
 // ✅ WITH STRUCTURED OUTPUT:
 // sendStructured passes a JSON Schema to the API, then Zod-validates the response.
+// A schema that Claude's output format cannot express goes into the prompt instead.
 // Schema mismatch → { kind: "node-crash", retriability: "retriable" }
 // The retry gives the LLM another chance with the same schema constraint.
 ```

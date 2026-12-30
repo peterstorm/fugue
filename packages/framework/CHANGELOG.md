@@ -9,6 +9,27 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- `AnthropicLlmClient.sendStructured` asks for its answer with the API's output format instead of a forced
+  tool, so Claude is held to the schema while it writes. A schema that the format cannot express, such as one
+  with a `z.record` or a `z.date`, goes into the prompt as a whole; Zod checks every answer as before
+  ([guide](docs/llm-dag-authoring.md#createllmnode--structured-llm-call-with-prompt-template),
+  [ADR-0141](../../docs/adr/0141-claude-is-held-to-the-schema-by-the-output-format.md)). A test double for the
+  Anthropic SDK now has to answer with a text block, and `rawText` is the text the model wrote.
+- The span of an Anthropic `sendStructured` call has the token cap, the temperature and the finish reason, as
+  the spans of a tool loop have.
+
+### Fixed
+
+- No LLM node, LLM judge or `fugue compose` could use a current Claude model (Opus 5.5 and 5.6, Sonnet 5.5
+  and 5.6, Fable 5.1 and 5.2): they refuse a forced tool with a 400. `fugue compose` also no longer sends a
+  temperature, which they refuse too.
+- A response that Claude could not finish within its schema (`schema_enforcement_failed`) is a retriable
+  failure, and none of its tool calls run.
+- An output schema whose own code throws, such as a transform, fails a tool-loop node with its token usage
+  instead of escaping as an exception.
+
 ## [0.25.0] — 2026-12-30
 
 ### Changed
