@@ -234,9 +234,7 @@ export interface HumanReviewNotifierPort {
  * A gate's durable notification-delivery state: a failed first delivery stays
  * retriable while a delivered review is deduplicated across re-parks.
  */
-export type PendingReview =
-  | { readonly kind: "notification-required"; readonly opening: ReviewOpening }
-  | { readonly kind: "notified" };
+export type PendingReview = { readonly kind: "notification-required" | "notified"; readonly opening: ReviewOpening };
 
 export interface DecisionStorePort {
   preparePending(runId: RunId, nodeId: NodeId): Promise<Result<PendingReview, HostError>>;
@@ -253,6 +251,8 @@ export interface DecisionStorePort {
     decision: HitlDecision,
     opening?: ReviewOpening,
   ): Promise<Result<ResolvePendingResult, HostError>>;
+  /** The opening the gate is in, or `null` while it takes no decision. Creates nothing. */
+  getOpening(runId: RunId, nodeId: NodeId): Promise<Result<ReviewOpening | null, HostError>>;
   getDecision(runId: RunId, nodeId: NodeId): Promise<Result<HitlDecision | null, HostError>>;
   clear(runId: RunId, nodeId: NodeId): Promise<Result<void, HostError>>;
   /**

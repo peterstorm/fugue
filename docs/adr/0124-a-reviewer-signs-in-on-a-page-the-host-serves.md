@@ -1,7 +1,7 @@
 # ADR-0124: A reviewer signs in on a page the host serves
 
 ## Status
-Accepted (2026-12-23).
+Accepted (2026-12-23). Amended by [0139](0139-every-decision-names-the-review-it-was-made-on.md).
 
 ## Context
 
@@ -38,7 +38,7 @@ Option 1. `GET /review?run=<id>` answers one static page. It is there only when 
 - **Who may review on the page is decided by the `teams` claim**, while a button in Teams is decided by `HITL_APPROVER_TEAMS` or, since [0128](0128-entra-groups-decide-who-approves-in-teams.md), Entra groups. The two must agree, or a reviewer can use one and not the other.
 - A script that ran in the page could use the reviewer's token. That is the cost against option 2, and the reason the page is small, loads nothing from elsewhere and runs under a strict policy.
 - A reason that was typed is lost when the realm refuses to renew the sign-in, because the page must leave to sign in again. When the realm only fails to answer, the page keeps the reason and says that nothing was sent.
-- A run that is rerouted back to the *same* gate has new output under the same `nodeId`. A decision made on the older output is then accepted for the newer one, as with a card in Teams.
+- A run that is rerouted back to the *same* gate has new output under the same `nodeId`. A decision made on the older output was then accepted for the newer one, as with a card in Teams. Since [0139](0139-every-decision-names-the-review-it-was-made-on.md) it is refused.
 - The host bundles the page from its source at boot, which takes about 10 ms.
 
 ## Related

@@ -36,8 +36,8 @@ import type { HumanAction, NodeId, Result, RunId } from "@fuguejs/framework";
 import { ok, err, safeErrorMessage, tryRunId, tryNodeId } from "@fuguejs/framework";
 import type { ApprovalAnswer } from "../../run-service-contract.js";
 import type { HitlRunService } from "../../service.js";
-import { parseTeamsActivityId } from "../../types.js";
-import type { ApprovalRequest, TeamsActivityId, TeamsClicker } from "../../types.js";
+import { parseNamedGate, parseTeamsActivityId } from "../../types.js";
+import type { ApprovalRequest, NamedGate, TeamsActivityId, TeamsClicker } from "../../types.js";
 import { logWithoutThrowing } from "../../../diagnostic-logging.js";
 import type { LogPort } from "../../../ports.js";
 import { parseEntraObjectId } from "../../../domain/entra-guid.js";
@@ -303,7 +303,7 @@ const persistConversationReference = async (
 
 interface ReviewClick {
   readonly runId: RunId;
-  readonly nodeId: NodeId;
+  readonly gate: NamedGate;
   readonly teamsActivityId: TeamsActivityId;
   /** The message its card is in; absent when the click does not say. */
   readonly message: PostedMessage | undefined;
@@ -317,7 +317,7 @@ interface ReviewClick {
 type MalformedClick =
   | { readonly kind: "malformed"; readonly reason: "missing-run-or-node-id" | "invalid-run-id" }
   | { readonly kind: "malformed"; readonly reason: "invalid-node-id"; readonly runId: RunId }
-  | { readonly kind: "malformed"; readonly reason: "missing-activity-id"; readonly runId: RunId; readonly nodeId: NodeId };
+  | { readonly kind: "malformed"; readonly reason: "invalid-opening" | "missing-activity-id"; readonly runId: RunId; readonly nodeId: NodeId };
 
 type ClickRejection =
   | { readonly kind: "not-a-review-click" }
@@ -347,6 +347,9 @@ const parseReviewClick = (activity: ParsedActivity): Result<ReviewClick, ClickRe
   const nodeIdParsed = tryNodeId(nodeIdRaw);
   if (!nodeIdParsed.ok) return err({ kind: "malformed", reason: "invalid-node-id", runId });
   const nodeId = nodeIdParsed.value;
+  // A card posted before ADR-0139 names no opening.
+  const gate = parseNamedGate(nodeId, data.opening);
+  if (!gate.ok) return err({ kind: "malformed", reason: "invalid-opening", runId, nodeId });
   // The activity id makes a redelivery the same click (FR-028); without one it is no attempt.
   const teamsActivityId = activity.activityId;
   if (teamsActivityId === undefined) return err({ kind: "malformed", reason: "missing-activity-id", runId, nodeId });
@@ -354,7 +357,7 @@ const parseReviewClick = (activity: ParsedActivity): Result<ReviewClick, ClickRe
   const displayName = activity.fromName ?? (clickerId.kind === "present" ? clickerId.aadObjectId : "teams-user");
   const action = toAction(decision, str(data.reason));
   if (action === null) return err({ kind: "unknown-decision", decision, runId, nodeId });
-  return ok({ runId, nodeId, teamsActivityId, message: clickedMessageOf(activity), clickerId, displayName, action });
+  return ok({ runId, gate: gate.value, teamsActivityId, message: clickedMessageOf(activity), clickerId, displayName, action });
 };
 
 /** A refused click is logged with why and the ids that parsed; its clicker sees only the reply. */
@@ -408,12 +411,12 @@ const requestOf = (clicker: TeamsClicker, click: ReviewClick): ApprovalRequest =
   channel: "teams",
   clicker,
   teamsActivityId: click.teamsActivityId,
-  gate: { kind: "named", nodeId: click.nodeId },
+  gate: click.gate,
   action: click.action,
 });
 
 /** The decision this click made, as its card states it. */
-const decisionShownBy = ({ runId, nodeId, action, displayName }: ReviewClick): ShownDecision => ({ runId, nodeId, action, by: displayName });
+const decisionShownBy = ({ runId, gate, action, displayName }: ReviewClick): ShownDecision => ({ runId, nodeId: gate.nodeId, action, by: displayName });
 
 /**
  * Always 200, and a message unless the click decided: a card in the answer would
@@ -425,7 +428,7 @@ const replyOf = (click: ReviewClick, answer: ApprovalAnswer): BotResponse =>
   match(answer)
     .returnType<BotResponse>()
     .with({ outcome: "accepted" }, { outcome: "duplicate" }, () => cardInvokeResponse(buildDecidedCard(decisionShownBy(click))))
-    .with({ outcome: "not-pending" }, ({ view }) => messageInvokeResponse(notPendingText(click.nodeId, view)))
+    .with({ outcome: "not-pending" }, ({ view }) => messageInvokeResponse(notPendingText(click.gate.nodeId, view)))
     .with({ outcome: "unauthorized" }, { outcome: "run-unknown" }, () => messageInvokeResponse(NOT_AUTHORIZED))
     .exhaustive();
 
@@ -459,7 +462,7 @@ const showClick = async ({ cards, logger }: BotMessagesDeps, click: ReviewClick)
   } catch (e) {
     logWithoutThrowing(logger, "warn", "hitl/bot: a click's decision could not be shown on its review cards", {
       runId: click.runId,
-      nodeId: click.nodeId,
+      nodeId: click.gate.nodeId,
       error: safeErrorMessage(e),
     });
   }

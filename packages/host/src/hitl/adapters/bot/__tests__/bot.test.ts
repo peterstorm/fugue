@@ -56,6 +56,7 @@ describe("bot card", () => {
       expect(a.data.verb).toBe(REVIEW_VERB);
       expect(a.data.runId).toBe("run-1");
       expect(a.data.nodeId).toBe("review");
+      expect(a.data.opening).toBe("opening-1");
     }
     expect(card.actions[0]!.data.decision).toBe("approve");
     expect(card.actions[1]!.data.decision).toBe("reject");
@@ -725,6 +726,41 @@ describe("bot messages handler", () => {
     expect(saidToClicker(await click(hitl, approveCard))).toBe("This review has moved on to a later step; answer that one instead.");
     expect<unknown>(hitl.audited).toMatchObject([{ outcome: "not-pending", nodeId: "review" }]);
     expect(await hitl.decisionAt("review-2")).toBeNull();
+  });
+
+  /** What Teams posts back for a button of the card asking about `hitl`'s open review. */
+  const postedCard = async (hitl: ApprovalService) => {
+    const card = buildReviewCard(reviewNotificationOf({ opening: await hitl.openingAt("review") })) as { actions: { title: string; data: Record<string, unknown> }[] };
+    return (title: "Approve" | "Reject") => card.actions.find((a) => a.title === title)!.data;
+  };
+
+  it("ADR-0139: a card decides the review it asks about, and not a later one at the same gate", async () => {
+    const hitl = hitlHolding();
+    const old = await postedCard(hitl);
+    await hitl.reopen("review");
+    expect(saidToClicker(await click(hitl, old("Approve"), "activity-1"))).toBe("This review is no longer open.");
+    expect(outcomesOf(hitl)).toEqual(["not-pending"]);
+    expect(await hitl.decisionAt("review")).toBeNull();
+
+    const current = await postedCard(hitl);
+    expect(JSON.stringify((await click(hitl, current("Reject"), "activity-2")).body)).toContain("Rejected by Alice.");
+    expect((await hitl.decisionAt("review"))?.action).toMatchObject({ kind: "reject" });
+  });
+
+  it("a card posted by an older host names no opening, and still decides its gate", async () => {
+    const hitl = hitlHolding();
+    await click(hitl, approveCard);
+    expect(hitl.requests.map((r) => r.gate)).toEqual([{ kind: "named", nodeId: "review" as NodeId }]);
+    expect((await hitl.decisionAt("review"))?.action).toEqual({ kind: "approve" });
+  });
+
+  it.each([7, "", null])("a card whose opening is no opening (%j) is malformed: logged with why, nothing recorded", async (opening) => {
+    const { logger, warnings } = warningLogger();
+    const hitl = hitlHolding();
+    const res = await handleBotActivity(botDeps(hitl, undefined, { logger }), { authHeader: "Bearer x", activity: invokeActivity({ ...approveCard, opening }) });
+    expect(saidToClicker(res)).toBe("Malformed review action.");
+    expect(warnings).toEqual([{ message: "hitl/bot: malformed review action refused", data: { reason: "invalid-opening", runId: "run-1", nodeId: "review" } }]);
+    expect(hitl.requests).toEqual([]);
   });
 
   it("answers 'Failed to record the decision' when the service fails — a run it could not load included — and logs the run and error kind", async () => {

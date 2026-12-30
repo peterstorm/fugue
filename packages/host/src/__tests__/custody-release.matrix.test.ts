@@ -93,10 +93,12 @@ import { agentOf, appAccessFor, audienceAnswerOf, delegatingLegOf, entraClientOf
 import { hitlServiceOf, parkRun, type AwaitingReauthorization } from "./fixtures/parked-run.js";
 import { admittedOf, SILENT_LOGGER, UNMETERED } from "./fixtures/run-authority-fakes.js";
 import { readyHostState, requestRun, runRouteApp } from "./fixtures/run-route.js";
+import { parseReviewOpening } from "../hitl/types.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
 const T0 = 1_900_000_000_000;
+const OPENING = required(parseReviewOpening("opening-1"), "review opening");
 const WINDOW = durationOfMs(600_000);
 /** A record write's failure; a custody operation's is the world's own (CUSTODY_*_DOWN). */
 const REDIS_DOWN: HostError = { kind: "redis-unavailable", operation: "custody" };
@@ -403,9 +405,10 @@ const hitlServiceOver = (world: World, behavior: SliceBehavior = "completed", op
     runStore,
     runQueue: { enqueue: async (id) => { woken.push(id); return ok(undefined); }, isHeld: async () => ok(false) },
     decisions: {
-      preparePending: async () => ok({ kind: "notified" }),
+      preparePending: async () => ok({ kind: "notified", opening: OPENING }),
       markNotified: async () => ok(true),
       resolvePending: async () => ok({ kind: "not-pending" }),
+      getOpening: async () => ok(null),
       getDecision: async () => ok(null),
       clear: async () => ok(undefined),
       close: async () => ok("undecided"),

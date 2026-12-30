@@ -126,13 +126,24 @@ export const parseReviewOpening = (raw: unknown): Result<ReviewOpening, "review-
   typeof raw === "string" && raw.length > 0 ? ok(raw as ReviewOpening) : err("review-opening-invalid");
 
 /**
- * The run's current gate, or the one the reviewer was shown: a card's or the
- * review page's. One that names the opening decides nothing at a later one.
+ * The run's current gate, or the one the reviewer was shown. Every review names
+ * its opening, so its decision counts at no later one (ADR-0139). `named` is an
+ * API caller that gives the node alone, or a card posted before cards said more.
  */
 export type DecisionGate =
   | { readonly kind: "current" }
   | { readonly kind: "named"; readonly nodeId: NodeId }
   | { readonly kind: "opening"; readonly nodeId: NodeId; readonly opening: ReviewOpening };
+
+/** A gate somebody named, as opposed to whichever is current. */
+export type NamedGate = Exclude<DecisionGate, { readonly kind: "current" }>;
+
+/** The gate at `nodeId`, in the opening `raw` names, or in any when it is absent. */
+export const parseNamedGate = (nodeId: NodeId, raw: unknown): Result<NamedGate, "review-opening-invalid"> => {
+  if (raw === undefined) return ok({ kind: "named", nodeId });
+  const opening = parseReviewOpening(raw);
+  return opening.ok ? ok({ kind: "opening", nodeId, opening: opening.value }) : opening;
+};
 
 export type DecideAttemptFields = { readonly kind: "decide"; readonly gate: DecisionGate; readonly action: DecidedAction } & ApprovalChannel;
 

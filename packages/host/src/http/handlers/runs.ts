@@ -32,6 +32,7 @@ import type { ApprovalAnswer, GateReview, ReviewAnswer } from "../../hitl/run-se
 import type { HitlRunService } from "../../hitl/service.js";
 import { encodeReviewedOutput } from "../../hitl/reviewed-output.js";
 import { describeActingPrincipal } from "../../hitl/approval-display.js";
+import { parseNamedGate } from "../../hitl/types.js";
 import type { ApprovalRequest, DecisionGate, RunView } from "../../hitl/types.js";
 import { isJsonObject } from "../../hitl/json-object.js";
 import type { LogPort } from "../../ports.js";
@@ -195,15 +196,18 @@ const parseAction = (body: DecisionBody): Result<HumanAction, string> =>
     .otherwise(() => err("decision must be one of: approve, approve-with-edit, reject, reroute"));
 
 /**
- * `nodeId` names the gate the caller read, so the decision cannot land on
- * another one; without it, the current gate. A reroute back to the same gate is
- * not told apart (ADR-0124).
+ * `nodeId` and `opening` name the review the caller read, so the decision
+ * cannot land on another gate, nor on a later output at the same one (ADR-0139).
+ * `nodeId` alone means whichever review is open at that gate; neither, the
+ * current gate.
  */
 const parseGate = (body: DecisionBody): Result<DecisionGate, string> => {
-  if (body.nodeId === undefined) return ok({ kind: "current" });
+  if (body.nodeId === undefined) return body.opening === undefined ? ok({ kind: "current" }) : err("opening requires 'nodeId'");
   if (typeof body.nodeId !== "string") return err("nodeId must be a string");
   const nodeId = tryNodeId(body.nodeId);
-  return nodeId.ok ? ok({ kind: "named", nodeId: nodeId.value }) : nodeId;
+  if (!nodeId.ok) return nodeId;
+  const gate = parseNamedGate(nodeId.value, body.opening);
+  return gate.ok ? gate : err("opening must be a non-empty string");
 };
 
 type RequestedDecision = Pick<ApprovalRequest, "gate" | "action">;

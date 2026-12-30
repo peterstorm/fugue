@@ -123,6 +123,7 @@ const worldOf = (authority: RunAuthority, executorOutcome?: RunExecOutcome) => {
       preparePending: unreached("preparePending"),
       markNotified: unreached("markNotified"),
       resolvePending: unreached("resolvePending"),
+      getOpening: unreached("getOpening"),
       getDecision: unreached("getDecision"),
       clear: unreached("clear"),
       close: unreached("close"),

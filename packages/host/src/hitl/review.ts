@@ -18,7 +18,7 @@ import { logWithoutThrowing } from "../diagnostic-logging.js";
 import type { LogPort } from "../ports.js";
 import { authorizeApproval } from "./decision.js";
 import { httpApproverOf } from "./identity.js";
-import type { RunStorePort } from "./ports.js";
+import type { DecisionStorePort, RunStorePort } from "./ports.js";
 import { parseStoredCheckpoint } from "./stored-checkpoint.js";
 import type { HttpApproverRef, RunRecord, RunView } from "./types.js";
 import type { ReviewAnswer } from "./run-service-contract.js";
@@ -48,6 +48,7 @@ const outputUnderReview = (
 
 export interface ReviewReader {
   readonly runStore: Pick<RunStorePort, "get">;
+  readonly decisions: Pick<DecisionStorePort, "getOpening">;
   readonly viewRun: (runId: RunId, nowMs: EpochMs) => Promise<Result<RunView | null, HostError>>;
   readonly logger: LogPort | undefined;
   readonly audit: LogPort;
@@ -65,6 +66,11 @@ const sameSuspension = (a: RunView, b: RunView): boolean =>
  * between them. It is then read again from the start: each new turn needs the
  * run to have parked anew, so this ends. A status that did not change over a
  * checkpoint elsewhere (`mismatched`) is a torn record.
+ *
+ * The opening is read before the output. A gate opens again only after the
+ * checkpoint that left it is stored, so an output read later is never older
+ * than the opening named beside it (ADR-0139). A newer one is safe: a decision
+ * naming the earlier opening is refused.
  */
 const answerReview = async (
   reader: ReviewReader,
@@ -85,6 +91,10 @@ const answerReview = async (
     return err(internalInvariantViolated(`run '${runId}' is suspended at '${nodeId}' but its checkpoint is not`, { runId, nodeId }));
   }
 
+  const opening = await reader.decisions.getOpening(runId, nodeId);
+  if (!opening.ok) return opening;
+  if (opening.value === null) return ok({ outcome: "not-pending", view });
+
   const stored = await reader.runStore.get(runId);
   if (!stored.ok) return stored;
   if (stored.value === null) return ok({ outcome: "run-unknown" });
@@ -93,7 +103,7 @@ const answerReview = async (
   if (under.value.kind === "elsewhere") return answerReview(reader, runId, identity, nowMs, view);
   return ok({
     outcome: "shown",
-    review: { runId, dagId: view.record.dagId, nodeId, prompt, executesAs: view.executesAs, output: under.value.output },
+    review: { runId, dagId: view.record.dagId, nodeId, opening: opening.value, prompt, executesAs: view.executesAs, output: under.value.output },
   });
 };
 

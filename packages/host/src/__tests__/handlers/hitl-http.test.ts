@@ -37,7 +37,7 @@ import type {
   RunView,
   RunMetadataFields,
 } from "../../hitl/types.js";
-import { tryRunTimestampMs } from "../../hitl/types.js";
+import { parseReviewOpening, tryRunTimestampMs } from "../../hitl/types.js";
 import type { RunStatus } from "../../hitl/run-status.js";
 import { initConcurrency } from "../../domain/concurrency.js";
 import { initCircuit } from "../../domain/circuit-breaker.js";
@@ -56,6 +56,7 @@ import { CA_CLAIMS } from "../../domain/__tests__/fixtures/claims-challenge.js";
 import { recordedAs } from "../../domain/__tests__/fixtures/admitted-run.js";
 
 const sha = gitSha("a".repeat(40));
+const OPENING = required(parseReviewOpening("opening-1"), "review opening");
 
 const makeRegisteredDag = (id: string, hitl: boolean, team = "test-team"): RegisteredDag => ({
   id: dagId(id),
@@ -482,13 +483,13 @@ describe("GET /runs/:runId/review (ADR-0123)", () => {
     const res = await read(ok({
       outcome: "shown",
       review: {
-        runId: mkRunId("run-1"), dagId: dagId("hitl-dag"), nodeId: "review" as NodeId, prompt: nonEmptyString("ok?"), executesAs: EXECUTES_AS,
+        runId: mkRunId("run-1"), dagId: dagId("hitl-dag"), nodeId: "review" as NodeId, opening: OPENING, prompt: nonEmptyString("ok?"), executesAs: EXECUTES_AS,
         output: { long, counts: new Map([["a", 1]]), at: new Date(0) },
       },
     }));
     expect(res.status).toBe(200);
     const { data } = await res.json();
-    expect(data).toEqual({ runId: "run-1", dagId: "hitl-dag", nodeId: "review", prompt: "ok?", executesAs: EXECUTES_AS, actsAs: describeActingPrincipal(EXECUTES_AS), output: { long, counts: expect.anything(), at: expect.anything() } });
+    expect(data).toEqual({ runId: "run-1", dagId: "hitl-dag", nodeId: "review", opening: OPENING, prompt: "ok?", executesAs: EXECUTES_AS, actsAs: describeActingPrincipal(EXECUTES_AS), output: { long, counts: expect.anything(), at: expect.anything() } });
     expect(tryFromJson(JSON.stringify(data.output))).toEqual(ok({ long, counts: new Map([["a", 1]]), at: new Date(0) }));
   });
 
@@ -514,23 +515,29 @@ describe("the review page against the real routes (ADR-0124)", () => {
   const state = readyState([makeRegisteredDag("hitl-dag", true)]);
   const answered = async (res: Response): Promise<HostAnswer> => ({ kind: "answered", status: res.status, body: await res.json() });
 
-  it("reads what the review route answers, and decides at the gate it read", async () => {
+  it("ADR-0139: reads what the review route answers, and decides the review it read, not one opened after it", async () => {
     for (const decision of [{ kind: "approve" } as const, rejectionOf("no")!]) {
       // One gate takes one decision, so each is made on a run of its own.
       const hitl = hitlHolding();
+      const opening = await hitl.openingAt("review");
       const routes = app(baseRunDagDeps({ hitl: { ...hitl, readReview: async () => ok({
         outcome: "shown",
-        review: { runId: mkRunId("run-1"), dagId: dagId("hitl-dag"), nodeId: "review" as NodeId, prompt: nonEmptyString("ok?"), executesAs: EXECUTES_AS, output: { a: 1 } },
+        review: { runId: mkRunId("run-1"), dagId: dagId("hitl-dag"), nodeId: "review" as NodeId, opening, prompt: nonEmptyString("ok?"), executesAs: EXECUTES_AS, output: { a: 1 } },
       }) } }), state);
 
       const read = reviewOf(await answered(await routes.request("/runs/run-1/review")));
       if (read.kind !== "shown") throw new Error(`the page read ${read.kind}`);
-      expect(read.review).toEqual({ runId: "run-1", dagId: "hitl-dag", nodeId: "review", prompt: "ok?", actsAs: describeActingPrincipal(EXECUTES_AS), output: { a: 1 } });
+      expect(read.review).toEqual({ runId: "run-1", dagId: "hitl-dag", nodeId: "review", opening, prompt: "ok?", actsAs: describeActingPrincipal(EXECUTES_AS), output: { a: 1 } });
 
       const res = await postJson(routes, "/runs/run-1/approve", decisionBodyOf(read.review, decision));
       expect(decisionAnswerOf(await answered(res))).toEqual({ kind: "recorded" });
-      expect(hitl.requests.map((r) => r.gate)).toEqual([{ kind: "named", nodeId: "review" as NodeId }]);
+      expect(hitl.requests.map((r) => r.gate)).toEqual([{ kind: "opening", nodeId: "review" as NodeId, opening }]);
       expect((await hitl.decisionAt("review"))?.action).toEqual(decision);
+
+      await hitl.reopen("review");
+      const late = await postJson(routes, "/runs/run-1/approve", decisionBodyOf(read.review, decision));
+      expect(decisionAnswerOf(await answered(late))).toEqual({ kind: "not-pending" });
+      expect(await hitl.decisionAt("review")).toBeNull();
     }
   });
 
@@ -572,6 +579,25 @@ describe("POST /runs/:runId/approve", () => {
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve", nodeId });
     expect(res.status).toBe(400);
     expect(hitl.requests).toEqual([]);
+  });
+
+  it.each([[{ nodeId: "review", opening: 7 }], [{ nodeId: "review", opening: "" }], [{ nodeId: "review", opening: null }], [{ opening: "opening-1" }]])(
+    "ADR-0139: an opening that is no opening, or that comes without its gate (%j), is refused 400, attempting nothing",
+    async (gate) => {
+      const hitl = hitlHolding();
+      const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve", ...gate });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: "invalid-decision", message: expect.stringContaining("opening") });
+      expect(hitl.requests).toEqual([]);
+    },
+  );
+
+  it("ADR-0139: a decision that names the gate alone counts at whichever review is open there", async () => {
+    const hitl = hitlHolding();
+    await hitl.reopen("review");
+    const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve", nodeId: "review" });
+    expect(res.status).toBe(200);
+    expect(hitl.requests.map((r) => r.gate)).toEqual([{ kind: "named", nodeId: "review" as NodeId }]);
   });
 
   it("AS-043: a duplicate (the same approver's retried request) answers 200 with outcome duplicate", async () => {

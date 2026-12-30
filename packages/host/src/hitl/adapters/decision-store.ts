@@ -91,13 +91,16 @@ const NOTIFIED_PREFIX = "notified:";
 const notificationRequired = (opening: ReviewOpening): string => `${NOTIFICATION_REQUIRED_PREFIX}${opening}`;
 const notified = (opening: ReviewOpening): string => `${NOTIFIED_PREFIX}${opening}`;
 
+const MARKER_PREFIXES = [
+  ["notification-required", NOTIFICATION_REQUIRED_PREFIX],
+  ["notified", NOTIFIED_PREFIX],
+] as const;
+
 const parsePendingReview = (raw: string): Result<PendingReview, HostError> => {
-  if (raw.startsWith(NOTIFICATION_REQUIRED_PREFIX)) {
-    const opening = parseReviewOpening(raw.slice(NOTIFICATION_REQUIRED_PREFIX.length));
-    if (opening.ok) return ok({ kind: "notification-required", opening: opening.value }); // unread-failure: refused below as a corrupt marker
-  }
-  if (raw.startsWith(NOTIFIED_PREFIX) && raw.length > NOTIFIED_PREFIX.length) {
-    return ok({ kind: "notified" });
+  for (const [kind, prefix] of MARKER_PREFIXES) {
+    if (!raw.startsWith(prefix)) continue;
+    const opening = parseReviewOpening(raw.slice(prefix.length));
+    if (opening.ok) return ok({ kind, opening: opening.value }); // unread-failure: refused below as a corrupt marker
   }
   return err({
     kind: "internal-invariant-violated",
@@ -164,6 +167,14 @@ const preparePending = async (
     if (existing.value === null) continue;
     return parsePendingReview(existing.value);
   }
+};
+
+const getOpening = async ({ redis, tenant }: GateKeyspace, runId: RunId, nodeId: NodeId): Promise<Result<ReviewOpening | null, HostError>> => {
+  const marker = await redis.get(pendingKey(tenant, runId, nodeId));
+  if (!marker.ok) return err(marker.error);
+  if (marker.value === null) return ok(null);
+  const pending = parsePendingReview(marker.value);
+  return pending.ok ? ok(pending.value.opening) : pending;
 };
 
 /** Mark the gate notified, only while it is still in `opening` (compare-and-set). */
@@ -241,6 +252,7 @@ export const createRedisDecisionStore = (
     preparePending: (runId, nodeId) => preparePending(keyspace, runId, nodeId),
     markNotified: (runId, nodeId, opening) => markNotified(keyspace, runId, nodeId, opening),
     resolvePending: (runId, nodeId, decision, opening) => resolvePending(keyspace, runId, nodeId, decision, opening),
+    getOpening: (runId, nodeId) => getOpening(keyspace, runId, nodeId),
     getDecision: (runId, nodeId) => readDecision(keyspace, runId, nodeId),
     clear: (runId, nodeId) => clearGate(keyspace, runId, nodeId),
     close: (runId, nodeId) => closeGate(keyspace, runId, nodeId),
