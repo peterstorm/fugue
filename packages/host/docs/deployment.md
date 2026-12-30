@@ -930,9 +930,10 @@ let an edge route or proxy override the header.
 
 **Downstream refusals name a status and a code, never the upstream's words.**
 When Microsoft Graph or Dataverse refuses a capability call, the caller's 403
-`downstream-denied` reason is `Graph denied (HTTP <status>, <code>)`. The code
+`downstream-denied` reason is `Graph denied (HTTP <status>, <code>)`, or
+`Dataverse denied (…)` for `dynamics:read`. The code
 is the upstream's error code only when it is a short token
-(`[A-Za-z0-9_.-]`, 1 to 64 characters), else just `Graph denied (HTTP <status>)`.
+(`[A-Za-z0-9_.-]`, 1 to 64 characters), else it is left out: `Graph denied (HTTP <status>)`.
 The upstream's message can name a tenant, a mailbox, a resource or a policy, so
 it goes only to the operator log: a `warn` line
 `Downstream answered with an error status; …` carrying the method, the URL path
