@@ -9,6 +9,30 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- A run whose review nobody decided disappeared after `HITL_RUN_TTL_SEC` (seven days by default): the status
+  poll answered 404, the card kept its buttons, and nobody was told. It now fails with the new kind
+  `review-expired`, its owner team gets the failure notice, and a bot's card says that nobody decided in time
+  ([ADR-0137](../../docs/adr/0137-a-review-nobody-decides-ends-its-run.md)). A run already waiting on an older
+  host can still disappear, but losing it is logged.
+
+### Changed
+
+- **A durable run's data is kept one day longer:** `HITL_RUN_TTL_SEC` plus a day, so that a host that was down
+  can still end the run. Lower the setting by a day if you have a retention limit. The
+  new setting also applies to runs already waiting, so their reviews close earlier than their cards say.
+- **Breaking for code that matches every `FrameworkError` kind:** `review-expired` is new. `ReviewNotification`
+  has a new field, `openFor`.
+- After a rollback, an older host cannot read a run that ended `review-expired`, and answers a poll for it with
+  an error.
+
+### Added
+
+- The review card says how long it can be decided.
+- `hitl: an unfinished run's record is gone` in the host log, for a run that expired or was evicted before it
+  ended.
+
 ## [0.22.0] — 2026-12-29
 
 ### Security

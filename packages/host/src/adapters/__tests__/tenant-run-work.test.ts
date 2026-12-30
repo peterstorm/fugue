@@ -25,10 +25,10 @@ const RUNNING: WorkerStatusUpdate = { kind: "running" };
 const SUSPENDED: WorkerStatusUpdate = { kind: "suspended", nodeId: GATE, prompt: nonEmptyString("ok?") };
 const TTL = { ttlSec: 60 };
 
-const world = () => {
+const world = (now = 1) => {
   const memory = createMemoryRedis();
   const leases = createRunLeaseAuthority();
-  const store = createRedisRunStore(memory.port, TENANT, TTL, leases.verifier);
+  const store = createRedisRunStore(memory.port, TENANT, { ...TTL, now: () => 1 }, leases.verifier);
   const decisions = createRedisDecisionStore(memory.port, TENANT, TTL);
   const logged: { readonly msg: string; readonly data: Record<string, unknown> | undefined }[] = [];
   const log = (msg: string, data?: Record<string, unknown>): void => void logged.push({ msg, data });
@@ -45,7 +45,7 @@ const world = () => {
     for (const status of statuses) unwrap(await store.setStatus(leases.issuer.issue(id, "worker", never, never), status));
     return id;
   };
-  const workOver = (redis: RedisPort) => createTenantRunWork(redis, { ...TTL, clock: () => 1, logger });
+  const workOver = (redis: RedisPort) => createTenantRunWork(redis, { reviewWindowSec: 60, clock: () => now, logger });
   return { memory, decisions, logged, run, workOver, hasWork: () => workOver(memory.port)(TENANT) };
 };
 
@@ -76,6 +76,15 @@ describe("createTenantRunWork (ADR-0135)", () => {
       channel: "http", approver: { kind: "admin" }, action: { kind: "approve" }, decidedAtMs: epochMsOf(2),
     }));
     expect(await hasWork()).toEqual(ok(true));
+  });
+
+  test("a review nobody decided is work from the instant its window closes, so a tenant without a worker gets one to end it (ADR-0137)", async () => {
+    // Parked at 1 ms, open for 60 s.
+    for (const [now, expected] of [[60_000, false], [60_001, true]] as const) {
+      const { run, decisions, hasWork } = world(now);
+      unwrap(await decisions.preparePending(await run("r", RUNNING, SUSPENDED), GATE));
+      expect(await hasWork()).toEqual(ok(expected));
+    }
   });
 
   test("one run with work is enough, whatever the others do; an unreadable record is none, and is reported", async () => {

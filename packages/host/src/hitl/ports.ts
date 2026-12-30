@@ -225,6 +225,8 @@ export interface HumanReviewNotifierPort {
    * what it sent.
    */
   showDecision?(decided: DecidedGate): Promise<void>;
+  /** Shows that a review closed undecided (ADR-0137), as `showDecision` shows a decision. */
+  showExpired?(gate: Omit<DecidedGate, "decision">): Promise<void>;
 }
 
 /**
@@ -250,6 +252,11 @@ export interface DecisionStorePort {
   ): Promise<Result<ResolvePendingResult, HostError>>;
   getDecision(runId: RunId, nodeId: NodeId): Promise<Result<HitlDecision | null, HostError>>;
   clear(runId: RunId, nodeId: NodeId): Promise<Result<void, HostError>>;
+  /**
+   * Close the gate to new decisions, then say whether one was made before that.
+   * Safe to repeat: `decided` keeps the decision for the resume to read.
+   */
+  close(runId: RunId, nodeId: NodeId): Promise<Result<"decided" | "undecided", HostError>>;
 }
 
 /**

@@ -51,7 +51,7 @@ interface HitlRunServiceDeps {
   readonly executor: RunExecutorPort;
   readonly clock: () => number;
   readonly runAuthority: HitlRunAuthority;
-  /** The establishment window of a durable run: its record's retention (`HITL_RUN_TTL_SEC`). */
+  /** `HITL_RUN_TTL_SEC`: the establishment window of a durable run, and how long each of its reviews stays open (ADR-0137). */
   readonly runTtl: DurationMs;
   /** The worker's own tenant (ADR-0074), named by its `tenant-over-quota` refusal: no cross-tenant leak. */
   readonly tenant: TenantId;
@@ -85,7 +85,7 @@ export interface HitlRunService {
   reauthorizeRun(runId: RunId, presentation: ReauthorizationPresentation): Promise<Result<void, HostError>>;
   /**
    * Idempotently wake queued/running/reauthorized runs and suspended runs with
-   * a durable decision; a run awaiting re-authorization is woken only once its
+   * a durable decision or a closed window (ADR-0137); a run awaiting re-authorization is woken only once its
    * window has closed, so the wake settles it failed.
    */
   reconcileActiveRuns(): Promise<Result<readonly ReconciliationAttempt[], HostError>>;

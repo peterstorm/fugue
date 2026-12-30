@@ -102,6 +102,9 @@ export const fanOutNotifier = (
   showDecision: async (decided) => {
     for (const renderer of renderers) await renderer.showDecision?.(decided);
   },
+  showExpired: async (gate) => {
+    for (const renderer of renderers) await renderer.showExpired?.(gate);
+  },
 });
 
 /** The sync path's two hops: a HITL DAG never takes them, so reaching either fails the testcase. */

@@ -4,6 +4,7 @@
 
 import { describe, it, expect } from "bun:test";
 import type { RunNotification } from "../../types.js";
+import { durationOfSeconds } from "../../../domain/duration.js";
 import { describeActingPrincipal } from "../../approval-display.js";
 import { notificationContentOf, notificationSummaryOf } from "../notification-content.js";
 import { encodeReviewedOutput } from "../../reviewed-output.js";
@@ -166,6 +167,28 @@ describe("notificationContentOf — a failed run's notice (ADR-0131)", () => {
       "Reason: An unexpected error occurred (`node-crash`)",
       "Some of its steps may already have taken effect. Check that before you start it again.",
     ]);
+  });
+});
+
+describe("notificationContentOf — a review nobody decides in time (ADR-0137)", () => {
+  it.each<[number, string]>([
+    [604_800, "7 days"],
+    [86_400, "1 day"],
+    [129_600, "36 hours"],
+    [5_400, "90 minutes"],
+    [60, "1 minute"],
+    [61, "61 seconds"],
+  ])("a review open for %d s says it is %s", (seconds, spelled) => {
+    const { body } = notificationContentOf(reviewNotificationOf({ openFor: durationOfSeconds(seconds) }));
+    expect(body.at(-1)).toMatchObject({ wrap: true, text: `If nobody decides within ${spelled}, the run ends.` });
+  });
+
+  it("the notice says that nobody decided, and never that somebody may have approved", () => {
+    const message = "Nobody decided this run's review in time, so the run ended.";
+    const said = JSON.stringify(notificationContentOf({ ...RUN_FAILED_NOTICE, error: { kind: "review-expired", message } }).body);
+    expect(said).toContain("Nothing after the review was done.");
+    expect(said).toContain(`${message} (\`review-expired\`)`);
+    expect(said).not.toContain("approv");
   });
 });
 

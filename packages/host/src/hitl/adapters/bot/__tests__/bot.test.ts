@@ -218,6 +218,15 @@ describe("bot notifier", () => {
     expect(JSON.stringify(edits)).not.toContain("Action.");
   });
 
+  it("a review that closed undecided loses its buttons, and says why (ADR-0137)", async () => {
+    const { notifier, edits } = await notifierPosting(ok(postedMessage("message-1")));
+    await notifier.notify(notification);
+    await notifier.showExpired?.({ runId: notification.runId, nodeId: notification.nodeId });
+    expect(edits.map((e) => e.message)).toEqual([postedMessage("message-1")]);
+    expect(JSON.stringify(edits)).toContain("Nobody decided it in time");
+    expect(JSON.stringify(edits)).not.toContain("Action.");
+  });
+
   it("finishes a decision made in Teams whose click left the card open, naming the clicker by object id", async () => {
     const { notifier, edits } = await notifierPosting(ok(postedMessage("message-1")));
     await notifier.notify(notification);
@@ -653,9 +662,9 @@ describe("bot messages handler", () => {
     expect(warnings).toEqual([{ message: "hitl/bot: a click's decision could not be shown on its review cards", data: { runId: "run-1", nodeId: "review", error: expect.stringContaining("boom") } }]);
   });
 
-  const UNREACHED = "hitl/bot: no review card is known to show the decision on";
+  const UNREACHED = "hitl/bot: no review card is known to show the outcome on";
   it.each([
-    ["the edit fails", inChannel, "hitl/bot: a decided review's card still looks open in Teams"],
+    ["the edit fails", inChannel, "hitl/bot: a finished review's card still looks open in Teams"],
     ["the click names no message", { ...inChannel, replyToId: undefined }, UNREACHED],
     ["the click names an empty message id", { ...inChannel, replyToId: "" }, UNREACHED],
     ["the click names no service URL", { ...inChannel, serviceUrl: undefined }, UNREACHED],
@@ -694,10 +703,20 @@ describe("bot messages handler", () => {
     expect(saidToClicker(await click(hitl, approveCard))).toBe("This review is already completed.");
   });
 
-  it("a second click at a gate another click decided, the run not yet resumed, says it was already decided and leaves the decision alone", async () => {
+  it("a click on a review that closed undecided says so", async () => {
+    const hitl = hitlHolding(suspendedRecord({ status: { kind: "failed", error: { kind: "review-expired", nodeId: "review" as NodeId } } }));
+    expect(saidToClicker(await click(hitl, approveCard))).toBe("Nobody decided this review in time, so the run has ended.");
+  });
+
+  it("a click between the closing of an undecided gate and the end of its run is not told that somebody decided", async () => {
+    const hitl = hitlHolding(suspendedRecord(), []);
+    expect(saidToClicker(await click(hitl, approveCard))).toBe("This review is no longer open.");
+  });
+
+  it("a second click at a gate another click decided, the run not yet resumed, says it is no longer open and leaves the decision alone", async () => {
     const hitl = hitlHolding();
     await click(hitl, approveCard, "activity-1");
-    expect(saidToClicker(await click(hitl, { ...approveCard, decision: "reject", reason: "too late" }, "activity-2"))).toBe("This review was already decided.");
+    expect(saidToClicker(await click(hitl, { ...approveCard, decision: "reject", reason: "too late" }, "activity-2"))).toBe("This review is no longer open.");
     expect((await hitl.decisionAt("review"))?.action).toEqual({ kind: "approve" });
   });
 

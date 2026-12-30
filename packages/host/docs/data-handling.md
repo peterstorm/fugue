@@ -33,10 +33,10 @@ Initiator attribution and the audit records carry the user's **realm subject** (
 
 | Record | Where | Identity fields | Retention |
 |---|---|---|---|
-| HITL run record | Redis, `fugue:<tenant>:hitl:run:<runId>` | The run's authority: agent client and, for a user-origin run, the initiator (realm subject, `oid`, `tid`) | `HITL_RUN_TTL_SEC`, refreshed on every write (default 604800 s) |
-| HITL checkpoint envelope | Redis, `fugue:<tenant>:hitl:ckpt:<runId>` | The run's approvals: channel, approver, gate, action, time | `HITL_RUN_TTL_SEC`, as the run record |
-| HITL decision | Redis, `fugue:<tenant>:hitl:decision:<runId>␟<nodeId>` | The whole decision with its approver, written once (first writer wins) | `HITL_RUN_TTL_SEC`; cleared once the run has consumed it |
-| Posted review cards | Redis, `fugue:<tenant>:hitl:bot:cards:<runId>␟<nodeId>` | None: the Teams conversation and message ids of the gate's cards | `HITL_RUN_TTL_SEC` from the last card posted; removed once the gate is decided |
+| HITL run record | Redis, `fugue:<tenant>:hitl:run:<runId>` | The run's authority: agent client and, for a user-origin run, the initiator (realm subject, `oid`, `tid`) | `HITL_RUN_TTL_SEC` plus one day, refreshed on every write (default 691200 s, eight days) |
+| HITL checkpoint envelope | Redis, `fugue:<tenant>:hitl:ckpt:<runId>` | The run's approvals: channel, approver, gate, action, time | As the run record |
+| HITL decision | Redis, `fugue:<tenant>:hitl:decision:<runId>␟<nodeId>` | The whole decision with its approver, written once (first writer wins) | As the run record, from when it was made; cleared once the run has consumed it |
+| Posted review cards | Redis, `fugue:<tenant>:hitl:bot:cards:<runId>␟<nodeId>` | None: the Teams conversation and message ids of the gate's cards | As the run record, from the last card posted; removed once the gate is decided or its review closes |
 | Capability audit record (`capability broker minted authority` / `refused authority`) | Structured log and a trace span | Run, node, capability, agent client, the agent's Entra identity (tenant, identity id, blueprint under `agent-id`), authority mode and, for a user-origin run, the initiator (realm subject, `oid`, `tid`) | The deployment's log and trace retention |
 | Approval audit record (`hitl-decision`) | Structured log (the audit channel) | Run, outcome, channel, approver, initiator and, for an accepted decision, the principal the step acts as | The deployment's log retention |
 | Review read audit record (`hitl-review-read`) | Structured log (the audit channel) | Run, outcome (`shown` with the gate's node, or `unauthorized`) and who read or was refused; never the output | The deployment's log retention |
@@ -51,7 +51,7 @@ Approvers are recorded per channel, each with only what that channel verified: a
 
 Initiator attribution and audit records follow the run and audit retention policy; identity adds no retention rule of its own. **The Entra object id is a pseudonymous identifier of the same class as the realm subject the same records hold, so no separate retention period applies.** The tenant id identifies the organisation, not a person. In practice:
 
-- HITL run records, checkpoint envelopes and decisions expire at `HITL_RUN_TTL_SEC`. Tenant deprovisioning purges the whole `fugue:<tenant>:*` keyspace.
+- HITL run records, checkpoint envelopes and decisions expire `HITL_RUN_TTL_SEC` plus one day after the last write: a review can be decided for `HITL_RUN_TTL_SEC`, and the day lets a host that was down still end the run (ADR-0137). Tenant deprovisioning purges the whole `fugue:<tenant>:*` keyspace.
 - A synchronous run persists no run record. Its attribution exists only in the audit records and traces it emits.
 - Audit records go to the host's log and trace spine. They are kept for as long as the deployment's log and trace backends keep them; the host sets no retention of its own there.
 - No record holds a credential. Audit payloads are built field by field from identifiers, refusals name the failed check and never a claim value, and the host's error values carry no free text from a token endpoint.

@@ -1,15 +1,15 @@
 /**
  * The review cards standing in Teams: keeps where each was posted, and once its
- * gate is decided replaces it for everyone who sees it, whichever channel the
- * decision came in on. Best effort: nothing here fails a delivery or changes a
- * decision, and every failure is logged.
+ * gate is decided, or its review closed undecided, replaces it for everyone who
+ * sees it, whichever channel the decision came in on. Best effort: nothing here
+ * fails a delivery or changes a decision, and every failure is logged.
  */
 
 import { formatHostError } from "../../../domain/host-error.js";
 import { logWithoutThrowing } from "../../../diagnostic-logging.js";
 import type { LogPort } from "../../../ports.js";
 import { cardMessage } from "../notification-content.js";
-import { buildDecidedCard } from "./card.js";
+import { buildDecidedCard, buildExpiredCard } from "./card.js";
 import type { ShownDecision } from "./card.js";
 import type { MessageEditPort, PostedMessage, ReviewCardStorePort, ReviewGate } from "./ports.js";
 
@@ -23,6 +23,8 @@ export interface ReviewCards {
    * all of them when the host stopped in between.
    */
   readonly finishClick: (decision: ShownDecision) => Promise<void>;
+  /** Shows on every card kept for the gate that its review closed undecided. */
+  readonly showExpired: (gate: ReviewGate) => Promise<void>;
 }
 
 /** A clicked card is usually a kept one too; the click also names the thread, so it is the one edited. */
@@ -38,14 +40,22 @@ export const createReviewCards = (deps: {
   const warn = (message: string, { runId, nodeId }: ReviewGate, cause?: string): void => {
     logWithoutThrowing(logger, "warn", message, { runId, nodeId, ...(cause === undefined ? {} : { cause }) });
   };
-  const warnStillOpen = (gate: ReviewGate, cause: string): void => warn("hitl/bot: a decided review's card still looks open in Teams", gate, cause);
+  const warnStillOpen = (gate: ReviewGate, cause: string): void => warn("hitl/bot: a finished review's card still looks open in Teams", gate, cause);
   const warnNotKept = (gate: ReviewGate, cause: string): void =>
     warn("hitl/bot: the review card was posted, but only a click on it will update it", gate, cause);
 
-  const editAll = async (decision: ShownDecision, targets: readonly PostedMessage[]): Promise<void> => {
-    const card = cardMessage(buildDecidedCard(decision));
-    const edits = await Promise.all(targets.map((message) => messages.editMessage(message, card)));
-    for (const edited of edits) if (!edited.ok) warnStillOpen(decision, formatHostError(edited.error));
+  const editAll = async (gate: ReviewGate, card: unknown, targets: readonly PostedMessage[]): Promise<void> => {
+    const edits = await Promise.all(targets.map((message) => messages.editMessage(message, cardMessage(card))));
+    for (const edited of edits) if (!edited.ok) warnStillOpen(gate, formatHostError(edited.error));
+  };
+
+  /** `card` on every message kept for the gate, and on `clicked`; there should be one. */
+  const showOn = async (gate: ReviewGate, card: unknown, clicked?: PostedMessage): Promise<void> => {
+    const taken = await store.take(gate);
+    if (!taken.ok) warnStillOpen(gate, formatHostError(taken.error));
+    const targets = targetsOf(taken.ok ? taken.value : [], clicked);
+    if (taken.ok && targets.length === 0) return warn("hitl/bot: no review card is known to show the outcome on", gate);
+    await editAll(gate, card, targets);
   };
 
   return {
@@ -54,17 +64,12 @@ export const createReviewCards = (deps: {
       const added = await store.add(gate, message);
       if (!added.ok) warnNotKept(gate, formatHostError(added.error));
     },
-    showDecision: async (decision, clicked) => {
-      const taken = await store.take(decision);
-      if (!taken.ok) warnStillOpen(decision, formatHostError(taken.error));
-      const targets = targetsOf(taken.ok ? taken.value : [], clicked);
-      if (taken.ok && targets.length === 0) return warn("hitl/bot: no review card is known to show the decision on", decision);
-      await editAll(decision, targets);
-    },
+    showDecision: (decision, clicked) => showOn(decision, buildDecidedCard(decision), clicked),
+    showExpired: (gate) => showOn(gate, buildExpiredCard(gate)),
     finishClick: async (decision) => {
       const left = await store.take(decision);
       if (!left.ok) return warnStillOpen(decision, formatHostError(left.error));
-      await editAll(decision, left.value);
+      await editAll(decision, buildDecidedCard(decision), left.value);
     },
   };
 };

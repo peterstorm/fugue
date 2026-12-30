@@ -9,23 +9,28 @@ import { match } from "ts-pattern";
 import { ok } from "@fuguejs/framework";
 import type { Result, RunId } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
-import type { EpochMs } from "../domain/primitives.js";
+import type { DurationMs, EpochMs } from "../domain/primitives.js";
 import type { DecisionStorePort, RunStorePort } from "./ports.js";
+import { reviewWindowClosed } from "./review-window.js";
 import { reauthorizationWindowOpen } from "./run-view.js";
 import type { RunMetadata } from "./types.js";
 
 type Decisions = Pick<DecisionStorePort, "getDecision">;
 
+/** When the question is asked, and how long a review stays open. */
+export type RunWorkClock = { readonly nowMs: EpochMs; readonly reviewWindow: DurationMs };
+
 export const runHasWork = (
   decisions: Decisions,
   record: RunMetadata,
-  nowMs: EpochMs,
+  { nowMs, reviewWindow }: RunWorkClock,
 ): Promise<Result<boolean, HostError>> =>
   match(record.status)
     .returnType<Promise<Result<boolean, HostError>>>()
     .with({ kind: "queued" }, { kind: "running" }, { kind: "reauthorized" }, async () => ok(true))
-    // A parked gate has work only once a decision is durably recorded.
+    // A parked gate has work once a decision is durably recorded, or once its window closed: then it is to be ended.
     .with({ kind: "suspended" }, async ({ nodeId }) => {
+      if (reviewWindowClosed(record, reviewWindow, nowMs)) return ok(true);
       const decision = await decisions.getDecision(record.runId, nodeId);
       return decision.ok ? ok(decision.value !== null) : decision;
     })
@@ -42,11 +47,11 @@ interface TenantRunStores {
 const workOf = async (
   { runStore, decisions }: TenantRunStores,
   runId: RunId,
-  nowMs: EpochMs,
+  clock: RunWorkClock,
 ): Promise<Result<boolean, HostError>> => {
   const record = await runStore.getMetadata(runId);
   if (!record.ok) return record;
-  return record.value === null ? ok(false) : runHasWork(decisions, record.value, nowMs);
+  return record.value === null ? ok(false) : runHasWork(decisions, record.value, clock);
 };
 
 /**
@@ -54,11 +59,11 @@ const workOf = async (
  * could not say. A stored value they refuse to parse (`internal-invariant-violated`)
  * is no work: a worker could only report it, as the store does here.
  */
-export const tenantHasWork = async (stores: TenantRunStores, nowMs: EpochMs): Promise<Result<boolean, HostError>> => {
+export const tenantHasWork = async (stores: TenantRunStores, clock: RunWorkClock): Promise<Result<boolean, HostError>> => {
   const active = await stores.runStore.listActiveRunIds();
   if (!active.ok) return active;
   for (const runId of active.value) {
-    const work = await workOf(stores, runId, nowMs);
+    const work = await workOf(stores, runId, clock);
     if (work.ok && work.value) return work;
     if (!work.ok && work.error.kind !== "internal-invariant-violated") return work;
   }

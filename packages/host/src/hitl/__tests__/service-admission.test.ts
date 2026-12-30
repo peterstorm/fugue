@@ -146,6 +146,7 @@ describe("createHitlRunService — admission I/O", () => {
       resolvePending: unused,
       getDecision: unused,
       clear: unused,
+      close: unused,
     };
     const notifier: HumanReviewNotifierPort = { notify: unused };
     const executor: RunExecutorPort = {

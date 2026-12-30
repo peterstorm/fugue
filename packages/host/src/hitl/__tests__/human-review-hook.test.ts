@@ -11,6 +11,7 @@
 
 import { describe, it, expect } from "bun:test";
 import { nonEmptyString, ok, err } from "@fuguejs/framework";
+import { durationOfSeconds } from "../../domain/duration.js";
 import type { DagId, HumanReviewOutcome, NodeId, RunId } from "@fuguejs/framework";
 import type { DecidedGate, DecisionStorePort, HumanReviewNotifierPort } from "../ports.js";
 import { markTeam } from "../../domain/auth.js";
@@ -57,6 +58,8 @@ const takingDelivery = () => {
   return { job, delivered, answer };
 };
 
+const OPEN_FOR = durationOfSeconds(3_600);
+
 /** A decision store whose operations are individually overridable for the branch under test. */
 const decisionStore = (overrides: Partial<DecisionStorePort> = {}): DecisionStorePort => ({
   async preparePending() { return ok({ kind: "notification-required", marker: "marker-1" }); },
@@ -64,6 +67,7 @@ const decisionStore = (overrides: Partial<DecisionStorePort> = {}): DecisionStor
   async resolvePending() { return ok({ kind: "not-pending" }); },
   async getDecision() { return ok(null); },
   async clear() { return ok(undefined); },
+  async close() { return ok("undecided"); },
   ...overrides,
 });
 
@@ -81,6 +85,7 @@ const hookWith = (overrides: Partial<Parameters<typeof makeOnHumanReview>[0]> = 
     dagId: DAG,
     ownerTeam: OWNER_TEAM,
     executesAs: EXECUTES_AS,
+    openFor: OPEN_FOR,
     job: takingDelivery().job,
     ...overrides,
   });
@@ -114,14 +119,14 @@ describe("makeOnHumanReview", () => {
     expect(clearCalls).toBe(0);
   });
 
-  it("AS-043: the review notification states the principal the gated step acts as", async () => {
+  it("AS-043: the review notification states the principal the gated step acts as, and how long it stays open", async () => {
     const notifier = notifierSpy();
     const executesAs: ActingPrincipal = { kind: "app", agent: "agent-mail" as AgentClientId, asAgent: ["mail.send"] };
     const hook = hookWith({ notifier: notifier.port, executesAs });
 
     await hook(req);
 
-    expect(notifier.sent.map((n) => n.executesAs)).toEqual([executesAs]);
+    expect(notifier.sent.map((n) => [n.executesAs, n.openFor])).toEqual([[executesAs, OPEN_FOR]]);
   });
 
   it("shows a recorded decision where its review was delivered, whichever channel decided it, and nothing while there is none", async () => {

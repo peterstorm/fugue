@@ -13,7 +13,7 @@ import { nonEmptyString } from "@fuguejs/framework";
 import type { DagId, NodeId, RunId } from "@fuguejs/framework";
 import { markTeam } from "../../../../domain/auth.js";
 import type { AgentClientId } from "../../../../domain/auth.js";
-import { epochMsOf } from "../../../../domain/duration.js";
+import { durationOfSeconds, epochMsOf } from "../../../../domain/duration.js";
 import type { ReauthorizationNotice, ReviewNotification, RunFailedNotice } from "../../../types.js";
 
 /** A review of run-1 parked at its `review` gate, the agent-mail app acting with mail.send, but for what `overrides` varies. */
@@ -26,6 +26,7 @@ export const reviewNotificationOf = (overrides: Partial<Omit<ReviewNotification,
   prompt: nonEmptyString("Approve the reply?"),
   output: { reply: "Hi" },
   executesAs: { kind: "app", agent: "agent-mail" as AgentClientId, asAgent: ["mail.send"] },
+  openFor: durationOfSeconds(604_800),
   ...overrides,
 });
 

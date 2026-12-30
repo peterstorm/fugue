@@ -56,13 +56,20 @@ export type ShownDecision = ReviewGate & {
   readonly by: string;
 };
 
-/** Replaces the review card, and its buttons, with the outcome. */
-export const buildResolvedCard = (review: ResolvedReview): unknown =>
+/** A card without buttons: its review is over. */
+const closedCard = (title: string, review: ResolvedReview): unknown =>
   adaptiveCard([
-    { type: "TextBlock", size: "Large", weight: "Bolder", text: "Review recorded" },
+    { type: "TextBlock", size: "Large", weight: "Bolder", text: title },
     { type: "TextBlock", wrap: true, text: review.outcome },
     { type: "TextBlock", isSubtle: true, wrap: true, text: `run \`${review.runId}\` · node \`${review.nodeId}\`` },
   ]);
+
+/** Replaces the review card, and its buttons, with the outcome. */
+export const buildResolvedCard = (review: ResolvedReview): unknown => closedCard("Review recorded", review);
+
+/** Replaces a card whose review closed undecided (ADR-0137). */
+export const buildExpiredCard = ({ runId, nodeId }: ReviewGate): unknown =>
+  closedCard("Review closed", { runId, nodeId, outcome: "Nobody decided it in time, so the run has ended." });
 
 const outcomeOf = (action: HumanAction, by: string): string =>
   match(action)

@@ -3,16 +3,17 @@
 
 import { describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
-import { frameworkError, runId, toJson } from "@fuguejs/framework";
+import { frameworkError, ok, runId, toJson } from "@fuguejs/framework";
 import type { DagId, DagPhase, FrameworkError, NodeId } from "@fuguejs/framework";
 import { unbrokeredAccessOf } from "../../domain/run-access.js";
 import { markTeam } from "../../domain/auth.js";
 import { recordedAs } from "../../domain/__tests__/fixtures/admitted-run.js";
 import { epochMsOf } from "../../domain/duration.js";
 import { failedRunAnswerOf } from "../../domain/framework-error-http.js";
-import { runFailedNoticeOf } from "../run-notices.js";
+import { notifyFailedRun, runFailedNoticeOf } from "../run-notices.js";
 import { tryRunTimestampMs } from "../types.js";
 import type { ApprovalRecord, RunRecord, RunRecordFields } from "../types.js";
+import type { RunStorePort } from "../ports.js";
 import { checkpointAt, GATE, VALID_PHASES } from "./fixtures/checkpoints.js";
 import { unwrap } from "./fixtures/identity-generators.js";
 
@@ -82,5 +83,29 @@ describe("runFailedNoticeOf (ADR-0131)", () => {
     await fc.assert(fc.property(fc.constantFrom("", "{not json", "{}", "null"), failure, (checkpoint, error) => {
       expect(runFailedNoticeOf(recordOf({ status: { kind: "failed", error }, checkpoint, approvals: [] }))).toBeDefined();
     }));
+  });
+});
+
+describe("notifyFailedRun (ADR-0137)", () => {
+  /** What the owner team and the review card are sent for a run that settled as `status`, in order. */
+  const sentFor = async (status: RunRecord["status"]): Promise<readonly unknown[]> => {
+    const sent: unknown[] = [];
+    const record = recordOf({ status, checkpoint: toJson(checkpointAt("suspended")), approvals: [] });
+    await notifyFailedRun({
+      runStore: { get: async () => ok(record) } satisfies Pick<RunStorePort, "get"> as unknown as RunStorePort,
+      notifier: {
+        notify: async ({ kind }) => { sent.push(kind); return ok(undefined); },
+        showExpired: async (gate) => { sent.push(gate); },
+      },
+      logger: undefined,
+    }, record.runId);
+    return sent;
+  };
+
+  it("closes the card of a review nobody decided, after the notice, and leaves every other run's card alone", async () => {
+    expect(await sentFor({ kind: "failed", error: frameworkError.reviewExpired(GATE.nodeId) })).toEqual(["run-failed", { runId: runId("run-1"), nodeId: GATE.nodeId }]);
+    expect(await sentFor({ kind: "failed", error: REJECTED })).toEqual([]);
+    expect(await sentFor({ kind: "failed", error: frameworkError.nodeCrash("save", "boom", { retriability: "non-retriable" }) })).toEqual(["run-failed"]);
+    expect(await sentFor({ kind: "suspended", nodeId: GATE.nodeId, prompt: GATE.prompt })).toEqual([]);
   });
 });

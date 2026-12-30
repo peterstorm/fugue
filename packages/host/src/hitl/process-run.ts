@@ -8,6 +8,9 @@
  * run failed{authority-unavailable{reauthorization-required}}, audited `expired`
  * once, and ends it.
  *
+ * A review nobody decided while it was open (ADR-0137) settles its run failed
+ * `review-expired`; a decision recorded before the gate was closed still counts.
+ *
  * A run handed over by a stopping host (ADR-0134) is not settled: it stays
  * `running`, and its wakeup is put back for the next host.
  *
@@ -21,19 +24,20 @@
  */
 
 import { match } from "ts-pattern";
-import { err, EXECUTOR_NODE_ID, ok, safeErrorMessage } from "@fuguejs/framework";
+import { err, EXECUTOR_NODE_ID, frameworkError, ok, safeErrorMessage } from "@fuguejs/framework";
 import type { FrameworkError, NodeId, Result, RunId } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
 import type {
   AwaitingReauthorizationStatus,
   HitlRunEnding,
 } from "../domain/delegated-custody-contract.js";
-import type { EpochMs } from "../domain/primitives.js";
+import type { DurationMs, EpochMs } from "../domain/primitives.js";
 import type { UserDelegatedAuthority } from "../domain/run-authority-contract.js";
 import { boundFromRecord } from "../domain/bound-authority.js";
 import type { RunExecOutcome, RunLease, RunStorePort, SettledRunOutcome } from "./ports.js";
 import type { RunMetadata, RunRecord } from "./types.js";
 import { actingPrincipalOf, delegatedRunOf, reauthorizationViewOf, reauthorizationWindowOpen } from "./run-view.js";
+import { reviewWindowClosed } from "./review-window.js";
 import { notifyFailedRun, notifyReauthorization } from "./run-notices.js";
 import { makeRunStoreJobLike } from "./run-store-job.js";
 import type { RunStoreJob } from "./run-store-job.js";
@@ -42,7 +46,7 @@ import { discloseAndLogFrameworkError, logWithoutThrowing } from "../diagnostic-
 import { auditReauthorization, AWAITING_WITHOUT_DELEGATION, failureOfCall, presenterAt, readEpochMs } from "./run-service-context.js";
 import type { HitlRunContext } from "./run-service-context.js";
 
-type ExecuteCtx = Pick<HitlRunContext, "runStore" | "decisions" | "notifier" | "executor" | "clock" | "delegatedAudience" | "audit" | "logger">;
+type ExecuteCtx = Pick<HitlRunContext, "runStore" | "decisions" | "notifier" | "executor" | "clock" | "runTtl" | "delegatedAudience" | "audit" | "logger">;
 type ProcessCtx = ExecuteCtx & Pick<HitlRunContext, "runAuthority" | "runQueue">;
 
 /**
@@ -133,6 +137,7 @@ const executeRun = async (
     dagId: record.dagId,
     ownerTeam: record.ownerTeam,
     executesAs: actingPrincipalOf(record),
+    openFor: ctx.runTtl,
     job,
     logger,
   });
@@ -180,6 +185,20 @@ const expireParkedRun = async (
   const settled = await ctx.runStore.setStatus(lease, { kind: "failed", error: reauthorizationExpiredFailure(delegated.authority, status) });
   if (!settled.ok) return settled;
   auditReauthorization(ctx, lease.runId, { outcome: "expired" });
+  return ok(endedAs("failed"));
+};
+
+/** The review closed undecided: settled failed and logged. The caller tells those who were asked. */
+const expireReview = async (
+  { runStore, logger }: Pick<ExecuteCtx, "runStore" | "logger">,
+  lease: RunLease,
+  { dagId }: RunMetadata,
+  nodeId: NodeId,
+): Promise<Result<ProcessRunOutcome, HostError>> => {
+  const { runId } = lease;
+  const settled = await runStore.setStatus(lease, { kind: "failed", error: frameworkError.reviewExpired(nodeId) });
+  if (!settled.ok) return settled;
+  logWithoutThrowing(logger, "warn", "hitl: nobody decided the review in time — the run ended", { runId, dagId, nodeId });
   return ok(endedAs("failed"));
 };
 
@@ -244,11 +263,15 @@ const clearRejectedDecision = async (ctx: ExecuteCtx, runId: RunId, nodeId: Node
 type Slice =
   | { readonly kind: "execute" }
   | { readonly kind: "ignore"; readonly warning: string }
-  | { readonly kind: "expire"; readonly status: AwaitingReauthorizationStatus };
+  | { readonly kind: "expire"; readonly status: AwaitingReauthorizationStatus }
+  | { readonly kind: "close-review"; readonly nodeId: NodeId };
 
-const sliceOf = (record: RunMetadata, nowMs: EpochMs): Slice =>
+const sliceOf = (record: RunMetadata, reviewWindow: DurationMs, nowMs: EpochMs): Slice =>
   match(record.status)
-    .with({ kind: "queued" }, { kind: "running" }, { kind: "suspended" }, { kind: "reauthorized" }, (): Slice => ({ kind: "execute" }))
+    .with({ kind: "queued" }, { kind: "running" }, { kind: "reauthorized" }, (): Slice => ({ kind: "execute" }))
+    .with({ kind: "suspended" }, ({ nodeId }): Slice =>
+      reviewWindowClosed(record, reviewWindow, nowMs) ? { kind: "close-review", nodeId } : { kind: "execute" },
+    )
     .with({ kind: "completed" }, { kind: "failed" }, (): Slice => ({
       kind: "ignore",
       warning: "hitl: processRun for terminal run — ignoring",
@@ -262,27 +285,10 @@ const sliceOf = (record: RunMetadata, nowMs: EpochMs): Slice =>
     )
     .exhaustive();
 
-const processLeasedRun = async (ctx: ExecuteCtx, lease: RunLease): Promise<Result<ProcessRunOutcome, HostError>> => {
+/** Mark the run running and execute it from its checkpoint, unless the host is already handing over. */
+const startSlice = async (ctx: ExecuteCtx, lease: RunLease, record: RunRecord): Promise<Result<ProcessRunOutcome, HostError>> => {
   const { runStore, logger } = ctx;
-  const runId = lease.runId;
-  if (lease.signal.aborted) return err({ kind: "run-lease-lost", runId });
-  const fetched = await runStore.get(runId);
-  if (!fetched.ok) return fetched;
-  const record = fetched.value;
-  if (record === null) {
-    // A stale enqueue: nothing to run, but whatever the evicted run still held is released.
-    logWithoutThrowing(logger, "warn", "hitl: processRun for unknown run — ending it as evicted", { runId });
-    return ok(endedAs("record-evicted"));
-  }
-  const now = readEpochMs(ctx.clock);
-  if (!now.ok) return now;
-
-  const slice = sliceOf(record, now.value);
-  if (slice.kind === "ignore") {
-    logWithoutThrowing(logger, "warn", slice.warning, { runId, status: record.status.kind });
-    return ok(CONTINUING);
-  }
-  if (slice.kind === "expire") return expireParkedRun(ctx, lease, record, slice.status);
+  const { runId } = lease;
   if (lease.handover.aborted) return ok(HANDED_OVER);
 
   // Fail closed: the running write proves writability and lease ownership before any side effect.
@@ -300,6 +306,45 @@ const processLeasedRun = async (ctx: ExecuteCtx, lease: RunLease): Promise<Resul
     return settled.ok ? ok(endedAs("corrupt-checkpoint")) : settled;
   }
   return executeRun(ctx, lease, record, jobLikeResult.value);
+};
+
+/** Closed before it is judged: a decision recorded first is resumed on, and none can be recorded after. */
+const closeReview = async (
+  ctx: ExecuteCtx,
+  lease: RunLease,
+  record: RunRecord,
+  nodeId: NodeId,
+): Promise<Result<ProcessRunOutcome, HostError>> => {
+  const closed = await ctx.decisions.close(lease.runId, nodeId);
+  if (!closed.ok) return closed;
+  return closed.value === "decided" ? startSlice(ctx, lease, record) : expireReview(ctx, lease, record, nodeId);
+};
+
+const processLeasedRun = async (ctx: ExecuteCtx, lease: RunLease): Promise<Result<ProcessRunOutcome, HostError>> => {
+  const { runStore, logger } = ctx;
+  const runId = lease.runId;
+  if (lease.signal.aborted) return err({ kind: "run-lease-lost", runId });
+  const fetched = await runStore.get(runId);
+  if (!fetched.ok) return fetched;
+  const record = fetched.value;
+  if (record === null) {
+    // A stale enqueue: nothing to run, but whatever the evicted run still held is released.
+    logWithoutThrowing(logger, "warn", "hitl: processRun for unknown run — ending it as evicted", { runId });
+    return ok(endedAs("record-evicted"));
+  }
+  const now = readEpochMs(ctx.clock);
+  if (!now.ok) return now;
+
+  return match(sliceOf(record, ctx.runTtl, now.value))
+    .returnType<Promise<Result<ProcessRunOutcome, HostError>>>()
+    .with({ kind: "execute" }, () => startSlice(ctx, lease, record))
+    .with({ kind: "ignore" }, async ({ warning }) => {
+      logWithoutThrowing(logger, "warn", warning, { runId, status: record.status.kind });
+      return ok(CONTINUING);
+    })
+    .with({ kind: "expire" }, ({ status }) => expireParkedRun(ctx, lease, record, status))
+    .with({ kind: "close-review" }, ({ nodeId }) => closeReview(ctx, lease, record, nodeId))
+    .exhaustive();
 };
 
 const abandonedFailure = (thrown: unknown): FrameworkError => ({

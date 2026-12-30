@@ -76,6 +76,7 @@ import { createRedisConversationStore } from "./hitl/adapters/bot/conversation-s
 import type { ConversationStorePort } from "./hitl/adapters/bot/ports.js";
 import type { RunWorker } from "./hitl/adapters/run-queue.js";
 import { createRedisReviewCardStore } from "./hitl/adapters/bot/review-card-store.js";
+import { runRetentionSecOf } from "./hitl/review-window.js";
 import { createReviewCards } from "./hitl/adapters/bot/review-cards.js";
 import type { ReviewCards } from "./hitl/adapters/bot/review-cards.js";
 import { handleBotActivity } from "./hitl/adapters/bot/messages-handler.js";
@@ -355,7 +356,7 @@ export const buildHitlNotifier = (
         sharedInfra.logger,
       );
       const cards = createReviewCards({
-        store: createRedisReviewCardStore(sharedInfra.redis, args.routedTenant, { ttlSec: args.config.HITL_RUN_TTL_SEC }),
+        store: createRedisReviewCardStore(sharedInfra.redis, args.routedTenant, { ttlSec: runRetentionSecOf(args.config.HITL_RUN_TTL_SEC) }),
         messages: connector,
         logger: sharedInfra.logger,
       });

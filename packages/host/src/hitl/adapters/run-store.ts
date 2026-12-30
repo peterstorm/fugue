@@ -831,6 +831,8 @@ const inspectUnpublishedMember = async (
     });
     return ok(HELD);
   }
+  // A run that ends leaves the index itself, so this one was never settled: nobody else will say so.
+  logWithoutThrowing(deps.logger, "warn", "hitl: an unfinished run's record is gone — it expired or was evicted, and nobody was told", { runId });
   return ok(await prunedOrHeld(
     deps,
     rawId,

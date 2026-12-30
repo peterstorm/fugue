@@ -21,6 +21,7 @@ import type {
 } from "@fuguejs/framework";
 import type { DecidedGate, DecisionStorePort, HumanReviewNotifierPort } from "./ports.js";
 import type { Team } from "../domain/auth.js";
+import type { DurationMs } from "../domain/primitives.js";
 import type { LogPort } from "../ports.js";
 import type { ActingPrincipal } from "./types.js";
 import type { RunStoreJob } from "./run-store-job.js";
@@ -34,6 +35,8 @@ interface OnHumanReviewDeps {
   readonly ownerTeam: Team;
   /** Stated on every review notification (FR-028). */
   readonly executesAs: ActingPrincipal;
+  /** Stated on every review notification (ADR-0137). */
+  readonly openFor: DurationMs;
   /** Takes delivery of a decision, to record it as the run's `ApprovalRecord`, and answers the gate's outcome. */
   readonly job: Pick<RunStoreJob, "deliver">;
   readonly logger?: LogPort | undefined;
@@ -65,7 +68,7 @@ const deliverAndCommitNotification = async (
   req: HumanReviewRequest,
   marker: string,
 ): Promise<void> => {
-  const { decisions, notifier, runId, dagId, ownerTeam, executesAs, logger } = deps;
+  const { decisions, notifier, runId, dagId, ownerTeam, executesAs, openFor, logger } = deps;
   const prompt = asNonEmptyString(req.prompt);
   if (prompt === undefined) {
     logAndThrow(
@@ -85,6 +88,7 @@ const deliverAndCommitNotification = async (
     prompt,
     output: req.output,
     executesAs,
+    openFor,
   });
   if (!delivered.ok) {
     const operation = delivered.error.kind === "notification-failed" ? delivered.error.operation : undefined;

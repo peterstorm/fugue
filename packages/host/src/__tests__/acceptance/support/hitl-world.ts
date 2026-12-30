@@ -47,6 +47,7 @@ import { listedApprovers, parseApproverTeams } from "../../../hitl/identity.js";
 import { createBotFrameworkNotifier } from "../../../hitl/adapters/bot/notifier.js";
 import { createRedisConversationStore } from "../../../hitl/adapters/bot/conversation-store.js";
 import { createRedisReviewCardStore } from "../../../hitl/adapters/bot/review-card-store.js";
+import { runRetentionSecOf } from "../../../hitl/review-window.js";
 import { createReviewCards } from "../../../hitl/adapters/bot/review-cards.js";
 import { REVIEW_VERB } from "../../../hitl/adapters/bot/card.js";
 import { createWebhookNotifier } from "../../../hitl/adapters/webhook-notifier.js";
@@ -260,7 +261,7 @@ const productionNotifiers = (edges: WorldEdges) => {
   const webhook = createRecordingWebhookHttp();
   const notifications: RunNotification[] = [];
   const cards = createReviewCards({
-    store: createRedisReviewCardStore(edges.redis, TENANT_ID, { ttlSec: edges.config.HITL_RUN_TTL_SEC }),
+    store: createRedisReviewCardStore(edges.redis, TENANT_ID, { ttlSec: runRetentionSecOf(edges.config.HITL_RUN_TTL_SEC) }),
     messages: bot,
     logger: edges.logger,
   });

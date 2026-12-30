@@ -10,14 +10,14 @@ import { ok } from "@fuguejs/framework";
 import type { Result, RunId } from "@fuguejs/framework";
 import { formatHostError } from "../domain/host-error.js";
 import type { HostError } from "../domain/host-error.js";
-import type { EpochMs } from "../domain/primitives.js";
 import { runHasWork } from "./run-work.js";
+import type { RunWorkClock } from "./run-work.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 import { readEpochMs } from "./run-service-context.js";
 import type { HitlRunContext } from "./run-service-context.js";
 import type { ReconciliationAttempt } from "./run-service-contract.js";
 
-type ReconcileCtx = Pick<HitlRunContext, "runStore" | "decisions" | "runQueue" | "clock" | "logger">;
+type ReconcileCtx = Pick<HitlRunContext, "runStore" | "decisions" | "runQueue" | "clock" | "runTtl" | "logger">;
 type InspectCtx = Pick<HitlRunContext, "runStore" | "decisions" | "runQueue" | "logger">;
 
 type ActiveRunInspection =
@@ -28,7 +28,7 @@ type ActiveRunInspection =
 const inspectActiveRun = async (
   ctx: InspectCtx,
   runId: RunId,
-  nowMs: EpochMs,
+  clock: RunWorkClock,
 ): Promise<ActiveRunInspection> => {
   const held = await ctx.runQueue.isHeld(runId);
   if (!held.ok) return { kind: "inspection-failed", error: held.error };
@@ -39,7 +39,7 @@ const inspectActiveRun = async (
     logWithoutThrowing(ctx.logger, "warn", "hitl: reconciliation for unknown run — skipping", { runId });
     return { kind: "skip" };
   }
-  const work = await runHasWork(ctx.decisions, run.value, nowMs);
+  const work = await runHasWork(ctx.decisions, run.value, clock);
   if (!work.ok) return { kind: "inspection-failed", error: work.error };
   return { kind: work.value ? "wake" : "skip" };
 };
@@ -55,7 +55,7 @@ export const reconcileActiveRuns = async (
 
   const attempts: ReconciliationAttempt[] = [];
   for (const runId of active.value) {
-    const inspection = await inspectActiveRun(ctx, runId, now.value);
+    const inspection = await inspectActiveRun(ctx, runId, { nowMs: now.value, reviewWindow: ctx.runTtl });
     if (inspection.kind === "skip") continue;
     if (inspection.kind === "inspection-failed") {
       attempts.push({ kind: "inspection-failed", runId, error: inspection.error });

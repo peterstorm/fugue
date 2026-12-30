@@ -8,6 +8,7 @@
  *
  * - `policy-refusal` / `downstream-denied` → 403, never retried (ADR-0059).
  * - `rejected` → 403: a reviewer said no, and their reason is the answer (ADR-0131).
+ * - `review-expired` → 403: no reviewer said yes in time (ADR-0137).
  * - `authority-unavailable` (AD-8, FR-015) → by cause (see
  *   `AUTHORITY_UNAVAILABLE_CLASS`); a transient identity failure is
  *   `infra-unreachable`, never this kind.
@@ -154,7 +155,7 @@ const EXECUTION_FAILURE_KINDS = [
  */
 const classifyRootKind = ({ rootErrorKind, lastError }: RetryExhausted): FrameworkErrorClass =>
   match(rootErrorKind)
-    .with("policy-refusal", "downstream-denied", "rejected", () => SETTLED_DENIAL)
+    .with("policy-refusal", "downstream-denied", "rejected", "review-expired", () => SETTLED_DENIAL)
     .with("request-rejected", () => REQUEST_REJECTED)
     .with("authority-unavailable", () => classifyWrappedAuthorityUnavailable(lastError))
     .with("llm-budget-exceeded", "fan-budget-refused", () => BUDGET_LIMIT)
@@ -188,7 +189,7 @@ export const classifyHostError = (error: HostError & { readonly kind: Supervisor
 
 export const classifyFrameworkError = (error: FrameworkError): FrameworkErrorClass =>
   match(error)
-    .with({ kind: P.union("policy-refusal", "downstream-denied", "rejected") }, () => SETTLED_DENIAL)
+    .with({ kind: P.union("policy-refusal", "downstream-denied", "rejected", "review-expired") }, () => SETTLED_DENIAL)
     .with({ kind: "request-rejected" }, () => REQUEST_REJECTED)
     .with({ kind: "authority-unavailable" }, (e) => AUTHORITY_UNAVAILABLE_CLASS[e.cause.kind])
     .with({ kind: P.union("llm-budget-exceeded", "fan-budget-refused") }, () => BUDGET_LIMIT)
@@ -252,6 +253,7 @@ const curatedAnswerOf = (error: FrameworkError): CuratedAnswer =>
     .with({ kind: "authority-unavailable" }, (e) => callerAnswerOfAuthorityUnavailable(callerSafeAuthorityUnavailable(e)))
     .with({ kind: "request-rejected" }, (e) => ({ message: e.message, details: { field: e.field } }))
     .with({ kind: "rejected" }, (e) => ({ message: `A reviewer rejected this run: ${e.reason}` }))
+    .with({ kind: "review-expired" }, () => ({ message: "Nobody decided this run's review in time, so the run ended." }))
     // A `downstream-denied` reason is caller-facing by contract (ADR-0059's amendment).
     .with({ kind: P.union("policy-refusal", "downstream-denied") }, (e) => ({ message: formatFrameworkError(e) }))
     // Names the node and the caller's own run id (accepted in ADR-0112).
