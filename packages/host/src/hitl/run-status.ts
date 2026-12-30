@@ -17,7 +17,7 @@
  * rewritten. A parked run leaves `awaiting-reauthorization` by re-authorization,
  * by `failed` once its re-authorization window has closed, or by eviction (a
  * missing record, not a transition). A suspended run fails without running again
- * when nobody decided its review in time (ADR-0137).
+ * only as `review-expired`: nobody decided its review in time (ADR-0137).
  */
 
 import { isDeepStrictEqual } from "node:util";
@@ -78,6 +78,12 @@ const ENTERED_FROM: { readonly [K in RunStatusUpdate["kind"]]: readonly RunStatu
   failed: ["running", "suspended", "awaiting-reauthorization", "failed"],
 };
 
+/** A waiting run ends without running again for one reason only (ADR-0137); any other failure would end a review somebody may still decide. */
+const isDeclared = (current: RunStatus, next: RunStatusUpdate): boolean =>
+  current.kind === "suspended" && next.kind === "failed"
+    ? next.error.kind === "review-expired"
+    : ENTERED_FROM[next.kind].includes(current.kind);
+
 export const isTerminalRunStatus = (status: RunStatus): status is TerminalRunStatus =>
   status.kind === "completed" || status.kind === "failed";
 
@@ -86,7 +92,7 @@ export const transitionRunStatus = (
   current: RunStatus,
   next: RunStatusUpdate,
 ): Result<RunStatusUpdate, RunStatusRefusal> => {
-  if (!ENTERED_FROM[next.kind].includes(current.kind)) {
+  if (!isDeclared(current, next)) {
     return err({ kind: "undeclared-transition", from: current.kind, to: next.kind });
   }
   if (isTerminalRunStatus(current) && !isDeepStrictEqual(current, next)) {

@@ -38,7 +38,7 @@ export const cardMessage = (card: unknown): { readonly type: "message"; readonly
 const renderedOutput = (output: unknown): string => {
   try {
     return JSON.stringify(encodeReviewedOutput(output), null, 2);
-  } catch {
+  } catch { // unread-failure: the output itself is shown instead
     return safeErrorMessage(output);
   }
 };
@@ -49,10 +49,9 @@ const UNITS = [
   ["day", 86_400_000],
   ["hour", 3_600_000],
   ["minute", 60_000],
-  ["second", 1000],
 ] as const;
 
-/** In the largest unit that says it exactly, so 90 minutes is never "1 hour"; whatever is under a second is dropped. */
+/** In the largest unit that says it exactly, so 90 minutes is never "1 hour"; else in whole seconds. */
 const spelledDuration = (duration: DurationMs): string => {
   const [unit, ms] = UNITS.find(([, size]) => duration % size === 0) ?? ["second", 1000];
   const count = Math.floor(duration / ms);

@@ -1640,6 +1640,18 @@ describe("RedisDecisionStore", () => {
     expect(await store.getDecision(runId, nodeId)).toEqual(ok(approve));
   });
 
+  it("close answers neither way when the marker cannot be removed or the decision cannot be read, and a repeat gives the answer", async () => {
+    const down: HostError = { kind: "redis-unavailable", operation: "test" };
+    for (const broken of [{ del: async () => err(down) }, { get: async () => err(down) }]) {
+      const redis = fakeRedis();
+      const store = createRedisDecisionStore(redis, TENANT, cfg);
+      await store.preparePending(runId, nodeId);
+      await store.resolvePending(runId, nodeId, approve);
+      expect(await createRedisDecisionStore({ ...redis, ...broken }, TENANT, cfg).close(runId, nodeId)).toEqual(err(down));
+      expect(await store.close(runId, nodeId)).toEqual(ok("decided"));
+    }
+  });
+
   it("a decision landing while the gate closes is either accepted and found, or refused and absent", async () => {
     // Between the marker's removal and the read of the decision, and just before the removal.
     for (const when of ["before", "between"] as const) {

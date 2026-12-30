@@ -112,7 +112,7 @@ export interface HitlWiringArgs {
 }
 
 /** `getHostState` is read at run time so DAGs resolve against the current registry. */
-const createHitlExecutor = (args: HitlWiringArgs): RunExecutorPort => {
+const createHitlExecutor = (args: HitlWiringArgs, runRetentionTtlSec: number): RunExecutorPort => {
   const { config, sharedInfra, routedTenant, runAuthority, getHostState } = args;
   return createRunExecutor({
     sharedInfra,
@@ -123,7 +123,7 @@ const createHitlExecutor = (args: HitlWiringArgs): RunExecutorPort => {
     runAuthority: runAuthority.lifecycle,
     agentClientMap: config.AGENT_CLIENT_MAP,
     tenant: routedTenant,
-    runRetentionTtlSec: runRetentionSecOf(config.HITL_RUN_TTL_SEC),
+    runRetentionTtlSec,
     // FR-030
     fanConcurrencyCap: config.FAN_CHILD_CONCURRENCY_MAX,
     logger: sharedInfra.logger,
@@ -149,7 +149,7 @@ export const composeHitlRunService = (
     sharedInfra.logger,
   );
   const decisions = createRedisDecisionStore(hitlRedis, routedTenant, retention, sharedInfra.logger);
-  const executor = createHitlExecutor(args);
+  const executor = createHitlExecutor(args, retention.ttlSec);
   const runQueue = createRunQueue({
     backend: queueBackend,
     redis: hitlRedis,

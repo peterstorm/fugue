@@ -1,9 +1,10 @@
 /**
  * The notices a run's owner team gets beside its review requests: a run parked
  * for re-authorization (AD-13), and a run that failed once it had reached a review
- * (ADR-0131). Best effort: a delivery never changes what a run settled as.
+ * (ADR-0131), whose card is closed too if nobody decided it (ADR-0137). Best effort: a delivery never changes what a run settled as.
  */
 
+import { ok } from "@fuguejs/framework";
 import type { RunId } from "@fuguejs/framework";
 import { isGatePhase } from "@fuguejs/framework/advanced";
 import type {
@@ -78,6 +79,16 @@ export const runFailedNoticeOf = (record: RunRecord): RunFailedNotice | undefine
   return { kind: "run-failed", runId, dagId, ownerTeam, error: { kind, message: failedRunAnswerOf(status.error).message } };
 };
 
+/** Close the card of a review nobody decided. */
+const showExpiredReview = async ({ notifier, logger }: NoticeCtx, { runId, status }: RunMetadata): Promise<void> => {
+  if (status.kind !== "failed" || status.error.kind !== "review-expired") return;
+  const { nodeId } = status.error;
+  const unshown = await failureOfCall(async () => ok(await notifier.showExpired?.({ runId, nodeId })));
+  if (unshown !== undefined) {
+    logWithoutThrowing(logger, "warn", "hitl: a closed review could not be shown where it was delivered", { runId, nodeId, error: unshown });
+  }
+};
+
 /**
  * Tell the owner team that a run its reviewers saw has failed. Read from the
  * record the run settled as, so every way to fail gets the same notice. Sent
@@ -91,6 +102,8 @@ export const notifyFailedRun = async (ctx: NoticeCtx & Pick<HitlRunContext, "run
     if (settled.ok && settled.value !== null) {
       const notice = runFailedNoticeOf(settled.value);
       if (notice !== undefined) await sendNotice(ctx, notice, "hitl: failed-run notice delivery failed");
+      // After the notice, which a slow card edit must not hold up: it is sent once.
+      await showExpiredReview(ctx, settled.value);
     }
     return settled;
   });

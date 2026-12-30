@@ -188,9 +188,9 @@ const expireParkedRun = async (
   return ok(endedAs("failed"));
 };
 
-/** The review closed undecided: settled failed, logged, and shown on its card. The caller tells the owner team. */
+/** The review closed undecided: settled failed and logged. The caller tells those who were asked. */
 const expireReview = async (
-  { runStore, notifier, logger }: Pick<ExecuteCtx, "runStore" | "notifier" | "logger">,
+  { runStore, logger }: Pick<ExecuteCtx, "runStore" | "logger">,
   lease: RunLease,
   { dagId }: RunMetadata,
   nodeId: NodeId,
@@ -199,10 +199,6 @@ const expireReview = async (
   const settled = await runStore.setStatus(lease, { kind: "failed", error: frameworkError.reviewExpired(nodeId) });
   if (!settled.ok) return settled;
   logWithoutThrowing(logger, "warn", "hitl: nobody decided the review in time — the run ended", { runId, dagId, nodeId });
-  const unshown = await failureOfCall(async () => ok(await notifier.showExpired?.({ runId, nodeId })));
-  if (unshown !== undefined) {
-    logWithoutThrowing(logger, "warn", "hitl: a closed review could not be shown where it was delivered", { runId, nodeId, error: unshown });
-  }
   return ok(endedAs("failed"));
 };
 

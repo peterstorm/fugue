@@ -1843,7 +1843,8 @@ describe("HITL run service — a review nobody decides in time (ADR-0137)", () =
       return swept;
     };
     const wake = () => world.service.processRun(world.store.acquireLease(runId));
-    return { ...world, runId, status, sweepAt, wake, reviewed: () => reviewed };
+    const setNow = (at: number) => { now = at; };
+    return { ...world, runId, status, setNow, sweepAt, wake, reviewed: () => reviewed };
   };
 
   it("stays open until its window has passed; then the run fails, leaves the active runs, and its owner team is told once", async () => {
@@ -1868,8 +1869,12 @@ describe("HITL run service — a review nobody decides in time (ADR-0137)", () =
     expect(status()).toEqual(EXPIRED);
   });
 
-  it("a decision made before the gate was closed still counts, however late the run gets to it", async () => {
-    const { runId, status, sweepAt, service, queue, notif } = await parked();
+  it.each([
+    ["while the review was open", 1_000],
+    ["after its window passed, but before the host closed it", CLOSES_AT + 1],
+  ])("a decision made %s still counts, however late the run gets to it", async (_when, decidedAt) => {
+    const { runId, status, setNow, sweepAt, service, queue, notif } = await parked();
+    setNow(decidedAt);
     expect(await service.decide(runId, REVIEW, { kind: "approve" })).toMatchObject({ value: { outcome: "accepted" } });
     queue.pending.length = 0; // its wakeup is lost
     await sweepAt(CLOSES_AT * 2);
@@ -1897,6 +1902,16 @@ describe("HITL run service — a review nobody decides in time (ADR-0137)", () =
     await sweepAt(CLOSES_AT);
     expect(status()).toEqual(EXPIRED);
     expect(notif.failed).toHaveLength(1);
+  });
+
+  it("the owner team is told before the card is changed: the notice is sent once, and a slow card edit must not delay it", async () => {
+    const { sweepAt, notif, runId } = await parked();
+    const toldByThen: number[] = [];
+    const shown: unknown[] = [];
+    Object.assign(notif.port, { showExpired: async (gate: unknown) => { toldByThen.push(notif.failed.length); shown.push(gate); } });
+    await sweepAt(CLOSES_AT);
+    expect(toldByThen).toEqual([1]);
+    expect(shown).toEqual([{ runId, nodeId: REVIEW }]);
   });
 
   it.each<[string, HumanReviewNotifierPort["showExpired"], readonly string[]]>([

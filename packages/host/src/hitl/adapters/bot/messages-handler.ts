@@ -123,6 +123,7 @@ type ClickerObjectId =
 const parseClickerObjectId = (raw: unknown): ClickerObjectId => {
   if (raw === undefined) return { kind: "absent" };
   const parsed = parseEntraObjectId(raw);
+  // unread-failure: the malformed kind says it, and the id must not be logged
   return parsed.ok ? { kind: "present", aadObjectId: parsed.value } : { kind: "malformed" };
 };
 
@@ -131,7 +132,9 @@ const parseActivity = (raw: unknown): ParsedActivity => {
   const activityId = parseTeamsActivityId(activity.id);
   const messageId = parseTeamsMessageId(activity.replyToId);
   return {
+    // unread-failure: a click without a usable id is refused and logged
     activityId: activityId.ok ? activityId.value : undefined,
+    // unread-failure: the card is then found by its gate
     messageId: messageId.ok ? messageId.value : undefined,
     type: str(activity.type),
     name: str(activity.name),
@@ -423,10 +426,11 @@ const notPendingReply = ({ nodeId }: ReviewClick, view: RunView): BotResponse =>
     return messageInvokeResponse("This review is still being prepared; please try again in a moment.");
   }
   if (status.kind === "suspended") {
-    // A run re-parked at a later gate makes this card stale; at the same gate, another decision won.
+    // A run re-parked at a later gate makes this card stale. At the same gate either another decision won,
+    // or the host is closing the review undecided (ADR-0137): the reply is true of both.
     return messageInvokeResponse(
       status.nodeId === nodeId
-        ? "This review was already decided."
+        ? "This review is no longer open."
         : "This review has moved on to a later step; use the current review card.",
     );
   }

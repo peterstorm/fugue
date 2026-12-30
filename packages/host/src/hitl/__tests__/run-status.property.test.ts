@@ -47,7 +47,10 @@ const LC2: { readonly [K in UpdateKind]: readonly Kind[] } = {
 };
 
 const TERMINAL: readonly Kind[] = ["completed", "failed"];
-const declared = (from: Kind, to: UpdateKind): boolean => LC2[to].includes(from);
+/** A waiting run fails without running again only because nobody decided its review (ADR-0137). */
+const declared = (current: RunStatus, next: RunStatusUpdate): boolean =>
+  LC2[next.kind].includes(current.kind)
+  && !(current.kind === "suspended" && next.kind === "failed" && next.error.kind !== "review-expired");
 
 // ── Generators: only valid statuses, built through the production constructors ──
 
@@ -60,6 +63,7 @@ const frameworkErrorArb: fc.Arbitrary<FrameworkError> = fc.oneof(
     nodeId: id,
     message,
   })),
+  nodeIdArb.map((id): FrameworkError => ({ kind: "review-expired", nodeId: id })),
 );
 
 /**
@@ -110,13 +114,13 @@ const copyOf = <T>(value: T): T => structuredClone(value);
 // ── Properties ───────────────────────────────────────────────────────────────
 
 describe("LC-2 transitionRunStatus: exactly the declared transitions", () => {
-  test("every (kind, update kind) pair: accepted iff LC-2 declares it (terminal self-rows as their byte-equal rewrite)", async () => {
+  test("every (kind, update kind) pair: accepted for some update iff LC-2 declares it (terminal self-rows as their byte-equal rewrite)", async () => {
     const accepted: string[] = [];
     for (const from of KINDS) {
       for (const to of UPDATE_KINDS) {
         const current = (await fc.sample(statusArbOf(from), { numRuns: 1, seed: 7 }))[0]!;
-        const next = from === to ? (copyOf(current) as RunStatusUpdate) : ((await fc.sample(statusArbOf(to), { numRuns: 1, seed: 11 }))[0] as RunStatusUpdate);
-        if (transitionRunStatus(current, next).ok) accepted.push(`${from} -> ${to}`);
+        const updates = from === to ? [copyOf(current)] : await fc.sample(statusArbOf(to), { numRuns: 50, seed: 11 });
+        if (updates.some((next) => transitionRunStatus(current, next as RunStatusUpdate).ok)) accepted.push(`${from} -> ${to}`);
       }
     }
     expect(accepted.sort()).toEqual(
@@ -127,7 +131,7 @@ describe("LC-2 transitionRunStatus: exactly the declared transitions", () => {
   test("a declared pair from a live state accepts the requested update unchanged, whatever its fields", async () => {
     await fc.assert(
       fc.property(statusArb, updateArb, (current, next) => {
-        fc.pre(!TERMINAL.includes(current.kind) && declared(current.kind, next.kind));
+        fc.pre(!TERMINAL.includes(current.kind) && declared(current, next));
         expect(transitionRunStatus(current, next)).toEqual({ ok: true, value: next });
       }),
       { numRuns: 500 },
@@ -137,7 +141,7 @@ describe("LC-2 transitionRunStatus: exactly the declared transitions", () => {
   test("an undeclared pair is an undeclared-transition refusal naming both kinds", async () => {
     await fc.assert(
       fc.property(statusArb, updateArb, (current, next) => {
-        fc.pre(!declared(current.kind, next.kind));
+        fc.pre(!declared(current, next));
         expect(transitionRunStatus(current, next)).toEqual({
           ok: false,
           error: { kind: "undeclared-transition", from: current.kind, to: next.kind },
@@ -150,7 +154,7 @@ describe("LC-2 transitionRunStatus: exactly the declared transitions", () => {
   test("the machine's verdict is the oracle's for every generated (state, update)", async () => {
     await fc.assert(
       fc.property(statusArb, updateArb, (current, next) => {
-        const expected = declared(current.kind, next.kind)
+        const expected = declared(current, next)
           && (!TERMINAL.includes(current.kind) || JSON.stringify(current) === JSON.stringify(next));
         expect(transitionRunStatus(current, next).ok).toBe(expected);
       }),
@@ -229,6 +233,16 @@ describe("LC-2 re-authorization states", () => {
         expect(transitionRunStatus(current, next).ok).toBe(next.kind === "running");
       }),
       { numRuns: 300 },
+    );
+  });
+});
+
+describe("LC-2 a waiting run", () => {
+  test("fails without running again only as review-expired", async () => {
+    await fc.assert(
+      fc.property(statusArbOf("suspended"), frameworkErrorArb, (current, error) => {
+        expect(transitionRunStatus(current, { kind: "failed", error }).ok).toBe(error.kind === "review-expired");
+      }),
     );
   });
 });

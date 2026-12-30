@@ -14,10 +14,14 @@ import type { RunMetadata } from "./types.js";
  */
 const SETTLE_WINDOW_SEC = 86_400;
 
-/** The TTL of everything a durable run keeps in Redis, from its review window (`HITL_RUN_TTL_SEC`). */
+/**
+ * The TTL of what a durable run keeps in Redis, from its review window
+ * (`HITL_RUN_TTL_SEC`): its record, checkpoint, gates, card positions and spend.
+ * A delegated credential in custody keeps its own, shorter expiry.
+ */
 export const runRetentionSecOf = (reviewWindowSec: number): number => reviewWindowSec + SETTLE_WINDOW_SEC;
 
-/** Whether the run waits at a review whose window has passed. The window starts when the run parks. */
+/** Whether the run waits at a review whose window has passed. It starts when the run parks, and is the one configured now: a changed setting applies to runs already waiting. */
 export const reviewWindowClosed = (
   { status, updatedAtMs }: Pick<RunMetadata, "status" | "updatedAtMs">,
   reviewWindow: DurationMs,
