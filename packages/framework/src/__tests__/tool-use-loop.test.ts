@@ -596,4 +596,27 @@ describe("toolUseLoop", () => {
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.value.thinking).toBe("final thought");
   });
+
+  test("thinking of an earlier turn is kept when the last turn has none", async () => {
+    const turns = [
+      ok({ toolCalls: [{ id: "c", name: "tool", input: {} }], textContent: undefined, ...tokensOnly(1, 1), thinking: "step 1" }),
+      ok({ toolCalls: [], textContent: '{"answer":"done"}', ...tokensOnly(1, 1), thinking: undefined }),
+    ];
+    const provider: ToolLoopProvider = {
+      call: async (turn) => turns[turn] ?? err({ kind: "aborted", reason: "signal" }),
+      appendToolResults: () => {},
+    };
+    expect(await toolUseLoop(provider, fiveTurns, makeCtx())).toMatchObject({ ok: true, value: { thinking: "step 1" } });
+  });
+
+  test("a schema whose own code throws → node-crash that keeps the usage", async () => {
+    const throwing = schema.transform((): { answer: string } => {
+      throw new Error("author bug");
+    });
+    const result = await toolUseLoop(immediateProvider('{"answer":"x"}'), { ...fiveTurns, schema: throwing }, makeCtx());
+    expect(result).toMatchObject({
+      ok: false,
+      error: { kind: "node-crash", message: "Schema validation threw: author bug", usage: tokensOnly(10, 20) },
+    });
+  });
 });

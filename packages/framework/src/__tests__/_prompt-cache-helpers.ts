@@ -49,19 +49,6 @@ const message = (
     ...overrides,
   }) as unknown as Anthropic.Message;
 
-/** A terminal turn returning the `structured_output` tool call `sendStructured` expects. */
-export const structuredOutputResponse = (
-  usage: Anthropic.Message["usage"],
-  input: Record<string, unknown> = { answer: "hi" },
-): Anthropic.Message =>
-  message(
-    {
-      stop_reason: "tool_use",
-      content: [{ type: "tool_use", id: "tool_1", name: "structured_output", input }],
-    },
-    usage,
-  );
-
 /** A turn in which the model calls a caller-supplied tool. */
 export const toolUseResponse = (
   usage: Anthropic.Message["usage"],
@@ -84,6 +71,12 @@ export const textResponse = (
     { stop_reason: "end_turn", content: [{ type: "text", text, citations: null }] },
     usage,
   );
+
+/** The answer to a single-shot call: JSON in a text block. */
+export const structuredOutputResponse = (
+  usage: Anthropic.Message["usage"],
+  answer: Record<string, unknown> = { answer: "hi" },
+): Anthropic.Message => textResponse(JSON.stringify(answer), usage);
 
 /**
  * Every `cache_control` present anywhere in a request.

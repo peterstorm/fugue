@@ -9,7 +9,7 @@ import type { FrameworkError, PartialTokenUsage } from "../types/errors.js";
 import { usageOfError } from "../types/errors.js";
 import { logFrameworkWithoutThrowing } from "../logger.js";
 import type { NodeId, RunId, DagId } from "../types/ids.js";
-import { safeErrorMessage } from "../types/safe-error.js";
+import { safeErrorMessage, safeErrorStack } from "../types/safe-error.js";
 import type { LlmResponse, AnyToolDef } from "../types/llm.js";
 import type { TokenUsage } from "../types/token-usage.js";
 import { NO_TOKENS, addUsage, totalTokens } from "../types/token-usage.js";
@@ -91,6 +91,65 @@ const withAccumulatedUsage = (
   return { ...e, usage };
 };
 
+/** Why the next turn may not start, if so. */
+const turnRefusal = (
+  turn: number,
+  deadlinePassed: boolean,
+  config: Pick<ToolUseLoopConfig<unknown>, "nodeId" | "deadlineMs" | "signal">,
+  ctx: NodeContext,
+): FrameworkError | undefined => {
+  if (deadlinePassed) {
+    return {
+      kind: "transient",
+      nodeId: config.nodeId,
+      message: `Total deadline of ${config.deadlineMs}ms exceeded after ${turn} turns`,
+    };
+  }
+  return config.signal?.aborted || ctx.signal?.aborted ? { kind: "aborted", reason: "signal" } : undefined;
+};
+
+/**
+ * Run one turn's tool calls and hand the results to the provider. A throw here
+ * (e.g. `asToolContext` rejecting a node without `requires: ["llm"]`) is an
+ * authoring error: non-retriable, and the tokens burned so far must still ride
+ * the typed error (FR-001).
+ */
+const runToolCalls = async (
+  provider: ToolLoopProvider,
+  toolCalls: readonly ToolCall[],
+  { nodeId, model, tools }: Pick<ToolUseLoopConfig<unknown>, "nodeId" | "model" | "tools">,
+  ctx: NodeContext,
+): Promise<FrameworkError | undefined> => {
+  const crash = (what: string, e: unknown): FrameworkError => ({
+    kind: "node-crash",
+    retriability: "non-retriable",
+    nodeId,
+    message: `${what} threw: ${safeErrorMessage(e)}`,
+  });
+  let results: Awaited<ReturnType<typeof dispatchToolCallsWithSpans>>;
+  try {
+    results = await dispatchToolCallsWithSpans(toolCalls, tools, ctx, { nodeId, model });
+  } catch (e) {
+    return crash("tool dispatch", e);
+  }
+  try {
+    provider.appendToolResults(results);
+    return undefined;
+  } catch (e) {
+    return crash("provider.appendToolResults", e);
+  }
+};
+
+const toolListError = (tools: readonly AnyToolDef[], nodeId: NodeId): FrameworkError | undefined => {
+  try {
+    ensureToolNames(tools);
+    ensureToolEffects(tools);
+    return undefined;
+  } catch (e) {
+    return { kind: "validation", nodeId, message: safeErrorMessage(e) };
+  }
+};
+
 /**
  * Run the tool-use loop until the model emits a final answer matching
  * `schema`, or the iteration limit, deadline or abort ends it.
@@ -100,127 +159,71 @@ export const toolUseLoop = async <O>(
   config: ToolUseLoopConfig<O>,
   ctx: NodeContext,
 ): Promise<Result<LlmResponse<O>, FrameworkError>> => {
-  try {
-    ensureToolNames(config.tools);
-    ensureToolEffects(config.tools);
-  } catch (e) {
-    return err({
-      kind: "validation",
-      nodeId: config.nodeId,
-      message: safeErrorMessage(e),
-    });
-  }
+  const { nodeId } = config;
+  const invalidTools = toolListError(config.tools, nodeId);
+  if (invalidTools !== undefined) return err(invalidTools);
 
   let accumulated: TokenUsage = NO_TOKENS;
   let lastThinking: string | undefined;
   const nowFn = config.now ?? Date.now;
   const deadline = config.deadlineMs ? nowFn() + config.deadlineMs : Infinity;
-  const corr = { nodeId: config.nodeId, runId: ctx.runId, dagId: ctx.dagId } as const;
+  const corr = { nodeId, runId: ctx.runId, dagId: ctx.dagId } as const;
   // Every terminal error carries the usage accumulated when it fires.
   const fail = (error: FrameworkError): Result<never, FrameworkError> =>
     err(withAccumulatedUsage(error, accumulated, corr));
 
   for (let turn = 0; turn < config.maxIterations; turn++) {
-    if (nowFn() >= deadline) {
-      return fail({
-        kind: "transient",
-        nodeId: config.nodeId,
-        message: `Total deadline of ${config.deadlineMs}ms exceeded after ${turn} turns`,
-      });
-    }
-    if (config.signal?.aborted || ctx.signal?.aborted) {
-      return fail({ kind: "aborted", reason: "signal" });
-    }
+    const refusal = turnRefusal(turn, nowFn() >= deadline, config, ctx);
+    if (refusal !== undefined) return fail(refusal);
 
     const turnResult = await provider.call(turn);
-    if (!turnResult.ok) {
-      return fail(turnResult.error);
-    }
+    if (!turnResult.ok) return fail(turnResult.error);
+    const { toolCalls, textContent, thinking } = turnResult.value;
+    accumulated = addUsage(accumulated, turnResult.value);
+    if (thinking) lastThinking = thinking;
 
-    const t = turnResult.value;
-    accumulated = addUsage(accumulated, t);
-    if (t.thinking) lastThinking = t.thinking;
-
-    if (t.toolCalls.length === 0) {
-      if (t.textContent === undefined) {
-        return fail({
-          kind: "node-crash",
-          retriability: "retriable",
-          nodeId: config.nodeId,
-          message: "Final turn had no text content to parse",
-        });
-      }
-      return parseFinalAnswer(t.textContent, config, accumulated, lastThinking);
+    if (toolCalls.length === 0) {
+      return textContent === undefined
+        ? fail({ kind: "node-crash", retriability: "retriable", nodeId, message: "Final turn had no text content to parse" })
+        : parseFinalAnswer(textContent, config, accumulated, lastThinking);
     }
-
-    // A throw here (e.g. `asToolContext` rejecting a node without
-    // `requires: ["llm"]`) is an authoring error: non-retriable, and the tokens
-    // burned so far must still ride the typed error (FR-001).
-    let results: Awaited<ReturnType<typeof dispatchToolCallsWithSpans>>;
-    try {
-      results = await dispatchToolCallsWithSpans(t.toolCalls, config.tools, ctx, { nodeId: config.nodeId, model: config.model });
-    } catch (e) {
-      return fail({
-        kind: "node-crash",
-        retriability: "non-retriable",
-        nodeId: config.nodeId,
-        message: `tool dispatch threw: ${safeErrorMessage(e)}`,
-      });
-    }
-    try {
-      provider.appendToolResults(results);
-    } catch (e) {
-      return fail({
-        kind: "node-crash",
-        retriability: "non-retriable",
-        nodeId: config.nodeId,
-        message: `provider.appendToolResults threw: ${safeErrorMessage(e)}`,
-      });
-    }
+    const toolFailure = await runToolCalls(provider, toolCalls, config, ctx);
+    if (toolFailure !== undefined) return fail(toolFailure);
   }
 
   return fail({
     kind: "node-crash",
-    nodeId: config.nodeId,
+    nodeId,
     message: `Tool-call iteration limit (${config.maxIterations}) reached`,
     retriability: "non-retriable",
   });
 };
 
-const parseFinalAnswer = <O>(
+/**
+ * Read a model's written answer: JSON, with or without a code fence, that fits
+ * the schema. Every failure carries `usage`: the tokens were spent.
+ */
+export const parseFinalAnswer = <O>(
   text: string,
-  config: ToolUseLoopConfig<O>,
+  { nodeId, schema }: Pick<ToolUseLoopConfig<O>, "nodeId" | "schema">,
   usage: TokenUsage,
   thinking: string | undefined,
 ): Result<LlmResponse<O>, FrameworkError> => {
-  const stripped = stripCodeFences(text);
+  const fail = (message: string, stack?: string): Result<never, FrameworkError> =>
+    err({ kind: "node-crash", retriability: "retriable", nodeId, message, usage, ...(stack === undefined ? {} : { stack }) });
   let parsed: unknown;
   try {
-    parsed = JSON.parse(stripped);
+    parsed = JSON.parse(stripCodeFences(text));
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    return err({
-      kind: "node-crash",
-      retriability: "retriable",
-      nodeId: config.nodeId,
-      message: `Not valid JSON (${msg}): ${text.slice(0, 200)}`,
-      usage,
-    });
+    return fail(`Not valid JSON (${safeErrorMessage(e)}): ${text.slice(0, 200)}`);
   }
-  const validated = config.schema.safeParse(parsed);
-  if (!validated.success) {
-    return err({
-      kind: "node-crash",
-      retriability: "retriable",
-      nodeId: config.nodeId,
-      message: `Schema validation failed: ${validated.error.message}`,
-      usage,
-    });
+  let validated: z.ZodSafeParseResult<O>;
+  try {
+    validated = schema.safeParse(parsed);
+  } catch (e) {
+    // The author's own code, such as a transform, can throw.
+    return fail(`Schema validation threw: ${safeErrorMessage(e)}`, safeErrorStack(e));
   }
-  return ok({
-    output: validated.data as O,
-    ...usage,
-    thinking,
-    rawText: text,
-  });
+  if (!validated.success) return fail(`Schema validation failed: ${validated.error.message}`);
+  return ok({ output: validated.data, ...usage, thinking, rawText: text });
 };
