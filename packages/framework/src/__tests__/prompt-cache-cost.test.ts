@@ -2,7 +2,7 @@
  * Cache-aware cost — INV-PC-4.
  *
  * The point of the token breakdown is that the three prompt-token classes are
- * NOT interchangeable: a cache read is billed at ~0.1x and a write at a
+ * NOT interchangeable: a cache read is billed at a discount and a write at a
  * premium. A cost function that ignored the split would report a cached run as
  * costing the same as an uncached one, which is the exact question caching is
  * supposed to answer.
@@ -11,7 +11,6 @@
 import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
 import {
-  CACHE_READ_MULTIPLIER,
   CACHE_WRITE_MULTIPLIER,
   computeCostUsd,
   costRatesFor,
@@ -23,7 +22,7 @@ import type { TokenUsage } from "../types/token-usage.js";
 import type { CacheTtl } from "../types/llm.js";
 import { usdToMicros } from "../types/spend.js";
 
-const MODEL = "gpt-4o"; // 2.5 in / 10.0 out per 1M
+const MODEL = "gpt-4o"; // 2.5 in / 1.25 cached / 10.0 out per 1M
 const RATES = costRatesFor(MODEL);
 const count = fc.nat({ max: 100_000 });
 
@@ -39,14 +38,14 @@ const usageOf = (over: Partial<TokenUsage>): TokenUsage => {
 };
 
 describe("cache multipliers", () => {
-  it("prices a cache read at a tenth of an uncached token", () => {
+  it("prices a cache read at the model's own rate", () => {
     const uncached = computeCostUsd(MODEL, tokensOnly(1_000_000, 0));
     const cached = computeCostUsd(
       MODEL,
       usageOf({ tokensIn: 1_000_000, cacheReadTokens: 1_000_000 }),
     );
     expect(uncached).toBeCloseTo(2.5, 10);
-    expect(cached).toBeCloseTo(2.5 * CACHE_READ_MULTIPLIER, 10);
+    expect(cached).toBeCloseTo(1.25, 10);
   });
 
   it("prices a 5m cache write at 1.25x and a 1h write at 2x", () => {
@@ -159,13 +158,13 @@ describe("spendOfCall: the budget-facing bridge from tokens to money", () => {
     const cold = usageOf({ tokensIn: 100_000, tokensOut: 10_000 });
     const warm = usageOf({ tokensIn: 100_000, tokensOut: 10_000, cacheReadTokens: 95_000 });
 
-    const coldSpend = spendOfCall(MODEL, cold);
-    const warmSpend = spendOfCall(MODEL, warm);
+    const coldSpend = spendOfCall("claude-opus-5-6", cold);
+    const warmSpend = spendOfCall("claude-opus-5-6", warm);
 
     expect(warmSpend.tokens).toBe(coldSpend.tokens); // indistinguishable to a token budget
     if (coldSpend.usd.kind !== "priced" || warmSpend.usd.kind !== "priced") throw new Error("priced");
     expect(warmSpend.usd.micros).toBeLessThan(coldSpend.usd.micros);
-    // 95k read at 0.1x + 5k at 1.0x = 14.5k input-equivalents vs 100k.
+    // $0.40 + $0.20 of output, against $0.02 + $0.019 + $0.20.
     expect(coldSpend.usd.micros / warmSpend.usd.micros).toBeGreaterThan(2);
   });
 

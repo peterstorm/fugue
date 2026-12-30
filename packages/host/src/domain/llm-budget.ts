@@ -13,8 +13,8 @@ import { ceilings, usdToMicros } from "@fuguejs/framework";
 
 /**
  * Per-run LLM budget on any combination of axes (FR-B-001); a run is refused when any declared
- * axis is reached. Only `usd` tracks money under prompt caching (a cache read bills 0.1x, a
- * write 1.25-2.0x); `calls` cheaply catches a tool loop stuck retrying.
+ * axis is reached. Only `usd` tracks money under prompt caching (a cache read bills at the
+ * model's cached rate, a write at 1.25-2.0x); `calls` cheaply catches a tool loop stuck retrying.
  */
 export interface LlmBudgetConfig {
   readonly tokens?: number | undefined;

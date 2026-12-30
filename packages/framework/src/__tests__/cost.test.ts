@@ -43,6 +43,42 @@ describe("computeCostUsd", () => {
     }
   });
 
+  // Input, cached input and output of one million tokens, from the providers' price lists.
+  it.each([
+    ["claude-fable-5-2", 8, 0.2, 40],
+    ["claude-opus-5-6", 4, 0.2, 20],
+    ["claude-opus-4-8", 5, 0.5, 25],
+    ["claude-sonnet-5-6", 2, 0.1, 10],
+    ["claude-sonnet-4-6", 3, 0.3, 15],
+    ["claude-haiku-4-5", 1, 0.1, 5],
+    ["gpt-4o", 2.5, 1.25, 10],
+    ["gpt-4-turbo", 10, 10, 30],
+    ["gpt-5-mini", 0.25, 0.025, 2],
+  ])("prices %s at %p in, %p cached and %p out", (model, input, cached, output) => {
+    const million = 1_000_000;
+    expect(computeCostUsd(model, tokensOnly(million, 0))).toBeCloseTo(input, 10);
+    expect(computeCostUsd(model, { ...tokensOnly(million, 0), cacheReadTokens: million })).toBeCloseTo(cached, 10);
+    expect(computeCostUsd(model, tokensOnly(0, million))).toBeCloseTo(output, 10);
+  });
+
+  it("prices the whole request higher once its prompt is long, cached tokens included", () => {
+    const cost = (tokensIn: number, cacheReadTokens = 0) =>
+      computeCostUsd("claude-haiku-5-5", { ...tokensOnly(tokensIn, 1_000), cacheReadTokens });
+    expect(cost(100_000)).toBeCloseTo((100_000 * 0.1 + 1_000 * 0.5) / 1_000_000, 12);
+    expect(cost(100_001)).toBeCloseTo((100_001 * 0.5 + 1_000 * 2.5) / 1_000_000, 12);
+    expect(cost(200_000, 150_000)).toBeCloseTo((50_000 * 0.5 + 150_000 * 0.05 + 1_000 * 2.5) / 1_000_000, 12);
+  });
+
+  it("never charges more for a cached token than for an uncached one, for any model", async () => {
+    await fc.assert(
+      fc.property(fc.constantFrom(...Object.keys(PRICE_TABLE)), fc.integer({ min: 1, max: 2_000_000 }), (model, tokens) => {
+        const cached = computeCostUsd(model, { ...tokensOnly(tokens, 0), cacheReadTokens: tokens });
+        expect(cached).toBeGreaterThan(0);
+        expect(cached).toBeLessThanOrEqual(computeCostUsd(model, tokensOnly(tokens, 0)));
+      }),
+    );
+  });
+
   it("cost is always non-negative for valid inputs", () => {
     for (const model of Object.keys(PRICE_TABLE)) {
       const cost = computeCostUsd(model, tokensOnly(0,0));
@@ -57,6 +93,9 @@ describe("computeCostUsd", () => {
 
     expect(Object.isFrozen(PRICE_TABLE)).toBe(true);
     expect(Object.isFrozen(original)).toBe(true);
+    const tiered = PRICE_TABLE["claude-haiku-5-5"]?.longPrompt;
+    expect([tiered, tiered?.rates].every(Object.isFrozen)).toBe(true);
+    expect(tiered).toBeDefined();
     expect(Reflect.set(PRICE_TABLE, "gpt-4o", { inputPer1M: 0, outputPer1M: 0 })).toBe(false);
     expect(Reflect.set(original, "inputPer1M", 0)).toBe(false);
     expect(Reflect.deleteProperty(PRICE_TABLE, "gpt-4o")).toBe(false);
