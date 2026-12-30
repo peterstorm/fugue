@@ -883,14 +883,18 @@ last row applies instead of the third.
 rollout, and a rollback puts the old one back. This was tested with the published
 packages, in both directions, with runs started, approved and rejected on either side:
 
-| From | To 0.22.0 and back |
+| From | To 0.23.0 and back |
 |---|---|
-| 0.8.1, 0.9.4, 0.12.0, 0.15.0, 0.18.1, 0.19.0, 0.20.0, 0.21.0 | Works |
+| 0.8.1, 0.9.4, 0.12.0, 0.15.0, 0.18.1, 0.19.0, 0.20.0, 0.21.0, 0.22.0 | Works |
 | 0.7.x | Waiting runs are lost: let every run finish or be decided first. A run left behind is reported as corrupt until it expires |
 
 One case does not carry over between 0.9 or older and 0.10 or newer: a run stopped
 in the middle of a map whose items hold a `Date`, `Map` or `Set`. It fails when it
 resumes. Let such maps finish first.
+
+A run that ended because nobody decided its review (`review-expired`, 0.23.0) cannot
+be read by an older host. After a rollback its status poll is an error until the
+record expires. Other runs are not affected.
 
 **Check before moving a host from 0.12 or older:**
 

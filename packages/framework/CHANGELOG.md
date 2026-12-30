@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.23.0] — 2026-12-30
+
 ### Fixed
 
 - A run whose review nobody decided disappeared after `HITL_RUN_TTL_SEC` (seven days by default): the status
