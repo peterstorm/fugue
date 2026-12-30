@@ -1,0 +1,62 @@
+/** Where a host asks for its reviews, decided once from its settings: every module that depends on the choice asks here. Pure. */
+
+import type { EntraClientId } from "../domain/run-authority-contract.js";
+import { botCredentialOf } from "../domain/bot-credential.js";
+import type { BotCredential } from "../domain/bot-credential.js";
+import type { HostConfig } from "../domain/config.js";
+import type { TelegramSettings } from "../domain/telegram-settings.js";
+
+/**
+ * HITL notifier transport (ADR-0060, ADR-0138). Telegram is never configured
+ * beside another. Of the Teams ones, precedence: a Bot Framework id with its
+ * credential, then `TEAMS_WEBHOOK_URL` (so a webhook beats a bot with none),
+ * then a lone `BOT_APP_ID` (disabled, warned once), then unconfigured.
+ */
+export type HitlNotifierSelection =
+  | {
+      readonly kind: "bot-framework";
+      readonly appId: EntraClientId;
+      readonly credential: BotCredential;
+      readonly tokenUrl?: string;
+    }
+  | {
+      readonly kind: "webhook";
+      readonly webhookUrl: string;
+      /** `HITL_APPROVAL_BASE_URL`, else `http://localhost:<PORT>`. */
+      readonly approvalBaseUrl: string;
+    }
+  | { readonly kind: "telegram"; readonly settings: TelegramSettings }
+  | {
+      readonly kind: "disabled";
+      readonly reason: "bot-credential-missing" | "unconfigured";
+    };
+
+export type HitlTransportConfig = Pick<
+  HostConfig,
+  | "BOT_APP_ID" | "BOT_APP_CERTIFICATE_PATH" | "BOT_APP_PASSWORD" | "BOT_TOKEN_URL"
+  | "TEAMS_WEBHOOK_URL" | "HITL_APPROVAL_BASE_URL" | "PORT" | "telegram"
+>;
+
+export const selectHitlNotifierTransport = (config: HitlTransportConfig): HitlNotifierSelection => {
+  if (config.telegram !== undefined) return { kind: "telegram", settings: config.telegram };
+  const credential = botCredentialOf(config);
+  if (config.BOT_APP_ID !== undefined && credential.ok) { // unread-failure: a bot without one is reported as disabled below
+    return {
+      kind: "bot-framework",
+      appId: config.BOT_APP_ID,
+      credential: credential.value,
+      ...(config.BOT_TOKEN_URL !== undefined ? { tokenUrl: config.BOT_TOKEN_URL } : {}),
+    };
+  }
+  if (config.TEAMS_WEBHOOK_URL !== undefined) {
+    return {
+      kind: "webhook",
+      webhookUrl: config.TEAMS_WEBHOOK_URL,
+      approvalBaseUrl: config.HITL_APPROVAL_BASE_URL ?? `http://localhost:${config.PORT}`,
+    };
+  }
+  if (config.BOT_APP_ID !== undefined) {
+    return { kind: "disabled", reason: "bot-credential-missing" };
+  }
+  return { kind: "disabled", reason: "unconfigured" };
+};

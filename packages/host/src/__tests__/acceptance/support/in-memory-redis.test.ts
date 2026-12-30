@@ -172,7 +172,8 @@ describe("createInMemoryRedis", () => {
     expect(unwrap(await redis.get("k"), "not written")).toBeNull();
 
     unwrap(await redis.set("gate", "open"), "open gate");
-    expect(unwrap(await redis.setNxIfPresent("gate", "k", "v", { expiresInSec: 10 }), "created")).toBe("created");
+    expect(unwrap(await redis.setNxIfPresent("gate", "k", "v", { expiresInSec: 10, guardIn: ["shut"] }), "another value")).toBe("not-present");
+    expect(unwrap(await redis.setNxIfPresent("gate", "k", "v", { expiresInSec: 10, guardIn: ["shut", "open"] }), "created")).toBe("created");
     expect(unwrap(await redis.get("k"), "written")).toBe("v");
     expect(ttlSecOf("k")).toBe(10);
     expect(unwrap(await redis.setNxIfPresent("gate", "k", "other", { expiresInSec: 99 }), "exists")).toBe("exists");

@@ -97,8 +97,8 @@ export const fakeRedis = (): { port: RedisConnectivityPort; redis: RedisPort } =
         for (const write of writes) store.set(write.key, write.value);
         return ok(true);
       },
-      setNxIfPresent: async (guard, key, value) => {
-        if (!store.has(guard)) return ok("not-present" as const);
+      setNxIfPresent: async (guard, key, value, { guardIn }) => {
+        if (!store.has(guard) || guardIn?.includes(store.get(guard) ?? "") === false) return ok("not-present" as const);
         if (store.has(key)) return ok("exists" as const);
         store.set(key, value);
         return ok("created" as const);

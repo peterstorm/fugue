@@ -37,7 +37,7 @@ import { ok, err, safeErrorMessage, tryRunId, tryNodeId } from "@fuguejs/framewo
 import type { ApprovalAnswer } from "../../run-service-contract.js";
 import type { HitlRunService } from "../../service.js";
 import { parseTeamsActivityId } from "../../types.js";
-import type { ApprovalRequest, RunView, TeamsActivityId, TeamsClicker } from "../../types.js";
+import type { ApprovalRequest, TeamsActivityId, TeamsClicker } from "../../types.js";
 import { logWithoutThrowing } from "../../../diagnostic-logging.js";
 import type { LogPort } from "../../../ports.js";
 import { parseEntraObjectId } from "../../../domain/entra-guid.js";
@@ -54,8 +54,9 @@ import type {
   VerifyBotToken,
 } from "./ports.js";
 import { REVIEW_VERB, buildDecidedCard } from "./card.js";
-import type { ShownDecision } from "./card.js";
+import type { ShownDecision } from "../review-outcome.js";
 import type { ReviewCards } from "./review-cards.js";
+import { NOT_AUTHORIZED, notPendingText } from "../review-replies.js";
 import { isTrustedBotServiceUrl } from "./trusted-host.js";
 import { isJsonObject } from "../../json-object.js";
 
@@ -371,8 +372,6 @@ const refuseClick = (deps: BotMessagesDeps, rejection: ClickRejection): BotRespo
     })
     .exhaustive();
 
-const NOT_AUTHORIZED = "You are not authorized to act on this review.";
-
 /**
  * The clicker the service authorizes (FR-041, US5, SC-006). A Bot Framework
  * token proves only that the request came from Bot Framework, not that this
@@ -413,38 +412,12 @@ const requestOf = (clicker: TeamsClicker, click: ReviewClick): ApprovalRequest =
   action: click.action,
 });
 
-/**
- * The pending marker, not the status, decided the click; the status only words
- * the reply. Always a message: a card in the answer would replace, for this
- * clicker, the one that says who decided. `queued`/`running` are transient: the
- * notify fires from inside the slice before its gate is folded back into the
- * store, so the reviewer is asked to retry.
- */
-const notPendingReply = ({ nodeId }: ReviewClick, view: RunView): BotResponse => {
-  const { status } = view.record;
-  if (status.kind === "queued" || status.kind === "running") {
-    return messageInvokeResponse("This review is still being prepared; please try again in a moment.");
-  }
-  if (status.kind === "suspended") {
-    // A run re-parked at a later gate makes this card stale. At the same gate either another decision won,
-    // or the host is closing the review undecided (ADR-0137): the reply is true of both.
-    return messageInvokeResponse(
-      status.nodeId === nodeId
-        ? "This review is no longer open."
-        : "This review has moved on to a later step; use the current review card.",
-    );
-  }
-  if (status.kind === "failed" && status.error.kind === "review-expired") {
-    return messageInvokeResponse("Nobody decided this review in time, so the run has ended.");
-  }
-  return messageInvokeResponse(`This review is already ${status.kind}.`);
-};
-
 /** The decision this click made, as its card states it. */
 const decisionShownBy = ({ runId, nodeId, action, displayName }: ReviewClick): ShownDecision => ({ runId, nodeId, action, by: displayName });
 
 /**
- * Always 200. A redelivery answers the same resolved card. A refused click and
+ * Always 200, and a message unless the click decided: a card in the answer would
+ * replace, for this clicker, the one that says who decided. A redelivery answers the same resolved card. A refused click and
  * a click on an unknown run get the same generic refusal, so neither membership
  * nor run existence leaks.
  */
@@ -452,7 +425,7 @@ const replyOf = (click: ReviewClick, answer: ApprovalAnswer): BotResponse =>
   match(answer)
     .returnType<BotResponse>()
     .with({ outcome: "accepted" }, { outcome: "duplicate" }, () => cardInvokeResponse(buildDecidedCard(decisionShownBy(click))))
-    .with({ outcome: "not-pending" }, ({ view }) => notPendingReply(click, view))
+    .with({ outcome: "not-pending" }, ({ view }) => messageInvokeResponse(notPendingText(click.nodeId, view)))
     .with({ outcome: "unauthorized" }, { outcome: "run-unknown" }, () => messageInvokeResponse(NOT_AUTHORIZED))
     .exhaustive();
 

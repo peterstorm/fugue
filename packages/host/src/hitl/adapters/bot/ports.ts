@@ -1,9 +1,10 @@
 /** Bot Framework ports (ADR-0060): where to post, how to post, and inbound token verification. */
 
 import { err, ok } from "@fuguejs/framework";
-import type { NodeId, Result, RunId } from "@fuguejs/framework";
+import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../../../domain/host-error.js";
 import type { EntraClientId } from "../../../domain/run-authority-contract.js";
+import type { ReviewMessageStorePort } from "../review-messages.js";
 
 /** Where Teams POSTs clicks and channel changes. */
 export const TEAMS_MESSAGES_PATH = "/teams/messages";
@@ -67,15 +68,7 @@ export const parseTeamsMessageId = (raw: unknown): Result<TeamsMessageId, "teams
 
 export type PostedMessage = Pick<ConversationReference, "serviceUrl" | "conversationId"> & { readonly messageId: TeamsMessageId };
 
-/** The gate a review card is for. */
-export type ReviewGate = { readonly runId: RunId; readonly nodeId: NodeId };
-
-/** The messages showing each gate's open review. */
-export interface ReviewCardStorePort {
-  add(gate: ReviewGate, message: PostedMessage): Promise<Result<void, HostError>>;
-  /** The gate's messages, each given to one taker and no longer kept: a decision is shown once, and a reroute can post the gate's next card meanwhile. */
-  take(gate: ReviewGate): Promise<Result<readonly PostedMessage[], HostError>>;
-}
+export type ReviewCardStorePort = ReviewMessageStorePort<PostedMessage>;
 
 /** A client fault (bad/expired/foreign token) vs an infra fault (JWKS fetch failed). */
 export type BotAuthError =

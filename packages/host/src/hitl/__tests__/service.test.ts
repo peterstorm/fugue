@@ -44,7 +44,7 @@ import { markTeam } from "../../domain/auth.js";
 import type { AuthIdentity, AgentClientId } from "../../domain/auth.js";
 import { parseEntraObjectId, parseEntraPrincipal } from "../../domain/entra-guid.js";
 import { parseRealmSubject } from "../../domain/jwt-validation.js";
-import { parseTeamsActivityId, tryRunTimestampMs } from "../types.js";
+import { parseReviewOpening, parseTeamsActivityId, tryRunTimestampMs } from "../types.js";
 import type {
   DecisionGate,
   TeamsClicker,
@@ -141,11 +141,11 @@ const inMemoryDecisionStore = () => {
       if (!pendingMarks.has(k)) pendingMarks.add(k);
       return ok(notified.has(k)
         ? { kind: "notified" }
-        : { kind: "notification-required", marker: k });
+        : { kind: "notification-required", opening: unwrap(parseReviewOpening(k)) });
     },
-    async markNotified(runId, nodeId, marker) {
+    async markNotified(runId, nodeId, opening) {
       const k = key(runId, nodeId);
-      if (!pendingMarks.has(k) || marker !== k) return ok(false);
+      if (!pendingMarks.has(k) || opening !== k) return ok(false);
       notified.add(k);
       return ok(true);
     },

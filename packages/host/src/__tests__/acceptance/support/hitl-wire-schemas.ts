@@ -9,7 +9,8 @@
  *
  * - ApproverRef is exactly `{kind: "realm-user", realmSub, entra: {oid, tid}}`,
  *   `{kind: "team", team}` or `{kind: "admin"}` on the http channel, and
- *   `{kind: "teams-user", aadObjectId}` on the teams channel with its activity id.
+ *   `{kind: "teams-user", aadObjectId}` on the teams channel with its activity id,
+ *   `{kind: "telegram-user", telegramUserId}` on the telegram channel with its press id.
  * - The checkpoint key holds `{checkpoint, approvals}`; each ApprovalRecord is
  *   the decision's channel, approver and teamsActivityId, with `nodeId`,
  *   `action` (the HumanAction kind) and `decidedAtMs`.
@@ -28,6 +29,8 @@ export const httpApproverSchema = z.discriminatedUnion("kind", [
 
 export const teamsApproverSchema = z.object({ kind: z.literal("teams-user"), aadObjectId: z.string() }).strict();
 
+export const telegramApproverSchema = z.object({ kind: z.literal("telegram-user"), telegramUserId: z.number().int().positive() }).strict();
+
 export const humanActionKindSchema = z.enum(["approve", "approve-with-edit", "reject", "reroute"]);
 export type HumanActionKind = z.infer<typeof humanActionKindSchema>;
 
@@ -35,6 +38,7 @@ export type HumanActionKind = z.infer<typeof humanActionKindSchema>;
 export const approvalChannelShapes = {
   http: { channel: z.literal("http"), approver: httpApproverSchema },
   teams: { channel: z.literal("teams"), approver: teamsApproverSchema, teamsActivityId: z.string().min(1) },
+  telegram: { channel: z.literal("telegram"), approver: telegramApproverSchema, telegramPressId: z.string().min(1) },
 } as const;
 
 const decidedAtMsSchema = z.number().int().nonnegative();
@@ -43,6 +47,7 @@ const decidedAtMsSchema = z.number().int().nonnegative();
 export const storedDecisionSchema = z.discriminatedUnion("channel", [
   z.object({ ...approvalChannelShapes.http, action: z.object({ kind: humanActionKindSchema }).passthrough(), decidedAtMs: decidedAtMsSchema }),
   z.object({ ...approvalChannelShapes.teams, action: z.object({ kind: humanActionKindSchema }).passthrough(), decidedAtMs: decidedAtMsSchema }),
+  z.object({ ...approvalChannelShapes.telegram, action: z.object({ kind: humanActionKindSchema }).passthrough(), decidedAtMs: decidedAtMsSchema }),
 ]);
 export type StoredDecision = z.infer<typeof storedDecisionSchema>;
 
@@ -50,6 +55,7 @@ export type StoredDecision = z.infer<typeof storedDecisionSchema>;
 export const approvalRecordSchema = z.discriminatedUnion("channel", [
   z.object({ ...approvalChannelShapes.http, nodeId: z.string(), action: humanActionKindSchema, decidedAtMs: decidedAtMsSchema }),
   z.object({ ...approvalChannelShapes.teams, nodeId: z.string(), action: humanActionKindSchema, decidedAtMs: decidedAtMsSchema }),
+  z.object({ ...approvalChannelShapes.telegram, nodeId: z.string(), action: humanActionKindSchema, decidedAtMs: decidedAtMsSchema }),
 ]);
 export type ApprovalRecord = z.infer<typeof approvalRecordSchema>;
 

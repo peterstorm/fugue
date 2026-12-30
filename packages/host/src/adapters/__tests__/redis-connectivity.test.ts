@@ -763,6 +763,16 @@ describe("createRedisConnectivity — data port", () => {
     expect(conflicted.calls.filter((call) => call.m === "multi.exec")).toHaveLength(2);
   });
 
+  it("setNxIfPresent given the values its guard may hold writes under those alone", async () => {
+    const fake = new FakeRedis();
+    fake.seed("pending", "second");
+    const { redis } = (await wire(fake)).bundle;
+    const writeUnder = (guardIn: readonly string[]) => redis.setNxIfPresent?.("pending", "decision", "approve", { expiresInSec: 60, guardIn });
+    expect(await writeUnder(["first"])).toMatchObject({ value: "not-present" });
+    expect(fake.calls.map((call) => call.m)).toEqual(["watch", "get", "unwatch"]);
+    expect(await writeUnder(["first", "second"])).toMatchObject({ value: "created" });
+  });
+
   it("a revoked proxy thrown by the client stays inside redisErr's typed boundary", async () => {
     const revoked = Proxy.revocable({}, {});
     revoked.revoke();

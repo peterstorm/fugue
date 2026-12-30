@@ -10,16 +10,20 @@
  * channel handed over, the audit record, and the decision stored at the gate.
  */
 
-import { ok } from "@fuguejs/framework";
-import type { NodeId } from "@fuguejs/framework";
+import { nonEmptyString, ok } from "@fuguejs/framework";
+import type { DagId, NodeId, RunId } from "@fuguejs/framework";
 import { createRedisDecisionStore } from "../../adapters/decision-store.js";
 import { createInMemoryHitlRedis } from "../../adapters/__tests__/fixtures/in-memory-hitl-redis.js";
 import type { HitlDecisionAuditRecord } from "../../decision.js";
 import { createHitlRunService } from "../../service.js";
 import type { HitlRunService } from "../../service.js";
 import type { DecisionStorePort, RunStorePort } from "../../ports.js";
-import type { ApprovalRequest, HitlDecision, RunMetadata } from "../../types.js";
+import { tryRunTimestampMs } from "../../types.js";
+import type { ApprovalRequest, HitlDecision, ReviewOpening, RunMetadata } from "../../types.js";
+import { recordedAs } from "../../../domain/__tests__/fixtures/admitted-run.js";
+import { markTeam } from "../../../domain/auth.js";
 import { durationOfSeconds } from "../../../domain/duration.js";
+import { unbrokeredAccessOf } from "../../../domain/run-access.js";
 import { tenantId } from "../../../domain/tenant.js";
 import { BINDING_RUN_AUTHORITY } from "./run-authority-owner.js";
 import type { HitlRunAuthority } from "./run-authority-owner.js";
@@ -41,6 +45,10 @@ export type ApprovalService = HitlRunService & {
   readonly audited: readonly HitlDecisionAuditRecord[];
   /** The decision stored at `nodeId`'s gate, or null. */
   readonly decisionAt: (nodeId: string) => Promise<HitlDecision | null>;
+  /** The opening `nodeId`'s gate is in, for a review to ask about. */
+  readonly openingAt: (nodeId: string) => Promise<ReviewOpening>;
+  /** Consumes `nodeId`'s decision and opens its gate again, as a run sent back to it does. */
+  readonly reopen: (nodeId: string) => Promise<void>;
 };
 
 const unreached = (port: string) => async (): Promise<never> => {
@@ -68,9 +76,9 @@ const withOpenGates = (store: DecisionStorePort, record: RunMetadata | null, gat
   const opened = Promise.all(record === null ? [] : gates.map(async (gate) => unwrap(await store.preparePending(record.runId, gate))));
   return {
     ...store,
-    resolvePending: async (runId, nodeId, decision) => {
+    resolvePending: async (runId, nodeId, decision, opening) => {
       await opened;
-      return store.resolvePending(runId, nodeId, decision);
+      return store.resolvePending(runId, nodeId, decision, opening);
     },
   };
 };
@@ -81,10 +89,16 @@ export const approvalServiceOver = (record: RunMetadata | null, options: Approva
   const audited: HitlDecisionAuditRecord[] = [];
   const decisions = createRedisDecisionStore(createInMemoryHitlRedis().redis, TENANT, { ttlSec: 3_600 });
   const silent = () => {};
+  const openGates = options.openGates ?? gatesOf(record);
+  const openingAt = async (nodeId: string): Promise<ReviewOpening> => {
+    const pending = unwrap(await decisions.preparePending(record?.runId ?? ("run-1" as RunId), nodeId as NodeId));
+    if (pending.kind !== "notification-required") throw new Error("this fixture marks no review delivered");
+    return pending.opening;
+  };
   const service = createHitlRunService({
     runStore: storeOf(record),
     runQueue: { enqueue: async () => ok(undefined), isHeld: async () => ok(false) },
-    decisions: withOpenGates(decisions, record, options.openGates ?? gatesOf(record)),
+    decisions: withOpenGates(decisions, record, openGates),
     notifier: { notify: unreached("the notifier") },
     executor: { seedCheckpoint: unreached("the executor"), run: unreached("the executor") },
     clock: () => 1,
@@ -109,5 +123,24 @@ export const approvalServiceOver = (record: RunMetadata | null, options: Approva
       return service.recordApproval(runId, request);
     },
     decisionAt: async (nodeId) => (record === null ? null : unwrap(await decisions.getDecision(record.runId, nodeId as NodeId))),
+    openingAt,
+    reopen: async (nodeId) => {
+      if (record !== null) unwrap(await decisions.clear(record.runId, nodeId as NodeId));
+      await openingAt(nodeId);
+    },
   };
 };
+
+/** run-1 of the lead-desk DAG, owned by sales, parked at its `review` gate. */
+export const suspendedRecord = (overrides: Partial<RunMetadata> = {}): RunMetadata =>
+  recordedAs({
+    runId: "run-1" as RunId,
+    dagId: "lead-desk" as DagId,
+    ownerTeam: markTeam("sales"),
+    input: {},
+    authority: { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) },
+    status: { kind: "suspended", nodeId: "review" as NodeId, prompt: nonEmptyString("ok?") },
+    createdAtMs: unwrap(tryRunTimestampMs(1)),
+    updatedAtMs: unwrap(tryRunTimestampMs(1)),
+    ...overrides,
+  });

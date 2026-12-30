@@ -655,7 +655,9 @@ ADR-0060 (suspend and resume). Approvals come from `POST /runs/:runId/approve`
 the clicker's `aadObjectId` is authorized through their Entra groups
 (`HITL_APPROVER_GROUPS`, ADR 0128) or the list `HITL_APPROVER_TEAMS`, with the
 same `canAccessDag` predicate, and conversations route per team through
-`HITL_TEAM_CHANNELS`).
+`HITL_TEAM_CHANNELS`), or, on a single-tenant host, from a Telegram bot (the user id
+of whoever pressed is authorized the same way through the list
+`HITL_TELEGRAM_APPROVERS`, ADR 0138).
 
 - **One decision, one write.** The whole decision and its approver are stored
   in one first-writer-wins write (ADR 0102). Every attempt (accepted, duplicate,
@@ -686,7 +688,7 @@ values refuse the boot naming their key. Secrets are never logged.
 | Entra identity | `ENTRA_TENANT_ID` and `ENTRA_AGENT_IDENTITIES` (presence keys), `ENTRA_IDENTITY_MODEL` (`agent-id` or `app-registration`), `ENTRA_AGENT_BLUEPRINTS` (`agent-id` only: each agent client's own blueprint). `ENTRA_CLIENT_ID` is removed and refused by name |
 | Delegation (inside a wired Entra leg) | `DELEGATED_CUSTODY_KEYS` (`{active, keys: {kid: base64 32 bytes}}`; sensitive), `DELEGATED_CLIENT_APPS` (comma-separated GUIDs), `DELEGATED_SCOPE` (one scope token), `DELEGATED_CUSTODY_MAX_SEC` |
 | Dynamics | `DYNAMICS_ORG_HOST` (without it, `dynamics:*` capabilities are refused with zero egress) |
-| HITL | `HITL_RUN_TTL_SEC` (default 604800), `HITL_APPROVER_GROUPS` or `HITL_APPROVER_TEAMS`, `HITL_TEAM_CHANNELS`, `BOT_APP_ID`, `BOT_APP_CERTIFICATE_PATH` or `BOT_APP_PASSWORD` |
+| HITL | `HITL_RUN_TTL_SEC` (default 604800), `HITL_APPROVER_GROUPS` or `HITL_APPROVER_TEAMS`, `HITL_TEAM_CHANNELS`, `BOT_APP_ID`, `BOT_APP_CERTIFICATE_PATH` or `BOT_APP_PASSWORD`; or `HITL_TELEGRAM_BOT_TOKEN` (sensitive), `HITL_TELEGRAM_CHATS`, `HITL_TELEGRAM_APPROVERS` |
 
 Each leg is wired only when its own keys are present
 (`planAuthorityLegs`). A Keycloak leg missing keys names exactly those keys:

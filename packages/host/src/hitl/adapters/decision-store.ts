@@ -4,7 +4,7 @@
  * the human's decision (so a resume resolves the gate).
  *
  * Key layout, tenant-prefixed (AD-4 / FR-013 / SC-001):
- *   fugue:<tenant>:hitl:pending:<runId>␟<nodeId>   →  "notification-required:<marker>" | "notified:<marker>"
+ *   fugue:<tenant>:hitl:pending:<runId>␟<nodeId>   →  "notification-required:<opening>" | "notified:<opening>"
  *   fugue:<tenant>:hitl:decision:<runId>␟<nodeId>  →  JSON HitlDecision (FR-028)
  *
  * The decision is one value written whole by one conditional create guarded
@@ -23,10 +23,11 @@ import type { HostError } from "../../domain/host-error.js";
 import type { TenantId } from "../../domain/tenant.js";
 import type { HitlRedisPort, LogPort } from "../../ports.js";
 import type { DecisionStorePort, PendingReview } from "../ports.js";
-import type { DecidedAction, HitlDecision, ResolvePendingResult } from "../types.js";
+import { parseReviewOpening } from "../types.js";
+import type { DecidedAction, HitlDecision, ResolvePendingResult, ReviewOpening } from "../types.js";
 import { logWithoutThrowing } from "../../diagnostic-logging.js";
 import { serializeLossless } from "./lossless-json.js";
-import { DecidedAtMsSchema, NodeIdSchema, approvalChannelShapes } from "./persisted-approval.js";
+import { DecidedAtMsSchema, NodeIdSchema, persistedPerChannel } from "./persisted-approval.js";
 
 /**
  * A persisted `HumanAction`, parsed (it drives the exhaustive transition match
@@ -50,10 +51,7 @@ type ExhaustiveHumanActionSchema = [MissingHumanActionKind] extends [never]
 const HumanActionSchema: ExhaustiveHumanActionSchema = HumanActionSchemaDefinition;
 
 /** The persisted decision (FR-028): one strict object per channel. */
-const StoredDecisionSchema: z.ZodType<HitlDecision> = z.discriminatedUnion("channel", [
-  z.strictObject({ ...approvalChannelShapes.http, action: HumanActionSchema, decidedAtMs: DecidedAtMsSchema }),
-  z.strictObject({ ...approvalChannelShapes.teams, action: HumanActionSchema, decidedAtMs: DecidedAtMsSchema }),
-]);
+const StoredDecisionSchema: z.ZodType<HitlDecision> = persistedPerChannel({ action: HumanActionSchema, decidedAtMs: DecidedAtMsSchema });
 
 /** A stored decision that is not one whole `HitlDecision`: never delivered, never resumed on. */
 export type StoredDecisionCorrupt = { readonly kind: "stored-decision-corrupt"; readonly issues: readonly string[] };
@@ -90,12 +88,13 @@ interface RedisDecisionStoreConfig {
 const NOTIFICATION_REQUIRED_PREFIX = "notification-required:";
 const NOTIFIED_PREFIX = "notified:";
 
-const notificationRequired = (marker: string): string => `${NOTIFICATION_REQUIRED_PREFIX}${marker}`;
-const notified = (marker: string): string => `${NOTIFIED_PREFIX}${marker}`;
+const notificationRequired = (opening: ReviewOpening): string => `${NOTIFICATION_REQUIRED_PREFIX}${opening}`;
+const notified = (opening: ReviewOpening): string => `${NOTIFIED_PREFIX}${opening}`;
 
 const parsePendingReview = (raw: string): Result<PendingReview, HostError> => {
-  if (raw.startsWith(NOTIFICATION_REQUIRED_PREFIX) && raw.length > NOTIFICATION_REQUIRED_PREFIX.length) {
-    return ok({ kind: "notification-required", marker: raw.slice(NOTIFICATION_REQUIRED_PREFIX.length) });
+  if (raw.startsWith(NOTIFICATION_REQUIRED_PREFIX)) {
+    const opening = parseReviewOpening(raw.slice(NOTIFICATION_REQUIRED_PREFIX.length));
+    if (opening.ok) return ok({ kind: "notification-required", opening: opening.value }); // unread-failure: refused below as a corrupt marker
   }
   if (raw.startsWith(NOTIFIED_PREFIX) && raw.length > NOTIFIED_PREFIX.length) {
     return ok({ kind: "notified" });
@@ -153,10 +152,10 @@ const preparePending = async (
 ): Promise<Result<PendingReview, HostError>> => {
   const key = pendingKey(tenant, runId, nodeId);
   for (;;) {
-    const marker = crypto.randomUUID();
-    const created = await redis.setNx(key, notificationRequired(marker), expiry);
+    const opening = crypto.randomUUID() as string as ReviewOpening;
+    const created = await redis.setNx(key, notificationRequired(opening), expiry);
     if (!created.ok) return err(created.error);
-    if (created.value) return ok({ kind: "notification-required", marker });
+    if (created.value) return ok({ kind: "notification-required", opening });
 
     const existing = await redis.get(key);
     if (!existing.ok) return err(existing.error);
@@ -167,23 +166,24 @@ const preparePending = async (
   }
 };
 
-/** Mark the gate notified, only while it still holds `marker` (compare-and-set). */
+/** Mark the gate notified, only while it is still in `opening` (compare-and-set). */
 const markNotified = (
   { redis, tenant, expiry }: GateKeyspace,
   runId: RunId,
   nodeId: NodeId,
-  marker: string,
+  opening: ReviewOpening,
 ): Promise<Result<boolean, HostError>> => {
   const key = pendingKey(tenant, runId, nodeId);
-  return redis.setIfValue(key, notificationRequired(marker), key, notified(marker), expiry);
+  return redis.setIfValue(key, notificationRequired(opening), key, notified(opening), expiry);
 };
 
-/** Publish the whole decision, first writer wins, at a gate still pending (AD-9). */
+/** Publish the whole decision, first writer wins, at a gate still pending (AD-9), in `opening` when one is named. */
 const resolvePending = async (
   keyspace: GateKeyspace,
   runId: RunId,
   nodeId: NodeId,
   decision: HitlDecision,
+  opening: ReviewOpening | undefined,
 ): Promise<Result<ResolvePendingResult, HostError>> => {
   const encoded = serializeDecision(decision);
   if (!encoded.ok) return encoded;
@@ -194,7 +194,7 @@ const resolvePending = async (
     pendingKey(keyspace.tenant, runId, nodeId),
     decisionKey(keyspace.tenant, runId, nodeId),
     encoded.value,
-    keyspace.expiry,
+    { ...keyspace.expiry, ...(opening === undefined ? {} : { guardIn: [notificationRequired(opening), notified(opening)] }) },
   );
   if (!resolved.ok) return err(resolved.error);
   // Another writer won: answer with its decision as stored. A gate consumed
@@ -239,8 +239,8 @@ export const createRedisDecisionStore = (
   const keyspace: GateKeyspace = { redis, tenant, expiry: { expiresInSec: config.ttlSec }, logger };
   return {
     preparePending: (runId, nodeId) => preparePending(keyspace, runId, nodeId),
-    markNotified: (runId, nodeId, marker) => markNotified(keyspace, runId, nodeId, marker),
-    resolvePending: (runId, nodeId, decision) => resolvePending(keyspace, runId, nodeId, decision),
+    markNotified: (runId, nodeId, opening) => markNotified(keyspace, runId, nodeId, opening),
+    resolvePending: (runId, nodeId, decision, opening) => resolvePending(keyspace, runId, nodeId, decision, opening),
     getDecision: (runId, nodeId) => readDecision(keyspace, runId, nodeId),
     clear: (runId, nodeId) => clearGate(keyspace, runId, nodeId),
     close: (runId, nodeId) => closeGate(keyspace, runId, nodeId),

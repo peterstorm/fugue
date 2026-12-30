@@ -1,12 +1,10 @@
 import { safeErrorMessage } from "@fuguejs/framework";
 import type { QueueBackend } from "@fuguejs/framework";
 import type { LogPort } from "../ports.js";
+import { selectHitlNotifierTransport } from "./notifier-transport.js";
+import type { HitlTransportConfig } from "./notifier-transport.js";
 
-export interface HitlQueueConfig {
-  readonly REDIS_URL: string;
-  readonly TEAMS_WEBHOOK_URL?: string | undefined;
-  readonly BOT_APP_ID?: string | undefined;
-}
+export type HitlQueueConfig = HitlTransportConfig & { readonly REDIS_URL: string };
 
 type BullMqFactory = (redisUrl: string) => QueueBackend;
 type LoadBullMqFactory = () => Promise<BullMqFactory>;
@@ -22,9 +20,7 @@ export const createHitlQueueBackend = async (
   logger: Pick<LogPort, "info">,
   load: LoadBullMqFactory = loadBullMqFactory,
 ): Promise<QueueBackend | undefined> => {
-  const configured =
-    config.TEAMS_WEBHOOK_URL !== undefined || config.BOT_APP_ID !== undefined;
-  if (!configured) return undefined;
+  if (selectHitlNotifierTransport(config).kind === "disabled") return undefined;
 
   const createBackend = await load();
   const backend = createBackend(config.REDIS_URL);
@@ -45,7 +41,7 @@ export const closeHitlQueueBackend = async (
       logger.error("Failed to close HITL queue backend", {
         error: safeErrorMessage(error),
       });
-    } catch {
+    } catch { // unread-failure: the logger itself failed here
       // Shutdown cleanup remains best-effort even when its logger is broken.
     }
   }

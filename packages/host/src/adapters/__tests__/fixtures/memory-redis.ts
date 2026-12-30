@@ -58,37 +58,53 @@ const refusedExpiryOf = (opts: ExpiryOpts): HostError | undefined => {
 const globOf = (pattern: string): RegExp =>
   new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`);
 
-export const createMemoryRedis = (options: { readonly now?: () => number } = {}): MemoryRedis => {
-  const now = options.now ?? Date.now;
+type Command = <T>(opts: ExpiryOpts, run: () => Result<T, HostError>) => Promise<Result<T, HostError>>;
+
+/** The keys and their expiries, as a Redis server holds them. */
+const createStore = (now: () => number) => {
   const strings = new Map<string, string>();
   const expiries = new Map<string, number>();
   const sets = new Map<string, Set<string>>();
   let writes = 0;
 
+  /** A string key and its expiry gone together. */
+  const dropString = (key: string): void => {
+    strings.delete(key);
+    expiries.delete(key);
+  };
   const evictExpired = (): void => {
     const at = now();
-    for (const [key, expiresAtMs] of expiries) {
-      if (at < expiresAtMs) continue;
-      strings.delete(key);
-      expiries.delete(key);
-    }
+    for (const [key, expiresAtMs] of expiries) if (at >= expiresAtMs) dropString(key);
   };
   const expireAt = (key: string, opts: ExpiryOpts): void => {
     const ms = opts?.expiresInMs ?? (opts?.expiresInSec === undefined ? undefined : opts.expiresInSec * 1_000);
     if (ms === undefined) expiries.delete(key);
     else expiries.set(key, now() + ms);
   };
-  const put = (key: string, value: string, opts: ExpiryOpts): void => {
+  const countWrite = (key: string, opts: ExpiryOpts): void => {
     writes += 1;
-    strings.set(key, value);
     expireAt(key, opts);
   };
   const exists = (key: string): boolean => strings.has(key) || (sets.get(key)?.size ?? 0) > 0;
-  /** A string key and its expiry gone together. */
-  const dropString = (key: string): void => {
-    strings.delete(key);
-    expiries.delete(key);
+  /** Refuses a bad expiry first, then evicts, then runs `run` with no await between: one atomic step. */
+  const command: Command = async (opts, run) => {
+    const refused = refusedExpiryOf(opts);
+    if (refused !== undefined) return err(refused);
+    evictExpired();
+    return run();
   };
+  return {
+    strings, sets, expiries, exists, dropString, evictExpired, expireAt, countWrite, command,
+    put: (key: string, value: string, opts: ExpiryOpts): void => {
+      strings.set(key, value);
+      countWrite(key, opts);
+    },
+    writes: () => writes,
+  };
+};
+type Store = ReturnType<typeof createStore>;
+
+const keyCommands = ({ strings, sets, exists, dropString, put, command }: Store): Pick<MemoryRedisPort, "get" | "set" | "del" | "scan" | "setNx"> => {
   /** DEL of one key, whatever its type: whether it existed. */
   const drop = (key: string): boolean => {
     const present = exists(key);
@@ -96,33 +112,7 @@ export const createMemoryRedis = (options: { readonly now?: () => number } = {})
     sets.delete(key);
     return present;
   };
-  const setOf = (key: string): Set<string> => {
-    const existing = sets.get(key);
-    if (existing !== undefined) return existing;
-    const created = new Set<string>();
-    sets.set(key, created);
-    return created;
-  };
-  /** Refuses a bad expiry first, then evicts, then runs `command` with no await between: one atomic step. */
-  const command = async <T>(opts: ExpiryOpts, run: () => Result<T, HostError> | Promise<Result<T, HostError>>): Promise<Result<T, HostError>> => {
-    const refused = refusedExpiryOf(opts);
-    if (refused !== undefined) return err(refused);
-    evictExpired();
-    return run();
-  };
-
-  const guarded = mapGuardedWrites(strings, (write) => {
-    writes += 1;
-    expireAt(write.key, write.opts);
-  });
-  const setAllIfValues: HitlRedisPort["setAllIfValues"] = async (guards, staged) => {
-    const refused = staged.map((write) => refusedExpiryOf(write.opts)).find((fault) => fault !== undefined);
-    if (refused !== undefined) return err(refused);
-    evictExpired();
-    return guarded.setAllIfValues(guards, staged);
-  };
-
-  const port: MemoryRedisPort = {
+  return {
     get: (key) => command(undefined, () => ok(strings.get(key) ?? null)),
     set: (key, value, opts) =>
       command(opts, () => {
@@ -135,21 +125,38 @@ export const createMemoryRedis = (options: { readonly now?: () => number } = {})
         const matching = globOf(pattern);
         return ok({ cursor: "0", keys: [...new Set([...strings.keys(), ...sets.keys()])].filter((key) => exists(key) && matching.test(key)) });
       }),
-    sAdd: (key, member) =>
-      command(undefined, () => {
-        const set = setOf(key);
-        const added = set.has(member) ? 0 : 1;
-        set.add(member);
-        return ok(added);
-      }),
-    sRem: (key, member) => command(undefined, () => ok(sets.get(key)?.delete(member) === true ? 1 : 0)),
-    sMembers: (key) => command(undefined, () => ok([...(sets.get(key) ?? [])])),
     setNx: (key, value, opts) =>
       command(opts, () => {
         if (strings.has(key)) return ok(false);
         put(key, value, opts);
         return ok(true);
       }),
+  };
+};
+
+const setCommands = ({ sets, command }: Store): Pick<MemoryRedisPort, "sAdd" | "sRem" | "sMembers"> => ({
+  sAdd: (key, member) =>
+    command(undefined, () => {
+      const set = sets.get(key) ?? new Set<string>();
+      const added = set.has(member) ? 0 : 1;
+      sets.set(key, set.add(member));
+      return ok(added);
+    }),
+  sRem: (key, member) => command(undefined, () => ok(sets.get(key)?.delete(member) === true ? 1 : 0)),
+  sMembers: (key) => command(undefined, () => ok([...(sets.get(key) ?? [])])),
+});
+
+const guardedCommands = (
+  { strings, exists, dropString, evictExpired, expireAt, countWrite, put, command }: Store,
+): Pick<MemoryRedisPort, "compareAndDelete" | "compareAndExpire" | "setIfValue" | "setAllIfValues" | "setNxIfPresent"> => {
+  const guarded = mapGuardedWrites(strings, (write) => countWrite(write.key, write.opts));
+  const setAllIfValues: HitlRedisPort["setAllIfValues"] = async (guards, staged) => {
+    const refused = staged.map((write) => refusedExpiryOf(write.opts)).find((fault) => fault !== undefined);
+    if (refused !== undefined) return err(refused);
+    evictExpired();
+    return guarded.setAllIfValues(guards, staged);
+  };
+  return {
     compareAndDelete: (key, expected) =>
       command(undefined, () => {
         if (strings.get(key) !== expected) return ok(false);
@@ -166,31 +173,33 @@ export const createMemoryRedis = (options: { readonly now?: () => number } = {})
     setAllIfValues,
     setNxIfPresent: (guardKey, key, value, opts) =>
       command(opts, () => {
-        if (!exists(guardKey)) return ok("not-present" as const);
+        if (!exists(guardKey) || opts.guardIn?.includes(strings.get(guardKey) ?? "") === false) return ok("not-present" as const);
         if (strings.has(key)) return ok("exists" as const);
         put(key, value, opts);
         return ok("created" as const);
       }),
   };
+};
 
+export const createMemoryRedis = ({ now = Date.now }: { readonly now?: () => number } = {}): MemoryRedis => {
+  const store = createStore(now);
   const live = (): ReadonlyMap<string, string> => {
-    evictExpired();
-    return strings;
+    store.evictExpired();
+    return store.strings;
   };
-
   return {
-    port,
+    port: { ...keyCommands(store), ...setCommands(store), ...guardedCommands(store) },
     seed: (key, value, expiresInSec) => {
-      strings.set(key, value);
-      expireAt(key, expiresInSec === undefined ? undefined : { expiresInSec });
+      store.strings.set(key, value);
+      store.expireAt(key, expiresInSec === undefined ? undefined : { expiresInSec });
     },
     keys: () => [...live().keys()],
     value: (key) => live().get(key),
     entries: (prefix) => new Map([...live()].filter(([key]) => key.startsWith(prefix))),
     ttlSecOf: (key) => {
-      const expiresAtMs = live().has(key) ? expiries.get(key) : undefined;
+      const expiresAtMs = live().has(key) ? store.expiries.get(key) : undefined;
       return expiresAtMs === undefined ? undefined : Math.floor((expiresAtMs - now()) / 1_000);
     },
-    writes: () => writes,
+    writes: store.writes,
   };
 };

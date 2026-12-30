@@ -14,7 +14,9 @@ import type { DagId, NodeId, RunId } from "@fuguejs/framework";
 import { markTeam } from "../../../../domain/auth.js";
 import type { AgentClientId } from "../../../../domain/auth.js";
 import { durationOfSeconds, epochMsOf } from "../../../../domain/duration.js";
+import { parseReviewOpening } from "../../../types.js";
 import type { ReauthorizationNotice, ReviewNotification, RunFailedNotice } from "../../../types.js";
+import { unwrap } from "../../../__tests__/fixtures/identity-generators.js";
 
 /** A review of run-1 parked at its `review` gate, the agent-mail app acting with mail.send, but for what `overrides` varies. */
 export const reviewNotificationOf = (overrides: Partial<Omit<ReviewNotification, "kind">> = {}): ReviewNotification => ({
@@ -23,6 +25,7 @@ export const reviewNotificationOf = (overrides: Partial<Omit<ReviewNotification,
   dagId: "lead-desk" as DagId,
   ownerTeam: markTeam("sales"),
   nodeId: "review" as NodeId,
+  opening: unwrap(parseReviewOpening("opening-1")),
   prompt: nonEmptyString("Approve the reply?"),
   output: { reply: "Hi" },
   executesAs: { kind: "app", agent: "agent-mail" as AgentClientId, asAgent: ["mail.send"] },

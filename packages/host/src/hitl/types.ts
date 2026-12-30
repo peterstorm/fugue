@@ -6,7 +6,7 @@
 
 import { ok, err } from "@fuguejs/framework";
 import type { DagId, RunId, NodeId, NonEmptyString, Result, HumanAction } from "@fuguejs/framework";
-import type { AuthIdentity, Team, TeamsApprover } from "../domain/auth.js";
+import type { AuthIdentity, Team, TeamsApprover, TelegramApprover } from "../domain/auth.js";
 import type {
   EntraObjectId,
   EntraPrincipal,
@@ -17,6 +17,7 @@ import type {
 } from "../domain/run-authority-contract.js";
 import type { FailedRunAnswer } from "../domain/framework-error-http.js";
 import type { DurationMs, EpochMs } from "../domain/primitives.js";
+import type { TelegramUserId } from "../domain/telegram-id.js";
 import type { NoticedReauthorizationStatus, ReauthorizationView } from "../domain/delegated-custody-contract.js";
 import type { RunStatus } from "./run-status.js";
 
@@ -73,22 +74,34 @@ export type TeamsActivityId = string & { readonly [teamsActivityIdBrand]: "Teams
 export const parseTeamsActivityId = (raw: unknown): Result<TeamsActivityId, "teams-activity-id-invalid"> =>
   typeof raw === "string" && raw.length > 0 ? ok(raw as TeamsActivityId) : err("teams-activity-id-invalid");
 
+declare const telegramPressIdBrand: unique symbol;
+/** Telegram's callback query id of one button press: a redelivery carries the same one. */
+export type TelegramPressId = string & { readonly [telegramPressIdBrand]: "TelegramPressId" };
+
+export const parseTelegramPressId = (raw: unknown): Result<TelegramPressId, "telegram-press-id-invalid"> =>
+  typeof raw === "string" && raw.length > 0 ? ok(raw as TelegramPressId) : err("telegram-press-id-invalid");
+
 /** Who decided a gate; each variant carries only what its channel verified. */
 export type ApproverRef =
   | { readonly kind: "realm-user"; readonly realmSub: RealmSubject; readonly entra: EntraPrincipal }
   | { readonly kind: "team"; readonly team: Team }
   | { readonly kind: "admin" }
-  | { readonly kind: "teams-user"; readonly aadObjectId: EntraObjectId };
+  | { readonly kind: "teams-user"; readonly aadObjectId: EntraObjectId }
+  | { readonly kind: "telegram-user"; readonly telegramUserId: TelegramUserId };
 
-export type HttpApproverRef = Exclude<ApproverRef, { readonly kind: "teams-user" }>;
+export type HttpApproverRef = Exclude<ApproverRef, { readonly kind: "teams-user" | "telegram-user" }>;
 export type TeamsApproverRef = Extract<ApproverRef, { readonly kind: "teams-user" }>;
+export type TelegramApproverRef = Extract<ApproverRef, { readonly kind: "telegram-user" }>;
 /** An attempt no approver could be derived for (a click without an object id): only ever refused. */
 export type UnknownApprover = { readonly kind: "unknown" };
 
-/** The channel a decision came in on, tied to the approver it can carry; a Teams click also carries its activity id. */
+/** The channel a decision came in on, tied to the approver it can carry; a button press also carries the id its redelivery would. */
 export type ApprovalChannel =
   | { readonly channel: "http"; readonly approver: HttpApproverRef }
-  | { readonly channel: "teams"; readonly approver: TeamsApproverRef; readonly teamsActivityId: TeamsActivityId };
+  | { readonly channel: "teams"; readonly approver: TeamsApproverRef; readonly teamsActivityId: TeamsActivityId }
+  | TelegramChannel;
+
+type TelegramChannel = { readonly channel: "telegram"; readonly approver: TelegramApproverRef; readonly telegramPressId: TelegramPressId };
 
 /**
  * A `HumanAction` as a decision stores it: no `actor`. The approver is the one
@@ -102,8 +115,24 @@ type ActionWithoutActor<A extends HumanAction> = A extends HumanAction ? Omit<A,
 /** A gate's one decision, written whole by one conditional create guarded on its pending marker. */
 export type HitlDecision = ApprovalChannel & { readonly action: DecidedAction; readonly decidedAtMs: EpochMs };
 
-/** The run's current gate, or the one the reviewer was shown: a card's or the review page's. */
-export type DecisionGate = { readonly kind: "current" } | { readonly kind: "named"; readonly nodeId: NodeId };
+declare const reviewOpeningBrand: unique symbol;
+/**
+ * One opening of a gate, by the random id its pending marker holds. A run sent
+ * back to the same node opens the gate again, under another.
+ */
+export type ReviewOpening = string & { readonly [reviewOpeningBrand]: "ReviewOpening" };
+
+export const parseReviewOpening = (raw: unknown): Result<ReviewOpening, "review-opening-invalid"> =>
+  typeof raw === "string" && raw.length > 0 ? ok(raw as ReviewOpening) : err("review-opening-invalid");
+
+/**
+ * The run's current gate, or the one the reviewer was shown: a card's or the
+ * review page's. One that names the opening decides nothing at a later one.
+ */
+export type DecisionGate =
+  | { readonly kind: "current" }
+  | { readonly kind: "named"; readonly nodeId: NodeId }
+  | { readonly kind: "opening"; readonly nodeId: NodeId; readonly opening: ReviewOpening };
 
 export type DecideAttemptFields = { readonly kind: "decide"; readonly gate: DecisionGate; readonly action: DecidedAction } & ApprovalChannel;
 
@@ -118,7 +147,8 @@ export type DecideAttempt = DecideAttemptFields & { readonly [decideAttemptBrand
 /** A Teams click may name no approver (no object id), and then is only ever refused. */
 export type RefusedChannel =
   | { readonly channel: "http"; readonly approver: HttpApproverRef }
-  | { readonly channel: "teams"; readonly approver: TeamsApproverRef | UnknownApprover; readonly teamsActivityId: TeamsActivityId };
+  | { readonly channel: "teams"; readonly approver: TeamsApproverRef | UnknownApprover; readonly teamsActivityId: TeamsActivityId }
+  | TelegramChannel;
 
 /** Audited, the store untouched. */
 export type UnauthorizedAttempt = { readonly kind: "unauthorized" } & RefusedChannel;
@@ -137,6 +167,9 @@ export type TeamsClicker =
   | { readonly kind: "unmapped"; readonly aadObjectId: EntraObjectId }
   | UnknownApprover;
 
+/** Who pressed a Telegram button. Telegram always says who, so there is no unknown one. */
+export type TelegramPresser = TelegramApprover | { readonly kind: "unlisted"; readonly telegramUserId: TelegramUserId };
+
 /**
  * What a channel hands the service (FR-028), not yet authorized: the service
  * authorizes it against the run view it loads, so no caller decides an attempt
@@ -145,6 +178,7 @@ export type TeamsClicker =
 export type ApprovalRequest = { readonly gate: DecisionGate; readonly action: HumanAction } & (
   | { readonly channel: "http"; readonly identity: AuthIdentity }
   | { readonly channel: "teams"; readonly clicker: TeamsClicker; readonly teamsActivityId: TeamsActivityId }
+  | { readonly channel: "telegram"; readonly presser: TelegramPresser; readonly telegramPressId: TelegramPressId }
 );
 
 /** `not-pending` covers no open gate, an unknown run, or a later approver. */
@@ -174,6 +208,8 @@ export interface ReviewNotification {
   /** Immutable run owner; notification routing must never re-resolve live registry ownership. */
   readonly ownerTeam: Team;
   readonly nodeId: NodeId;
+  /** What this notification asks to decide, and nothing later at the same gate. */
+  readonly opening: ReviewOpening;
   readonly prompt: NonEmptyString;
   readonly output: unknown;
   /** What the approver is authorizing (AD-9). */

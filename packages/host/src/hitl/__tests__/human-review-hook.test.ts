@@ -17,9 +17,11 @@ import type { DecidedGate, DecisionStorePort, HumanReviewNotifierPort } from "..
 import { markTeam } from "../../domain/auth.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import { epochMsOf } from "../../domain/duration.js";
+import { parseReviewOpening } from "../types.js";
 import type { ActingPrincipal, HitlDecision, ReviewNotification } from "../types.js";
 import { makeOnHumanReview, makeOnDecisionConsumed } from "../human-review-hook.js";
 import type { RunStoreJob } from "../run-store-job.js";
+import { unwrap } from "./fixtures/identity-generators.js";
 
 const RUN = "run-1" as RunId;
 const NODE = "review" as NodeId;
@@ -59,10 +61,11 @@ const takingDelivery = () => {
 };
 
 const OPEN_FOR = durationOfSeconds(3_600);
+const OPENING = unwrap(parseReviewOpening("opening-1"));
 
 /** A decision store whose operations are individually overridable for the branch under test. */
 const decisionStore = (overrides: Partial<DecisionStorePort> = {}): DecisionStorePort => ({
-  async preparePending() { return ok({ kind: "notification-required", marker: "marker-1" }); },
+  async preparePending() { return ok({ kind: "notification-required", opening: OPENING }); },
   async markNotified() { return ok(true); },
   async resolvePending() { return ok({ kind: "not-pending" }); },
   async getDecision() { return ok(null); },
@@ -119,14 +122,14 @@ describe("makeOnHumanReview", () => {
     expect(clearCalls).toBe(0);
   });
 
-  it("AS-043: the review notification states the principal the gated step acts as, and how long it stays open", async () => {
+  it("AS-043: the review notification states the principal the gated step acts as, how long it stays open, and which opening of the gate it asks about", async () => {
     const notifier = notifierSpy();
     const executesAs: ActingPrincipal = { kind: "app", agent: "agent-mail" as AgentClientId, asAgent: ["mail.send"] };
     const hook = hookWith({ notifier: notifier.port, executesAs });
 
     await hook(req);
 
-    expect(notifier.sent.map((n) => [n.executesAs, n.openFor])).toEqual([[executesAs, OPEN_FOR]]);
+    expect(notifier.sent.map((n) => [n.executesAs, n.openFor, n.opening])).toEqual([[executesAs, OPEN_FOR, OPENING]]);
   });
 
   it("shows a recorded decision where its review was delivered, whichever channel decided it, and nothing while there is none", async () => {
@@ -167,7 +170,7 @@ describe("makeOnHumanReview", () => {
       async preparePending() {
         return ok(delivered
           ? { kind: "notified" }
-          : { kind: "notification-required", marker: "marker-1" });
+          : { kind: "notification-required", opening: OPENING });
       },
       async markNotified() { delivered = true; return ok(true); },
     });
@@ -186,7 +189,7 @@ describe("makeOnHumanReview", () => {
       async preparePending() {
         return ok(delivered
           ? { kind: "notified" }
-          : { kind: "notification-required", marker: "marker-1" });
+          : { kind: "notification-required", opening: OPENING });
       },
       async markNotified() { delivered = true; return ok(true); },
     });

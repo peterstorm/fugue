@@ -10,7 +10,7 @@ import type { ActingPrincipal, ApproverRef, UnknownApprover } from "./types.js";
 /**
  * The approver as the framework's `actor` shows it. A realm user is shown by
  * realm subject (never its Entra object id or tenant), a Teams clicker by the
- * object id it was verified by; nothing renders an id the approver does not carry.
+ * object id and a Telegram presser by the user id it was verified by; nothing renders an id the approver does not carry.
  */
 export const approverDisplayOf = (approver: ApproverRef | UnknownApprover): string =>
   match(approver)
@@ -18,6 +18,7 @@ export const approverDisplayOf = (approver: ApproverRef | UnknownApprover): stri
     .with({ kind: "team" }, ({ team }) => `team ${team}`)
     .with({ kind: "admin" }, () => "admin")
     .with({ kind: "teams-user" }, ({ aadObjectId }) => `teams user ${aadObjectId}`)
+    .with({ kind: "telegram-user" }, ({ telegramUserId }) => `telegram user ${telegramUserId}`)
     .with({ kind: "unknown" }, () => "unknown approver")
     .exhaustive();
 

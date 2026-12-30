@@ -223,12 +223,14 @@ const unknownApproverAttemptShape = {
 /**
  * A hitl-decision audit record: its channel ties its approver exactly as the
  * stored decision's does (ApprovalChannel), or names an unknown approver on
- * either channel for an unauthorized or unknown-run attempt.
+ * the http or teams channel for an unauthorized or unknown-run attempt; a
+ * Telegram press always has its user id.
  */
 const hitlDecisionAuditSchema = z.union([
   z.discriminatedUnion("channel", [
     z.object({ ...auditedAttemptShape, ...approvalChannelShapes.http }).passthrough(),
     z.object({ ...auditedAttemptShape, ...approvalChannelShapes.teams }).passthrough(),
+    z.object({ ...auditedAttemptShape, ...approvalChannelShapes.telegram }).passthrough(),
   ]),
   z.discriminatedUnion("channel", [
     z.object({ ...unknownApproverAttemptShape, channel: z.literal("http") }).passthrough(),
@@ -440,14 +442,14 @@ const liveDecisionKeys = (world: World, runId: string): readonly string[] =>
   world.storage.entries(decisionKeyPrefix(runId)).map((e) => e.key);
 
 /** The ApprovalRecord the executor must persist for a consumed decision: equal to it, at the gate. */
-const approvalRecordOf = (decision: StoredDecision): ApprovalRecord =>
-  decision.channel === "teams"
-    ? { channel: "teams", approver: decision.approver, teamsActivityId: decision.teamsActivityId, nodeId: GATE, action: decision.action.kind, decidedAtMs: decision.decidedAtMs }
-    : { channel: "http", approver: decision.approver, nodeId: GATE, action: decision.action.kind, decidedAtMs: decision.decidedAtMs };
+const approvalRecordOf = (decision: StoredDecision): ApprovalRecord => {
+  const { action, decidedAtMs, ...channel } = decision;
+  return { ...channel, nodeId: GATE, action: action.kind, decidedAtMs };
+};
 
-/** The Teams activity id a decision or its audit record carries; undefined on the http channel, which has none. */
+/** The Teams activity id a decision or its audit record carries; undefined on the other channels, which have none. */
 const teamsActivityIdOf = (
-  decision: { readonly channel: "http" } | { readonly channel: "teams"; readonly teamsActivityId: string },
+  decision: { readonly channel: "http" | "telegram" } | { readonly channel: "teams"; readonly teamsActivityId: string },
 ): string | undefined => (decision.channel === "teams" ? decision.teamsActivityId : undefined);
 
 type DecisionAuditEmission = { readonly record: HitlDecisionAudit; readonly decisionChangesBefore: number };

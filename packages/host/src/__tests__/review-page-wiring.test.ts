@@ -32,11 +32,11 @@ describe("a booted host", () => {
     const teams = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (req) => { cards.push(await req.text()); return new Response(null, { status: 202 }); } });
     try {
       for (const env of [PAGE_ENV, {}]) {
-        const { notifier } = buildHitlNotifier(
+        const wired = buildHitlNotifier(
           { kind: "webhook", webhookUrl: teams.url.href, approvalBaseUrl: "https://fugue.example" },
           { config: makeConfig(env), sharedInfra: fakeInfra(fakeRedis().redis), routedTenant: mkTenant("acme"), logger: testLogger() },
         );
-        expect((await notifier?.notify(reviewNotificationOf()))?.ok).toBe(true);
+        expect((wired.kind === "wired" ? await wired.notifier.notify(reviewNotificationOf()) : undefined)?.ok).toBe(true);
       }
     } finally {
       await teams.stop(true);

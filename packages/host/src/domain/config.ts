@@ -14,6 +14,8 @@ import { ok, err, mapErr, fanConcurrencyCap } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import { parseApproverGroups } from "./approver-groups.js";
 import { approverSourceOf } from "./approver-source.js";
+import { TELEGRAM_NEEDS_ONE_TENANT, parseTelegramApprovers, parseTelegramBotToken, parseTelegramChats, telegramSettingsOf } from "./telegram-settings.js";
+import type { TelegramBotToken, TelegramSettings } from "./telegram-settings.js";
 import type { ApproverSource } from "./approver-source.js";
 import { botCredentialOf } from "./bot-credential.js";
 import type { HostError } from "./host-error.js";
@@ -60,7 +62,7 @@ const credentialEndpointIssue = (raw: string): CredentialEndpointIssue => {
     if (url.protocol !== "https:") return "not-https";
     if (url.username.length > 0 || url.password.length > 0) return "embedded-credentials";
     return null;
-  } catch {
+  } catch { // unread-failure: the field schema reports a malformed URL
     // `z.string().url()` owns malformed-URL diagnostics for these fields.
     return null;
   }
@@ -70,7 +72,7 @@ const readJson = (raw: string): { readonly kind: "json"; readonly value: unknown
   try {
     const value: unknown = JSON.parse(raw);
     return { kind: "json", value };
-  } catch {
+  } catch { // unread-failure: the caller words what must be JSON
     return { kind: "invalid" };
   }
 };
@@ -153,7 +155,7 @@ const parseAgentClientKeyed = <V, T, E>(
   for (const [key, raw] of Object.entries(record)) {
     const agent = parseAgentClientId(key);
     const value = parseValue(raw);
-    if (!agent.ok) keys.push(key);
+    if (!agent.ok) keys.push(key); // unread-failure: the refusal names the key instead
     if (!value.ok) values.push([key, value.error]);
     if (agent.ok && value.ok) parsed.push([agent.value, value.value]);
   }
@@ -199,7 +201,7 @@ const delegatedClientApps = () =>
   z.string().optional().transform((raw, ctx): NonEmptyArray<EntraClientId> | undefined => {
     if (raw === undefined) return undefined;
     const entries = raw.split(",").map((entry) => parseEntraClientId(entry.trim()));
-    const parsed = entries.flatMap((entry) => (entry.ok ? [entry.value] : []));
+    const parsed = entries.flatMap((entry) => (entry.ok ? [entry.value] : [])); // unread-failure: a shorter list raises the issue below
     const [first, ...rest] = [...new Set(parsed)];
     if (first !== undefined && parsed.length === entries.length) return [first, ...rest];
     ctx.addIssue({ code: "custom", message: "must be comma-separated Entra GUIDs (at least one, no empty entry)" });
@@ -494,6 +496,29 @@ const HostConfigFieldsSchema = z.object({
     z.record(z.string(), z.string().min(1)),
     "HITL_TEAM_CHANNELS must be valid JSON",
     "HITL_TEAM_CHANNELS must be a JSON object of aadGroupId → non-empty fugue team id",
+  ),
+  /**
+   * The bot that asks for reviews in Telegram and takes Approve and Reject there
+   * (ADR-0138), in place of the Teams transports. Set together with the two maps
+   * below; a multi-tenant host refuses it. Sensitive: never logged. See ../../docs/hitl-telegram.md.
+   */
+  HITL_TELEGRAM_BOT_TOKEN: z
+    .string()
+    .optional()
+    .transform((raw, ctx): TelegramBotToken | undefined => (raw === undefined ? undefined : valueOrIssue(parseTelegramBotToken(raw), ctx))),
+  /** `{ "<team>": <chat id> }`: where each team's reviews go. A team without one gets none, never another team's chat. */
+  HITL_TELEGRAM_CHATS: presentJsonEnv(
+    z.record(z.string(), z.number()),
+    "HITL_TELEGRAM_CHATS must be valid JSON",
+    "HITL_TELEGRAM_CHATS must be a JSON object of team id → numeric chat id",
+    parseTelegramChats,
+  ),
+  /** `{ "<Telegram user id>": ["<team>", …] }`: who may decide which teams' reviews, whatever chat they press in. */
+  HITL_TELEGRAM_APPROVERS: presentJsonEnv(
+    z.record(z.string(), z.array(z.string())),
+    "HITL_TELEGRAM_APPROVERS must be valid JSON",
+    "HITL_TELEGRAM_APPROVERS must be a JSON object of Telegram user id → string[] (team ids)",
+    parseTelegramApprovers,
   ),
   /**
    * Comma-separated `mlflow` and/or `foundry`; unset → tracing off. Decided with
@@ -865,6 +890,11 @@ export const botTransportIssues = (
     : issueWhen(c.BOT_APP_ID !== undefined, "BOT_APP_PASSWORD", "BOT_APP_CERTIFICATE_PATH or BOT_APP_PASSWORD is required when BOT_APP_ID is set");
 };
 
+const telegramIssues = (c: HostConfigFields): readonly ConfigIssue[] => {
+  const telegram = telegramSettingsOf(c);
+  return telegram.ok ? [] : telegram.error;
+};
+
 const approverSourceIssues = (c: HostConfigFields): readonly ConfigIssue[] => {
   const source = approverSourceOf(c);
   return source.ok ? [] : source.error;
@@ -977,6 +1007,7 @@ const HOST_CONFIG_CHECKS: readonly ((c: HostConfigFields) => readonly ConfigIssu
   cdratorBasicClientIssues,
   botTransportIssues,
   approverSourceIssues,
+  telegramIssues,
   realmIssuerIssues,
   reviewPageIssues,
   workerModeIssues,
@@ -1016,8 +1047,8 @@ type HostLlmConfig =
       readonly AZURE_OPENAI_MODEL: string;
     };
 
-/** Parsed host config with the provider's LLM credentials proven present, its Observability Plan decided and the source of its Teams approvers chosen. */
-export type HostConfig = ParsedHostConfig & HostLlmConfig & Readonly<{ observability: ObservabilityPlan; approvers: ApproverSource }>;
+/** Parsed host config with the provider's LLM credentials proven present, its Observability Plan decided, the source of its Teams approvers chosen and its Telegram settings put together. */
+export type HostConfig = ParsedHostConfig & HostLlmConfig & Readonly<{ observability: ObservabilityPlan; approvers: ApproverSource; telegram: TelegramSettings | undefined }>;
 
 const isSupplied = (value: string | undefined): value is string =>
   value !== undefined && value.length > 0;
@@ -1087,20 +1118,24 @@ export const parseHostConfig = (env: Record<string, string | undefined>): Result
       message: "LLM provider configuration did not satisfy its parsed postcondition",
     });
   }
-  // The cross-field checks already refused what these two refuse; this keeps the parse total.
+  // The cross-field checks already refused what these refuse; this keeps the parse total.
   const plan = observabilityPlanOf(config);
   const approvers = approverSourceOf(config);
-  return plan.ok && approvers.ok
-    ? ok({ ...config, observability: plan.value, approvers: approvers.value })
-    : refusedFor([...(plan.ok ? [] : plan.error), ...(approvers.ok ? [] : approvers.error)]);
+  const telegram = telegramSettingsOf(config);
+  return plan.ok && approvers.ok && telegram.ok
+    ? ok({ ...config, observability: plan.value, approvers: approvers.value, telegram: telegram.value })
+    : refusedFor([...(plan.ok ? [] : plan.error), ...(approvers.ok ? [] : approvers.error), ...(telegram.ok ? [] : telegram.error)]);
 };
 
 /** The multi-tenant supervisor's config: the host's, without what only a single-tenant host can serve. */
 export const parseSupervisorConfig = (env: Record<string, string | undefined>): Result<HostConfig, HostError> => {
   const parsed = parseHostConfig(env);
-  if (!parsed.ok || parsed.value.REVIEW_PAGE_CLIENT_ID === undefined) return parsed;
-  const { field, message } = REVIEW_PAGE_NEEDS_ONE_TENANT;
-  return err({ kind: "config-invalid", message: keyedMessage([{ key: field, message }]) });
+  if (!parsed.ok) return parsed;
+  const refused = [
+    ...(parsed.value.REVIEW_PAGE_CLIENT_ID === undefined ? [] : [REVIEW_PAGE_NEEDS_ONE_TENANT]),
+    ...(parsed.value.HITL_TELEGRAM_BOT_TOKEN === undefined ? [] : [TELEGRAM_NEEDS_ONE_TENANT]),
+  ];
+  return refused.length === 0 ? parsed : refusedFor(refused);
 };
 
 /** The one rendering every config refusal uses. No issue echoes a value. */

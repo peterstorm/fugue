@@ -227,16 +227,17 @@ const compareAndRun = (
 
 type SetNxIfPresentOutcome = "not-present" | "created" | "exists";
 
-/** One round of SET `key` NX under a WATCH on `guardKey`, only while the guard key exists. */
+/** One round of SET `key` NX under a WATCH on `guardKey`, only while the guard key exists, holding one of `guardIn` when given. */
 const setNxIfPresentOn = (
   client: IoRedis,
   guardKey: string,
   key: string,
   value: string,
-  expiresInSec: number,
+  { expiresInSec, guardIn }: { readonly expiresInSec: number; readonly guardIn?: readonly string[] | undefined },
 ) => async (): Promise<WatchRound<SetNxIfPresentOutcome>> => {
   await client.watch(guardKey);
-  if (await client.get(guardKey) === null) {
+  const guard = await client.get(guardKey);
+  if (guard === null || guardIn?.includes(guard) === false) {
     await client.unwatch();
     return settled(ok("not-present"));
   }
@@ -319,7 +320,7 @@ const guardedWriteCommandsOf = (
         setIfGuardsHold(client, guards, writes),
       ),
     setNxIfPresent: (guardKey, key, value, opts) =>
-      watchGuarded(`SETNX-IF-PRESENT ${guardKey} -> ${key}`, setNxIfPresentOn(client, guardKey, key, value, opts.expiresInSec)),
+      watchGuarded(`SETNX-IF-PRESENT ${guardKey} -> ${key}`, setNxIfPresentOn(client, guardKey, key, value, opts)),
   };
 };
 
@@ -513,7 +514,7 @@ export const readRedisTarget = async (redisUrl: string): Promise<RedisTarget | u
   try {
     const { path, host, password } = createClient(redisUrl, { lazyConnect: true }).options;
     return path ? { kind: "socket" } : { kind: "network", host: host ?? "localhost", presentsPassword: Boolean(password) };
-  } catch {
+  } catch { // unread-failure: the boot connect reports a rejected URL
     return undefined;
   }
 };
@@ -650,7 +651,7 @@ export const disconnectRedisQuietly = async (
         error: safeErrorMessage(disconnectErr),
         ts: new Date().toISOString(),
       }));
-    } catch {
+    } catch { // unread-failure: the console itself failed here
       // Cleanup diagnostics must never replace the authoritative startup error.
     }
   }

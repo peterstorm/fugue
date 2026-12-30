@@ -23,7 +23,7 @@ import type { DecidedGate, DecisionStorePort, HumanReviewNotifierPort } from "./
 import type { Team } from "../domain/auth.js";
 import type { DurationMs } from "../domain/primitives.js";
 import type { LogPort } from "../ports.js";
-import type { ActingPrincipal } from "./types.js";
+import type { ActingPrincipal, ReviewOpening } from "./types.js";
 import type { RunStoreJob } from "./run-store-job.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 
@@ -66,7 +66,7 @@ interface HumanReviewRequest {
 const deliverAndCommitNotification = async (
   deps: OnHumanReviewDeps,
   req: HumanReviewRequest,
-  marker: string,
+  opening: ReviewOpening,
 ): Promise<void> => {
   const { decisions, notifier, runId, dagId, ownerTeam, executesAs, openFor, logger } = deps;
   const prompt = asNonEmptyString(req.prompt);
@@ -85,6 +85,7 @@ const deliverAndCommitNotification = async (
     dagId,
     ownerTeam,
     nodeId: req.nodeId,
+    opening,
     prompt,
     output: req.output,
     executesAs,
@@ -101,7 +102,7 @@ const deliverAndCommitNotification = async (
     );
   }
 
-  const committed = await decisions.markNotified(runId, req.nodeId, marker);
+  const committed = await decisions.markNotified(runId, req.nodeId, opening);
   if (!committed.ok || !committed.value) {
     const detail = committed.ok ? "pending marker changed" : committed.error.kind;
     logAndThrow(
@@ -163,7 +164,7 @@ export const makeOnHumanReview = (deps: OnHumanReviewDeps) =>
       );
     }
     if (pending.value.kind === "notification-required") {
-      await deliverAndCommitNotification(deps, req, pending.value.marker);
+      await deliverAndCommitNotification(deps, req, pending.value.opening);
     }
     return { kind: "pending" };
   };

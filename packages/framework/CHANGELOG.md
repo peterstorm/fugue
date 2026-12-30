@@ -9,6 +9,14 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **Reviews in Telegram:** a host can ask for its human reviews in a Telegram chat, with Approve and Reject
+  buttons. It fetches the presses itself, so it needs no public address. Set `HITL_TELEGRAM_BOT_TOKEN`,
+  `HITL_TELEGRAM_CHATS` and `HITL_TELEGRAM_APPROVERS`; single-tenant hosts only
+  ([guide](../host/docs/hitl-telegram.md), [ADR-0138](../../docs/adr/0138-reviews-in-telegram-by-long-polling.md)).
+  An older host cannot read a decision made in Telegram: let such runs finish before a rollback.
+
 ### Fixed
 
 - A run waiting for a review could refuse an approval that named no gate with a 409, about a second after it

@@ -35,9 +35,10 @@ import {
 } from "../decision.js";
 import { approverDisplayOf, describeActingPrincipal } from "../approval-display.js";
 import { httpApproverOf } from "../identity.js";
+import { parseReviewOpening } from "../types.js";
+import { unwrap } from "./fixtures/identity-generators.js";
 import type {
   ApprovalChannel,
-  ApprovalRecord,
   ApprovalRequest,
   ApproverRef,
   ApprovalAttempt,
@@ -48,6 +49,7 @@ import type {
   HitlDecision,
   HttpApproverRef,
   TeamsApproverRef,
+  TelegramApproverRef,
   UnauthorizedAttempt,
   UnknownRunAttempt,
 } from "../types.js";
@@ -60,6 +62,8 @@ import {
   attemptAtRunOf,
   nodeIdArb,
   oidArb,
+  telegramPressIdArb,
+  telegramUserIdArb,
   principalArb,
   realmSubArb,
   teamArb,
@@ -74,7 +78,8 @@ const httpApproverArb: fc.Arbitrary<HttpApproverRef> = fc.oneof(
   fc.constant<HttpApproverRef>({ kind: "admin" }),
 );
 const teamsApproverArb: fc.Arbitrary<TeamsApproverRef> = oidArb.map((aadObjectId) => ({ kind: "teams-user", aadObjectId }));
-const approverArb: fc.Arbitrary<ApproverRef> = fc.oneof(httpApproverArb, teamsApproverArb);
+const telegramApproverArb: fc.Arbitrary<TelegramApproverRef> = telegramUserIdArb.map((telegramUserId) => ({ kind: "telegram-user", telegramUserId }));
+const approverArb: fc.Arbitrary<ApproverRef> = fc.oneof(httpApproverArb, teamsApproverArb, telegramApproverArb);
 
 const actionArb: fc.Arbitrary<DecidedAction> = fc.oneof(
   fc.constant<DecidedAction>({ kind: "approve" }),
@@ -88,11 +93,15 @@ const httpChannelArb: fc.Arbitrary<ApprovalChannel> = httpApproverArb.map((appro
 const teamsChannelArb: fc.Arbitrary<ApprovalChannel> = fc
   .tuple(teamsApproverArb, activityIdArb)
   .map(([approver, teamsActivityId]) => ({ channel: "teams", approver, teamsActivityId }));
-const channelArb = fc.oneof(httpChannelArb, teamsChannelArb);
+const telegramChannelArb: fc.Arbitrary<ApprovalChannel> = fc
+  .tuple(telegramApproverArb, telegramPressIdArb)
+  .map(([approver, telegramPressId]) => ({ channel: "telegram", approver, telegramPressId }));
+const channelArb = fc.oneof(httpChannelArb, teamsChannelArb, telegramChannelArb);
 
 const gateArb: fc.Arbitrary<DecisionGate> = fc.oneof(
   fc.constant<DecisionGate>({ kind: "current" }),
   nodeIdArb.map((n): DecisionGate => ({ kind: "named", nodeId: n })),
+  fc.tuple(nodeIdArb, fc.uuid()).map(([n, id]): DecisionGate => ({ kind: "opening", nodeId: n, opening: unwrap(parseReviewOpening(id)) })),
 );
 
 /** A caller the run's owner team admits, named by `approver` exactly as its channel verifies it. */
@@ -106,15 +115,24 @@ const admittedIdentityOf = (approver: HttpApproverRef): AuthIdentity =>
 
 /** The request a channel hands the service for `channel`'s admitted caller. */
 const requestOf = (channel: ApprovalChannel, action: HumanAction, gate: DecisionGate): ApprovalRequest =>
-  channel.channel === "http"
-    ? { channel: "http", identity: admittedIdentityOf(channel.approver), gate, action }
-    : {
-        channel: "teams",
-        clicker: { kind: "teams-approver", aadObjectId: channel.approver.aadObjectId, canRunDag: () => true },
-        teamsActivityId: channel.teamsActivityId,
-        gate,
-        action,
-      };
+  match(channel)
+    .returnType<ApprovalRequest>()
+    .with({ channel: "http" }, ({ approver }) => ({ channel: "http", identity: admittedIdentityOf(approver), gate, action }))
+    .with({ channel: "teams" }, ({ approver: { aadObjectId }, teamsActivityId }) => ({
+      channel: "teams",
+      clicker: { kind: "teams-approver", aadObjectId, canRunDag: () => true },
+      teamsActivityId,
+      gate,
+      action,
+    }))
+    .with({ channel: "telegram" }, ({ approver: { telegramUserId }, telegramPressId }) => ({
+      channel: "telegram",
+      presser: { kind: "telegram-approver", telegramUserId, canRunDag: () => true },
+      telegramPressId,
+      gate,
+      action,
+    }))
+    .exhaustive();
 
 /**
  * A decide attempt as the service obtains one: `approvalAttemptOf` over an
@@ -155,10 +173,11 @@ describe("classifyDecisionAttempt — accepted iff the write won, duplicate iff 
 
   test("over any stored decision: duplicate exactly by the plan's equality rule, else not-pending", async () => {
     await fc.assert(fc.property(attemptArb, decisionArb, (attempt, stored) => {
-      const sameClick =
-        attempt.channel === "teams"
-          ? stored.channel === "teams" && stored.teamsActivityId === attempt.teamsActivityId
-          : stored.channel === "http" && same(stored.approver, attempt.approver) && same(stored.action, attempt.action);
+      const sameClick = match(attempt)
+        .with({ channel: "teams" }, ({ teamsActivityId }) => stored.channel === "teams" && stored.teamsActivityId === teamsActivityId)
+        .with({ channel: "telegram" }, ({ telegramPressId }) => stored.channel === "telegram" && stored.telegramPressId === telegramPressId)
+        .with({ channel: "http" }, ({ approver, action }) => stored.channel === "http" && same(stored.approver, approver) && same(stored.action, action))
+        .exhaustive();
       expect(classifyDecisionAttempt(attempt, { kind: "already-resolved", stored })).toBe(sameClick ? "duplicate" : "not-pending");
     }));
   });
@@ -202,39 +221,60 @@ describe("classifyDecisionAttempt — accepted iff the write won, duplicate iff 
     expect(classifyDecisionAttempt(attempt, { kind: "already-resolved", stored: listed })).toBe("not-pending");
   });
 
-  test("an attempt on one channel is never a duplicate of a decision stored from the other", async () => {
-    await fc.assert(fc.property(attemptOn(httpChannelArb), attemptOn(teamsChannelArb), atArb, (http, teams, at) => {
-      expect(classifyDecisionAttempt(http, { kind: "already-resolved", stored: decisionOf(teams, at) })).toBe("not-pending");
-      expect(classifyDecisionAttempt(teams, { kind: "already-resolved", stored: decisionOf(http, at) })).toBe("not-pending");
+  test("Telegram: a redelivered press is a duplicate; another press is not-pending, even with the same approver and action", async () => {
+    await fc.assert(fc.property(attemptOn(telegramChannelArb), telegramPressIdArb, atArb, (attempt, otherId, at) => {
+      if (attempt.channel !== "telegram") throw new Error("telegram channel generator");
+      const other = attemptFrom({ channel: "telegram", approver: attempt.approver, telegramPressId: otherId }, attempt.action, attempt.gate);
+      expect(classifyDecisionAttempt(other, { kind: "already-resolved", stored: decisionOf(attempt, at) })).toBe(
+        otherId === attempt.telegramPressId ? "duplicate" : "not-pending",
+      );
+    }));
+  });
+
+  test("an attempt on one channel is never a duplicate of a decision stored from another", async () => {
+    await fc.assert(fc.property(attemptArb, decisionArb, (attempt, stored) => {
+      fc.pre(attempt.channel !== stored.channel);
+      expect(classifyDecisionAttempt(attempt, { kind: "already-resolved", stored })).toBe("not-pending");
     }));
   });
 });
 
+/** The id a button press's redelivery carries, under its channel's own name; nothing over HTTP. */
+const pressIdOf = (c: ApprovalChannel): Readonly<Record<string, string>> =>
+  match(c)
+    .returnType<Readonly<Record<string, string>>>()
+    .with({ channel: "http" }, () => ({}))
+    .with({ channel: "teams" }, ({ teamsActivityId }) => ({ teamsActivityId }))
+    .with({ channel: "telegram" }, ({ telegramPressId }) => ({ telegramPressId }))
+    .exhaustive();
+
 // ── decisionOf and approvalRecordOf ──────────────────────────────────────────
 
 describe("decisionOf and approvalRecordOf — one whole value, one equal record", () => {
-  test("FR-028: the decision carries the attempt's channel, approver, activity id and action, and the decision time", async () => {
+  test("FR-028: the decision carries the attempt's channel, approver, press id and action, and the decision time", async () => {
     await fc.assert(fc.property(attemptArb, atArb, (attempt, at) => {
       const decision = decisionOf(attempt, at);
       expect(decision.channel).toBe(attempt.channel);
       expect(decision.approver).toEqual(attempt.approver);
       expect(decision.action).toEqual(attempt.action);
       expect(decision.decidedAtMs).toBe(at);
-      expect(decision.channel === "teams" ? decision.teamsActivityId : undefined).toBe(attempt.channel === "teams" ? attempt.teamsActivityId : undefined);
-      expect(Object.keys(decision).sort()).toEqual(
-        attempt.channel === "teams" ? ["action", "approver", "channel", "decidedAtMs", "teamsActivityId"] : ["action", "approver", "channel", "decidedAtMs"],
-      );
+      expect(pressIdOf(decision)).toEqual(pressIdOf(attempt));
+      expect(Object.keys(decision).sort()).toEqual(["action", "approver", "channel", "decidedAtMs", ...Object.keys(pressIdOf(attempt))].sort());
     }));
   });
 
-  test("FR-028: the approval record is the decision's channel, approver and activity id at the gate, with its action kind and time only", async () => {
+  test("FR-028: the approval record is the decision's channel, approver and press id at the gate, with its action kind and time only", async () => {
     await fc.assert(fc.property(decisionArb, nodeIdArb, (decision, gate) => {
       const record = approvalRecordOf(gate, decision);
-      const expected: ApprovalRecord =
-        decision.channel === "teams"
-          ? { channel: "teams", approver: decision.approver, teamsActivityId: decision.teamsActivityId, nodeId: gate, action: decision.action.kind, decidedAtMs: decision.decidedAtMs }
-          : { channel: "http", approver: decision.approver, nodeId: gate, action: decision.action.kind, decidedAtMs: decision.decidedAtMs };
-      expect(record).toEqual(expected);
+      const expected = {
+        channel: decision.channel,
+        approver: decision.approver,
+        ...pressIdOf(decision),
+        nodeId: gate,
+        action: decision.action.kind,
+        decidedAtMs: decision.decidedAtMs,
+      };
+      expect<unknown>(record).toEqual(expected);
       expect(Object.keys(record).sort()).toEqual(Object.keys(expected).sort());
     }));
   });
@@ -325,6 +365,22 @@ describe("approvalAttemptOf and unknownRunAttemptOf — the service's one author
       const refused: UnauthorizedAttempt = { kind: "unauthorized", channel: "teams", approver: { kind: "unknown" }, teamsActivityId };
       expect(attemptAtRunOf(anonymousRequest, owner)).toEqual(refused);
       expect(unknownRunAttemptOf(anonymousRequest)).toEqual(refused);
+    }));
+  });
+
+  test("ADR-0138: a listed Telegram presser decides exactly when canAccessDag admits it to a known run's owner; an unlisted one never", async () => {
+    await fc.assert(fc.property(telegramUserIdArb, fc.subarray([...TEAMS].map(markTeam)), ownerArb, telegramPressIdArb, gateArb, actionArb, (telegramUserId, teams, owner, telegramPressId, gate, action) => {
+      const named = { channel: "telegram", approver: { kind: "telegram-user", telegramUserId }, telegramPressId } as const;
+      const listed = attemptAtRunOf({ channel: "telegram", presser: { kind: "telegram-approver", telegramUserId, canRunDag: membersOf(teams) }, telegramPressId, gate, action }, owner);
+      expect(fieldsOf(listed)).toEqual(
+        owner === undefined
+          ? { kind: "unknown-run", ...named }
+          : teams.includes(owner)
+            ? { kind: "decide", gate, action, ...named }
+            : { kind: "unauthorized", ...named },
+      );
+      const unlisted = attemptAtRunOf({ channel: "telegram", presser: { kind: "unlisted", telegramUserId }, telegramPressId, gate, action }, owner);
+      expect(fieldsOf(unlisted)).toEqual({ kind: owner === undefined ? "unknown-run" : "unauthorized", ...named });
     }));
   });
 

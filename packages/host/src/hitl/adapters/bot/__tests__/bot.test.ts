@@ -6,21 +6,21 @@
 import * as fc from "fast-check";
 import { describe, it, expect } from "bun:test";
 import { nonEmptyString, ok, err } from "@fuguejs/framework";
-import type { DagId, RunId, NodeId, Result } from "@fuguejs/framework";
-import { parseTeamsActivityId, tryRunTimestampMs } from "../../../types.js";
+import type { DagId, NodeId, Result } from "@fuguejs/framework";
+import { parseTeamsActivityId } from "../../../types.js";
 import type { DecidedGate } from "../../../ports.js";
 import { unwrap } from "../../../__tests__/fixtures/identity-generators.js";
 import { parseEntraObjectId } from "../../../../domain/entra-guid.js";
 import { epochMsOf } from "../../../../domain/duration.js";
-import type { RunMetadata, RunTimestampMs } from "../../../types.js";
-import { approvalServiceOver } from "../../../__tests__/fixtures/approval-service.js";
+import type { RunMetadata } from "../../../types.js";
+import { approvalServiceOver, suspendedRecord } from "../../../__tests__/fixtures/approval-service.js";
 import type { ApprovalService } from "../../../__tests__/fixtures/approval-service.js";
 import { listedApprovers, parseApproverTeams } from "../../../identity.js";
 import type { ApproverTeamMap } from "../../../identity.js";
 import type { FindTeamsApprover } from "../../../ports.js";
 import type { LogPort } from "../../../../ports.js";
-import { buildResolvedCard, buildReviewCard, REVIEW_VERB } from "../card.js";
-import type { ResolvedReview } from "../card.js";
+import { buildDecidedCard, buildReviewCard, REVIEW_VERB } from "../card.js";
+import type { ReviewGate, ShownDecision } from "../../review-outcome.js";
 import { buildNoticeMessage, buildReviewMessage, createBotFrameworkNotifier } from "../notifier.js";
 import { createInMemoryConversationStore, createRedisConversationStore } from "../conversation-store.js";
 import type { BotConnectorPort, ConversationStorePort, VerifyBotToken } from "../ports.js";
@@ -28,8 +28,6 @@ import { handleBotActivity } from "../messages-handler.js";
 import type { BotResponse } from "../messages-handler.js";
 import { isTrustedBotServiceUrl } from "../trusted-host.js";
 import { markTeam } from "../../../../domain/auth.js";
-import { unbrokeredAccessOf } from "../../../../domain/run-access.js";
-import { recordedAs } from "../../../../domain/__tests__/fixtures/admitted-run.js";
 import { createMemoryRedis } from "../../../../adapters/__tests__/fixtures/memory-redis.js";
 import type { HostError } from "../../../../domain/host-error.js";
 import { postedMessage, recordingEdits, reviewCardsOver, tenantOf, warningLogger } from "./fixtures/review-cards.js";
@@ -89,8 +87,8 @@ describe("bot card", () => {
   });
 
   it("the resolved card states the outcome and the run and gate it resolved, with no buttons", () => {
-    const resolved: ResolvedReview = { runId: notification.runId, nodeId: notification.nodeId, outcome: "Approved by Alice." };
-    expect(buildResolvedCard(resolved)).toEqual({
+    const decided: ShownDecision = { runId: notification.runId, nodeId: notification.nodeId, action: { kind: "approve" }, by: "Alice" };
+    expect(buildDecidedCard(decided)).toEqual({
       $schema: "http://adaptivecards.io/schemas/adaptive-card.json",
       type: "AdaptiveCard",
       version: "1.4",
@@ -104,9 +102,9 @@ describe("bot card", () => {
 
   it("the resolved card takes parsed ids only: unparsed wire text, or a run id and node id swapped, does not compile", () => {
     // @ts-expect-error — a bare string is not a parsed RunId or NodeId
-    const unparsed: ResolvedReview = { runId: "run-1", nodeId: "review", outcome: "x" };
+    const unparsed: ReviewGate = { runId: "run-1", nodeId: "review" };
     // @ts-expect-error — a NodeId is not a RunId, nor a RunId a NodeId
-    const swapped: ResolvedReview = { runId: notification.nodeId, nodeId: notification.runId, outcome: "x" };
+    const swapped: ReviewGate = { runId: notification.nodeId, nodeId: notification.runId };
     expect([unparsed, swapped]).toHaveLength(2);
   });
 });
@@ -253,25 +251,6 @@ describe("bot notifier", () => {
 // ── inbound handler ──────────────────────────────────────────────────────────
 
 const okVerify: VerifyBotToken = async () => ok(undefined);
-
-const timestamp = (value: number): RunTimestampMs => {
-  const parsed = tryRunTimestampMs(value);
-  if (!parsed.ok) throw new Error(`invalid test timestamp: ${parsed.error}`);
-  return parsed.value;
-};
-
-const suspendedRecord = (overrides: Partial<RunMetadata> = {}): RunMetadata =>
-  recordedAs({
-    runId: "run-1" as RunId,
-    dagId: "lead-desk" as DagId,
-    ownerTeam: markTeam("sales"),
-    input: {},
-    authority: { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) },
-    status: { kind: "suspended", nodeId: "review" as NodeId, prompt: nonEmptyString("ok?") },
-    createdAtMs: timestamp(1),
-    updatedAtMs: timestamp(1),
-    ...overrides,
-  });
 
 /** The run service holding `record`, the gate it is suspended at (or the ones given) awaiting a decision. */
 const hitlHolding = (record: RunMetadata | null = suspendedRecord(), openGates?: readonly string[]): ApprovalService =>
@@ -743,7 +722,7 @@ describe("bot messages handler", () => {
     // arrives from the old card-A ("review"). It is an attempt at gate "review",
     // so it can never approve gate B, which the reviewer never saw.
     const hitl = hitlHolding(suspendedRecord({ status: { kind: "suspended", nodeId: "review-2" as NodeId, prompt: nonEmptyString("ok?") } }));
-    expect(saidToClicker(await click(hitl, approveCard))).toBe("This review has moved on to a later step; use the current review card.");
+    expect(saidToClicker(await click(hitl, approveCard))).toBe("This review has moved on to a later step; answer that one instead.");
     expect<unknown>(hitl.audited).toMatchObject([{ outcome: "not-pending", nodeId: "review" }]);
     expect(await hitl.decisionAt("review-2")).toBeNull();
   });

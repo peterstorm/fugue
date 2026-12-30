@@ -14,8 +14,9 @@ import { match } from "ts-pattern";
 import type { HostError } from "../../domain/host-error.js";
 import type { HumanReviewNotifierPort } from "../ports.js";
 import type { RunNotification } from "../types.js";
-import type { ReviewPageLink } from "./notification-content.js";
-import { adaptiveCard, cardMessage, notificationContentOf, openReviewAction, reviewPath } from "./notification-content.js";
+import { reviewPath } from "./notification-blocks.js";
+import type { ReviewPageLink } from "./notification-blocks.js";
+import { adaptiveCard, cardMessage, notificationContentOf, openReviewAction } from "./notification-content.js";
 
 export interface WebhookHttp {
   /** Resolves to the HTTP status; rejects only on a transport-level failure. */

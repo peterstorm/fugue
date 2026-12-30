@@ -1,5 +1,5 @@
 /**
- * Boot-time HITL notifier transport selection (host.ts
+ * Boot-time HITL notifier transport selection (`hitl/notifier-transport.ts`
  * `selectHitlNotifierTransport`, architecture-tech-lead-1 of review run
  * run.vtN26syQLu).
  *
@@ -17,16 +17,20 @@
  *     incomplete bot pair; behavior preserved by the extraction);
  *   - `TEAMS_WEBHOOK_URL` selects the webhook transport with the explicit
  *     `HITL_APPROVAL_BASE_URL` or the `http://localhost:<PORT>` default;
- *   - neither transport configured → disabled/unconfigured (HITL stays off).
+ *   - complete Telegram settings select Telegram (ADR-0138);
+ *   - no transport configured → disabled/unconfigured (HITL stays off).
  */
 
 import { afterEach, describe, it, expect } from "bun:test";
-import { approversOf, selectHitlNotifierTransport } from "../host.js";
+import { approversOf } from "../host.js";
+import { selectHitlNotifierTransport } from "../hitl/notifier-transport.js";
 import { parseApproverGroups } from "../domain/approver-groups.js";
 import { approverSourceOf } from "../domain/approver-source.js";
 import type { ApproverSettings } from "../domain/approver-source.js";
 import { markTeam } from "../domain/auth.js";
 import { parseEntraObjectId } from "../domain/entra-guid.js";
+import { parseTelegramApprovers, parseTelegramBotToken, parseTelegramChats } from "../domain/telegram-settings.js";
+import { unwrap } from "../hitl/__tests__/fixtures/identity-generators.js";
 import { describeRejectedApproverKey } from "../hitl/identity.js";
 import { testLogger } from "./fixtures/host-boot-fakes.js";
 import { A_BOT } from "../domain/__tests__/fixtures/bot-app-id.js";
@@ -36,6 +40,7 @@ type SelectionConfig = Parameters<typeof selectHitlNotifierTransport>[0];
 const base = (overrides: Partial<SelectionConfig> = {}): SelectionConfig => ({
   PORT: 8080,
   BOT_APP_ID: undefined,
+  telegram: undefined,
   ...overrides,
 });
 
@@ -127,7 +132,16 @@ describe("selectHitlNotifierTransport (boot wiring, ADR-0060)", () => {
     });
   });
 
-  it("neither transport configured → disabled/unconfigured (HITL stays off)", () => {
+  it("complete Telegram settings select Telegram (ADR-0138)", () => {
+    const settings = {
+      token: unwrap(parseTelegramBotToken("1:AA")),
+      chats: unwrap(parseTelegramChats({ sales: 42 })),
+      approvers: unwrap(parseTelegramApprovers({ "7": ["sales"] })),
+    };
+    expect(selectHitlNotifierTransport(base({ telegram: settings }))).toEqual({ kind: "telegram", settings });
+  });
+
+  it("no transport configured → disabled/unconfigured (HITL stays off)", () => {
     const selection = selectHitlNotifierTransport(base({}));
     expect(selection).toEqual({ kind: "disabled", reason: "unconfigured" });
   });

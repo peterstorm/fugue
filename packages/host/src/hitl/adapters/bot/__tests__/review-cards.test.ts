@@ -11,8 +11,8 @@ import type { MemoryRedis } from "../../../../adapters/__tests__/fixtures/memory
 import type { HostError } from "../../../../domain/host-error.js";
 import type { RedisPort } from "../../../../ports.js";
 import { buildDecidedCard } from "../card.js";
-import type { ShownDecision } from "../card.js";
-import type { PostedMessage, ReviewCardStorePort, ReviewGate } from "../ports.js";
+import type { ReviewGate, ShownDecision } from "../../review-outcome.js";
+import type { PostedMessage, ReviewCardStorePort } from "../ports.js";
 import { createRedisReviewCardStore } from "../review-card-store.js";
 import { createReviewCards } from "../review-cards.js";
 import { postedMessage, recordingEdits, reviewCardsOver, tenantOf, warningLogger } from "./fixtures/review-cards.js";
