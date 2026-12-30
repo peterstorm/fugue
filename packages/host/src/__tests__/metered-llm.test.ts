@@ -1135,31 +1135,32 @@ describe("metered-llm: composition owns fixed pricing identity", () => {
 });
 
 describe("metered-llm: a dollar ceiling sees what a token ceiling cannot (F3/P1)", () => {
-  // 400k prompt tokens per call on gpt-4o = $1.00 uncached.
+  // 400k prompt tokens per call on claude-opus-4-8 = $2.00 uncached.
   const UNCACHED = { tokensIn: 400_000, tokensOut: 0, cacheWriteTokens: 0, cacheReadTokens: 0 };
-  // The same 400k tokens, served from cache at 0.1x = $0.10.
+  // The same 400k tokens, served from cache at 0.1x = $0.20.
   const CACHED = { tokensIn: 400_000, tokensOut: 0, cacheWriteTokens: 0, cacheReadTokens: 400_000 };
 
   it("refuses an expensive run and admits a cached one at IDENTICAL token counts", async () => {
     // This is the whole reason the budget is denominated in money. Both clients
     // report the same `tokensIn`, so a token ceiling treats them identically —
     // and one costs ten times the other.
-    const budget = usdBudget(1.5);
+    const budget = usdBudget(3);
+    const req = { ...pricedReq(nodeA), model: "claude-opus-4-8" };
 
     const cold = createMeteredLlm(cachingInner(UNCACHED), {
       limits: budget, logger: collectLogs().logger,
     });
-    expect((await cold.sendStructured(pricedReq(nodeA))).ok).toBe(true); // → $1.00 settled
-    expect((await cold.sendStructured(pricedReq(nodeA))).ok).toBe(true); // → $2.00, the overshoot
-    expect((await cold.sendStructured(pricedReq(nodeA))).ok).toBe(false); // $2.00 >= $1.50
+    expect((await cold.sendStructured(req)).ok).toBe(true); // → $2.00 settled
+    expect((await cold.sendStructured(req)).ok).toBe(true); // → $4.00, the overshoot
+    expect((await cold.sendStructured(req)).ok).toBe(false); // $4.00 >= $3.00
 
     const warm = createMeteredLlm(cachingInner(CACHED), {
       limits: budget, logger: collectLogs().logger,
     });
-    // Ten cached calls cost $1.00 in total and stay under the same ceiling that
+    // Ten cached calls cost $2.00 in total and stay under the same ceiling that
     // the uncached client reached in two.
     for (let i = 0; i < 10; i += 1) {
-      expect((await warm.sendStructured(pricedReq(nodeA))).ok).toBe(true);
+      expect((await warm.sendStructured(req)).ok).toBe(true);
     }
   });
 

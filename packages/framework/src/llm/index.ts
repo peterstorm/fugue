@@ -54,7 +54,6 @@ export type {
   FakeWithToolsScript,
 } from "./fake-client.js";
 export {
-  CACHE_READ_MULTIPLIER,
   DEFAULT_CACHE_TTL,
   CACHE_WRITE_MULTIPLIER,
   computeCostUsd,
@@ -65,5 +64,5 @@ export {
   spendOfUnknownCall,
   PRICE_TABLE,
 } from "./cost.js";
-export type { CostRates } from "./cost.js";
+export type { CostRates, TokenRates } from "./cost.js";
 export { zodToJsonSchema } from "./zod-schema.js";

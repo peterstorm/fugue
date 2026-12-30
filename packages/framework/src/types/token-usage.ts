@@ -21,7 +21,7 @@ export interface TokenUsage {
   readonly tokensOut: number;
   /** Prompt tokens written to a new provider-side cache entry (billed at the write premium). */
   readonly cacheWriteTokens: number;
-  /** Prompt tokens served from an existing provider-side cache entry (~0.1x input rate). */
+  /** Prompt tokens served from an existing provider-side cache entry (billed at the model's cached rate). */
   readonly cacheReadTokens: number;
 }
 

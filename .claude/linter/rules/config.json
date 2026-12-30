@@ -1024,11 +1024,9 @@
           "end_turn",
           "computer_20241022",
           "content_filter",
-          "max_output_tokens",
-          "claude-opus-4-8",
-          "claude-sonnet-4-5"
+          "max_output_tokens"
         ],
-        "reason": "LLM provider wire values and model ids (Anthropic stop reasons and tool types, OpenAI incomplete reasons, Claude model ids), defined by the vendor APIs"
+        "reason": "LLM provider wire values (Anthropic stop reasons and tool types, OpenAI incomplete reasons), defined by the vendor APIs"
       },
       {
         "names": [

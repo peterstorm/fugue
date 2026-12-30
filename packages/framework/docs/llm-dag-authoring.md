@@ -52,7 +52,7 @@ const summarize = createLlmNode({
   inputSchema: UserSchema,
   outputSchema: SummarySchema,
   promptName: "user-summary",
-  model: "claude-sonnet-4-6",        // a current model id — see "Model ids" below
+  model: "claude-sonnet-5-6",        // a current model id — see "Model ids" below
   buildInput: (input) => ({
     userName: input.name,
     userEmail: input.email,
@@ -532,9 +532,9 @@ createEvalJudgeNode({
 `model` is a provider model-id string passed through to the configured LLM
 client — the framework does not validate it (`fugue capabilities` lists
 *capabilities*, not models). Use a **current** id; ids carrying an explicit
-release date (e.g. `claude-sonnet-4-5`) are usually the stale form and get
-retired. As of this writing the current Claude ids are `claude-opus-4-8`
-(most capable) and `claude-sonnet-4-6` (speed/intelligence balance); the
+release date (e.g. `claude-sonnet-4-20250514`) are usually the stale form and get
+retired. As of this writing the current Claude ids are `claude-opus-5-6`
+(the one to start with) and `claude-sonnet-5-6` (faster and cheaper); the
 authoritative list lives in the host's LLM-provider configuration, not in
 this doc.
 
@@ -921,7 +921,7 @@ Two kinds of configuration, two homes:
   and alternate environments can override it without mutating `process.env`:
 
   ```ts
-  export const OPENER_MODEL = process.env.OPENER_MODEL ?? "claude-sonnet-4-6";
+  export const OPENER_MODEL = process.env.OPENER_MODEL ?? "claude-sonnet-5-6";
   export const createOpenerDag = (opts: { model?: string } = {}) =>
     defineDag({ /* … uses opts.model ?? OPENER_MODEL … */ });
   ```

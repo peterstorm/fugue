@@ -19,9 +19,16 @@ pre-1.0, so a minor bump may carry breaking changes.
   Anthropic SDK now has to answer with a text block, and `rawText` is the text the model wrote.
 - The span of an Anthropic `sendStructured` call has the token cap, the temperature and the finish reason, as
   the spans of a tool loop have.
+- **Breaking:** the rates of a model have their own `cacheReadPer1M`. The exported constant with one cached-read
+  discount for every model is gone.
 
 ### Fixed
 
+- The price table had no Claude model that is served today, so a dollar budget refused them and traces showed
+  no cost. It has all of them now, with their own price for cached tokens and the higher price of
+  `claude-haiku-5-5` for a long prompt.
+- A cached OpenAI token was priced at a tenth of the input price for every model. For `gpt-4o` it is half, so
+  a run could spend more than its dollar budget. The output of `gpt-5-mini` was priced too low as well.
 - No LLM node, LLM judge or `fugue compose` could use a current Claude model (Opus 5.5 and 5.6, Sonnet 5.5
   and 5.6, Fable 5.1 and 5.2): they refuse a forced tool with a 400. `fugue compose` also no longer sends a
   temperature, which they refuse too.

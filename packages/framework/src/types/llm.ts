@@ -21,7 +21,7 @@ export type ToolName = string & { readonly [__toolNameBrand]: void };
 /**
  * Provider-side prompt-cache lifetime. Not a raw string: the provider accepts
  * exactly two values, priced differently — a 5-minute entry costs 1.25x the
- * base input rate to write, a 1-hour entry 2x. Reads are ~0.1x either way, so
+ * base input rate to write, a 1-hour entry 2x. With Claude, reads are 0.1x or less either way, so
  * `5m` breaks even at two requests and `1h` at three.
  */
 export type CacheTtl = "5m" | "1h";

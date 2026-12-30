@@ -150,12 +150,12 @@ gates, freshness-aware state management, and production observability.
 | **Prompt Cache** | The provider-side cache of a request prefix. A prefix match over the rendered `tools → system → messages` order: any byte change in the prefix invalidates everything after it. Distinct from the Response Cache (see above). |
 | **Prompt Cache Policy** | What the caller declares is stable: `none` \| `static-prefix` \| `conversation`. `conversation` is available only on a tool-loop request — a single-shot call has no second turn to read what the first wrote, so asking for it is a compile error. Opt-in everywhere; omitted ≡ `none` ≡ byte-identical to a pre-caching request. |
 | **Cache Breakpoint** | A `cache_control` marker ending a cacheable prefix. The framework derives placement from the policy (ADR-0081); callers never place one. `static-prefix` emits one (end of system, which caches the tool specs with it); `conversation` adds a ROLLING one on the latest turn, applied to a copy on the way to the wire so the stored history never carries it. Provider cap: 4 per request; fugue emits at most 2. |
-| **Cache TTL** | `"5m"` (the provider default, expressed by omitting `ttl`) or `"1h"`. Sets the write premium: 1.25x and 2.0x of the base input rate. Reads are ~0.1x either way, so `5m` breaks even at two requests and `1h` at three. |
+| **Cache TTL** | `"5m"` (the provider default, expressed by omitting `ttl`) or `"1h"`. Sets the write premium: 1.25x and 2.0x of the base input rate. With the Claude models that are served, reads are 0.1x or less either way, so `5m` breaks even at two requests and `1h` at three. |
 | **Inert Cache Policy** | A call that DECLARED a policy and came back reporting neither a write nor a read. The provider caches nothing and raises nothing when the prefix is below the model's minimum cacheable size (512–4096 tokens, model-dependent) or when a volatile byte breaks the prefix match, so the pipeline warns once per node and stamps `ai.prompt_cache.effective=false` on the span. "Caching is on" and "caching is working" are different claims. |
 
 ### LLM Spend & Budgets
 
-**A budget is denominated in what a run COSTS, not in how many tokens it moved.** Prompt caching severed the link between the two: a cache read bills at 0.1x and a write at 1.25–2.0x, so runs with identical `tokensIn` can differ by better than an order of magnitude in money (ADR-0082).
+**A budget is denominated in what a run COSTS, not in how many tokens it moved.** Prompt caching severed the link between the two: a cache read bills at a fraction that differs per model (0.025x–0.1x with the Claude models that are served) and a write at 1.25–2.0x, so runs with identical `tokensIn` can differ by better than an order of magnitude in money (ADR-0082).
 
 | Term | Definition |
 |------|-----------|

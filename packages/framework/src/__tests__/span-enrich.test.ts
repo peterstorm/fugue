@@ -212,11 +212,11 @@ describe("enrichLlmSpan — llm.cost components", () => {
     const { events, attributes } = captureEnrichment({ ...baseOpts, usage });
     const cost = costEventOf(events);
     const rate = PRICE_TABLE["gpt-4o"]!.inputPer1M;
-    // 100k uncached at 1.0x, 400k written at 1.25x, 500k read at 0.1x.
+    // 100k uncached at 1.0x, 400k written at 1.25x, 500k read at gpt-4o's 0.5x.
     expect(cost["cache_write_cost"]).toBeCloseTo((400_000 * rate * 1.25) / 1_000_000, 10);
-    expect(cost["cache_read_cost"]).toBeCloseTo((500_000 * rate * 0.1) / 1_000_000, 10);
+    expect(cost["cache_read_cost"]).toBeCloseTo((500_000 * rate * 0.5) / 1_000_000, 10);
     expect(cost["input_cost"]).toBeCloseTo(
-      (100_000 * rate + 400_000 * rate * 1.25 + 500_000 * rate * 0.1) / 1_000_000,
+      (100_000 * rate + 400_000 * rate * 1.25 + 500_000 * rate * 0.5) / 1_000_000,
       10,
     );
     // The span attribute and the event's total are the same number.
@@ -237,7 +237,7 @@ describe("enrichLlmSpan — llm.cost components", () => {
     expect(costEventOf(oneHour.events)["cache_write_cost"]).toBeCloseTo(rate * 2.0, 10);
   });
 
-  it("charges a cached read at a tenth of an uncached token", () => {
+  it("charges a cached read at the model's own rate", () => {
     const rate = PRICE_TABLE["gpt-4o"]!.inputPer1M;
     const uncached = captureEnrichment({ ...baseOpts, usage: tokensOnly(1_000_000, 0) });
     const cached = captureEnrichment({
@@ -245,6 +245,6 @@ describe("enrichLlmSpan — llm.cost components", () => {
       usage: { tokensIn: 1_000_000, tokensOut: 0, cacheWriteTokens: 0, cacheReadTokens: 1_000_000 },
     });
     expect(uncached.attributes[AI_LLM_COST_USD]).toBeCloseTo(rate, 10);
-    expect(cached.attributes[AI_LLM_COST_USD]).toBeCloseTo(rate * 0.1, 10);
+    expect(cached.attributes[AI_LLM_COST_USD]).toBeCloseTo(rate * 0.5, 10);
   });
 });

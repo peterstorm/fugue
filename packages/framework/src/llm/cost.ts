@@ -11,36 +11,84 @@ import {
 import type { TokenUsage } from "../types/token-usage.js";
 import { totalTokens, uncachedInputTokens } from "../types/token-usage.js";
 
-/** Per-million-token rates for one model. */
-export interface CostRates {
+/** Per-million-token rates of one request. */
+export interface TokenRates {
   readonly inputPer1M: number;
   readonly outputPer1M: number;
+  /** A prompt token served from the provider's cache; the discount differs per model. */
+  readonly cacheReadPer1M: number;
 }
 
-const rates = (inputPer1M: number, outputPer1M: number): Readonly<CostRates> =>
-  Object.freeze({ inputPer1M, outputPer1M });
+/** What one model costs. */
+export interface CostRates extends TokenRates {
+  /** The rates of a request whose whole prompt is longer than `aboveTokens`. */
+  readonly longPrompt?: { readonly aboveTokens: number; readonly rates: TokenRates };
+}
+
+const rates = (inputPer1M: number, cacheReadPer1M: number, outputPer1M: number): Readonly<TokenRates> =>
+  Object.freeze({ inputPer1M, cacheReadPer1M, outputPer1M });
+
+const FABLE_5_2 = rates(8, 0.2, 40);
+const FABLE_5_1 = rates(10, 0.25, 50);
+const FABLE_5 = rates(10, 1, 50);
+const OPUS_5_5 = rates(4, 0.2, 20);
+const OPUS_4_5 = rates(5, 0.5, 25);
+const SONNET_5_5 = rates(2, 0.1, 10);
+const SONNET_4 = rates(3, 0.3, 15);
+const HAIKU_4_5 = rates(1, 0.1, 5);
+const GPT_4O = rates(2.5, 1.25, 10);
 
 /**
  * Framework pricing authority. Both admission and settlement read this exact,
  * deeply frozen object; tenant/DAG code cannot mutate first-call pricing.
+ *
+ * Input, cached input and output, as the providers list them for their own API
+ * (platform.claude.com and developers.openai.com, 2026-12-30). A cloud
+ * platform's own model ids are not here: it sets its own prices.
  */
 export const PRICE_TABLE: Readonly<Record<string, Readonly<CostRates>>> = Object.freeze({
   // Anthropic
-  "claude-sonnet-4-20250514": rates(3.0, 15.0),
-  "claude-haiku-4-20250514": rates(0.8, 4.0),
-  "claude-3-5-sonnet-20241022": rates(3.0, 15.0),
-  "claude-3-5-haiku-20241022": rates(0.8, 4.0),
-  "claude-3-opus-20240229": rates(15.0, 75.0),
-  "claude-3-sonnet-20240229": rates(3.0, 15.0),
-  "claude-3-haiku-20240307": rates(0.25, 1.25),
+  "claude-fable-5-2": FABLE_5_2,
+  "claude-mythos-5-2": FABLE_5_2,
+  "claude-fable-5-1": FABLE_5_1,
+  "claude-mythos-5-1": FABLE_5_1,
+  "claude-fable-5": FABLE_5,
+  "claude-mythos-5": FABLE_5,
+  "claude-opus-5-6": OPUS_5_5,
+  "claude-opus-5-5": OPUS_5_5,
+  "claude-opus-5": OPUS_4_5,
+  "claude-opus-4-8": OPUS_4_5,
+  "claude-opus-4-7": OPUS_4_5,
+  "claude-opus-4-6": OPUS_4_5,
+  "claude-opus-4-5": OPUS_4_5,
+  "claude-opus-4-5-20251101": OPUS_4_5,
+  "claude-sonnet-5-6": SONNET_5_5,
+  "claude-sonnet-5-5": SONNET_5_5,
+  "claude-sonnet-5": rates(2, 0.2, 10),
+  "claude-sonnet-4-6": SONNET_4,
+  "claude-haiku-5-5": Object.freeze({
+    ...rates(0.1, 0.01, 0.5),
+    longPrompt: Object.freeze({ aboveTokens: 100_000, rates: rates(0.5, 0.05, 2.5) }),
+  }),
+  "claude-haiku-4-5": HAIKU_4_5,
+  "claude-haiku-4-5-20251001": HAIKU_4_5,
+  // Anthropic, retired
+  "claude-sonnet-4-20250514": SONNET_4,
+  "claude-haiku-4-20250514": rates(0.8, 0.08, 4),
+  "claude-3-5-sonnet-20241022": SONNET_4,
+  "claude-3-5-haiku-20241022": rates(0.8, 0.08, 4),
+  "claude-3-opus-20240229": rates(15, 1.5, 75),
+  "claude-3-sonnet-20240229": SONNET_4,
+  "claude-3-haiku-20240307": rates(0.25, 0.03, 1.25),
   // OpenAI
-  "gpt-4o": rates(2.5, 10.0),
-  "gpt-4o-mini": rates(0.15, 0.6),
-  "gpt-4o-2024-11-20": rates(2.5, 10.0),
-  "gpt-4-turbo": rates(10.0, 30.0),
-  "o3-mini": rates(1.1, 4.4),
-  "o4-mini": rates(1.1, 4.4),
-  "gpt-5-mini": rates(0.3, 1.25),
+  "gpt-4o": GPT_4O,
+  "gpt-4o-mini": rates(0.15, 0.075, 0.6),
+  "gpt-4o-2024-11-20": GPT_4O,
+  // Lists no cached price, so a cached token costs the full input price.
+  "gpt-4-turbo": rates(10, 10, 30),
+  "o3-mini": rates(1.1, 0.55, 4.4),
+  "o4-mini": rates(1.1, 0.275, 4.4),
+  "gpt-5-mini": rates(0.25, 0.025, 2),
 });
 
 /** Whether the framework pricing authority has an entry for `model`. */
@@ -52,20 +100,18 @@ export const isPricedModel = (model: string): boolean =>
  * warning (the span enricher must not log once per span).
  */
 export const costRatesFor = (model: string): CostRates =>
-  PRICE_TABLE[model] ?? { inputPer1M: 0, outputPer1M: 0 };
+  PRICE_TABLE[model] ?? rates(0, 0, 0);
 
 /** The TTL a cache write is billed at when a caller does not name one (shared with the host's metered decorator). */
 export const DEFAULT_CACHE_TTL: CacheTtl = "5m";
 
 /**
- * Price multipliers applied to the base input rate, by how the prompt tokens
- * were billed. Cached reads are the reason prompt caching pays; the write
- * premium is the reason it is opt-in.
- *
- * A 5-minute entry breaks even on the second request (1.25 + 0.1 < 2.0); a
- * 1-hour entry on the third (2.0 + 0.2 < 3.0).
+ * What a cache write costs, as a multiple of the base input rate. The premium
+ * is the reason prompt caching is opt-in. A cached read of a Claude
+ * model that is served costs at most 0.1x, so a 5-minute entry breaks even on
+ * the second request (1.25 + 0.1 < 2.0) and a 1-hour entry on the third
+ * (2.0 + 0.2 < 3.0).
  */
-export const CACHE_READ_MULTIPLIER = 0.1;
 export const CACHE_WRITE_MULTIPLIER: Readonly<Record<CacheTtl, number>> = Object.freeze({
   "5m": 1.25,
   "1h": 2.0,
@@ -74,12 +120,12 @@ export const CACHE_WRITE_MULTIPLIER: Readonly<Record<CacheTtl, number>> = Object
 /**
  * The cost calculation every USD figure derives from, split by how each token
  * was billed (charging cache reads at the full input rate would overstate a
- * cached run ~10x). `writeTtl` is a parameter rather than a `TokenUsage` field:
+ * cached run, up to 40x). `writeTtl` is a parameter rather than a `TokenUsage` field:
  * it is fixed per request, and keeps the usage value a simple monoid. The
  * components are emitted on the `llm.cost` span event; `total` is what cost
  * callers read.
  *
- * @satisfies FR-PC-008 — cache-write weighted by TTL, cache-read at 0.1x
+ * @satisfies FR-PC-008 — cache-write weighted by TTL, cache-read at the model's rate
  */
 export interface CostBreakdownUsd {
   readonly uncachedInput: number;
@@ -89,19 +135,28 @@ export interface CostBreakdownUsd {
   readonly total: number;
 }
 
+/**
+ * The rates that a request of this size is billed at. A tool loop reports its
+ * turns as one usage, so a loop of short prompts can count as a long one. Its
+ * cost is then an upper bound: a budget may stop too early, never too late.
+ */
+const ratesOf = ({ longPrompt, ...standard }: CostRates, { tokensIn }: TokenUsage): TokenRates =>
+  longPrompt !== undefined && tokensIn > longPrompt.aboveTokens ? longPrompt.rates : standard;
+
 export const costBreakdownUsd = (
-  rates: CostRates,
+  modelRates: CostRates,
   usage: TokenUsage,
   writeTtl: CacheTtl = DEFAULT_CACHE_TTL,
 ): CostBreakdownUsd => {
   const perMillion = (tokens: number, rate: number): number => (tokens * rate) / 1_000_000;
-  const uncachedInput = perMillion(uncachedInputTokens(usage), rates.inputPer1M);
+  const billed = ratesOf(modelRates, usage);
+  const uncachedInput = perMillion(uncachedInputTokens(usage), billed.inputPer1M);
   const cacheWrite = perMillion(
     usage.cacheWriteTokens * CACHE_WRITE_MULTIPLIER[writeTtl],
-    rates.inputPer1M,
+    billed.inputPer1M,
   );
-  const cacheRead = perMillion(usage.cacheReadTokens * CACHE_READ_MULTIPLIER, rates.inputPer1M);
-  const output = perMillion(usage.tokensOut, rates.outputPer1M);
+  const cacheRead = perMillion(usage.cacheReadTokens, billed.cacheReadPer1M);
+  const output = perMillion(usage.tokensOut, billed.outputPer1M);
   return {
     uncachedInput,
     cacheWrite,
@@ -159,8 +214,8 @@ export const spendOfUnknownCall = (model: string): Spend =>
   );
 
 /**
- * Cost of one call (or an accumulated run) in USD, warning once per call when
- * the model has no price-table entry. Per-span enrichment uses
+ * Cost of one call in USD, warning when the model has no price-table entry. Add
+ * the costs of several calls, not their usage: a long prompt has its own price. Per-span enrichment uses
  * `costUsd(costRatesFor(model), …)` to avoid a log line per span.
  */
 export function computeCostUsd(

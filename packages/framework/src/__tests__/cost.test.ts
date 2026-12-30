@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { tokensOnly } from "../types/token-usage.js";
+import { addUsage, tokensOnly } from "../types/token-usage.js";
 import { computeCostUsd, isPricedModel, PRICE_TABLE, spendOfCall, spendOfUnknownCall } from "../llm/cost.js";
 import * as fc from "fast-check";
 
@@ -43,6 +43,94 @@ describe("computeCostUsd", () => {
     }
   });
 
+  // Per million tokens: input, cached input and output, from the providers' price lists.
+  const PRICES = [
+    ["claude-fable-5-2", 8, 0.2, 40],
+    ["claude-mythos-5-2", 8, 0.2, 40],
+    ["claude-fable-5-1", 10, 0.25, 50],
+    ["claude-mythos-5-1", 10, 0.25, 50],
+    ["claude-fable-5", 10, 1, 50],
+    ["claude-mythos-5", 10, 1, 50],
+    ["claude-opus-5-6", 4, 0.2, 20],
+    ["claude-opus-5-5", 4, 0.2, 20],
+    ["claude-opus-5", 5, 0.5, 25],
+    ["claude-opus-4-8", 5, 0.5, 25],
+    ["claude-opus-4-7", 5, 0.5, 25],
+    ["claude-opus-4-6", 5, 0.5, 25],
+    ["claude-opus-4-5", 5, 0.5, 25],
+    ["claude-opus-4-5-20251101", 5, 0.5, 25],
+    ["claude-sonnet-5-6", 2, 0.1, 10],
+    ["claude-sonnet-5-5", 2, 0.1, 10],
+    ["claude-sonnet-5", 2, 0.2, 10],
+    ["claude-sonnet-4-6", 3, 0.3, 15],
+    ["claude-haiku-5-5", 0.1, 0.01, 0.5],
+    ["claude-haiku-4-5", 1, 0.1, 5],
+    ["claude-haiku-4-5-20251001", 1, 0.1, 5],
+    ["claude-sonnet-4-20250514", 3, 0.3, 15],
+    ["claude-haiku-4-20250514", 0.8, 0.08, 4],
+    ["claude-3-5-sonnet-20241022", 3, 0.3, 15],
+    ["claude-3-5-haiku-20241022", 0.8, 0.08, 4],
+    ["claude-3-opus-20240229", 15, 1.5, 75],
+    ["claude-3-sonnet-20240229", 3, 0.3, 15],
+    ["claude-3-haiku-20240307", 0.25, 0.03, 1.25],
+    ["gpt-4o", 2.5, 1.25, 10],
+    ["gpt-4o-2024-11-20", 2.5, 1.25, 10],
+    ["gpt-4o-mini", 0.15, 0.075, 0.6],
+    ["gpt-4-turbo", 10, 10, 30],
+    ["o3-mini", 1.1, 0.55, 4.4],
+    ["o4-mini", 1.1, 0.275, 4.4],
+    ["gpt-5-mini", 0.25, 0.025, 2],
+  ] as const;
+
+  it.each(PRICES)("prices %s at %p in, %p cached and %p out", (model, input, cached, output) => {
+    // Short of the long-prompt tier, which has its own test.
+    const tokens = 100_000;
+    expect(10 * computeCostUsd(model, tokensOnly(tokens, 0))).toBeCloseTo(input, 10);
+    expect(10 * computeCostUsd(model, { ...tokensOnly(tokens, 0), cacheReadTokens: tokens })).toBeCloseTo(cached, 10);
+    expect(10 * computeCostUsd(model, tokensOnly(0, tokens))).toBeCloseTo(output, 10);
+  });
+
+  it("has no model whose price is not pinned above", () => {
+    expect(Object.keys(PRICE_TABLE).toSorted()).toEqual(PRICES.map(([model]) => model).toSorted());
+  });
+
+  it("prices the whole request higher once its prompt is long, cached tokens included", () => {
+    const cost = (tokensIn: number, cacheReadTokens = 0) =>
+      computeCostUsd("claude-haiku-5-5", { ...tokensOnly(tokensIn, 1_000), cacheReadTokens });
+    expect(cost(100_000)).toBeCloseTo((100_000 * 0.1 + 1_000 * 0.5) / 1_000_000, 12);
+    expect(cost(100_001)).toBeCloseTo((100_001 * 0.5 + 1_000 * 2.5) / 1_000_000, 12);
+    expect(cost(200_000, 150_000)).toBeCloseTo((50_000 * 0.5 + 150_000 * 0.05 + 1_000 * 2.5) / 1_000_000, 12);
+  });
+
+  it.each([["5m", 1.25], ["1h", 2]] as const)("prices a %s cache write of a long prompt at the long-prompt rate", (ttl, premium) => {
+    const usage = { ...tokensOnly(200_000, 0), cacheWriteTokens: 150_000 };
+    expect(computeCostUsd("claude-haiku-5-5", usage, ttl)).toBeCloseTo((50_000 * 0.5 + 150_000 * 0.5 * premium) / 1_000_000, 12);
+  });
+
+  it("never charges less per token for a longer prompt, so a summed usage is an upper bound", async () => {
+    await fc.assert(
+      fc.property(
+        fc.constantFrom(...Object.keys(PRICE_TABLE)),
+        fc.array(fc.record({ uncached: fc.nat(150_000), cached: fc.nat(150_000), out: fc.nat(10_000) }), { minLength: 1, maxLength: 5 }),
+        (model, turns) => {
+          const usages = turns.map(({ uncached, cached, out }) => ({ ...tokensOnly(uncached + cached, out), cacheReadTokens: cached }));
+          const apart = usages.reduce((sum, usage) => sum + computeCostUsd(model, usage), 0);
+          expect(computeCostUsd(model, usages.reduce(addUsage))).toBeGreaterThanOrEqual(apart - 1e-9);
+        },
+      ),
+    );
+  });
+
+  it("never charges more for a cached token than for an uncached one, for any model", async () => {
+    await fc.assert(
+      fc.property(fc.constantFrom(...Object.keys(PRICE_TABLE)), fc.integer({ min: 1, max: 2_000_000 }), (model, tokens) => {
+        const cached = computeCostUsd(model, { ...tokensOnly(tokens, 0), cacheReadTokens: tokens });
+        expect(cached).toBeGreaterThan(0);
+        expect(cached).toBeLessThanOrEqual(computeCostUsd(model, tokensOnly(tokens, 0)));
+      }),
+    );
+  });
+
   it("cost is always non-negative for valid inputs", () => {
     for (const model of Object.keys(PRICE_TABLE)) {
       const cost = computeCostUsd(model, tokensOnly(0,0));
@@ -57,6 +145,9 @@ describe("computeCostUsd", () => {
 
     expect(Object.isFrozen(PRICE_TABLE)).toBe(true);
     expect(Object.isFrozen(original)).toBe(true);
+    for (const entry of Object.values(PRICE_TABLE)) {
+      expect([entry, entry.longPrompt, entry.longPrompt?.rates].every(Object.isFrozen)).toBe(true);
+    }
     expect(Reflect.set(PRICE_TABLE, "gpt-4o", { inputPer1M: 0, outputPer1M: 0 })).toBe(false);
     expect(Reflect.set(original, "inputPer1M", 0)).toBe(false);
     expect(Reflect.deleteProperty(PRICE_TABLE, "gpt-4o")).toBe(false);
