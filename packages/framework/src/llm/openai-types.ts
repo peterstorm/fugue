@@ -32,13 +32,10 @@ interface MessageBlock {
   readonly content: readonly MessageContentPart[];
 }
 
-interface ReasoningSummaryItem {
-  readonly text?: string;
-}
-
 interface ReasoningBlock {
   readonly type: "reasoning";
-  readonly summary: readonly ReasoningSummaryItem[];
+  /** Each part is wire data that nothing has checked. */
+  readonly summary: readonly unknown[];
 }
 
 export type ResponsesOutputItem =
@@ -142,10 +139,10 @@ const isFunctionCallBlock = (b: unknown): b is FunctionCallBlock =>
   typeof b.name === "string" &&
   typeof b.arguments === "string";
 
-export const isMessageBlock = (b: unknown): b is MessageBlock =>
+const isMessageBlock = (b: unknown): b is MessageBlock =>
   isObject(b) && b.type === "message" && Array.isArray(b.content);
 
-export const isOutputTextPart = (c: unknown): c is OutputTextPart =>
+const isOutputTextPart = (c: unknown): c is OutputTextPart =>
   isObject(c) && c.type === "output_text" && typeof c.text === "string";
 
 const isReasoningBlock = (b: unknown): b is ReasoningBlock =>
@@ -199,5 +196,7 @@ export const extractReasoning = (
 ): string | undefined => {
   const block = output.find(isReasoningBlock);
   if (!block || block.summary.length === 0) return undefined;
-  return block.summary.map((s) => s.text ?? "").join("\n");
+  return block.summary
+    .map((part) => (isObject(part) && typeof part.text === "string" ? part.text : ""))
+    .join("\n");
 };

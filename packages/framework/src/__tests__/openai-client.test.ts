@@ -36,6 +36,8 @@ afterEach(() => {
 
 const Schema = z.object({ greeting: z.string() });
 type SchemaType = z.infer<typeof Schema>;
+/** The model writes a string, the node reads a number. */
+const ConvertingSchema = z.object({ count: z.string().transform(Number).pipe(z.number()) });
 
 const makeClient = () => {
   return new OpenAILlmClient({
@@ -77,6 +79,13 @@ const makeFunctionCallOutput = (
   name,
   arguments: args,
 });
+
+/** Aborts the caller once the request is in flight, then answers as fetch does. */
+const untilAborted = (caller: AbortController): FetchHandler => (_url, init) =>
+  new Promise((_resolve, reject) => {
+    init.signal?.addEventListener("abort", () => reject(new DOMException("The operation was aborted.", "AbortError")));
+    queueMicrotask(() => caller.abort());
+  });
 
 // ---------------------------------------------------------------------------
 // sendStructured
@@ -286,7 +295,7 @@ describe("OpenAILlmClient.sendStructured", () => {
 
   it("missing output_text → node-crash with nodeId, snapshotting status + body, carrying the turn's usage", async () => {
     handler = async () =>
-      jsonResponse({ output: [], usage: { input_tokens: 3, output_tokens: 0 }, status: "incomplete" });
+      jsonResponse({ output: [], usage: { input_tokens: 3, output_tokens: 0 }, status: "incomplete", incomplete_details: { reason: "content_filter" } });
     const result = await makeClient().sendStructured<SchemaType>({
       system: "s",
       user: "u",
@@ -303,7 +312,7 @@ describe("OpenAILlmClient.sendStructured", () => {
         expect(result.error.nodeId).toBe(N("missing"));
         // A malformed 200 must be debuggable from this error alone: the
         // response's own status and a truncated body snapshot ride along.
-        expect(result.error.message).toContain("response.status: incomplete");
+        expect(result.error.message).toContain("response.status: incomplete, reason: content_filter");
         expect(result.error.message).toContain('"output":[]');
         // status incomplete = truncation — deterministic, non-retriable.
         expect(result.error.retriability).toBe("non-retriable");
@@ -449,12 +458,9 @@ describe("OpenAILlmClient.sendStructured", () => {
   });
 
   it("response.status incomplete surfaces incomplete_details.reason on the JSON-parse and schema-failure arms", async () => {
-    // Pins the `incompleteDetail(response)` call sites (openai-client.ts
-    // ~:365/:375). The API distinguishes two truncation causes
-    // (`max_output_tokens` vs `content_filter`); the stated reason must reach
-    // the error message so a filter is not misread as a token cap. Dropping
-    // the `${truncated ? \` (${incompleteDetail(response)})\` : ""}` suffix (or
-    // reducing incompleteDetail to the bare status) must FAIL these.
+    // The API distinguishes two truncation causes (`max_output_tokens` vs
+    // `content_filter`); the stated reason must reach the error message so a
+    // filter is not misread as a token cap.
     // JSON-parse arm — content_filter reason.
     handler = async () =>
       jsonResponse({
@@ -636,6 +642,8 @@ describe("OpenAILlmClient.sendStructured", () => {
     expect(result.ok).toBe(false);
     if (!result.ok && result.error.kind === "node-crash") {
       expect(result.error.message).toMatch(/Not valid JSON/);
+      // One bad answer of a finished response may be better the next time.
+      expect(result.error.retriability).toBe("retriable");
       // Fb: the failed parse still burned tokens — the in-scope
       // response.usage rides the error (FR-001).
       expect(result.error.usage).toEqual({ ...tokensOnly(1, 1) });
@@ -674,10 +682,121 @@ describe("OpenAILlmClient.sendStructured", () => {
     if (!result.ok && result.error.kind === "node-crash") {
       expect(result.error.nodeId).toBe(N("schema-node"));
       expect(result.error.message).toMatch(/Schema validation failed/);
+      expect(result.error.retriability).toBe("retriable");
+      // Only a throw has a stack to report.
+      expect(result.error).not.toHaveProperty("stack");
       // Fb: the failed validation still burned tokens — the in-scope
       // response.usage rides the error (FR-001).
       expect(result.error.usage).toEqual({ ...tokensOnly(1, 1) });
     }
+  });
+
+  const structured = { system: "s", user: "u", model: "gpt-test", schema: Schema, nodeId: "n" as NodeId };
+
+  it("a finished response without text is retriable and carries its usage", async () => {
+    handler = async () =>
+      jsonResponse({ output: [], usage: { input_tokens: 3, output_tokens: 1 }, status: "completed" });
+    expect(await makeClient().sendStructured<SchemaType>(structured)).toMatchObject({
+      ok: false,
+      error: { kind: "node-crash", retriability: "retriable", usage: tokensOnly(3, 1) },
+    });
+  });
+
+  it("reads an answer in a code fence, and reports the reasoning summary, skipping malformed parts", async () => {
+    const fenced = '```json\n{"greeting":"hi"}\n```';
+    handler = async () =>
+      jsonResponse({
+        output: [
+          { type: "reasoning", summary: [{ text: "first" }, null, { text: 7 }, { text: "last" }] },
+          makeMessageOutput(fenced),
+        ],
+        usage: {},
+      });
+    expect(await makeClient().sendStructured<SchemaType>(structured)).toMatchObject({
+      ok: true,
+      value: { output: { greeting: "hi" }, rawText: fenced, thinking: "first\n\n\nlast" },
+    });
+  });
+
+  it("cancels a request in flight when the caller aborts", async () => {
+    const caller = new AbortController();
+    handler = untilAborted(caller);
+    expect(await makeClient().sendStructured<SchemaType>({ ...structured, signal: caller.signal })).toMatchObject({
+      ok: false,
+      error: { kind: "aborted" },
+    });
+  });
+
+  it("an incomplete response whose text fits the schema is an answer", async () => {
+    handler = async () =>
+      jsonResponse({
+        output: [makeMessageOutput(JSON.stringify({ greeting: "hi" }))],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        status: "incomplete",
+      });
+    const result = await makeClient().sendStructured<SchemaType>({
+      system: "s",
+      user: "u",
+      model: "gpt-test",
+      schema: Schema,
+      nodeId: "fits" as NodeId,
+    });
+    expect(result.ok && result.value.output).toEqual({ greeting: "hi" });
+  });
+
+  it("reads the last message: a model may write notes before its answer", async () => {
+    handler = async () =>
+      jsonResponse({
+        output: [makeMessageOutput("Looking at the request."), makeMessageOutput(JSON.stringify({ greeting: "hi" }))],
+        usage: {},
+      });
+    const result = await makeClient().sendStructured<SchemaType>({
+      system: "s",
+      user: "u",
+      model: "gpt-test",
+      schema: Schema,
+      nodeId: "notes" as NodeId,
+    });
+    expect(result.ok && result.value.output).toEqual({ greeting: "hi" });
+  });
+
+  it("asks for what a converting schema takes in, and returns what it converts to", async () => {
+    handler = async () =>
+      jsonResponse({ output: [makeMessageOutput(JSON.stringify({ count: "12" }))], usage: {} });
+    const result = await makeClient().sendStructured({
+      system: "s",
+      user: "u",
+      model: "gpt-test",
+      schema: ConvertingSchema,
+      nodeId: "converts" as NodeId,
+    });
+    expect(result.ok && result.value.output).toEqual({ count: 12 });
+    const { schema } = JSON.parse(fetchCalls[0]!.init.body as string).text.format;
+    expect(schema.properties.count).toEqual({ type: "string" });
+    expect(schema.required).toEqual(["count"]);
+  });
+
+  it("a schema whose own code throws → node-crash that keeps the usage", async () => {
+    handler = async () =>
+      jsonResponse({
+        output: [makeMessageOutput(JSON.stringify({ greeting: "hi" }))],
+        usage: { input_tokens: 7, output_tokens: 3 },
+      });
+    const throwing = Schema.transform((): SchemaType => {
+      throw new Error("lookup table missing");
+    });
+    const result = await makeClient().sendStructured({
+      system: "s",
+      user: "u",
+      model: "gpt-test",
+      schema: throwing,
+      nodeId: "throws" as NodeId,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      error: { kind: "node-crash", nodeId: "throws", usage: tokensOnly(7, 3), stack: expect.any(String) },
+    });
+    if (!result.ok) expect(JSON.stringify(result.error)).toContain("lookup table missing");
   });
 
   it("threads req.temperature into the wire body, and omits it when absent", async () => {
@@ -775,7 +894,7 @@ describe("OpenAILlmClient.sendStructured", () => {
 
 describe("OpenAILlmClient.sendWithTools", () => {
   it("a throwing schema construction stays inside the Result boundary as a typed validation error", async () => {
-    // zodToJsonSchema over a non-schema throws — the pre-flight wrap must
+    // buildJsonSchema over a non-schema throws — the pre-flight wrap must
     // convert that into a typed validation error, never an escaped exception,
     // and nothing may reach the wire.
     handler = async () => jsonResponse({ output: [] });
@@ -880,11 +999,9 @@ describe("OpenAILlmClient.sendWithTools", () => {
   });
 
   it("response.status failed WITHOUT usage → node-crash with no usage (usage stays absent when the body omits it)", async () => {
-    // Pins openai-client.ts:~493 `response.usage ? {...} : undefined`. A body
-    // that reports no usage must yield `error.usage === undefined` — "absent
-    // means no attributable tokens" (types/errors.ts). Mutating the ternary to
-    // unconditionally stamp `{tokensIn, tokensOut}` (a fabricated `{0,0}`)
-    // must FAIL this assertion.
+    // Pins `reportedUsageField` on the `responseFailedError` path. A body that
+    // reports no usage must yield `error.usage === undefined` — "absent means
+    // no attributable tokens" (types/errors.ts), never a fabricated `{0,0}`.
     handler = async () =>
       jsonResponse({
         output: [],
@@ -986,10 +1103,8 @@ describe("OpenAILlmClient.sendWithTools", () => {
   });
 
   it("residual terminal status WITHOUT usage → node-crash with no usage (usage stays absent when the body omits it)", async () => {
-    // Pins openai-client.ts:~537 `...(response.usage ? { usage } : {})`. A
-    // residual-status turn whose body reports no usage must leave `error.usage`
-    // undefined. Mutating the spread to unconditionally attach `{ usage }`
-    // (a fabricated `{0,0}`) must FAIL this assertion.
+    // Pins `reportedUsageField` on the residual-status arm of `toTurnOutcome`:
+    // no reported usage leaves `error.usage` undefined, never `{0,0}`.
     handler = async () =>
       jsonResponse({
         output: [],
@@ -1117,6 +1232,54 @@ describe("OpenAILlmClient.sendWithTools", () => {
     expect(body.tool_choice).toBe(wire);
   });
 
+  it.each(["request", "run"] as const)("cancels a turn in flight when the %s is aborted", async (from) => {
+    const caller = new AbortController();
+    handler = untilAborted(caller);
+    const result = await makeClient().sendWithTools<SchemaType>(
+      {
+        system: "s",
+        user: "u",
+        model: "gpt-test",
+        tools: [],
+        schema: Schema,
+        nodeId: "in-flight" as NodeId,
+        ...(from === "request" ? { signal: caller.signal } : {}),
+      },
+      from === "run" ? { ...RUNTIME, signal: caller.signal } : RUNTIME,
+    );
+    expect(result).toMatchObject({ ok: false, error: { kind: "aborted" } });
+  });
+
+  it("puts no usage on an unreadable answer when the response reports none", async () => {
+    handler = async () => jsonResponse({ output: [makeMessageOutput("not json")] });
+    const result = await makeClient().sendWithTools<SchemaType>(
+      { system: "s", user: "u", model: "gpt-test", tools: [], schema: Schema, nodeId: "no-usage" as NodeId },
+      RUNTIME,
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).not.toHaveProperty("usage");
+  });
+
+  it("asks a tool's arguments and the final answer for what their schemas take in", async () => {
+    handler = async () =>
+      jsonResponse({ output: [makeMessageOutput(JSON.stringify({ count: "12" }))], usage: {} });
+    const result = await makeClient().sendWithTools(
+      {
+        system: "s",
+        user: "u",
+        model: "gpt-test",
+        tools: [{ ...lookupTool("lookup", async () => ({ found: true })), inputSchema: ConvertingSchema }],
+        schema: ConvertingSchema,
+        nodeId: "tool-converts" as NodeId,
+      },
+      RUNTIME,
+    );
+    expect(result.ok && result.value.output).toEqual({ count: 12 });
+    const body = JSON.parse(fetchCalls[0]!.init.body as string);
+    expect(body.tools[0].parameters.properties.count).toEqual({ type: "string" });
+    expect(body.text.format.schema.properties.count).toEqual({ type: "string" });
+  });
+
   it("echoes a successful turn's output items into the next request's conversation", async () => {
     let turn = 0;
     const call = makeFunctionCallOutput("c1", "lookup", JSON.stringify({ id: "abc" }));
@@ -1140,6 +1303,8 @@ describe("OpenAILlmClient.sendWithTools", () => {
     expect(result.ok).toBe(true);
     const secondInput = JSON.parse(fetchCalls[1]!.init.body as string).input as unknown[];
     expect(secondInput).toContainEqual(call);
+    // The tool's result follows the call it answers.
+    expect(secondInput.at(-1)).toMatchObject({ type: "function_call_output", call_id: "c1" });
   });
 
   it("multi-turn tool dispatch loop produces final answer", async () => {

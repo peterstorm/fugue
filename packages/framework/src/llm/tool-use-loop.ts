@@ -185,7 +185,7 @@ export const toolUseLoop = async <O>(
     if (toolCalls.length === 0) {
       return textContent === undefined
         ? fail({ kind: "node-crash", retriability: "retriable", nodeId, message: "Final turn had no text content to parse" })
-        : parseFinalAnswer(textContent, config, accumulated, lastThinking);
+        : parseFinalAnswer(textContent, config, totalTokens(accumulated) === 0 ? undefined : accumulated, lastThinking);
     }
     const toolFailure = await runToolCalls(provider, toolCalls, config, ctx);
     if (toolFailure !== undefined) return fail(toolFailure);
@@ -199,18 +199,29 @@ export const toolUseLoop = async <O>(
   });
 };
 
+type NodeCrash = Extract<FrameworkError, { kind: "node-crash" }>;
+
 /**
  * Read a model's written answer: JSON, with or without a code fence, that fits
- * the schema. Every failure carries `usage`: the tokens were spent.
+ * the schema. A failure carries the `usage` it is given: the tokens were spent.
+ * `undefined` means that none was reported; a failure then has no `usage` field,
+ * and an answer counts zero.
  */
 export const parseFinalAnswer = <O>(
   text: string,
   { nodeId, schema }: Pick<ToolUseLoopConfig<O>, "nodeId" | "schema">,
-  usage: TokenUsage,
+  usage: TokenUsage | undefined,
   thinking: string | undefined,
-): Result<LlmResponse<O>, FrameworkError> => {
-  const fail = (message: string, stack?: string): Result<never, FrameworkError> =>
-    err({ kind: "node-crash", retriability: "retriable", nodeId, message, usage, ...(stack === undefined ? {} : { stack }) });
+): Result<LlmResponse<O>, NodeCrash> => {
+  const fail = (message: string, stack?: string): Result<never, NodeCrash> =>
+    err({
+      kind: "node-crash",
+      retriability: "retriable",
+      nodeId,
+      message,
+      ...(usage === undefined ? {} : { usage }),
+      ...(stack === undefined ? {} : { stack }),
+    });
   let parsed: unknown;
   try {
     parsed = JSON.parse(stripCodeFences(text));
@@ -225,5 +236,5 @@ export const parseFinalAnswer = <O>(
     return fail(`Schema validation threw: ${safeErrorMessage(e)}`, safeErrorStack(e));
   }
   if (!validated.success) return fail(`Schema validation failed: ${validated.error.message}`);
-  return ok({ output: validated.data, ...usage, thinking, rawText: text });
+  return ok({ output: validated.data, ...(usage ?? NO_TOKENS), thinking, rawText: text });
 };
