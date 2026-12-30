@@ -22,7 +22,7 @@ import {
 } from "../tracing/semantic-conventions.js";
 import type { DagDef } from "../types/dag.js";
 import { DAG_INPUT, runId } from "../types/ids.js";
-import type { AnyToolDef } from "../types/llm.js";
+import type { AnyToolDef, ToolDef } from "../types/llm.js";
 import type { ContextCacheAdapter } from "../types/node.js";
 import { ok } from "../types/result.js";
 import type { ToolSideEffects } from "../types/side-effects.js";
@@ -208,6 +208,39 @@ describe("the context a tool receives", () => {
     expect(result).toMatchObject({ isError: true, content: { error: "declined" } });
     expect(copied).toMatchObject([{ runId: ctx.runId, idempotencyKey: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
     expect(observer.events).toMatchObject([{ type: "sub-span", attributes: { "tool.error_message": "declined" } }]);
+  });
+});
+
+describe("a tool written as a class", () => {
+  class Refund implements ToolDef<{ orderId: string }, { said: string }> {
+    readonly name = toolName("refund");
+    readonly inputSchema = Order;
+    readonly outputSchema = Said;
+    readonly sideEffects = BY_ORDER;
+    readonly refunded: string[] = [];
+    get description(): string { return "Refund an order"; }
+    async run({ orderId }: { orderId: string }): Promise<{ said: string }> {
+      this.refunded.push(orderId);
+      return { said: orderId };
+    }
+  }
+
+  it.each([
+    ["as it is", (refund: Refund): AnyToolDef => refund],
+    ["through tool()", (refund: Refund): AnyToolDef => tool(refund)],
+  ])("runs on its own object when a node is given it %s", async (_name, given) => {
+    const refund = new Refund();
+    const dag = dagOf(agent([given(refund)]));
+    const seen: { readonly descriptions: string[]; readonly results: unknown[] } = { descriptions: [], results: [] };
+    const script: FakeWithToolsScript = (req, { turn, toolResults }) => {
+      seen.descriptions.push(...req.tools.map(({ description }) => description));
+      seen.results.push(...toolResults);
+      return turn === 0 ? call() : { type: "final", content: { said: "refunded" } };
+    };
+    expect(await runDag(dag, ORDER, contextOf(dag, { script }))).toEqual(ok({ said: "refunded" }));
+    expect(refund.refunded).toEqual(["o-1"]);
+    expect(seen.results).toMatchObject([{ isError: false, content: { said: "o-1" } }]);
+    expect(new Set(seen.descriptions)).toEqual(new Set(["Refund an order"]));
   });
 });
 

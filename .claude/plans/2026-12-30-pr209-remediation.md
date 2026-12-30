@@ -31,3 +31,17 @@ Branch `feat/tool-effects`. Source review: `run.pr209-r1`, all seven reviewers o
 ## Change Gate
 
 The gate measures every function in a touched file, so the long functions in `run-node.ts`, `llm-with-tools.ts` and `metered-llm.ts` are split into named steps. The calls and their order are unchanged. Its mutation step led to tests for the direct refusals of `runNodeShared` (among them a broker that throws in `provides`) and for the field a refused model request names. No exceptions.
+
+## Fix Review `run.pr209-r2`
+
+Two criticals, upheld by all three verifiers, on one line that the first round's fix wrote. No advisories.
+
+| Finding | Decision | Repair group |
+|---|---|---|
+| code-reviewer-1 | repaired | group.tool-copy |
+| silent-failure-hunter-1 | repaired | group.tool-copy |
+
+- Root cause: the node copied each tool with an object spread, which leaves out inherited members, so a tool written as a class lost `run`. The call failed inside the loop and the run could still succeed.
+- Invariant: a copied tool has every member of `ToolDef`, inherited or own, and `run` is called on the original object.
+- Sibling: `tool()` in `packages/framework/src/llm/tools.ts` spread its argument too, also in released versions. Both now use `copyTool`, and the declared effect is checked on the copy.
+- Check: `project:framework-test`. Historical red: the two tests under "a tool written as a class" fail with the spread.

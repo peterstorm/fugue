@@ -53,6 +53,21 @@ export function ensureToolEffects(tools: readonly Pick<AnyToolDef, "name" | "sid
 }
 
 /**
+ * A copy that later changes to `tool` do not reach. The members are named, since
+ * a spread leaves out what a class instance inherits, and `run` is called on the
+ * tool itself, so it keeps its `this`.
+ */
+export const copyTool = (tool: Omit<AnyToolDef, "name">, name: ToolName): AnyToolDef => ({
+  ...tool,
+  name,
+  description: tool.description,
+  inputSchema: tool.inputSchema,
+  outputSchema: tool.outputSchema,
+  sideEffects: { ...tool.sideEffects },
+  run: (input, ctx) => tool.run(input, ctx),
+});
+
+/**
  * Smart constructor for `ToolDef`. With an `idempotencyKey` in `sideEffects`,
  * `run` reads the scoped key as `ctx.idempotencyKey`. The checks at the loop
  * boundary stay for tools assembled without this constructor.
@@ -60,8 +75,8 @@ export function ensureToolEffects(tools: readonly Pick<AnyToolDef, "name" | "sid
 export function tool<I, O>(def: ToolDefInput<I, O, KeyedToolSideEffects<I>>): ToolDef<I, O, KeyedToolSideEffects<I>>;
 export function tool<I, O>(def: ToolDefInput<I, O, UnkeyedToolSideEffects>): ToolDef<I, O, UnkeyedToolSideEffects>;
 export function tool<I, O>(def: ToolDefInput<I, O>): ToolDef<I, O>;
-export function tool<I, O, S extends ToolSideEffects<I>>(def: ToolDefInput<I, O, S>): ToolDef<I, O, S> {
-  const branded = toolName(def.name);
-  ensureToolEffects([{ name: branded, sideEffects: def.sideEffects }]);
-  return { ...def, name: branded };
+export function tool(def: Omit<AnyToolDef, "name"> & { readonly name: string }): AnyToolDef {
+  const copy = copyTool(def, toolName(def.name));
+  ensureToolEffects([copy]);
+  return copy;
 }

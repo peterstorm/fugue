@@ -28,6 +28,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 - A tool-loop node with a Response Cache could answer that something was done without doing it: the second
   identical request got the stored answer, and the tool did not run. A node with a tool that writes or makes
   an external call no longer uses that cache, and refuses `computeCacheKey`.
+- `tool()` given an instance of a class lost its `run` method, so every call of that tool failed while the run
+  could still succeed. It now keeps inherited members and calls `run` on the object itself.
 
 ## [0.24.0] — 2026-12-30
 

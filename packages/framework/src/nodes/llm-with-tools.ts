@@ -12,7 +12,7 @@ import { type Result, ok } from "../types/result.js";
 import { resourceName } from "../types/freshness.js";
 import { stableHash } from "../shared/hash.js";
 import { isEffect } from "../shared/repeat-declaration.js";
-import { ensureToolEffects } from "../llm/tools.js";
+import { copyTool, ensureToolEffects } from "../llm/tools.js";
 import { nodeId } from "../types/ids.js";
 import { computePromptHash } from "../prompts/hash.js";
 import { runLlmCallPipeline } from "./llm-pipeline.js";
@@ -101,8 +101,8 @@ export type LlmWithToolsNodeDef<I, O> =
 const ownTools = (
   { tools: given, computeCacheKey, id }: Pick<LlmWithToolsNodeConfig<never, unknown>, "tools" | "computeCacheKey" | "id">,
 ): { readonly tools: readonly AnyToolDef[]; readonly acts: boolean } => {
-  ensureToolEffects(given);
-  const tools = given.map((tool) => ({ ...tool, sideEffects: { ...tool.sideEffects } }));
+  const tools = given.map((tool) => copyTool(tool, tool.name));
+  ensureToolEffects(tools);
   const acts = tools.some(({ sideEffects }) => isEffect(sideEffects.kind));
   if (acts && computeCacheKey !== undefined) {
     throw new Error(`Node '${id}' has a tool with an effect, so its answers are not cached; remove computeCacheKey`);
