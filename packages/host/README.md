@@ -552,7 +552,7 @@ A DAG that reaches a `humanReview` gate suspends and the run is durably parked. 
 |--------|------|-------------|
 | `GET` | `/runs/:runId` | Poll a suspended/terminal run's status |
 | `GET` | `/runs/:runId/review` | Read the whole output a suspended run has under review; for whoever may decide it, audited as `hitl-review-read` |
-| `POST` | `/runs/:runId/approve` | Resolve a pending review (approve / reject / approve-with-edit / reroute); an optional `nodeId` names the gate it is meant for |
+| `POST` | `/runs/:runId/approve` | Resolve a pending review (approve / reject / approve-with-edit / reroute); `nodeId` with the `opening` that `/review` answered decides only the review that was read (ADR-0139); `nodeId` alone, whichever is open at that gate |
 | `GET` | `/review?run=<runId>` | The review page (HTML, no credential needed to load it); only with `REVIEW_PAGE_CLIENT_ID` |
 | `POST` | `/teams/messages` | Bot Framework messaging endpoint for in-Teams approvals |
 

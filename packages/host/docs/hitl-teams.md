@@ -160,6 +160,7 @@ To try all of it against a throwaway Keycloak and a real browser, run
 | "The host did not accept your sign-in" | The token lacks the audience or an Entra claim (the host's log says which), or the sign-in has ended at the realm (the host logs nothing; signing in again is enough) |
 | "The sign-in could not be completed" | The text after it says why: `invalid_grant` and the like come from the realm; "does not allow this page" usually means that the client's web origins do not list the host |
 | "nothing waiting for review now" | The run was decided, or has moved on |
+| "This review is no longer open" | Somebody decided it, or the run was sent back while the page was open. Read it again: a new review may be waiting |
 
 ## Provisioning the Bot Framework transport (in-Teams buttons)
 

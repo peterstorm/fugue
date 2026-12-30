@@ -233,8 +233,14 @@ const parseDecisionBody = async (c: Context<HostEnv>, runId: RunId): Promise<Rou
     : { ok: false, response: errorResponse(c, 400, "invalid-decision", parsed.error, { runId }) };
 };
 
+/** A suspended run may have another review open than the one asked about, so it is not said to have none. */
+const noPendingReviewText = (runId: RunId, { kind }: RunView["record"]["status"]): string =>
+  kind === "suspended"
+    ? `That review of run '${runId}' is no longer open: it was decided or closed, or the run was sent back and has a new one at GET /runs/${runId}/review`
+    : `Run '${runId}' has no pending review to decide (status '${kind}')`;
+
 const noPendingReview = (c: Context<HostEnv>, runId: RunId, { record: { status } }: RunView): Response =>
-  errorResponse(c, 409, "run-not-suspended", `Run '${runId}' has no pending review to decide (status '${status.kind}')`, {
+  errorResponse(c, 409, "run-not-suspended", noPendingReviewText(runId, status), {
     runId,
     details: { status: status.kind },
   });

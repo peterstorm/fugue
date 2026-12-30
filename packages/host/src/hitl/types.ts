@@ -126,9 +126,10 @@ export const parseReviewOpening = (raw: unknown): Result<ReviewOpening, "review-
   typeof raw === "string" && raw.length > 0 ? ok(raw as ReviewOpening) : err("review-opening-invalid");
 
 /**
- * The run's current gate, or the one the reviewer was shown. Every review names
- * its opening, so its decision counts at no later one (ADR-0139). `named` is an
- * API caller that gives the node alone, or a card posted before cards said more.
+ * The run's current gate, or the one the reviewer was shown. A review names its
+ * opening, so its decision counts at no later one (ADR-0139). `named` is an API
+ * caller that gives the node alone, or a Teams card posted before ADR-0139,
+ * which carries no opening.
  */
 export type DecisionGate =
   | { readonly kind: "current" }

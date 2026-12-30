@@ -16,9 +16,9 @@ ADR-0138 solved this for Telegram. Each opening of a gate has a random id, held 
 The same id goes with every review, whatever shows it.
 
 - **A Teams card's buttons carry the opening** beside the run and the gate.
-- **`GET /runs/:runId/review` answers it as `opening`, and `POST /runs/:runId/approve` takes it** together with `nodeId`. The review page sends back what it read. When that review is over the answer is 409 and nothing is decided.
+- **`GET /runs/:runId/review` answers it as `opening`, and `POST /runs/:runId/approve` takes it** together with `nodeId`. The review page sends back what it read. When that review is over the answer is 409, nothing is decided, and both the answer and the page say that a new review may be waiting.
 - **The opening is read before the output.** A gate opens again only after the run's checkpoint has left it, so an output that is read later is never older than the opening named with it. If it is newer, the decision is refused, which is the safe side.
-- **A gate that takes no decision shows no review.** The review route now answers 409 in the moment between the closing of an undecided review and the end of its run, as the approve route already did.
+- **A gate without an opening shows no review.** The review route now answers 409 in the moment between the closing of an undecided review and the end of its run, as the approve route already did.
 - **`nodeId` alone, or neither, still works.** An API caller that does not say what it read decides whatever is open, as before. A card posted by an older host has no opening and decides its gate.
 
 ## Consequences

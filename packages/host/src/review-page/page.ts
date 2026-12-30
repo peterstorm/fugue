@@ -75,6 +75,13 @@ const stopFor = (refusal: Refusal): PageState =>
     .with({ kind: P.union("not-sent", "failed") }, ({ detail }) => ({ kind: "stopped", text: detail, next: "read-again" }))
     .exhaustive();
 
+/** Of a decision, not of a read: another review may be open, so this does not say that nothing is waiting. */
+const REVIEW_OVER: PageState = {
+  kind: "stopped",
+  text: "This review is no longer open. It was decided already, or the run was sent back and has a new review. Read it again to see.",
+  next: "read-again",
+};
+
 const NO_RUN: PageState = { kind: "stopped", text: "This address names no run. Open the review from its card.", next: undefined };
 const NOT_STARTED_HERE: PageState = {
   kind: "stopped",
@@ -90,6 +97,7 @@ const readState = (answer: HostAnswer): PageState => {
 const decidedState = (review: ShownReview, decision: Decision, answer: HostAnswer): PageState => {
   const decided = decisionAnswerOf(answer);
   if (decided.kind === "recorded") return { kind: "decided", decision: decision.kind };
+  if (decided.kind === "not-pending") return REVIEW_OVER;
   if (decided.kind !== "failed" && decided.kind !== "not-sent") return stopFor(decided);
   // Sending the same decision again is safe either way: the host keeps one per gate.
   const outcome = decided.kind === "failed" ? "may not be recorded" : "was not sent";

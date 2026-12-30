@@ -496,7 +496,7 @@ describe("GET /runs/:runId/review (ADR-0123)", () => {
   it("answers 409 with the status when nothing is pending, 403 for another team's caller, 404 for an unknown run", async () => {
     const running = await read(ok({ outcome: "not-pending", view: viewOf(record({ status: { kind: "running" } })) }));
     expect(running.status).toBe(409);
-    expect(await running.json()).toMatchObject({ error: "run-not-suspended", details: { status: "running" } });
+    expect(await running.json()).toMatchObject({ error: "run-not-suspended", message: "Run 'run-1' has no pending review to decide (status 'running')", details: { status: "running" } });
     expect((await read(ok({ outcome: "unauthorized", view: viewOf(record()) }))).status).toBe(403);
     expect((await read(ok({ outcome: "run-unknown" }))).status).toBe(404);
   });
@@ -536,7 +536,9 @@ describe("the review page against the real routes (ADR-0124)", () => {
 
       await hitl.reopen("review");
       const late = await postJson(routes, "/runs/run-1/approve", decisionBodyOf(read.review, decision));
-      expect(decisionAnswerOf(await answered(late))).toEqual({ kind: "not-pending" });
+      const refused = await answered(late);
+      expect(decisionAnswerOf(refused)).toEqual({ kind: "not-pending" });
+      expect(refused).toMatchObject({ status: 409, body: { error: "run-not-suspended", details: { status: "suspended" }, message: expect.stringContaining("has a new one at GET /runs/run-1/review") } });
       expect(await hitl.decisionAt("review")).toBeNull();
     }
   });

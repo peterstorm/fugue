@@ -251,7 +251,11 @@ export interface DecisionStorePort {
     decision: HitlDecision,
     opening?: ReviewOpening,
   ): Promise<Result<ResolvePendingResult, HostError>>;
-  /** The opening the gate is in, or `null` while it takes no decision. Creates nothing. */
+  /**
+   * The opening the gate's pending marker names, or `null` without one: not yet
+   * opened, closed, or consumed. A decided gate keeps it until the resumed run
+   * consumes the decision. Creates nothing.
+   */
   getOpening(runId: RunId, nodeId: NodeId): Promise<Result<ReviewOpening | null, HostError>>;
   getDecision(runId: RunId, nodeId: NodeId): Promise<Result<HitlDecision | null, HostError>>;
   clear(runId: RunId, nodeId: NodeId): Promise<Result<void, HostError>>;

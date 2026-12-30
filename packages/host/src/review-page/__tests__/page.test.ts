@@ -218,10 +218,10 @@ describe("deciding", () => {
     expect(t.shown()).toEqual({ kind: "decided", decision: "approve" });
   });
 
-  it("a gate decided by someone else is not reported as recorded", async () => {
+  it("a decision refused because its review is over is not reported as recorded, nor as if nothing were waiting", async () => {
     const t = await signedIn({ host: [SHOWN, [409, {}]] });
     await t.page.decide(REVIEW, { kind: "approve" });
-    expect(t.shown()).toMatchObject({ kind: "stopped", next: "read-again" });
+    expect(t.shown()).toMatchObject({ kind: "stopped", text: expect.stringContaining("no longer open"), next: "read-again" });
   });
 });
 

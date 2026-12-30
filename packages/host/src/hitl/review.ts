@@ -62,10 +62,11 @@ const sameSuspension = (a: RunView, b: RunView): boolean =>
   suspendedAt(a)?.nodeId === suspendedAt(b)?.nodeId && a.record.updatedAtMs === b.record.updatedAtMs;
 
 /**
- * The status and the checkpoint are two reads, so the run can leave the gate
- * between them. It is then read again from the start: each new turn needs the
- * run to have parked anew, so this ends. A status that did not change over a
- * checkpoint elsewhere (`mismatched`) is a torn record.
+ * The status, the opening and the checkpoint are three reads, so the run can
+ * leave the gate between them. It is then read again from the start: each new
+ * turn needs the run to have parked anew since `earlier`, so this ends. Over an
+ * unchanged status, a gate without an opening is closed, and a checkpoint
+ * elsewhere is a torn record.
  *
  * The opening is read before the output. A gate opens again only after the
  * checkpoint that left it is stored, so an output read later is never older
@@ -77,7 +78,7 @@ const answerReview = async (
   runId: RunId,
   identity: AuthIdentity,
   nowMs: EpochMs,
-  mismatched?: RunView,
+  earlier?: RunView,
 ): Promise<Result<ReviewAnswer, HostError>> => {
   const viewed = await reader.viewRun(runId, nowMs);
   if (!viewed.ok) return viewed;
@@ -87,20 +88,24 @@ const answerReview = async (
   const gate = suspendedAt(view);
   if (gate === undefined) return ok({ outcome: "not-pending", view });
   const { nodeId, prompt } = gate;
-  if (mismatched !== undefined && sameSuspension(mismatched, view)) {
-    return err(internalInvariantViolated(`run '${runId}' is suspended at '${nodeId}' but its checkpoint is not`, { runId, nodeId }));
-  }
+  const unchanged = earlier !== undefined && sameSuspension(earlier, view);
 
   const opening = await reader.decisions.getOpening(runId, nodeId);
   if (!opening.ok) return opening;
-  if (opening.value === null) return ok({ outcome: "not-pending", view });
+  if (opening.value === null) {
+    return unchanged ? ok({ outcome: "not-pending", view }) : answerReview(reader, runId, identity, nowMs, view);
+  }
 
   const stored = await reader.runStore.get(runId);
   if (!stored.ok) return stored;
   if (stored.value === null) return ok({ outcome: "run-unknown" });
   const under = outputUnderReview(stored.value, nodeId);
   if (!under.ok) return under;
-  if (under.value.kind === "elsewhere") return answerReview(reader, runId, identity, nowMs, view);
+  if (under.value.kind === "elsewhere") {
+    return unchanged
+      ? err(internalInvariantViolated(`run '${runId}' is suspended at '${nodeId}' but its checkpoint is not`, { runId, nodeId }))
+      : answerReview(reader, runId, identity, nowMs, view);
+  }
   return ok({
     outcome: "shown",
     review: { runId, dagId: view.record.dagId, nodeId, opening: opening.value, prompt, executesAs: view.executesAs, output: under.value.output },

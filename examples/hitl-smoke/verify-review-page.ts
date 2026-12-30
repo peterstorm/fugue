@@ -168,7 +168,7 @@ try {
   await hostData(`/runs/${third}/approve`, { method: "POST", body: JSON.stringify({ decision: "reroute", targetNodeId: "draft" }) });
   const reopened = await openingAfter(third, read);
   await narrow.getByRole("button", { name: "Approve" }).click();
-  await narrow.getByText("nothing waiting for review").waitFor();
+  await narrow.getByText("This review is no longer open").waitFor();
   check((await openingAfter(third)) === reopened, "a review left open while its run was sent back decides nothing");
   await narrow.goto("about:blank");
   await narrow.goto(reviewUrl(third));
