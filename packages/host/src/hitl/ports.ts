@@ -24,6 +24,7 @@ import type {
   RunMetadata,
   RunNotification,
   RunRecord,
+  ReviewOpening,
 } from "./types.js";
 import type { WorkerStatusUpdate } from "./run-status.js";
 
@@ -234,21 +235,23 @@ export interface HumanReviewNotifierPort {
  * retriable while a delivered review is deduplicated across re-parks.
  */
 export type PendingReview =
-  | { readonly kind: "notification-required"; readonly marker: string }
+  | { readonly kind: "notification-required"; readonly opening: ReviewOpening }
   | { readonly kind: "notified" };
 
 export interface DecisionStorePort {
   preparePending(runId: RunId, nodeId: NodeId): Promise<Result<PendingReview, HostError>>;
   /** Atomically mark the matching pending marker notified after delivery succeeds. */
-  markNotified(runId: RunId, nodeId: NodeId, marker: string): Promise<Result<boolean, HostError>>;
+  markNotified(runId: RunId, nodeId: NodeId, opening: ReviewOpening): Promise<Result<boolean, HostError>>;
   /**
    * First writer wins: the whole decision in one conditional create guarded on
    * the pending marker (AD-9); `already-resolved` returns the winner as stored.
+   * With `opening`, only while the gate is in that opening.
    */
   resolvePending(
     runId: RunId,
     nodeId: NodeId,
     decision: HitlDecision,
+    opening?: ReviewOpening,
   ): Promise<Result<ResolvePendingResult, HostError>>;
   getDecision(runId: RunId, nodeId: NodeId): Promise<Result<HitlDecision | null, HostError>>;
   clear(runId: RunId, nodeId: NodeId): Promise<Result<void, HostError>>;

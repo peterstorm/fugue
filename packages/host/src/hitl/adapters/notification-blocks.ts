@@ -1,7 +1,7 @@
 /**
  * What a run notification says (ADR-0060), as blocks no transport owns, so none
- * can drop part of it. A transport renders the blocks and adds only its own
- * envelope and controls. Pure.
+ * can leave a part out. A transport renders the blocks and adds only its own
+ * envelope and controls; one with a size limit says what it cut. Pure.
  */
 
 import { safeErrorMessage } from "@fuguejs/framework";

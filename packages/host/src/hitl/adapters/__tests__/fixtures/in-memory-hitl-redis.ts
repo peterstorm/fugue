@@ -34,6 +34,23 @@ export type InMemoryHitlRedis = {
   readonly sets: Map<string, Set<string>>;
 };
 
+const setCommandsOver = (sets: Map<string, Set<string>>): Pick<HitlRedisPort, "sAdd" | "sRem" | "sMembers"> => ({
+  async sAdd(key, member) {
+    const set = sets.get(key) ?? new Set<string>();
+    const added = set.has(member) ? 0 : 1;
+    set.add(member);
+    sets.set(key, set);
+    return ok(added);
+  },
+  async sRem(key, member) {
+    const set = sets.get(key);
+    if (set === undefined || !set.delete(member)) return ok(0);
+    if (set.size === 0) sets.delete(key);
+    return ok(1);
+  },
+  async sMembers(key) { return ok([...(sets.get(key) ?? [])]); },
+});
+
 export const createInMemoryHitlRedis = (
   options: {
     /** String keys present before the first command. */
@@ -71,26 +88,13 @@ export const createInMemoryHitlRedis = (
     async compareAndExpire(key, expected) { return ok(kv.get(key) === expected); },
     ...mapGuardedWrites(kv, ({ key, opts }) => onWrite({ command: "setAllIfValues", key, opts })),
     async setNxIfPresent(guard, key, value, opts) {
-      if (!exists(guard)) return ok("not-present");
+      if (!exists(guard) || opts.guardIn?.includes(kv.get(guard) ?? "") === false) return ok("not-present");
       if (kv.has(key)) return ok("exists");
       onWrite({ command: "setNxIfPresent", key, opts });
       kv.set(key, value);
       return ok("created");
     },
-    async sAdd(key, member) {
-      const set = sets.get(key) ?? new Set<string>();
-      const added = set.has(member) ? 0 : 1;
-      set.add(member);
-      sets.set(key, set);
-      return ok(added);
-    },
-    async sRem(key, member) {
-      const set = sets.get(key);
-      if (set === undefined || !set.delete(member)) return ok(0);
-      if (set.size === 0) sets.delete(key);
-      return ok(1);
-    },
-    async sMembers(key) { return ok([...(sets.get(key) ?? [])]); },
+    ...setCommandsOver(sets),
   };
   return { redis, kv, sets };
 };

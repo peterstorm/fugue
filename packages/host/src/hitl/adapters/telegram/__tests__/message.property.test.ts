@@ -63,6 +63,27 @@ describe("notificationTextOf", () => {
     expect(styled(message, "bold")).toEqual(["Human review required", "Output under review:"]);
   });
 
+  it("says a long prompt whole while there is room, and what it cut of the rest when there is none", () => {
+    const prompt = nonEmptyString("p".repeat(2_000));
+    expect(notificationTextOf(reviewNotificationOf({ prompt })).text).toContain(prompt);
+    const crowded = notificationTextOf(reviewNotificationOf({ prompt: nonEmptyString("p".repeat(5_000)), output: "short" }), page);
+    expect(crowded.text).not.toContain("p".repeat(601));
+    expect(styled(crowded, "pre")).toEqual(['"short"']);
+    expect(crowded.text).toContain(`Parts of this message are cut. Read all of it before you decide: ${page("run-1")}`);
+  });
+
+  it.each([undefined, page])("fills the message to its last character before it cuts, review page %p", (reviewPage) => {
+    const textFor = (length: number) => notificationTextOf(reviewNotificationOf({ output: "x".repeat(length) }), reviewPage).text;
+    const room = MESSAGE_CHARS - textFor(0).length;
+    expect(textFor(room)).toHaveLength(MESSAGE_CHARS);
+    expect(textFor(room)).not.toContain("Only the first");
+    for (let over = 1; over <= 300; over += 1) {
+      const text = textFor(room + over);
+      expect(text.length).toBeWithin(MESSAGE_CHARS - 10, MESSAGE_CHARS + 1);
+      expect(text).toContain(` of ${room + over + 2} characters are shown.`);
+    }
+  });
+
   it("leaves the output at least a third of the message, however long everything else is", () => {
     const review = reviewNotificationOf({
       output: "x".repeat(9_000),
@@ -85,6 +106,12 @@ describe("notificationTextOf", () => {
 
 describe("closedTextOf", () => {
   const gate = { runId: "run-1" as RunId, nodeId: "review" as NodeId };
+  it("names the node a run was sent back to as code, not as markup", () => {
+    const closed = closedTextOf({ kind: "decided", decision: { ...gate, action: { kind: "reroute", targetNodeId: "draft" as NodeId }, by: "Ada" } });
+    expect(closed.text).toContain("Sent back to node draft by Ada.");
+    expect(styled(closed, "code")).toEqual(["draft", "run-1", "review"]);
+  });
+
   it("says who decided, or that nobody did, and for which run", () => {
     expect(closedTextOf({ kind: "decided", decision: { ...gate, action: { kind: "reject", reason: "no" }, by: "Ada" } }).text)
       .toBe("Review recorded\n\nRejected by Ada.\n\nrun run-1 · node review");

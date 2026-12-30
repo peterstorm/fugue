@@ -1,6 +1,6 @@
 /** The Bot API client: what it sends, how it reads each answer, and that the token leaves it only towards Telegram. */
 
-import { afterEach, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { ok } from "@fuguejs/framework";
 import { parseTelegramBotToken } from "../../../../domain/telegram-settings.js";
 import { parseTelegramChatId, parseTelegramMessageId } from "../../../../domain/telegram-id.js";
@@ -14,20 +14,17 @@ const MESSAGE = unwrap(parseTelegramMessageId(7));
 const TEXT = { text: "Hi", entities: [{ type: "bold", offset: 0, length: 2 }] } as const;
 const NEVER = new AbortController().signal;
 
-const realFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = realFetch; });
-
 /** Telegram answering each call with the next of `answers`; the last one repeats. */
 const telegram = (...answers: readonly (Response | Error)[]) => {
   const calls: { readonly url: string; readonly body: unknown }[] = [];
   const waits: number[] = [];
-  globalThis.fetch = (async (url: string, init: RequestInit) => {
+  const send = async (url: string, init: RequestInit): Promise<Response> => {
     calls.push({ url, body: JSON.parse(String(init.body)) });
     const answer = answers[Math.min(calls.length, answers.length) - 1];
     if (answer === undefined || answer instanceof Error) throw answer;
     return answer.clone();
-  }) as unknown as typeof fetch;
-  const api = createTelegramApi({ token: unwrap(parseTelegramBotToken(`1:${SECRET}`)), sleep: async (ms) => { waits.push(ms); } });
+  };
+  const api = createTelegramApi({ token: unwrap(parseTelegramBotToken(`1:${SECRET}`)), sleep: async (ms) => { waits.push(ms); }, fetch: send });
   return { api, calls, waits };
 };
 const accepted = (result: unknown) => Response.json({ ok: true, result });
@@ -54,6 +51,11 @@ describe("sending and editing", () => {
     const { api, calls } = telegram(refused(400, "Bad Request: message is not modified: specified new message content is the same"));
     expect(await api.editMessage(CHAT, MESSAGE, TEXT)).toEqual(ok(undefined));
     expect(calls[0]?.body).toMatchObject({ message_id: 7, reply_markup: { inline_keyboard: [] } });
+  });
+
+  it("an edit refused for any other reason is an error", async () => {
+    const { api } = telegram(refused(400, "Bad Request: message to edit not found"));
+    expect(await api.editMessage(CHAT, MESSAGE, TEXT)).toMatchObject({ ok: false, error: { kind: "refused", description: "Bad Request: message to edit not found" } });
   });
 
   it("waits out one short rate limit; a second one, or a long one, is the caller's", async () => {
@@ -98,10 +100,10 @@ describe("getUpdates", () => {
   });
 
   it("ends at once when it is told to stop", async () => {
-    globalThis.fetch = ((_url: string, { signal }: RequestInit) =>
-      new Promise((_resolve, reject) => { signal?.addEventListener("abort", () => reject(signal.reason)); })) as unknown as typeof fetch;
+    const openPoll = (_url: string, { signal }: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => { signal?.addEventListener("abort", () => reject(signal.reason)); });
     const stopping = new AbortController();
-    const polling = createTelegramApi({ token: unwrap(parseTelegramBotToken(`1:${SECRET}`)) }).getUpdates(undefined, stopping.signal);
+    const polling = createTelegramApi({ token: unwrap(parseTelegramBotToken(`1:${SECRET}`)), fetch: openPoll }).getUpdates(undefined, stopping.signal);
     stopping.abort();
     expect(await polling).toMatchObject({ ok: false, error: { kind: "unreachable" } });
   });

@@ -1,7 +1,7 @@
 /**
  * What a review message's buttons carry. Telegram allows 64 bytes, too few for
  * a run and node id, so a button carries its decision and a short random token
- * that the host keeps beside the gate it stands for. The token is no credential:
+ * that the host keeps beside the one opening of the gate it decides. The token is no credential:
  * whoever presses is authorized by their own user id. Pure.
  */
 

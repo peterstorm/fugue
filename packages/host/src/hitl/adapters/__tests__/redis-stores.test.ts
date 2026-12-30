@@ -20,7 +20,7 @@ import { markTeam } from "../../../domain/auth.js";
 import { tenantId } from "../../../domain/tenant.js";
 import type { TenantId } from "../../../domain/tenant.js";
 import { tryRunTimestampMs } from "../../types.js";
-import type { ApprovalRecord, DecidedAction, HitlDecision, QueuedRunRecord, RunRecord, RunTimestampMs, TeamsActivityId } from "../../types.js";
+import type { ApprovalRecord, DecidedAction, HitlDecision, QueuedRunRecord, ReviewOpening, RunRecord, RunTimestampMs, TeamsActivityId } from "../../types.js";
 import { approvalRecordOf } from "../../decision.js";
 import { epochMsOf, durationOfSeconds } from "../../../domain/duration.js";
 import type {
@@ -1450,9 +1450,31 @@ describe("RedisDecisionStore", () => {
     if (!first.ok || first.value.kind !== "notification-required") return;
     // A delivery failure leaves the same durable state retriable.
     expect(await store.preparePending(runId, nodeId)).toEqual(first);
-    expect(await store.markNotified(runId, nodeId, first.value.marker)).toEqual(ok(true));
+    expect(await store.markNotified(runId, nodeId, first.value.opening)).toEqual(ok(true));
     const second = await store.preparePending(runId, nodeId);
     expect(second).toEqual(ok({ kind: "notified" }));
+  });
+
+  it("a decision that names an opening is written at that one alone, whether or not its review was marked delivered", async () => {
+    const store = createRedisDecisionStore(fakeRedis(), TENANT, cfg);
+    const open = async (): Promise<ReviewOpening> => {
+      const pending = await store.preparePending(runId, nodeId);
+      if (!pending.ok || pending.value.kind !== "notification-required") throw new Error("the gate opens");
+      return pending.value.opening;
+    };
+    const first = await open();
+    await store.clear(runId, nodeId);
+    const second = await open();
+    expect(second).not.toBe(first);
+    expect(await store.resolvePending(runId, nodeId, approve, first)).toEqual(ok({ kind: "not-pending" }));
+    expect(await store.resolvePending(runId, nodeId, approve, second)).toEqual(ok({ kind: "accepted" }));
+
+    await store.clear(runId, nodeId);
+    const third = await open();
+    await store.markNotified(runId, nodeId, third);
+    expect(await store.resolvePending(runId, nodeId, approve, second)).toEqual(ok({ kind: "not-pending" }));
+    expect(await store.getDecision(runId, nodeId)).toEqual(ok(null));
+    expect(await store.resolvePending(runId, nodeId, approve, third)).toEqual(ok({ kind: "accepted" }));
   });
 
   it("preparePending applies the configured TTL to the pending marker (SET NX EX)", async () => {
@@ -1761,7 +1783,7 @@ describe("HITL stores — cross-tenant isolation (SECURITY: AD-4 / FR-013 / SC-0
     const aFirst = await a.preparePending(runId, nodeId);
     expect(aFirst.ok && aFirst.value.kind).toBe("notification-required");
     if (!aFirst.ok || aFirst.value.kind !== "notification-required") return;
-    expect(await a.markNotified(runId, nodeId, aFirst.value.marker)).toEqual(ok(true));
+    expect(await a.markNotified(runId, nodeId, aFirst.value.opening)).toEqual(ok(true));
     expect(await a.preparePending(runId, nodeId)).toEqual(ok({ kind: "notified" }));
     const bMark = await b.preparePending(runId, nodeId);
     expect(bMark.ok && bMark.value.kind).toBe("notification-required");

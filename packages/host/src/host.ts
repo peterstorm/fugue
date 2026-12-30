@@ -14,8 +14,6 @@ import { match } from "ts-pattern";
 import { ok, err, runId as makeRunId, safeErrorMessage } from "@fuguejs/framework";
 import type { Result, DagId, CapabilityHandle, GitSha } from "@fuguejs/framework";
 import { tokenDigestPostureOf, type HostConfig } from "./domain/config.js";
-import { botCredentialOf } from "./domain/bot-credential.js";
-import type { BotCredential } from "./domain/bot-credential.js";
 import type { HostState } from "./domain/host-state.js";
 import { booting, bootComplete, beginDrain, drainComplete, redisDied, redisRecovered } from "./domain/host-state.js";
 import type { Registry } from "./domain/registry.js";
@@ -55,7 +53,7 @@ import {
   type AuthorityOverridesSource,
   type CapabilityCatalogInvalid,
 } from "./domain/capability-catalog.js";
-import type { CapabilityCatalog, EntraClientId, IdentityTransports } from "./domain/run-authority-contract.js";
+import type { CapabilityCatalog, IdentityTransports } from "./domain/run-authority-contract.js";
 import { unbrokeredIdentityWarning, undelegatedOverridesWarning, unwiredLegsWarning } from "./domain/authority-legs.js";
 import { createRouter } from "./http/router.js";
 import { configuredReviewPage, reviewPageSettingsOf } from "./http/review-page.js";
@@ -89,8 +87,9 @@ import { createPressHandler } from "./hitl/adapters/telegram/press-handler.js";
 import { createTelegramReviewMessages } from "./hitl/adapters/telegram/review-messages.js";
 import type { TelegramReviewMessages } from "./hitl/adapters/telegram/review-messages.js";
 import { createRedisPollLease, createRedisPostedReviewStore, createRedisPressStore } from "./hitl/adapters/telegram/stores.js";
-import { telegramSettingsOf } from "./domain/telegram-settings.js";
-import type { TelegramFields, TelegramSettings } from "./domain/telegram-settings.js";
+import type { TelegramSettings } from "./domain/telegram-settings.js";
+import { selectHitlNotifierTransport } from "./hitl/notifier-transport.js";
+import type { HitlNotifierSelection } from "./hitl/notifier-transport.js";
 import { createGroupApprovers } from "./hitl/adapters/bot/group-approvers.js";
 import { describeRejectedApproverKey, listedApprovers, parseApproverTeams } from "./hitl/identity.js";
 import type { BotResponse } from "./hitl/adapters/bot/messages-handler.js";
@@ -251,62 +250,6 @@ const warnIdentityTopology = (config: HostConfig, wiring: Pick<RunAuthorityWirin
   if (undelegatedWarning !== undefined) logger.warn(undelegatedWarning);
 };
 
-/**
- * HITL notifier transport (ADR-0060, ADR-0138). Telegram is never configured
- * beside another. Of the Teams ones, precedence: a Bot Framework id with its
- * credential, then `TEAMS_WEBHOOK_URL` (so a webhook beats a bot with none),
- * then a lone `BOT_APP_ID` (disabled, warned once), then unconfigured.
- */
-export type HitlNotifierSelection =
-  | {
-      readonly kind: "bot-framework";
-      readonly appId: EntraClientId;
-      readonly credential: BotCredential;
-      readonly tokenUrl?: string;
-    }
-  | {
-      readonly kind: "webhook";
-      readonly webhookUrl: string;
-      /** `HITL_APPROVAL_BASE_URL`, else `http://localhost:<PORT>`. */
-      readonly approvalBaseUrl: string;
-    }
-  | { readonly kind: "telegram"; readonly settings: TelegramSettings }
-  | {
-      readonly kind: "disabled";
-      readonly reason: "bot-credential-missing" | "unconfigured";
-    };
-
-export const selectHitlNotifierTransport = (
-  config: Pick<
-    HostConfig,
-    | "BOT_APP_ID" | "BOT_APP_CERTIFICATE_PATH" | "BOT_APP_PASSWORD" | "BOT_TOKEN_URL"
-    | "TEAMS_WEBHOOK_URL" | "HITL_APPROVAL_BASE_URL" | "PORT"
-  > & TelegramFields,
-): HitlNotifierSelection => {
-  const telegram = telegramSettingsOf(config);
-  if (telegram.ok && telegram.value !== undefined) return { kind: "telegram", settings: telegram.value };
-  const credential = botCredentialOf(config);
-  if (config.BOT_APP_ID !== undefined && credential.ok) {
-    return {
-      kind: "bot-framework",
-      appId: config.BOT_APP_ID,
-      credential: credential.value,
-      ...(config.BOT_TOKEN_URL !== undefined ? { tokenUrl: config.BOT_TOKEN_URL } : {}),
-    };
-  }
-  if (config.TEAMS_WEBHOOK_URL !== undefined) {
-    return {
-      kind: "webhook",
-      webhookUrl: config.TEAMS_WEBHOOK_URL,
-      approvalBaseUrl: config.HITL_APPROVAL_BASE_URL ?? `http://localhost:${config.PORT}`,
-    };
-  }
-  if (config.BOT_APP_ID !== undefined) {
-    return { kind: "disabled", reason: "bot-credential-missing" };
-  }
-  return { kind: "disabled", reason: "unconfigured" };
-};
-
 /** Refuses the boot when the certificate's file is unusable, rather than the first review card. */
 export const checkBotCertificate = (selection: HitlNotifierSelection, nowMs: number, logger: LogPort): Result<void, HostError> => {
   if (selection.kind !== "bot-framework") return ok(undefined);
@@ -341,13 +284,15 @@ export type HitlWiring =
       readonly teamsBotHandle: TeamsBotHandle | undefined;
     };
 
-interface NotifierWiring {
-  readonly notifier: HumanReviewNotifierPort | undefined;
-  /** What the bot's inbound handler shares with its notifier. */
-  readonly bot?: { readonly conversations: ConversationStorePort; readonly cards: ReviewCards };
-  /** What the Telegram poller shares with its notifier. */
-  readonly telegram?: TelegramWiring;
-}
+/** How a decision made at the review itself comes back; each kind holds what it shares with its notifier. */
+type InboundWiring =
+  | { readonly kind: "webhook"; readonly approvalBaseUrl: string }
+  | { readonly kind: "bot"; readonly selection: BotSelection; readonly conversations: ConversationStorePort; readonly cards: ReviewCards }
+  | ({ readonly kind: "telegram" } & TelegramWiring);
+
+type BotSelection = Extract<HitlNotifierSelection, { readonly kind: "bot-framework" }>;
+
+type NotifierWiring = { readonly kind: "disabled" } | { readonly kind: "wired"; readonly notifier: HumanReviewNotifierPort; readonly inbound: InboundWiring };
 
 interface TelegramWiring {
   readonly api: TelegramApi;
@@ -362,7 +307,7 @@ const wireTelegram = (settings: TelegramSettings, args: Pick<HostHitlArgs, "conf
   const api = createTelegramApi({ token: settings.token });
   const presses = createRedisPressStore(redis, args.routedTenant, kept);
   const store = createRedisPostedReviewStore(redis, args.routedTenant, kept);
-  return { api, presses, messages: createTelegramReviewMessages({ api, presses, store, logger }), settings };
+  return { api, presses, messages: createTelegramReviewMessages({ api, store, logger }), settings };
 };
 
 /** The composition requires a queue backend, so its absence is decided here, once. */
@@ -395,24 +340,34 @@ export const buildHitlNotifier = (
         messages: connector,
         logger: sharedInfra.logger,
       });
-      return { notifier: createBotFrameworkNotifier({ connector, conversations, cards, reviewPage }), bot: { conversations, cards } };
+      return {
+        kind: "wired",
+        notifier: createBotFrameworkNotifier({ connector, conversations, cards, reviewPage }),
+        inbound: { kind: "bot", selection: bot, conversations, cards },
+      };
     })
     .with({ kind: "webhook" }, (webhook): NotifierWiring => ({
+      kind: "wired",
       notifier: createWebhookNotifier(
         { webhookUrl: webhook.webhookUrl, approvalBaseUrl: webhook.approvalBaseUrl, reviewPage },
         fetchWebhookHttp(),
       ),
+      inbound: { kind: "webhook", approvalBaseUrl: webhook.approvalBaseUrl },
     }))
     .with({ kind: "telegram" }, ({ settings }): NotifierWiring => {
       const telegram = wireTelegram(settings, args);
-      return { notifier: createTelegramNotifier({ ...telegram, chats: settings.chats, reviewPage }), telegram };
+      return {
+        kind: "wired",
+        notifier: createTelegramNotifier({ ...telegram, chats: settings.chats, reviewPage }),
+        inbound: { kind: "telegram", ...telegram },
+      };
     })
     .with({ kind: "disabled", reason: "bot-credential-missing" }, (): NotifierWiring => {
       args.logger.warn("BOT_APP_ID is set without exactly one of BOT_APP_CERTIFICATE_PATH and BOT_APP_PASSWORD — Bot Framework transport disabled");
-      return { notifier: undefined };
+      return { kind: "disabled" };
     })
     // Silent: HITL is opt-in.
-    .with({ kind: "disabled", reason: "unconfigured" }, (): NotifierWiring => ({ notifier: undefined }))
+    .with({ kind: "disabled", reason: "unconfigured" }, (): NotifierWiring => ({ kind: "disabled" }))
     .exhaustive();
 };
 
@@ -494,42 +449,38 @@ export const approversOf = (
 };
 
 /** Log the live transport; the in-Teams one also gets its inbound endpoint. */
-const connectInboundTransport = (
-  selection: HitlNotifierSelection,
-  args: HostHitlArgs,
-  service: HitlRunService,
-  bot: NotifierWiring["bot"],
-): TeamsBotHandle | undefined => {
-  const { config, sharedInfra, logger } = args;
-  if (selection.kind === "bot-framework" && bot !== undefined) {
-    const verify = createBotTokenVerifier({ appId: selection.appId });
-    const findApprover = approversOf(selection, config.approvers, logger);
-    logger.info("HITL durable run engine enabled (Bot Framework in-Teams transport)");
-    return (input) =>
-      handleBotActivity(
-        {
-          verify,
-          hitl: service,
-          ...bot,
-          // FR-041: authorized against the run's persisted owning team, as over HTTP.
-          findApprover,
-          // FR-041: routes each team's cards to its own channel.
-          teamChannels: config.HITL_TEAM_CHANNELS,
-          logger: sharedInfra.logger,
-        },
-        input,
-      );
-  }
-  if (selection.kind === "webhook") {
-    logger.info(
-      `HITL durable run engine enabled (Teams webhook transport) — approval base ${selection.approvalBaseUrl}` +
-        (config.HITL_APPROVAL_BASE_URL === undefined
-          ? " (derived localhost default: HITL_APPROVAL_BASE_URL is unset — Review deep-links are unreachable outside the host machine)"
-          : ""),
+const connectBot = (
+  { selection, conversations, cards }: Extract<InboundWiring, { readonly kind: "bot" }>,
+  { config, sharedInfra, logger }: HostHitlArgs,
+  hitl: HitlRunService,
+): TeamsBotHandle => {
+  const verify = createBotTokenVerifier({ appId: selection.appId });
+  const findApprover = approversOf(selection, config.approvers, logger);
+  logger.info("HITL durable run engine enabled (Bot Framework in-Teams transport)");
+  return (input) =>
+    handleBotActivity(
+      {
+        verify,
+        hitl,
+        conversations,
+        cards,
+        // FR-041: authorized against the run's persisted owning team, as over HTTP.
+        findApprover,
+        // FR-041: routes each team's cards to its own channel.
+        teamChannels: config.HITL_TEAM_CHANNELS,
+        logger: sharedInfra.logger,
+      },
+      input,
     );
-  }
-  return undefined;
 };
+
+const announceWebhook = (approvalBaseUrl: string, { config, logger }: HostHitlArgs): void =>
+  logger.info(
+    `HITL durable run engine enabled (Teams webhook transport) — approval base ${approvalBaseUrl}` +
+      (config.HITL_APPROVAL_BASE_URL === undefined
+        ? " (derived localhost default: HITL_APPROVAL_BASE_URL is unset — Review deep-links are unreachable outside the host machine)"
+        : ""),
+  );
 
 /** Started once the engine runs, so a press never finds it missing. */
 const startPolling = (telegram: TelegramWiring, args: HostHitlArgs, service: HitlRunService): TelegramPoller => {
@@ -544,25 +495,41 @@ const startPolling = (telegram: TelegramWiring, args: HostHitlArgs, service: Hit
   });
 };
 
+/** What takes the decisions made at the review itself: the bot's endpoint, the Telegram poller, or neither. */
+type Inbound = { readonly teamsBotHandle?: TeamsBotHandle; readonly poller?: TelegramPoller };
+
+const connectInbound = (
+  inbound: InboundWiring,
+  args: HostHitlArgs,
+  service: HitlRunService,
+): Inbound =>
+  match(inbound)
+    .returnType<Inbound>()
+    .with({ kind: "bot" }, (bot) => ({ teamsBotHandle: connectBot(bot, args, service) }))
+    .with({ kind: "telegram" }, (telegram) => ({ poller: startPolling(telegram, args, service) }))
+    .with({ kind: "webhook" }, ({ approvalBaseUrl }) => {
+      announceWebhook(approvalBaseUrl, args);
+      return {};
+    })
+    .exhaustive();
+
 /**
  * The HITL durable run engine (ADR-0060): enabled with a notifier transport and
  * a queue backend. `humanReview` DAGs run on it and park; others stay inline.
  */
 const wireHitlRunEngine = async (args: HostHitlArgs): Promise<HitlWiring> => {
   const { config, logger, queueBackend } = args;
-  const selection = selectHitlNotifierTransport(config);
-  const { notifier, bot, telegram } = buildHitlNotifier(selection, args);
+  const wired = buildHitlNotifier(selectHitlNotifierTransport(config), args);
 
-  if (notifier === undefined) return { kind: "disabled" };
+  if (wired.kind === "disabled") return wired;
   if (queueBackend === undefined) {
     logger.warn("A HITL notifier is configured but no queue backend was wired — HITL is disabled");
     return { kind: "disabled" };
   }
 
-  const started = await startDurableRunEngine(args, queueBackend, notifier);
-  const engine = { ...started, poller: telegram === undefined ? undefined : startPolling(telegram, args, started.service) };
-  const teamsBotHandle = connectInboundTransport(selection, args, engine.service, bot);
-  return { kind: "enabled", engine, teamsBotHandle };
+  const started = await startDurableRunEngine(args, queueBackend, wired.notifier);
+  const { teamsBotHandle, poller } = connectInbound(wired.inbound, args, started.service);
+  return { kind: "enabled", engine: { ...started, poller }, teamsBotHandle };
 };
 
 const routerHitlDeps = (hitl: HitlWiring): Pick<RouterDeps, "hitl" | "teamsBot"> =>

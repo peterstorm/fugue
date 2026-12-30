@@ -177,12 +177,12 @@ export type RedisPort = {
     guards: readonly [RedisValueGuard, ...RedisValueGuard[]],
     writes: readonly [RedisGuardedWrite, ...RedisGuardedWrite[]],
   ) => Promise<Result<boolean, HostError>>;
-  /** Atomically: `guardKey` must exist, and `key` is created only if absent. */
+  /** Atomically: `guardKey` must exist, holding one of `guardIn` when given, and `key` is created only if absent. */
   readonly setNxIfPresent?: (
     guardKey: string,
     key: string,
     value: string,
-    opts: { expiresInSec: number },
+    opts: { readonly expiresInSec: number; readonly guardIn?: readonly string[] | undefined },
   ) => Promise<Result<"not-present" | "created" | "exists", HostError>>;
   /** Read every field of a hash. An absent key yields an empty record, not an error. */
   readonly hGetAll?: (key: string) => Promise<Result<Readonly<Record<string, string>>, HostError>>;

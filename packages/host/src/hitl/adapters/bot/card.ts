@@ -6,7 +6,7 @@
  */
 
 import type { ReviewNotification } from "../../types.js";
-import { adaptiveCard, openReviewAction, reviewCardBody } from "../notification-content.js";
+import { adaptiveCard, markdownOf, openReviewAction, reviewCardBody } from "../notification-content.js";
 import type { ReviewPageLink } from "../notification-blocks.js";
 import { closedReviewOf } from "../review-outcome.js";
 import type { ReviewOutcome, ShownDecision } from "../review-outcome.js";
@@ -48,10 +48,10 @@ export const buildReviewCard = (n: ReviewNotification, page?: ReviewPageLink): u
 
 /** Replaces the review card, and its buttons, with how its review ended. */
 export const buildClosedCard = (outcome: ReviewOutcome): unknown => {
-  const { title, text, runId, nodeId } = closedReviewOf(outcome);
+  const { title, spans, runId, nodeId } = closedReviewOf(outcome);
   return adaptiveCard([
     { type: "TextBlock", size: "Large", weight: "Bolder", text: title },
-    { type: "TextBlock", wrap: true, text },
+    { type: "TextBlock", wrap: true, text: markdownOf(spans) },
     { type: "TextBlock", isSubtle: true, wrap: true, text: `run \`${runId}\` · node \`${nodeId}\`` },
   ]);
 };

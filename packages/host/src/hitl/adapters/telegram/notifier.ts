@@ -53,13 +53,13 @@ const postReview = async (
   { api, presses, messages }: TelegramNotifierDeps,
   chat: TelegramChatId,
   text: TelegramText,
-  { runId, nodeId }: ReviewNotification,
+  { runId, nodeId, opening }: ReviewNotification,
 ): Promise<Result<void, HostError>> => {
-  const token = await presses.issue({ runId, nodeId });
+  const token = await presses.issue({ runId, nodeId, opening });
   if (!token.ok) return token;
   const sent = await api.sendMessage(chat, text, buttonsOf(token.value));
   if (!sent.ok) return err(notificationFailed("Telegram send", sent.error));
-  await messages.keep({ runId, nodeId }, sent.value === undefined ? undefined : { chat, message: sent.value, token: token.value });
+  await messages.keep({ runId, nodeId }, sent.value === undefined ? undefined : { chat, message: sent.value });
   return ok(undefined);
 };
 

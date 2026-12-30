@@ -12,11 +12,13 @@ import type { MemoryRedisPort } from "../../../../adapters/__tests__/fixtures/me
 import { markTeam } from "../../../../domain/auth.js";
 import { durationOfMs, epochMsOf } from "../../../../domain/duration.js";
 import type { HostError } from "../../../../domain/host-error.js";
-import { parseTelegramMessageId } from "../../../../domain/telegram-id.js";
+import { parseTelegramMessageId, parseTelegramUserId } from "../../../../domain/telegram-id.js";
 import { parseTelegramApprovers, parseTelegramChats } from "../../../../domain/telegram-settings.js";
 import { approvalServiceOver, suspendedRecord } from "../../../__tests__/fixtures/approval-service.js";
 import type { ApprovalService } from "../../../__tests__/fixtures/approval-service.js";
 import { unwrap } from "../../../__tests__/fixtures/identity-generators.js";
+import { telegramPresserIn } from "../../../identity.js";
+import { parseTelegramPressId } from "../../../types.js";
 import type { RunMetadata } from "../../../types.js";
 import { reviewNotificationOf, RUN_FAILED_NOTICE } from "../../__tests__/fixtures/run-notifications.js";
 import { tenantOf, warningLogger } from "../../bot/__tests__/fixtures/review-cards.js";
@@ -38,18 +40,22 @@ const REFUSED: TelegramFailure = { kind: "refused", status: 400, description: "B
 const fakeTelegram = () => {
   const messages: { chat: number; text: string; buttons: readonly TelegramButton[] }[] = [];
   const answers: { readonly text: string; readonly prominence: string }[] = [];
-  const down = { send: false };
+  /** `lost`: the message arrives, and the answer that says so does not. */
+  const down: { send: false | "refused" | "lost"; edit: boolean; answer: boolean } = { send: false, edit: false, answer: false };
   const api: Omit<TelegramApi, "getUpdates"> = {
     sendMessage: async (chat, { text }, buttons) => {
-      if (down.send) return err(REFUSED);
+      if (down.send === "refused") return err(REFUSED);
       messages.push({ chat, text, buttons });
+      if (down.send === "lost") return err({ kind: "unreachable", cause: "TimeoutError" });
       return ok(unwrap(parseTelegramMessageId(messages.length)));
     },
     editMessage: async (_chat, message, { text }) => {
+      if (down.edit) return err(REFUSED);
       Object.assign(messages[message - 1] ?? {}, { text, buttons: [] });
       return ok(undefined);
     },
     answerPress: async (_press, text, prominence) => {
+      if (down.answer) throw new Error("no answer");
       answers.push({ text, prominence });
       return ok(undefined);
     },
@@ -57,34 +63,45 @@ const fakeTelegram = () => {
   return { api, messages, answers, down };
 };
 
-const flow = ({ record = suspendedRecord(), redis = createMemoryRedis().port, hitl = approvalServiceOver(record) }: {
+const page = (runId: RunId): string => `https://fugue.example.com/review?run=${runId}`;
+
+const flow = ({ record = suspendedRecord(), redis = createMemoryRedis().port, hitl = approvalServiceOver(record), reviewPage }: {
   readonly record?: RunMetadata | null;
   readonly redis?: MemoryRedisPort;
   readonly hitl?: ApprovalService;
+  readonly reviewPage?: typeof page;
 } = {}) => {
   const telegram = fakeTelegram();
   const { logger, warnings } = warningLogger();
   const kept = { ttlSec: 600 };
   const presses = createRedisPressStore(redis, tenantOf("tenant-a"), kept);
-  const messages = createTelegramReviewMessages({ api: telegram.api, presses, store: createRedisPostedReviewStore(redis, tenantOf("tenant-a"), kept), logger });
-  const notifier = createTelegramNotifier({ api: telegram.api, presses, messages, chats: unwrap(parseTelegramChats({ sales: CHAT })) });
+  const messages = createTelegramReviewMessages({ api: telegram.api, store: createRedisPostedReviewStore(redis, tenantOf("tenant-a"), kept), logger });
+  const notifier = createTelegramNotifier({ api: telegram.api, presses, messages, chats: unwrap(parseTelegramChats({ sales: CHAT })), reviewPage });
+  /** Asks for the review the gate now waits for. */
+  const ask = async () => notifier.notify(reviewNotificationOf({ opening: await hitl.openingAt(GATE.nodeId) }));
   const approvers = unwrap(parseTelegramApprovers({ [LISTED]: ["sales"], [OTHER_TEAMS]: ["ops"] }));
   const handle = createPressHandler({ api: telegram.api, presses, messages, hitl, approvers, logger });
 
-  const button = (label: string): string => telegram.messages[0]?.buttons.find(({ text }) => text.includes(label))?.data ?? "no such button";
+  const button = (label: string, message = 0): string => telegram.messages[message]?.buttons.find(({ text }) => text.includes(label))?.data ?? "no such button";
   /** What Telegram delivers when `from` presses the button carrying `data`. */
   const press = (data: string, { from = LISTED, id = "press-1" }: { readonly from?: number; readonly id?: string } = {}) =>
     handle({
       updateId: 1,
       press: { id, from: { id: from, is_bot: false, first_name: "Ada", last_name: "Lovelace" }, data, message: { message_id: 1, date: 0, chat: { id: CHAT, type: "group" } } },
     });
-  return { ...telegram, hitl, notifier, warnings, handle, button, press };
+  return { ...telegram, hitl, approvers, notifier, ask, warnings, handle, button, press };
+};
+
+/** A Redis that loses where each message was posted, and nothing else. */
+const messagesNotKept = (): MemoryRedisPort => {
+  const redis = createMemoryRedis().port;
+  return { ...redis, setNx: async (key, value, opts) => (key.includes(":messages:") ? err(DOWN) : redis.setNx(key, value, opts)) };
 };
 
 /** Posted, and ready to be pressed. */
 const postedFlow = async (options: Parameters<typeof flow>[0] = {}) => {
   const posted = flow(options);
-  expect(await posted.notifier.notify(reviewNotificationOf())).toEqual(ok(undefined));
+  expect(await posted.ask()).toEqual(ok(undefined));
   return posted;
 };
 
@@ -104,17 +121,24 @@ describe("a review is posted", () => {
 
   it("a refusal says why, for the hook to try again", async () => {
     const { notifier, down } = flow();
-    down.send = true;
+    down.send = "refused";
     expect(await notifier.notify(reviewNotificationOf())).toEqual(err({
       kind: "notification-failed",
       operation: "Telegram send: Telegram refused: HTTP 400, Bad Request: chat not found",
     }));
   });
 
-  it("a notice has no buttons", async () => {
-    const { notifier, messages } = flow();
-    await notifier.notify(RUN_FAILED_NOTICE);
+  it("a notice has no buttons, and one that cannot be sent says why", async () => {
+    const { notifier, messages, down } = flow();
+    expect(await notifier.notify(RUN_FAILED_NOTICE)).toEqual(ok(undefined));
     expect(messages).toMatchObject([{ chat: CHAT, buttons: [] }]);
+    down.send = "refused";
+    expect(await notifier.notify(RUN_FAILED_NOTICE)).toMatchObject({ error: { kind: "notification-failed", operation: expect.stringContaining("chat not found") } });
+  });
+
+  it("with the review page's link, when the host has one", async () => {
+    const { messages } = await postedFlow({ reviewPage: page });
+    expect(messages[0]?.text).toContain(page(GATE.runId));
   });
 });
 
@@ -131,12 +155,13 @@ describe("a listed user presses", () => {
     expect(messages[0]?.buttons).toEqual([]);
   });
 
-  it("the same press delivered twice decides once", async () => {
-    const { press, button, hitl } = await postedFlow();
+  it("the same press delivered twice decides once, and is audited as the one it is", async () => {
+    const { press, button, hitl, messages } = await postedFlow();
     const data = button("Approve");
     await press(data);
     await press(data);
-    expect(hitl.audited.map(({ outcome }) => outcome)).toEqual(["accepted"]);
+    expect(hitl.audited.map(({ outcome }) => outcome)).toEqual(["accepted", "duplicate"]);
+    expect(messages[0]?.text).toContain("Approved by Ada Lovelace.");
   });
 
   it("delivered again before its message was closed, it is the same decision, and the message is closed then", async () => {
@@ -144,21 +169,12 @@ describe("a listed user presses", () => {
     const data = interrupted.button("Approve");
     // As after a host killed right after the decision: recorded, and nothing shown.
     await interrupted.hitl.recordApproval(GATE.runId, {
-      channel: "telegram", presser: { kind: "telegram-approver", telegramUserId: LISTED as never, canRunDag: () => true },
-      telegramPressId: "press-1" as never, gate: { kind: "named", nodeId: GATE.nodeId }, action: { kind: "approve" },
+      channel: "telegram", presser: telegramPresserIn(interrupted.approvers, unwrap(parseTelegramUserId(LISTED))),
+      telegramPressId: unwrap(parseTelegramPressId("press-1")), gate: { kind: "named", nodeId: GATE.nodeId }, action: { kind: "approve" },
     });
     await interrupted.press(data);
     expect(interrupted.hitl.audited.map(({ outcome }) => outcome)).toEqual(["accepted", "duplicate"]);
     expect(interrupted.messages[0]?.text).toContain("Approved by Ada Lovelace.");
-  });
-
-  it("a button of a review that is over decides nothing, even while the gate is open again", async () => {
-    const { press, button, hitl, notifier, answers } = await postedFlow();
-    const data = button("Approve");
-    await notifier.showExpired?.(GATE);
-    await press(data);
-    expect(hitl.requests).toEqual([]);
-    expect(answers).toEqual([{ text: "This review is no longer open.", prominence: "alert" }]);
   });
 
   it("at a gate somebody else decided, is told so and changes nothing", async () => {
@@ -169,6 +185,33 @@ describe("a listed user presses", () => {
     expect((await hitl.decisionAt("review"))?.channel).toBe("http");
     expect(answers).toEqual([{ text: "This review is no longer open.", prominence: "alert" }]);
     expect(messages[0]?.text).toBe(before);
+  });
+});
+
+describe("a gate opened again, by a run sent back to it", () => {
+  it.each<[string, { readonly redis?: () => MemoryRedisPort; readonly send?: "lost"; readonly edit?: true }, string | undefined]>([
+    ["whose message was closed", {}, undefined],
+    ["whose message could not be closed", { edit: true }, "a finished review's message still looks open in Telegram"],
+    ["whose message could not be kept", { redis: messagesNotKept }, "the review message was posted, but only a click on it will update it"],
+    ["whose message arrived although its send failed", { send: "lost" }, undefined],
+  ])("is not decided by a button of the earlier review %s, and is by its own", async (_which, { redis, send = false, edit = false }, warned) => {
+    const { hitl, ask, button, press, answers, down, notifier, warnings } = flow(redis === undefined ? {} : { redis: redis() });
+    Object.assign(down, { send, edit });
+    expect((await ask()).ok).toBe(send === false);
+    const old = button("Approve");
+    await notifier.showExpired?.(GATE);
+    if (warned !== undefined) expect(warnings[0]?.message).toBe(`hitl/telegram: ${warned}`);
+
+    Object.assign(down, { send: false, edit: false });
+    await hitl.reopen(GATE.nodeId);
+    expect(await ask()).toEqual(ok(undefined));
+    await press(old);
+    expect(await hitl.decisionAt(GATE.nodeId)).toBeNull();
+    expect(hitl.audited).toMatchObject([{ outcome: "not-pending", channel: "telegram" }]);
+    expect(answers).toEqual([{ text: "This review is no longer open.", prominence: "alert" }]);
+
+    await press(button("Reject", 1), { id: "press-2" });
+    expect(await hitl.decisionAt(GATE.nodeId)).toMatchObject({ action: { kind: "reject" } });
   });
 });
 
@@ -219,9 +262,13 @@ describe("a press that could not be decided", () => {
     expect(answers).toEqual([{ text: "The decision could not be recorded. Please press again in a moment.", prominence: "alert" }]);
   });
 
-  it("a throw is logged and given up", async () => {
+  it("a throw is given up and its presser told, even when telling them throws too", async () => {
     const throwing: ApprovalService = { ...approvalServiceOver(suspendedRecord()), recordApproval: async () => { throw new Error("boom"); } };
-    const { press, button } = await postedFlow({ hitl: throwing });
+    const { press, button, answers, down, warnings } = await postedFlow({ hitl: throwing });
+    expect(await press(button("Approve"))).toBe("handled");
+    expect(answers).toEqual([{ text: "The decision could not be recorded. Please press again in a moment.", prominence: "alert" }]);
+    expect(warnings).toEqual([]);
+    down.answer = true;
     expect(await press(button("Approve"))).toBe("handled");
   });
 });
@@ -251,7 +298,7 @@ describe("the message once its review is over", () => {
     decision: {
       ...(channel === "http"
         ? { channel, approver: { kind: "admin" } } as const
-        : { channel, approver: { kind: "telegram-user", telegramUserId: LISTED as never }, telegramPressId: "press-1" as never } as const),
+        : { channel, approver: { kind: "telegram-user", telegramUserId: unwrap(parseTelegramUserId(LISTED)) }, telegramPressId: unwrap(parseTelegramPressId("press-1")) } as const),
       action: { kind: "approve" } as const,
       decidedAtMs: epochMsOf(1),
     },
@@ -273,6 +320,13 @@ describe("the message once its review is over", () => {
     await shown.notifier.showDecision?.(decided("telegram"));
     expect(shown.messages[0]?.text).toContain("Approved by Ada Lovelace.");
     expect(shown.warnings).toEqual([]);
+  });
+
+  it("is closed by the press on it although it was never kept", async () => {
+    const { press, button, messages, warnings } = await postedFlow({ redis: messagesNotKept() });
+    expect(warnings).toMatchObject([{ message: "hitl/telegram: the review message was posted, but only a click on it will update it" }]);
+    await press(button("Approve"));
+    expect(messages[0]).toMatchObject({ buttons: [], text: expect.stringContaining("Approved by Ada Lovelace.") });
   });
 
   it("says that nobody decided in time", async () => {

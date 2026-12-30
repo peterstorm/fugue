@@ -37,7 +37,7 @@ const RUN_UNKNOWN: ApprovalAnswer = { outcome: "run-unknown" };
 
 /** The gate named, or the node the run is suspended at; `undefined` when parked at no gate. */
 const gateNodeOf = (gate: DecisionGate, view: RunView): NodeId | undefined => {
-  if (gate.kind === "named") return gate.nodeId;
+  if (gate.kind !== "current") return gate.nodeId;
   const { status } = view.record;
   return status.kind === "suspended" ? status.nodeId : undefined;
 };
@@ -57,7 +57,7 @@ const decideAtRun = async (
   if (attempt.kind === "unauthorized") return ok({ outcome: "unauthorized", attempt, view });
   const nodeId = gateNodeOf(attempt.gate, view);
   if (nodeId === undefined) return ok({ outcome: "not-pending", attempt, view });
-  const resolved = await ctx.decisions.resolvePending(runId, nodeId, decisionOf(attempt, decidedAtMs));
+  const resolved = await ctx.decisions.resolvePending(runId, nodeId, decisionOf(attempt, decidedAtMs), attempt.gate.kind === "opening" ? attempt.gate.opening : undefined);
   if (!resolved.ok) return resolved;
   const outcome = classifyDecisionAttempt(attempt, resolved.value);
   return ok({ outcome, attempt, view, nodeId });

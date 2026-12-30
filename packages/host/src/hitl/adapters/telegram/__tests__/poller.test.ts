@@ -7,6 +7,7 @@ import type { Result } from "@fuguejs/framework";
 import { createMemoryRedis } from "../../../../adapters/__tests__/fixtures/memory-redis.js";
 import { durationOfMs } from "../../../../domain/duration.js";
 import type { HostError } from "../../../../domain/host-error.js";
+import type { LogPort } from "../../../../ports.js";
 import { tenantOf } from "../../bot/__tests__/fixtures/review-cards.js";
 import type { PollLeasePort, TelegramApi, TelegramFailure, TelegramUpdate } from "../ports.js";
 import type { PressResult } from "../press-handler.js";
@@ -30,7 +31,7 @@ const telegramHolding = (ids: readonly number[]) => {
     if (!stop.aborted) await new Promise<void>((resolve) => stop.addEventListener("abort", () => resolve()));
     return err({ kind: "unreachable", cause: "AbortError" });
   };
-  return { api: { getUpdates }, asked, answers, held: () => held };
+  return { api: { getUpdates }, asked, answers, held: () => held, receive: (id: number) => { held = [...held, id]; } };
 };
 
 const until = async (reached: () => boolean): Promise<void> => {
@@ -41,16 +42,19 @@ const until = async (reached: () => boolean): Promise<void> => {
 const polling = (telegram: ReturnType<typeof telegramHolding>, results: (id: number, nth: number) => PressResult | Promise<PressResult> = () => "handled", lease: PollLeasePort = FREE) => {
   const handled: number[] = [];
   const pauses: number[] = [];
+  const errors: { readonly message: string; readonly data?: Readonly<Record<string, unknown>> | undefined }[] = [];
+  const logger: LogPort = { info: () => {}, warn: () => {}, error: (message, data) => { errors.push({ message, data }); } };
   const poller = startTelegramPoller({
     api: telegram.api,
     lease,
+    logger,
     handle: async ({ updateId }) => {
       handled.push(updateId);
       return results(updateId, handled.filter((id) => id === updateId).length);
     },
     pause: async (ms) => { pauses.push(ms); await Bun.sleep(0); },
   });
-  return { poller, handled, pauses };
+  return { poller, handled, pauses, errors };
 };
 
 describe("acknowledging", () => {
@@ -102,17 +106,45 @@ describe("acknowledging", () => {
 });
 
 describe("when Telegram or Redis is away", () => {
-  it("waits longer each time, as long as Telegram asks, and starts over once it works", async () => {
+  it("waits longer each time, as long as Telegram asks, and says what is wrong", async () => {
     const telegram = telegramHolding([]);
     telegram.answers.push(
       { kind: "unreachable", cause: "ConnectionRefused" },
       { kind: "refused", status: 429, description: "Too Many Requests", retryAfter: durationOfMs(30_000) },
       { kind: "refused", status: 409, description: "Conflict: terminated by other getUpdates request" },
     );
-    const { poller, pauses } = polling(telegram);
+    const { poller, pauses, errors } = polling(telegram);
     await until(() => telegram.asked.length === 4);
     await poller.stop();
     expect(pauses).toEqual([1_000, 30_000, 4_000]);
+    const message = "hitl/telegram: presses are not being received";
+    expect(errors).toEqual([
+      { message, data: { error: "Telegram did not answer (ConnectionRefused)" } },
+      { message, data: { error: "Telegram refused: HTTP 429, Too Many Requests" } },
+      { message, data: { error: "Telegram refused: HTTP 409, Conflict: terminated by other getUpdates request" } },
+    ]);
+  });
+
+  it("starts over at the shortest wait after one poll that worked", async () => {
+    const telegram = telegramHolding([]);
+    const away: TelegramFailure = { kind: "unreachable", cause: "ConnectionRefused" };
+    const answers: Result<readonly TelegramUpdate[], TelegramFailure>[] = [err(away), ok([]), err(away)];
+    const { poller, pauses } = polling({ ...telegram, api: { getUpdates: async (from, stop) => answers.shift() ?? telegram.api.getUpdates(from, stop) } });
+    await until(() => telegram.asked.length === 1);
+    await poller.stop();
+    expect(pauses).toEqual([1_000, 1_000]);
+  });
+
+  it("a wait of its own ends when the host stops", async () => {
+    const telegram = telegramHolding([]);
+    telegram.answers.push({ kind: "refused", status: 429, description: "Too Many Requests", retryAfter: durationOfMs(60_000) });
+    const poller = startTelegramPoller({ api: telegram.api, lease: FREE, handle: async () => "handled" });
+    await until(() => telegram.asked.length === 1);
+    await Bun.sleep(5);
+    const from = performance.now();
+    await poller.stop();
+    expect(performance.now() - from).toBeLessThan(1_000);
+    expect(telegram.asked).toHaveLength(1);
   });
 
   it("asks Telegram nothing while the lease cannot be read, and goes on when a port throws", async () => {
@@ -127,11 +159,27 @@ describe("when Telegram or Redis is away", () => {
         return ok(true);
       },
     };
-    const { poller, handled, pauses } = polling(telegram, () => "handled", lease);
+    const { poller, handled, pauses, errors } = polling(telegram, () => "handled", lease);
     await until(() => telegram.held().length === 0);
     await poller.stop();
     expect(pauses).toEqual([1_000, 2_000]);
     expect(handled).toEqual([5]);
+    expect(errors).toMatchObject([
+      { message: "hitl/telegram: presses are not being received — the polling lease could not be read" },
+      { message: "hitl/telegram: polling failed", data: { error: "boom" } },
+    ]);
+  });
+
+  it("a lease that cannot be read between two presses leaves the second to be sent again", async () => {
+    const telegram = telegramHolding([5, 6]);
+    let turns = 0;
+    // Read for the poll and the first press, then once not.
+    const lease: PollLeasePort = { ...FREE, hold: async () => { turns += 1; return turns === 3 ? err(DOWN) : ok(true); } };
+    const { poller, handled } = polling(telegram, () => "handled", lease);
+    await until(() => telegram.held().length === 0);
+    await poller.stop();
+    expect(handled).toEqual([5, 6]);
+    expect(telegram.asked.slice(0, 3)).toEqual([undefined, 6, 7]);
   });
 
   test("the wait never falls short of what was asked, nor passes a minute unasked", async () => {
@@ -160,9 +208,11 @@ describe("two hosts, one bot", () => {
     expect(telegram.asked).toHaveLength(1);
     expect(new Set(second.pauses)).toEqual(new Set([5_000]));
 
+    telegram.receive(5);
     await first.poller.stop();
-    await until(() => telegram.asked.length === 2);
+    await until(() => telegram.held().length === 0);
     await second.poller.stop();
+    expect([first.handled, second.handled]).toEqual([[], [5]]);
   });
 
   it("a killed host's turn ends with its lease, and no one but the holder can renew or end it", async () => {

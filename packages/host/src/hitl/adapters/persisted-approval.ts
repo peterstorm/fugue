@@ -20,7 +20,7 @@ import type { ApprovalChannel, HttpApproverRef, TeamsActivityId, TeamsApproverRe
 export const brandedId = <T>(parse: (s: string) => Result<T, string>): z.ZodType<T> =>
   z.string().transform((value, context) => {
     const parsed = parse(value);
-    if (parsed.ok) return parsed.value;
+    if (parsed.ok) return parsed.value; // unread-failure: the issue must not echo stored data
     context.addIssue({ code: "custom", message: "value is not a valid branded id" });
     return z.NEVER;
   });
@@ -32,7 +32,7 @@ export const RunIdSchema: z.ZodType<RunId> = brandedId(tryRunId);
 export const parsedBy = <T>(parse: (raw: unknown) => Result<T, unknown>, what: string): z.ZodType<T> =>
   z.unknown().transform((raw, context) => {
     const parsed = parse(raw);
-    if (parsed.ok) return parsed.value;
+    if (parsed.ok) return parsed.value; // unread-failure: the issue must not echo stored data
     context.addIssue({ code: "custom", message: `${what} is invalid` });
     return z.NEVER;
   });
@@ -73,7 +73,7 @@ const approvalChannelShapes = {
 /**
  * One strict object per `ApprovalChannel` variant, each with `fields` beside it,
  * so no persisted value pairs a channel with another's approver. The one place
- * that lists the channels: a store that left one out would refuse its own writes.
+ * that lists the channels.
  */
 export const persistedPerChannel = <F extends z.ZodRawShape>(fields: F) =>
   z.discriminatedUnion("channel", [
@@ -81,3 +81,8 @@ export const persistedPerChannel = <F extends z.ZodRawShape>(fields: F) =>
     z.strictObject({ ...approvalChannelShapes.teams, ...fields }),
     z.strictObject({ ...approvalChannelShapes.telegram, ...fields }),
   ]);
+
+/** Fails to compile while a channel is missing from the list above: a store would then refuse its own writes. */
+type ListedChannel = z.output<ReturnType<typeof persistedPerChannel<Record<never, never>>>>["channel"];
+const channelsListed: [Exclude<ApprovalChannel["channel"], ListedChannel>] extends [never] ? true : never = true;
+void channelsListed;

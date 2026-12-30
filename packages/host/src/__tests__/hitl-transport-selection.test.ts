@@ -1,5 +1,5 @@
 /**
- * Boot-time HITL notifier transport selection (host.ts
+ * Boot-time HITL notifier transport selection (`hitl/notifier-transport.ts`
  * `selectHitlNotifierTransport`, architecture-tech-lead-1 of review run
  * run.vtN26syQLu).
  *
@@ -22,7 +22,8 @@
  */
 
 import { afterEach, describe, it, expect } from "bun:test";
-import { approversOf, selectHitlNotifierTransport } from "../host.js";
+import { approversOf } from "../host.js";
+import { selectHitlNotifierTransport } from "../hitl/notifier-transport.js";
 import { parseApproverGroups } from "../domain/approver-groups.js";
 import { approverSourceOf } from "../domain/approver-source.js";
 import type { ApproverSettings } from "../domain/approver-source.js";
@@ -39,6 +40,7 @@ type SelectionConfig = Parameters<typeof selectHitlNotifierTransport>[0];
 const base = (overrides: Partial<SelectionConfig> = {}): SelectionConfig => ({
   PORT: 8080,
   BOT_APP_ID: undefined,
+  telegram: undefined,
   ...overrides,
 });
 
@@ -132,14 +134,11 @@ describe("selectHitlNotifierTransport (boot wiring, ADR-0060)", () => {
 
   it("complete Telegram settings select Telegram (ADR-0138)", () => {
     const settings = {
-      HITL_TELEGRAM_BOT_TOKEN: unwrap(parseTelegramBotToken("1:AA")),
-      HITL_TELEGRAM_CHATS: unwrap(parseTelegramChats({ sales: 42 })),
-      HITL_TELEGRAM_APPROVERS: unwrap(parseTelegramApprovers({ "7": ["sales"] })),
+      token: unwrap(parseTelegramBotToken("1:AA")),
+      chats: unwrap(parseTelegramChats({ sales: 42 })),
+      approvers: unwrap(parseTelegramApprovers({ "7": ["sales"] })),
     };
-    expect(selectHitlNotifierTransport(base(settings))).toEqual({
-      kind: "telegram",
-      settings: { token: settings.HITL_TELEGRAM_BOT_TOKEN, chats: settings.HITL_TELEGRAM_CHATS, approvers: settings.HITL_TELEGRAM_APPROVERS },
-    });
+    expect(selectHitlNotifierTransport(base({ telegram: settings }))).toEqual({ kind: "telegram", settings });
   });
 
   it("no transport configured → disabled/unconfigured (HITL stays off)", () => {

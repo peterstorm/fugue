@@ -11,6 +11,8 @@
 import { z } from "zod";
 import { match } from "ts-pattern";
 import { safeErrorMessage } from "@fuguejs/framework";
+import type { RunId } from "@fuguejs/framework";
+import { formatHostError } from "../../../domain/host-error.js";
 import type { HostError } from "../../../domain/host-error.js";
 import { parseTelegramChatId, parseTelegramMessageId, parseTelegramUserId } from "../../../domain/telegram-id.js";
 import type { TelegramUserId } from "../../../domain/telegram-id.js";
@@ -33,7 +35,7 @@ import type { TelegramReviewMessages } from "./review-messages.js";
 
 interface PressHandlerDeps {
   readonly api: Pick<TelegramApi, "answerPress">;
-  readonly presses: Pick<PressStorePort, "gateOf">;
+  readonly presses: Pick<PressStorePort, "reviewOf">;
   readonly messages: Pick<TelegramReviewMessages, "showDecision">;
   readonly hitl: Pick<HitlRunService, "recordApproval">;
   readonly approvers: TelegramApprovers;
@@ -77,7 +79,7 @@ const reviewPressOf = ({ id, from, message }: CallbackQuery, press: Press): Revi
   userId: from.id,
   name: [from.first_name, from.last_name].filter((part) => part !== undefined && part !== "").join(" ") || `telegram user ${from.id}`,
   press,
-  posted: message === undefined ? undefined : { chat: message.chat.id, message: message.message_id, token: press.token },
+  posted: message === undefined ? undefined : { chat: message.chat.id, message: message.message_id },
 });
 
 const NOT_RECORDED = "The decision could not be recorded. Please press again in a moment.";
@@ -90,9 +92,9 @@ const answer = async ({ api, logger }: PressHandlerDeps, id: TelegramPressId, te
 };
 
 /** Only an outage is worth sending the press again for: any other fault would meet it again, and block every press behind it. */
-const afterFailure = async (deps: PressHandlerDeps, { id }: ReviewPress, error: HostError, gate?: ReviewGate): Promise<PressResult> => {
+const afterFailure = async (deps: PressHandlerDeps, { id }: ReviewPress, error: HostError, runId?: RunId): Promise<PressResult> => {
   const retried = error.kind === "redis-unavailable";
-  logWithoutThrowing(deps.logger, "error", "hitl/telegram: a decision was not recorded", { ...gate, error: error.kind, retried });
+  logWithoutThrowing(deps.logger, "error", "hitl/telegram: a decision was not recorded", { ...(runId === undefined ? {} : { runId }), error: formatHostError(error), retried });
   if (retried) return "retry";
   await answer(deps, id, NOT_RECORDED, "alert");
   return "handled";
@@ -107,33 +109,39 @@ const replyTo = (recorded: ApprovalAnswer, { press }: ReviewPress, { nodeId }: R
 
 /** The only place a refused presser and an unknown run are told apart. The user id is in the audit record, not here. */
 const warnRefused = ({ logger, approvers }: PressHandlerDeps, { userId }: ReviewPress, { runId }: ReviewGate, { outcome }: ApprovalAnswer): void => {
-  if (outcome !== "unauthorized" && outcome !== "run-unknown") return;
-  const cause = outcome === "run-unknown" ? "run-unknown" : approvers.has(userId) ? "not-the-runs-team" : "user-unlisted";
-  logWithoutThrowing(logger, "warn", "hitl/telegram: decision refused", { runId, cause });
+  const warn = (cause: string): void => logWithoutThrowing(logger, "warn", "hitl/telegram: decision refused", { runId, cause });
+  match(outcome)
+    .with("run-unknown", warn)
+    .with("unauthorized", () => warn(approvers.has(userId) ? "not-the-runs-team" : "user-unlisted"))
+    .with("accepted", "duplicate", "not-pending", () => {})
+    .exhaustive();
 };
 
 const decide = async (deps: PressHandlerDeps, pressed: ReviewPress): Promise<PressResult> => {
   const { press, id, userId, name, posted } = pressed;
-  const found = await deps.presses.gateOf(press.token);
+  const found = await deps.presses.reviewOf(press.token);
   if (!found.ok) return afterFailure(deps, pressed, found.error);
-  const gate = found.value;
-  if (gate === undefined) {
+  if (found.value === undefined) {
     await answer(deps, id, NO_LONGER_OPEN, "alert");
     return "handled";
   }
+  const { opening, ...gate } = found.value;
   const action = actionOf(press.decision);
   const recorded = await deps.hitl.recordApproval(gate.runId, {
     channel: "telegram",
     presser: telegramPresserIn(deps.approvers, userId),
     telegramPressId: id,
-    gate: { kind: "named", nodeId: gate.nodeId },
+    gate: { kind: "opening", nodeId: gate.nodeId, opening },
     action,
   });
-  if (!recorded.ok) return afterFailure(deps, pressed, recorded.error, gate);
+  if (!recorded.ok) return afterFailure(deps, pressed, recorded.error, gate.runId);
   warnRefused(deps, pressed, gate, recorded.value);
   const { text, decided } = replyTo(recorded.value, pressed, gate);
-  await answer(deps, id, text, decided ? "passing" : "alert");
-  if (decided) await deps.messages.showDecision({ ...gate, action, by: name }, posted);
+  // Together: the resumed run would show the decision too, but knows only the presser's id.
+  await Promise.all([
+    answer(deps, id, text, decided ? "passing" : "alert"),
+    ...(decided ? [deps.messages.showDecision({ ...gate, action, by: name }, posted)] : []),
+  ]);
   return "handled";
 };
 
@@ -141,7 +149,7 @@ const decide = async (deps: PressHandlerDeps, pressed: ReviewPress): Promise<Pre
 export const createPressHandler = (deps: PressHandlerDeps): HandlePress => async ({ updateId, press: raw }) => {
   if (raw === undefined) return "handled";
   const query = CallbackQuerySchema.safeParse(raw);
-  if (!query.success) {
+  if (!query.success) { // unread-failure: its issues could echo what the presser sent
     logWithoutThrowing(deps.logger, "warn", "hitl/telegram: malformed button press ignored", { updateId });
     return "handled";
   }
@@ -152,6 +160,7 @@ export const createPressHandler = (deps: PressHandlerDeps): HandlePress => async
     await answer(deps, id, "This button belongs to no review.", "alert");
   } catch (e) {
     logWithoutThrowing(deps.logger, "error", "hitl/telegram: a button press failed", { updateId, error: safeErrorMessage(e) });
+    await answer(deps, id, NOT_RECORDED, "alert").catch(() => {}); // unread-failure: the fault that led here is logged above
   }
   return "handled";
 };

@@ -17,6 +17,8 @@ import type { HumanAction } from "@fuguejs/framework";
 import type { AuthIdentity } from "../../domain/auth.js";
 import { epochMsOf } from "../../domain/duration.js";
 import { classifyDecisionAttempt, decisionOf } from "../decision.js";
+import { parseReviewOpening } from "../types.js";
+import { unwrap } from "./fixtures/identity-generators.js";
 import type { DecideAttempt, DecisionGate, TeamsActivityId, TeamsClicker } from "../types.js";
 import {
   activityIdArb,
@@ -66,6 +68,7 @@ const actionArb: fc.Arbitrary<HumanAction> = fc
 const gateArb: fc.Arbitrary<DecisionGate> = fc.oneof(
   fc.constant<DecisionGate>({ kind: "current" }),
   nodeIdArb.map((n): DecisionGate => ({ kind: "named", nodeId: n })),
+  fc.tuple(nodeIdArb, fc.uuid()).map(([n, id]): DecisionGate => ({ kind: "opening", nodeId: n, opening: unwrap(parseReviewOpening(id)) })),
 );
 
 /** The decide attempt `caller`'s request for `action` at `gate` is, through its one issuer, at the run that admits `caller`. */

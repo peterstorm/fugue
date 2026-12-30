@@ -66,28 +66,30 @@ The host refuses to start with these settings when:
 
 A press counts when the user who pressed is listed in `HITL_TELEGRAM_APPROVERS` for the team that
 owns the run. Being in the chat is not enough: in a group everybody can press, and somebody
-unlisted is told that they are not authorized while the review stays open. Every press is in the
-audit log as `hitl-decision`, with `channel: "telegram"` and the user's id. So the id of somebody
-to add can also be read there after they have pressed once.
+unlisted is told that they are not authorized while the review stays open. Every press on a review
+whose run is still kept is in the audit log as `hitl-decision`, with `channel: "telegram"` and the
+user's id. So the id of somebody to add can also be read there after they have pressed once.
 
 The list is kept by hand. Remove somebody who leaves, and restart the host.
 
 ## What the message says
 
 The prompt, the output, whom the next step acts as and how long the review is open. Telegram
-limits a message to 4,096 characters. A longer output is cut, and the message says how much is
-shown and where to read the rest.
+limits a message to 4,096 characters. In a longer one, a prompt or a list of permissions over 600
+characters is shortened first, then the output is cut. The message says how much of the output is
+shown and where to read all of it.
 
 The buttons are approve and reject. A rejection carries no reason. To give one, to approve an
 edited output or to send the run back to another node, use `POST /runs/:runId/approve`.
 
 Once the review is decided, here or over HTTP, or closes undecided, the message says how it ended
-and by whom, and its buttons are gone.
+and by whom, and its buttons are gone. A button that is left all the same, because Telegram could not
+be reached, decides nothing: not that review, nor a later one at the same node.
 
 ## More than one host, restarts and outages
 
 - Hosts that share a Redis share the bot. One receives the presses. When it stops, another takes
-  over within five seconds, or within 90 if it was killed.
+  over within five seconds, or within about 95 if it was killed.
 - Hosts with **different** Redis servers must not share a bot. They would take each other's
   presses, and log `HTTP 409, Conflict`.
 - A press made while no host runs, or while Redis is away, waits at Telegram for up to 24 hours

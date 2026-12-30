@@ -6,7 +6,7 @@ import type { DurationMs } from "../../../domain/primitives.js";
 import type { TelegramChatId, TelegramMessageId } from "../../../domain/telegram-id.js";
 import type { TelegramPressId } from "../../types.js";
 import type { ReviewMessageStorePort } from "../review-messages.js";
-import type { ReviewGate } from "../review-outcome.js";
+import type { OpenReview } from "../review-outcome.js";
 import type { TelegramText } from "./message.js";
 import type { PressToken } from "./press.js";
 
@@ -40,22 +40,19 @@ export interface TelegramApi {
   getUpdates(from: number | undefined, stop: AbortSignal): Promise<Result<readonly TelegramUpdate[], TelegramFailure>>;
 }
 
-/** A review message, and the token its buttons carry. */
+/** Where a review message stands. */
 export interface PostedReview {
   readonly chat: TelegramChatId;
   readonly message: TelegramMessageId;
-  readonly token: PressToken;
 }
 
 export type PostedReviewStorePort = ReviewMessageStorePort<PostedReview>;
 
 /** What each button token stands for, kept as long as the run. */
 export interface PressStorePort {
-  issue(gate: ReviewGate): Promise<Result<PressToken, HostError>>;
-  /** `undefined` once revoked or expired. */
-  gateOf(token: PressToken): Promise<Result<ReviewGate | undefined, HostError>>;
-  /** A review that is over: a late press must not decide the gate's next one. */
-  revoke(token: PressToken): Promise<Result<void, HostError>>;
+  issue(review: OpenReview): Promise<Result<PressToken, HostError>>;
+  /** `undefined` once its run is no longer kept. */
+  reviewOf(token: PressToken): Promise<Result<OpenReview | undefined, HostError>>;
 }
 
 /** Telegram gives a bot's updates to one poller at a time, so the hosts that share a bot take turns. */

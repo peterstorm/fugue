@@ -130,7 +130,8 @@ const guardedWriteCommands = ({ strings, live, put }: RedisKeyspace): Pick<InMem
     return ok(true);
   },
   setNxIfPresent: async (guardKey, key, value, opts) => {
-    if (live(guardKey) === undefined) return ok("not-present" as const);
+    const guard = live(guardKey);
+    if (guard === undefined || opts.guardIn?.includes(guard) === false) return ok("not-present" as const);
     if (live(key) !== undefined) return ok("exists" as const);
     put(key, value, opts);
     return ok("created" as const);

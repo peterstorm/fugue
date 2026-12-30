@@ -15,7 +15,7 @@ import type { Result } from "@fuguejs/framework";
 import { parseApproverGroups } from "./approver-groups.js";
 import { approverSourceOf } from "./approver-source.js";
 import { TELEGRAM_NEEDS_ONE_TENANT, parseTelegramApprovers, parseTelegramBotToken, parseTelegramChats, telegramSettingsOf } from "./telegram-settings.js";
-import type { TelegramBotToken } from "./telegram-settings.js";
+import type { TelegramBotToken, TelegramSettings } from "./telegram-settings.js";
 import type { ApproverSource } from "./approver-source.js";
 import { botCredentialOf } from "./bot-credential.js";
 import type { HostError } from "./host-error.js";
@@ -62,7 +62,7 @@ const credentialEndpointIssue = (raw: string): CredentialEndpointIssue => {
     if (url.protocol !== "https:") return "not-https";
     if (url.username.length > 0 || url.password.length > 0) return "embedded-credentials";
     return null;
-  } catch {
+  } catch { // unread-failure: the field schema reports a malformed URL
     // `z.string().url()` owns malformed-URL diagnostics for these fields.
     return null;
   }
@@ -72,7 +72,7 @@ const readJson = (raw: string): { readonly kind: "json"; readonly value: unknown
   try {
     const value: unknown = JSON.parse(raw);
     return { kind: "json", value };
-  } catch {
+  } catch { // unread-failure: the caller words what must be JSON
     return { kind: "invalid" };
   }
 };
@@ -155,7 +155,7 @@ const parseAgentClientKeyed = <V, T, E>(
   for (const [key, raw] of Object.entries(record)) {
     const agent = parseAgentClientId(key);
     const value = parseValue(raw);
-    if (!agent.ok) keys.push(key);
+    if (!agent.ok) keys.push(key); // unread-failure: the refusal names the key instead
     if (!value.ok) values.push([key, value.error]);
     if (agent.ok && value.ok) parsed.push([agent.value, value.value]);
   }
@@ -201,7 +201,7 @@ const delegatedClientApps = () =>
   z.string().optional().transform((raw, ctx): NonEmptyArray<EntraClientId> | undefined => {
     if (raw === undefined) return undefined;
     const entries = raw.split(",").map((entry) => parseEntraClientId(entry.trim()));
-    const parsed = entries.flatMap((entry) => (entry.ok ? [entry.value] : []));
+    const parsed = entries.flatMap((entry) => (entry.ok ? [entry.value] : [])); // unread-failure: a shorter list raises the issue below
     const [first, ...rest] = [...new Set(parsed)];
     if (first !== undefined && parsed.length === entries.length) return [first, ...rest];
     ctx.addIssue({ code: "custom", message: "must be comma-separated Entra GUIDs (at least one, no empty entry)" });
@@ -1047,8 +1047,8 @@ type HostLlmConfig =
       readonly AZURE_OPENAI_MODEL: string;
     };
 
-/** Parsed host config with the provider's LLM credentials proven present, its Observability Plan decided and the source of its Teams approvers chosen. */
-export type HostConfig = ParsedHostConfig & HostLlmConfig & Readonly<{ observability: ObservabilityPlan; approvers: ApproverSource }>;
+/** Parsed host config with the provider's LLM credentials proven present, its Observability Plan decided, the source of its Teams approvers chosen and its Telegram settings put together. */
+export type HostConfig = ParsedHostConfig & HostLlmConfig & Readonly<{ observability: ObservabilityPlan; approvers: ApproverSource; telegram: TelegramSettings | undefined }>;
 
 const isSupplied = (value: string | undefined): value is string =>
   value !== undefined && value.length > 0;
@@ -1118,12 +1118,13 @@ export const parseHostConfig = (env: Record<string, string | undefined>): Result
       message: "LLM provider configuration did not satisfy its parsed postcondition",
     });
   }
-  // The cross-field checks already refused what these two refuse; this keeps the parse total.
+  // The cross-field checks already refused what these refuse; this keeps the parse total.
   const plan = observabilityPlanOf(config);
   const approvers = approverSourceOf(config);
-  return plan.ok && approvers.ok
-    ? ok({ ...config, observability: plan.value, approvers: approvers.value })
-    : refusedFor([...(plan.ok ? [] : plan.error), ...(approvers.ok ? [] : approvers.error)]);
+  const telegram = telegramSettingsOf(config);
+  return plan.ok && approvers.ok && telegram.ok
+    ? ok({ ...config, observability: plan.value, approvers: approvers.value, telegram: telegram.value })
+    : refusedFor([...(plan.ok ? [] : plan.error), ...(approvers.ok ? [] : approvers.error), ...(telegram.ok ? [] : telegram.error)]);
 };
 
 /** The multi-tenant supervisor's config: the host's, without what only a single-tenant host can serve. */

@@ -27,19 +27,21 @@ it.each(["the notifier", "the inbound handler"] as const)("the bot transport cha
   }) as typeof fetch;
   const redis = createMemoryRedis({ now: () => 0 });
   const config = makeConfig({ HITL_RUN_TTL_SEC: "900" });
-  const { notifier, bot } = buildHitlNotifier(
+  const wired = buildHitlNotifier(
     { kind: "bot-framework", appId: A_BOT, credential: { kind: "secret", secret: "secret" }, tokenUrl: TOKEN_URL },
     { config, sharedInfra: fakeInfra(redis.port), routedTenant: mkTenant("acme"), logger: testLogger() },
   );
-  await bot?.conversations.claimTeamReference("sales", { serviceUrl: "https://smba.trafficmanager.net/emea/", conversationId: "19:sales" });
+  if (wired.kind !== "wired" || wired.inbound.kind !== "bot") throw new Error("the bot is configured");
+  const { notifier, inbound: bot } = wired;
+  await bot.conversations.claimTeamReference("sales", { serviceUrl: "https://smba.trafficmanager.net/emea/", conversationId: "19:sales" });
 
   const review = reviewNotificationOf();
-  expect(await notifier?.notify(review)).toEqual(ok(undefined));
+  expect(await notifier.notify(review)).toEqual(ok(undefined));
   expect(redis.ttlSecOf("fugue:acme:hitl:bot:cards:run-1\x1freview")).toBe(900 + 86_400);
   const gate = { runId: review.runId, nodeId: review.nodeId };
   await (shower === "the notifier"
-    ? notifier?.showDecision?.({ ...gate, decision: { channel: "http", approver: { kind: "admin" }, action: { kind: "approve" }, decidedAtMs: epochMsOf(1) } })
-    : bot?.cards.showDecision({ ...gate, action: { kind: "approve" }, by: "Alice" }));
+    ? notifier.showDecision?.({ ...gate, decision: { channel: "http", approver: { kind: "admin" }, action: { kind: "approve" }, decidedAtMs: epochMsOf(1) } })
+    : bot.cards.showDecision({ ...gate, action: { kind: "approve" }, by: "Alice" }));
 
   expect(requests).toEqual([`POST ${TOKEN_URL}`, `POST ${CHANNEL}`, `PUT ${CHANNEL}/message-1`]);
 });

@@ -722,7 +722,7 @@ describe("bot messages handler", () => {
     // arrives from the old card-A ("review"). It is an attempt at gate "review",
     // so it can never approve gate B, which the reviewer never saw.
     const hitl = hitlHolding(suspendedRecord({ status: { kind: "suspended", nodeId: "review-2" as NodeId, prompt: nonEmptyString("ok?") } }));
-    expect(saidToClicker(await click(hitl, approveCard))).toBe("This review has moved on to a later step; use the current review card.");
+    expect(saidToClicker(await click(hitl, approveCard))).toBe("This review has moved on to a later step; answer that one instead.");
     expect<unknown>(hitl.audited).toMatchObject([{ outcome: "not-pending", nodeId: "review" }]);
     expect(await hitl.decisionAt("review-2")).toBeNull();
   });

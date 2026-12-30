@@ -12,10 +12,10 @@ import { ok } from "@fuguejs/framework";
 import type { QueueBackend, WorkerHandle } from "@fuguejs/framework";
 import { createMemoryRedis } from "../adapters/__tests__/fixtures/memory-redis.js";
 import { markTeam } from "../domain/auth.js";
-import { telegramSettingsOf } from "../domain/telegram-settings.js";
-import { unwrap } from "../hitl/__tests__/fixtures/identity-generators.js";
+import { selectHitlNotifierTransport } from "../hitl/notifier-transport.js";
 import { reviewNotificationOf } from "../hitl/adapters/__tests__/fixtures/run-notifications.js";
 import { buildHitlNotifier, createHost } from "../host.js";
+import { A_BOT } from "../domain/__tests__/fixtures/bot-app-id.js";
 import { fakeGit, fakeInfra, fakeLoader, fakeRedis, makeConfig, mkTenant, testLogger } from "./fixtures/host-boot-fakes.js";
 
 const TELEGRAM = { HITL_TELEGRAM_BOT_TOKEN: "1:AAsecret", HITL_TELEGRAM_CHATS: '{"sales": 42}', HITL_TELEGRAM_APPROVERS: '{"7": ["sales"]}' };
@@ -66,14 +66,33 @@ it("polls once its worker runs, and on shutdown ends the poll before it drains",
   }
 });
 
+it("a host with the Teams bot says so, and polls nothing", async () => {
+  const events: string[] = [];
+  quietTelegram(events);
+  const socket = join(tmpdir(), `fugue-bot-${crypto.randomUUID()}.sock`);
+  const logger = testLogger();
+  const booted = await createHost({
+    config: makeConfig({ BOT_APP_ID: A_BOT, BOT_APP_PASSWORD: "pw" }),
+    git: fakeGit(), loader: fakeLoader(), redis: fakeRedis().port, sharedInfra: fakeInfra(createMemoryRedis().port),
+    logger, tenant: mkTenant("acme"), bind: { unix: socket }, queueBackend: queueRecording(events),
+  });
+  try {
+    if (!booted.ok) throw new Error(JSON.stringify(booted.error));
+    await booted.value.shutdown();
+    expect(events).toEqual(["worker-started", "worker-closed"]);
+    expect(JSON.stringify(logger.logs)).toContain("HITL durable run engine enabled (Bot Framework in-Teams transport)");
+  } finally {
+    rmSync(socket, { force: true });
+  }
+});
+
 it("keeps a posted review's buttons and message for as long as its run, one day past the review", async () => {
   quietTelegram([]);
   const redis = createMemoryRedis({ now: () => 0 });
   const config = makeConfig({ ...TELEGRAM, HITL_RUN_TTL_SEC: "900" });
-  const settings = unwrap(telegramSettingsOf(config));
-  if (settings === undefined) throw new Error("Telegram is configured");
-  const { notifier } = buildHitlNotifier({ kind: "telegram", settings }, { config, sharedInfra: fakeInfra(redis.port), routedTenant: mkTenant("acme"), logger: testLogger() });
-  expect(await notifier?.notify(reviewNotificationOf({ ownerTeam: markTeam("sales") }))).toEqual(ok(undefined));
+  const wired = buildHitlNotifier(selectHitlNotifierTransport(config), { config, sharedInfra: fakeInfra(redis.port), routedTenant: mkTenant("acme"), logger: testLogger() });
+  if (wired.kind !== "wired") throw new Error("Telegram is configured");
+  expect(await wired.notifier.notify(reviewNotificationOf({ ownerTeam: markTeam("sales") }))).toEqual(ok(undefined));
   expect(redis.keys()).toHaveLength(2);
   for (const key of redis.keys()) {
     expect(key).toStartWith("fugue:acme:hitl:telegram:");

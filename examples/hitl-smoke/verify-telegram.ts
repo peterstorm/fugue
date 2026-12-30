@@ -56,11 +56,20 @@ const startHost = async (port: number, settings: Readonly<Record<string, string>
     stdin: "ignore", stdout: Bun.file(log), stderr: Bun.file(log),
   });
   const base = `http://127.0.0.1:${port}`;
-  await until(`the host on ${port} (log: ${log})`, 30, async () => {
-    if (host.exitCode !== null) throw new Error(`the host on ${port} exited with ${host.exitCode}; see ${log}`);
-    // unread-failure: not listening yet is what is being waited for
-    return (await fetch(`${base}/health`).catch(() => undefined))?.ok || undefined;
-  });
+  const stop = async (signal: "SIGTERM" | "SIGKILL" = "SIGTERM"): Promise<void> => {
+    host.kill(signal);
+    await host.exited;
+  };
+  try {
+    await until(`the host on ${port} (log: ${log})`, 30, async () => {
+      if (host.exitCode !== null) throw new Error(`the host on ${port} exited with ${host.exitCode}; see ${log}`);
+      // unread-failure: not listening yet is what is being waited for
+      return (await fetch(`${base}/health`).catch(() => undefined))?.ok || undefined;
+    });
+  } catch (e) {
+    await stop("SIGKILL");
+    throw e;
+  }
   const call = async (path: string, body?: unknown): Promise<Run> => {
     const response = await fetch(base + path, {
       method: body === undefined ? "GET" : "POST",
@@ -76,7 +85,7 @@ const startHost = async (port: number, settings: Readonly<Record<string, string>
     log,
     startRun: () => call("/dags/approval-demo/run", { orderId: `order-${port}`, amount: 42 }),
     run: (id: string) => call(`/runs/${id}`),
-    stop: async (signal: "SIGTERM" | "SIGKILL" = "SIGTERM") => { host.kill(signal); await host.exited; },
+    stop,
   };
 };
 type Host = Awaited<ReturnType<typeof startHost>>;
@@ -145,7 +154,9 @@ const againstTelegram = async (settings: Readonly<Record<string, string>>): Prom
     const { runId } = await host.startRun();
     console.log(`Run ${runId} asks for a review. Press Approve or Reject in Telegram within 5 minutes (host log: ${host.log}).`);
     const ended = await settled(host, runId, 300);
-    console.log(`✔ the run ended: ${ended.status}${ended.error === undefined ? "" : ` (${ended.error.kind})`}. The message should now name you, without buttons.`);
+    const how = ended.error?.kind ?? ended.status;
+    check(`the run ended as you decided (${how})`, how === "completed" || how === "rejected");
+    console.log("The message should now name you, without buttons.");
     await Bun.sleep(2_000);
   } finally {
     await host.stop();

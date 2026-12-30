@@ -115,8 +115,24 @@ type ActionWithoutActor<A extends HumanAction> = A extends HumanAction ? Omit<A,
 /** A gate's one decision, written whole by one conditional create guarded on its pending marker. */
 export type HitlDecision = ApprovalChannel & { readonly action: DecidedAction; readonly decidedAtMs: EpochMs };
 
-/** The run's current gate, or the one the reviewer was shown: a card's or the review page's. */
-export type DecisionGate = { readonly kind: "current" } | { readonly kind: "named"; readonly nodeId: NodeId };
+declare const reviewOpeningBrand: unique symbol;
+/**
+ * One opening of a gate, by the random id its pending marker holds. A run sent
+ * back to the same node opens the gate again, under another.
+ */
+export type ReviewOpening = string & { readonly [reviewOpeningBrand]: "ReviewOpening" };
+
+export const parseReviewOpening = (raw: unknown): Result<ReviewOpening, "review-opening-invalid"> =>
+  typeof raw === "string" && raw.length > 0 ? ok(raw as ReviewOpening) : err("review-opening-invalid");
+
+/**
+ * The run's current gate, or the one the reviewer was shown: a card's or the
+ * review page's. One that names the opening decides nothing at a later one.
+ */
+export type DecisionGate =
+  | { readonly kind: "current" }
+  | { readonly kind: "named"; readonly nodeId: NodeId }
+  | { readonly kind: "opening"; readonly nodeId: NodeId; readonly opening: ReviewOpening };
 
 export type DecideAttemptFields = { readonly kind: "decide"; readonly gate: DecisionGate; readonly action: DecidedAction } & ApprovalChannel;
 
@@ -192,6 +208,8 @@ export interface ReviewNotification {
   /** Immutable run owner; notification routing must never re-resolve live registry ownership. */
   readonly ownerTeam: Team;
   readonly nodeId: NodeId;
+  /** What this notification asks to decide, and nothing later at the same gate. */
+  readonly opening: ReviewOpening;
   readonly prompt: NonEmptyString;
   readonly output: unknown;
   /** What the approver is authorizing (AD-9). */

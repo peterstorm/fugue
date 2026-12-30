@@ -9,7 +9,8 @@ import { err, ok } from "@fuguejs/framework";
 import { createMemoryRedis } from "../adapters/__tests__/fixtures/memory-redis.js";
 import { reviewNotificationOf } from "../hitl/adapters/__tests__/fixtures/run-notifications.js";
 import { certificateFile, certificatePemOf, keyPemOf, rsaKeyPair } from "../hitl/adapters/bot/__tests__/fixtures/certificates.js";
-import { buildHitlNotifier, checkBotCertificate, createHost, selectHitlNotifierTransport } from "../host.js";
+import { buildHitlNotifier, checkBotCertificate, createHost } from "../host.js";
+import { selectHitlNotifierTransport } from "../hitl/notifier-transport.js";
 import { fakeGit, fakeInfra, fakeLoader, fakeRedis, makeConfig, mkTenant, testLogger } from "./fixtures/host-boot-fakes.js";
 import { A_BOT } from "../domain/__tests__/fixtures/bot-app-id.js";
 
@@ -70,9 +71,10 @@ it("the wired bot signs in with its certificate, and stops at the sign-in once t
     const wired = buildHitlNotifier(selectHitlNotifierTransport(config), {
       config, sharedInfra: fakeInfra(createMemoryRedis({ now: () => 0 }).port), routedTenant: mkTenant("acme"), logger: testLogger(),
     });
-    return wired.bot?.conversations
+    if (wired.kind !== "wired" || wired.inbound.kind !== "bot") throw new Error("the bot is configured");
+    return wired.inbound.conversations
       .claimTeamReference("sales", { serviceUrl: "https://smba.trafficmanager.net/emea/", conversationId: "19:sales" })
-      .then(() => wired.notifier?.notify(reviewNotificationOf()));
+      .then(() => wired.notifier.notify(reviewNotificationOf()));
   };
 
   expect(await notifyFromNewBot()).toEqual(ok(undefined));

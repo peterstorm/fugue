@@ -6,7 +6,7 @@
 
 import { describe, it, expect } from "bun:test";
 import { parseHostConfig } from "../domain/config.js";
-import { selectHitlNotifierTransport } from "../host.js";
+import { selectHitlNotifierTransport } from "../hitl/notifier-transport.js";
 import { buildWorkerBootstrap, deadTeamsButtons } from "../worker-main.js";
 import type { SecretsSource, ResolvedSecrets } from "../supervisor/secrets/secrets-source.js";
 import {

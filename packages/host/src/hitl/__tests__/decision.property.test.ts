@@ -35,6 +35,8 @@ import {
 } from "../decision.js";
 import { approverDisplayOf, describeActingPrincipal } from "../approval-display.js";
 import { httpApproverOf } from "../identity.js";
+import { parseReviewOpening } from "../types.js";
+import { unwrap } from "./fixtures/identity-generators.js";
 import type {
   ApprovalChannel,
   ApprovalRequest,
@@ -99,6 +101,7 @@ const channelArb = fc.oneof(httpChannelArb, teamsChannelArb, telegramChannelArb)
 const gateArb: fc.Arbitrary<DecisionGate> = fc.oneof(
   fc.constant<DecisionGate>({ kind: "current" }),
   nodeIdArb.map((n): DecisionGate => ({ kind: "named", nodeId: n })),
+  fc.tuple(nodeIdArb, fc.uuid()).map(([n, id]): DecisionGate => ({ kind: "opening", nodeId: n, opening: unwrap(parseReviewOpening(id)) })),
 );
 
 /** A caller the run's owner team admits, named by `approver` exactly as its channel verifies it. */
@@ -248,7 +251,7 @@ const pressIdOf = (c: ApprovalChannel): Readonly<Record<string, string>> =>
 // ── decisionOf and approvalRecordOf ──────────────────────────────────────────
 
 describe("decisionOf and approvalRecordOf — one whole value, one equal record", () => {
-  test("FR-028: the decision carries the attempt's channel, approver, activity id and action, and the decision time", async () => {
+  test("FR-028: the decision carries the attempt's channel, approver, press id and action, and the decision time", async () => {
     await fc.assert(fc.property(attemptArb, atArb, (attempt, at) => {
       const decision = decisionOf(attempt, at);
       expect(decision.channel).toBe(attempt.channel);
@@ -260,7 +263,7 @@ describe("decisionOf and approvalRecordOf — one whole value, one equal record"
     }));
   });
 
-  test("FR-028: the approval record is the decision's channel, approver and activity id at the gate, with its action kind and time only", async () => {
+  test("FR-028: the approval record is the decision's channel, approver and press id at the gate, with its action kind and time only", async () => {
     await fc.assert(fc.property(decisionArb, nodeIdArb, (decision, gate) => {
       const record = approvalRecordOf(gate, decision);
       const expected = {

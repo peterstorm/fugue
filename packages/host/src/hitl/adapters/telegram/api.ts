@@ -82,14 +82,15 @@ const saysSoAlready = (failure: TelegramFailure): boolean =>
 interface TelegramApiDeps {
   readonly token: TelegramBotToken;
   readonly sleep?: (ms: number) => Promise<void>;
+  readonly fetch?: (url: string, init: RequestInit) => Promise<Response>;
 }
 
 type Call = (method: Method, body: unknown, timeoutMs?: number, stop?: AbortSignal) => Promise<Result<unknown, TelegramFailure>>;
 
-const callsWith = ({ token }: TelegramApiDeps): Call => async (method, body, timeoutMs = CALL_TIMEOUT_MS, stop) => {
+const callsWith = ({ token, fetch: send = fetch }: TelegramApiDeps): Call => async (method, body, timeoutMs = CALL_TIMEOUT_MS, stop) => {
   const deadline = AbortSignal.timeout(timeoutMs);
   try {
-    const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    const res = await send(`https://api.telegram.org/bot${token}/${method}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),

@@ -51,7 +51,8 @@ const outputElements = (
       ];
 };
 
-const markdownOf = (spans: readonly Span[]): string => spans.map((span) => (typeof span === "string" ? span : `\`${span.code}\``)).join("");
+/** A line as a card's Markdown. */
+export const markdownOf = (spans: readonly Span[]): string => spans.map((span) => (typeof span === "string" ? span : `\`${span.code}\``)).join("");
 
 const elementsOf = (block: NotificationBlock, page: ReviewPageLink | undefined): readonly unknown[] =>
   match(block)
