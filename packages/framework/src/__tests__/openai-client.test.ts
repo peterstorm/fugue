@@ -449,12 +449,9 @@ describe("OpenAILlmClient.sendStructured", () => {
   });
 
   it("response.status incomplete surfaces incomplete_details.reason on the JSON-parse and schema-failure arms", async () => {
-    // Pins the `incompleteDetail(response)` call sites (openai-client.ts
-    // ~:365/:375). The API distinguishes two truncation causes
-    // (`max_output_tokens` vs `content_filter`); the stated reason must reach
-    // the error message so a filter is not misread as a token cap. Dropping
-    // the `${truncated ? \` (${incompleteDetail(response)})\` : ""}` suffix (or
-    // reducing incompleteDetail to the bare status) must FAIL these.
+    // The API distinguishes two truncation causes (`max_output_tokens` vs
+    // `content_filter`); the stated reason must reach the error message so a
+    // filter is not misread as a token cap.
     // JSON-parse arm — content_filter reason.
     handler = async () =>
       jsonResponse({
@@ -674,10 +671,85 @@ describe("OpenAILlmClient.sendStructured", () => {
     if (!result.ok && result.error.kind === "node-crash") {
       expect(result.error.nodeId).toBe(N("schema-node"));
       expect(result.error.message).toMatch(/Schema validation failed/);
+      // Only a throw has a stack to report.
+      expect(result.error).not.toHaveProperty("stack");
       // Fb: the failed validation still burned tokens — the in-scope
       // response.usage rides the error (FR-001).
       expect(result.error.usage).toEqual({ ...tokensOnly(1, 1) });
     }
+  });
+
+  it("an incomplete response whose text fits the schema is an answer", async () => {
+    handler = async () =>
+      jsonResponse({
+        output: [makeMessageOutput(JSON.stringify({ greeting: "hi" }))],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        status: "incomplete",
+      });
+    const result = await makeClient().sendStructured<SchemaType>({
+      system: "s",
+      user: "u",
+      model: "gpt-test",
+      schema: Schema,
+      nodeId: "fits" as NodeId,
+    });
+    expect(result.ok && result.value.output).toEqual({ greeting: "hi" });
+  });
+
+  it("reads the last message: a model may write notes before its answer", async () => {
+    handler = async () =>
+      jsonResponse({
+        output: [makeMessageOutput("Looking at the request."), makeMessageOutput(JSON.stringify({ greeting: "hi" }))],
+        usage: {},
+      });
+    const result = await makeClient().sendStructured<SchemaType>({
+      system: "s",
+      user: "u",
+      model: "gpt-test",
+      schema: Schema,
+      nodeId: "notes" as NodeId,
+    });
+    expect(result.ok && result.value.output).toEqual({ greeting: "hi" });
+  });
+
+  it("asks for what a converting schema takes in, and returns what it converts to", async () => {
+    handler = async () =>
+      jsonResponse({ output: [makeMessageOutput(JSON.stringify({ count: "12" }))], usage: {} });
+    const converts = z.object({ count: z.string().transform(Number).pipe(z.number()) });
+    const result = await makeClient().sendStructured({
+      system: "s",
+      user: "u",
+      model: "gpt-test",
+      schema: converts,
+      nodeId: "converts" as NodeId,
+    });
+    expect(result.ok && result.value.output).toEqual({ count: 12 });
+    const { schema } = JSON.parse(fetchCalls[0]!.init.body as string).text.format;
+    expect(schema.properties.count).toEqual({ type: "string" });
+    expect(schema.required).toEqual(["count"]);
+  });
+
+  it("a schema whose own code throws → node-crash that keeps the usage", async () => {
+    handler = async () =>
+      jsonResponse({
+        output: [makeMessageOutput(JSON.stringify({ greeting: "hi" }))],
+        usage: { input_tokens: 7, output_tokens: 3 },
+      });
+    const throwing = Schema.transform((): SchemaType => {
+      throw new Error("lookup table missing");
+    });
+    const result = await makeClient().sendStructured({
+      system: "s",
+      user: "u",
+      model: "gpt-test",
+      schema: throwing,
+      nodeId: "throws" as NodeId,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      error: { kind: "node-crash", nodeId: "throws", usage: tokensOnly(7, 3), stack: expect.any(String) },
+    });
+    if (!result.ok) expect(JSON.stringify(result.error)).toContain("lookup table missing");
   });
 
   it("threads req.temperature into the wire body, and omits it when absent", async () => {
@@ -1117,6 +1189,27 @@ describe("OpenAILlmClient.sendWithTools", () => {
     expect(body.tool_choice).toBe(wire);
   });
 
+  it("asks a tool's arguments and the final answer for what their schemas take in", async () => {
+    handler = async () =>
+      jsonResponse({ output: [makeMessageOutput(JSON.stringify({ count: "12" }))], usage: {} });
+    const count = z.object({ count: z.string().transform(Number).pipe(z.number()) });
+    const result = await makeClient().sendWithTools(
+      {
+        system: "s",
+        user: "u",
+        model: "gpt-test",
+        tools: [{ ...lookupTool("lookup", async () => ({ found: true })), inputSchema: count }],
+        schema: count,
+        nodeId: "tool-converts" as NodeId,
+      },
+      RUNTIME,
+    );
+    expect(result.ok && result.value.output).toEqual({ count: 12 });
+    const body = JSON.parse(fetchCalls[0]!.init.body as string);
+    expect(body.tools[0].parameters.properties.count).toEqual({ type: "string" });
+    expect(body.text.format.schema.properties.count).toEqual({ type: "string" });
+  });
+
   it("echoes a successful turn's output items into the next request's conversation", async () => {
     let turn = 0;
     const call = makeFunctionCallOutput("c1", "lookup", JSON.stringify({ id: "abc" }));
@@ -1140,6 +1233,8 @@ describe("OpenAILlmClient.sendWithTools", () => {
     expect(result.ok).toBe(true);
     const secondInput = JSON.parse(fetchCalls[1]!.init.body as string).input as unknown[];
     expect(secondInput).toContainEqual(call);
+    // The tool's result follows the call it answers.
+    expect(secondInput.at(-1)).toMatchObject({ type: "function_call_output", call_id: "c1" });
   });
 
   it("multi-turn tool dispatch loop produces final answer", async () => {

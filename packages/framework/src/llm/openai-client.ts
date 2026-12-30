@@ -12,11 +12,11 @@ import type {
   SendWithToolsRequest,
   AnyToolDef,
 } from "../types/llm.js";
-import type { NodeContext } from "../types/node.js";
+import type { NodeContext, Tracer } from "../types/node.js";
 import type { TokenUsage } from "../types/token-usage.js";
-import { NO_TOKENS, sanitizeCount } from "../types/token-usage.js";
+import { sanitizeCount } from "../types/token-usage.js";
 import { withLlmSpan, setLlmUsageAttributes, setLlmResponseAttributes } from "./spans.js";
-import { zodToJsonSchema, withAdditionalPropertiesFalse } from "./zod-schema.js";
+import { zodToWrittenSchema, withAdditionalPropertiesFalse } from "./zod-schema.js";
 import {
   classifyLlmError,
   httpFailureToError,
@@ -25,7 +25,7 @@ import {
   validateTemperature,
 } from "./llm-errors.js";
 import { createTimeoutSignal } from "./with-timeout.js";
-import { toolUseLoop, type ToolLoopProvider } from "./tool-use-loop.js";
+import { parseFinalAnswer, toolUseLoop, type ToolLoopProvider } from "./tool-use-loop.js";
 import type {
   ResponsesOutputItem,
   ConversationItem,
@@ -35,18 +35,14 @@ import type {
 } from "./openai-types.js";
 import {
   parseResponsesBody,
-  isMessageBlock,
-  isOutputTextPart,
   parseToolCalls,
   buildToolResultItems,
   extractFinalText,
   extractReasoning,
 } from "./openai-types.js";
 
-const buildJsonSchema = (schema: z.ZodType<any>): Record<string, unknown> => {
-  const json = zodToJsonSchema(schema);
-  return withAdditionalPropertiesFalse(json);
-};
+const buildJsonSchema = (schema: z.ZodType): Record<string, unknown> =>
+  withAdditionalPropertiesFalse(zodToWrittenSchema(schema));
 
 /**
  * Why a POST /responses did not yield a Responses document. Every arm keeps
@@ -155,7 +151,7 @@ const toolToOpenAiSpec = (tool: AnyToolDef): Record<string, unknown> => ({
   type: "function",
   name: tool.name,
   description: tool.description,
-  parameters: buildJsonSchema(tool.inputSchema as z.ZodType<any>),
+  parameters: buildJsonSchema(tool.inputSchema),
   strict: false,
 });
 
@@ -219,6 +215,58 @@ const toTurnOutcome = (body: ResponsesBody, nodeId: NodeId): TurnOutcome => {
     thinking: extractReasoning(output),
   });
 };
+
+/**
+ * Why a single-shot request may not be sent, if so. Reasoning models reject
+ * `temperature` alongside `reasoning` with an opaque HTTP 400; the caller's
+ * temperature is never silently dropped.
+ */
+const temperatureRefusal = (req: LlmRequest<unknown>): Result<never, FrameworkError> | null =>
+  validateTemperature(req.temperature, req.nodeId) ??
+  (req.thinking?.type === "enabled" && req.temperature !== undefined
+    ? err({
+        kind: "validation",
+        nodeId: req.nodeId,
+        message:
+          "temperature cannot be combined with thinking (OpenAI reasoning models reject the pair) — unset one of them",
+      })
+    : null);
+
+/**
+ * Read a single-shot answer. An `incomplete` response whose text still fits the
+ * schema is an answer; any failure of one is non-retriable, for the reasons on
+ * {@link toTurnOutcome}, and names why the response stopped.
+ */
+const structuredAnswer = <O>(body: ResponsesBody, req: LlmRequest<O>): Result<LlmResponse<O>, FrameworkError> => {
+  const response = body.document;
+  if (response.status === "failed") return responseFailedError(body, req.nodeId);
+  const output = outputItemsOf(response);
+  const text = extractFinalText(output);
+  const truncated = response.status === "incomplete";
+  if (!text) {
+    return err({
+      kind: "node-crash",
+      retriability: truncated ? "non-retriable" : "retriable",
+      nodeId: req.nodeId,
+      message: `Responses API returned no text output (response.status: ${response.status ?? "unknown"}): ${truncateErrorBody(JSON.stringify(body.json))}`,
+      ...reportedUsageField(response),
+    });
+  }
+  const answer = parseFinalAnswer(text, req, reportedUsageField(response).usage, extractReasoning(output));
+  return !answer.ok && truncated && answer.error.kind === "node-crash"
+    ? err({
+        ...answer.error,
+        retriability: "non-retriable",
+        message: `${answer.error.message} (${incompleteDetail(response)})`,
+      })
+    : answer;
+};
+
+interface CallContext {
+  readonly nodeId: NodeId;
+  readonly tracer: Tracer | null;
+  readonly signal: AbortSignal | undefined;
+}
 
 /** Constructor options for {@link OpenAILlmClient}. */
 export interface OpenAILlmClientOpts {
@@ -319,175 +367,105 @@ export class OpenAILlmClient implements LlmClient {
       : err({ ...parsed.error, status: httpRes.status, bodyText: text });
   }
 
+  /** One request: its span, and every way it can fail as a typed error. */
+  private async request(
+    model: string,
+    fields: Record<string, unknown>,
+    call: CallContext,
+  ): Promise<Result<ResponsesBody, FrameworkError>> {
+    try {
+      const posted = await withLlmSpan(
+        call.tracer,
+        { provider: this.provider, model, operation: "chat" },
+        async () => {
+          const r = await this.postResponses({ model, ...fields }, call.signal);
+          if (r.ok) recordResponseAttributes(r.value.document);
+          return r;
+        },
+      );
+      return posted.ok ? posted : responsesFailureToError(posted.error, call.nodeId);
+    } catch (error) {
+      return classifyLlmError(error, call.nodeId, {
+        timeoutMs: this.requestTimeoutMs,
+        callerAborted: call.signal?.aborted,
+      });
+    }
+  }
+
   async sendStructured<O>(req: LlmRequest<O>): Promise<Result<LlmResponse<O>, FrameworkError>> {
     let schema: Record<string, unknown>;
     try {
-      schema = buildJsonSchema(req.schema as z.ZodType<any>);
+      schema = buildJsonSchema(req.schema);
     } catch (e) {
       return schemaConstructionError(e, req.nodeId);
     }
+    const refusal = temperatureRefusal(req);
+    if (refusal !== null) return refusal;
 
-    const temperatureError = validateTemperature(req.temperature, req.nodeId);
-    if (temperatureError !== null) return temperatureError;
-
-    // Reasoning models reject `temperature` alongside `reasoning` with an
-    // opaque HTTP 400; never silently drop the caller's temperature.
-    if (req.thinking?.type === "enabled" && req.temperature !== undefined) {
-      return err({
-        kind: "validation",
-        nodeId: req.nodeId,
-        message:
-          "temperature cannot be combined with thinking (OpenAI reasoning models reject the pair) — unset one of them",
-      });
-    }
-
-    try {
-      const body: Record<string, unknown> = {
-        model: this.modelOverride ?? req.model,
+    const body = await this.request(
+      this.modelOverride ?? req.model,
+      {
         input: [
           { role: "developer", content: req.system },
           { role: "user", content: req.user },
         ],
         ...structuredOutputFields(schema, req.thinking),
-        ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
-      };
+        ...(req.temperature === undefined ? {} : { temperature: req.temperature }),
+      },
+      { nodeId: req.nodeId, tracer: req.tracer ?? null, signal: req.signal },
+    );
+    return body.ok ? structuredAnswer(body.value, req) : body;
+  }
 
-      const httpResult = await withLlmSpan(
-        req.tracer ?? null,
-        { provider: this.provider, model: this.modelOverride ?? req.model, operation: "chat" },
-        async () => {
-          const r = await this.postResponses(body, req.signal);
-          if (r.ok) recordResponseAttributes(r.value.document);
-          return r;
-        },
-      );
-      if (!httpResult.ok) return responsesFailureToError(httpResult.error, req.nodeId);
-      const responseBody = httpResult.value;
-      const response = responseBody.document;
-      const output = outputItemsOf(response);
-
-      if (response.status === "failed") return responseFailedError(responseBody, req.nodeId);
-
-      // `incomplete` (truncated or filtered) is non-retriable on every arm
-      // below, for the reasons on `toTurnOutcome`.
-      const truncated = response.status === "incomplete";
-      const retriability = truncated ? ("non-retriable" as const) : ("retriable" as const);
-      const reportedUsage = reportedUsageField(response);
-
-      const messageBlock = output.find(isMessageBlock);
-      const textPart = messageBlock?.content.find(isOutputTextPart);
-      const rawText = textPart?.text ?? "";
-
-      if (!rawText) {
-        return err({
-          kind: "node-crash",
-          retriability,
-          nodeId: req.nodeId,
-          message: `Responses API returned no text output (response.status: ${response.status ?? "unknown"}): ${truncateErrorBody(JSON.stringify(responseBody.json))}`,
-          ...reportedUsage,
-        });
-      }
-
-      let raw: unknown;
-      try {
-        raw = JSON.parse(rawText);
-      } catch (parseErr) {
-        const parseMsg = parseErr instanceof Error ? parseErr.message : String(parseErr);
-        return err({
-          kind: "node-crash",
-          retriability,
-          nodeId: req.nodeId,
-          message: `Not valid JSON (${parseMsg})${truncated ? ` (${incompleteDetail(response)})` : ""}: ${rawText.slice(0, 200)}`,
-          ...reportedUsage,
-        });
-      }
-
-      const parsed = req.schema.safeParse(raw);
-      if (!parsed.success) {
-        return err({
-          kind: "node-crash",
-          retriability,
-          nodeId: req.nodeId,
-          message: `Schema validation failed${truncated ? ` (${incompleteDetail(response)})` : ""}: ${parsed.error.message}`,
-          ...reportedUsage,
-        });
-      }
-
-      return ok({
-        output: parsed.data as O,
-        ...(reportedUsage.usage ?? NO_TOKENS),
-        thinking: extractReasoning(output),
-        rawText,
-      });
-    } catch (error) {
-      return classifyLlmError(error, req.nodeId, {
-        timeoutMs: this.requestTimeoutMs,
-        callerAborted: req.signal?.aborted,
-      });
-    }
+  /** The wire side of one tool loop: it owns the conversation. */
+  private toolLoopProvider<O>(
+    req: SendWithToolsRequest<O>,
+    ctx: NodeContext,
+    model: string,
+    fields: Record<string, unknown>,
+  ): ToolLoopProvider {
+    const conversation: ConversationItem[] = [
+      { role: "developer", content: req.system },
+      { role: "user", content: req.user },
+    ];
+    return {
+      call: async () => {
+        const body = await this.request(
+          model,
+          { input: conversation, ...fields },
+          { nodeId: req.nodeId, tracer: ctx.tracer ?? null, signal: req.signal ?? ctx.signal },
+        );
+        if (!body.ok) return body;
+        // Classify first: only a successful turn's output enters the transcript.
+        const outcome = toTurnOutcome(body.value, req.nodeId);
+        if (outcome.ok) conversation.push(...outputItemsOf(body.value.document));
+        return outcome;
+      },
+      appendToolResults: (results) => {
+        conversation.push(...buildToolResultItems(results));
+      },
+    };
   }
 
   async sendWithTools<O>(
     req: SendWithToolsRequest<O>,
     ctx: NodeContext,
   ): Promise<Result<LlmResponse<O>, FrameworkError>> {
-    let finalSchema: Record<string, unknown>;
-    let toolSpecs: Record<string, unknown>[];
+    let fields: Record<string, unknown>;
     try {
-      finalSchema = buildJsonSchema(req.schema as z.ZodType<any>);
-      toolSpecs = req.tools.map(toolToOpenAiSpec);
+      fields = {
+        tools: req.tools.map(toolToOpenAiSpec),
+        tool_choice: toolChoiceToOpenAi(req.toolChoice),
+        ...structuredOutputFields(buildJsonSchema(req.schema), req.thinking),
+      };
     } catch (e) {
       return schemaConstructionError(e, req.nodeId);
     }
-    const toolChoice = toolChoiceToOpenAi(req.toolChoice);
+    const model = this.modelOverride ?? req.model;
 
-    const conversation: ConversationItem[] = [
-      { role: "developer", content: req.system },
-      { role: "user", content: req.user },
-    ];
-
-    const provider: ToolLoopProvider = {
-      call: async () => {
-        const body: Record<string, unknown> = {
-          model: this.modelOverride ?? req.model,
-          input: conversation,
-          tools: toolSpecs,
-          tool_choice: toolChoice,
-          ...structuredOutputFields(finalSchema, req.thinking),
-        };
-
-        let httpResult: Awaited<ReturnType<typeof this.postResponses>>;
-        try {
-          httpResult = await withLlmSpan(
-            ctx.tracer ?? null,
-            { provider: this.provider, model: this.modelOverride ?? req.model, operation: "chat" },
-            async () => {
-              const r = await this.postResponses(body, req.signal ?? ctx.signal);
-              if (r.ok) recordResponseAttributes(r.value.document);
-              return r;
-            },
-          );
-        } catch (error) {
-          return classifyLlmError(error, req.nodeId, {
-            timeoutMs: this.requestTimeoutMs,
-            callerAborted: (req.signal ?? ctx.signal)?.aborted,
-          });
-        }
-        if (!httpResult.ok) return responsesFailureToError(httpResult.error, req.nodeId);
-
-        // Classify first: only a successful turn's output enters the transcript.
-        const outcome = toTurnOutcome(httpResult.value, req.nodeId);
-        if (outcome.ok) for (const item of outputItemsOf(httpResult.value.document)) conversation.push(item);
-        return outcome;
-      },
-      appendToolResults: (results) => {
-        for (const item of buildToolResultItems(results)) conversation.push(item);
-      },
-    };
-
-    return toolUseLoop(provider, {
+    return toolUseLoop(this.toolLoopProvider(req, ctx, model, fields), {
       nodeId: req.nodeId,
-      model: this.modelOverride ?? req.model,
+      model,
       schema: req.schema,
       tools: req.tools,
       maxIterations: req.maxIterations ?? 10,
