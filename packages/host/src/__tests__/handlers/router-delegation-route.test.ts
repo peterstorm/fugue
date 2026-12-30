@@ -7,6 +7,7 @@
  *     custom DAG route (which would 404, or run a DAG registered at that path).
  *   - GET /dags/:id/manifest: published from the router's `brokering` and
  *     `agentClientMap` deps (IN-21), the same boot values admission reads.
+ *   - GET /reviews (ADR-0142): the open reviews, behind authentication.
  *   - GET /review (ADR-0124): the review page, before authentication.
  *
  * The handler-level tests mount the handlers on hand-built Hono apps; these rows
@@ -81,6 +82,7 @@ const recordingHitl = (recorded: Recorded): HitlRunService => ({
   reconcileActiveRuns: unexpected("reconcileActiveRuns"),
   getRun: unexpected("getRun"),
   readReview: unexpected("readReview"),
+  listOpenReviews: unexpected("listOpenReviews"),
 });
 
 const routerDeps = (
@@ -203,6 +205,24 @@ describe("createRouter — GET /runs/:runId/review (ADR-0123)", () => {
     const reads: RunId[] = [];
     expect((await reviewApp(reads).request(`/runs/${RUN_ID}/review`)).status).toBe(401);
     expect(reads).toEqual([]);
+  });
+});
+
+// ── GET /reviews ─────────────────────────────────────────────────────────────
+
+describe("createRouter — GET /reviews (ADR-0142)", () => {
+  it("asks the run service as the caller, and never for one without a token", async () => {
+    const asked: string[] = [];
+    const listOpenReviews: HitlRunService["listOpenReviews"] = async (identity) => {
+      asked.push(identity.kind);
+      return ok([]);
+    };
+    const app = createRouter({ ...routerDeps([], newRecorded()), hitl: { ...recordingHitl(newRecorded()), listOpenReviews } });
+    expect((await app.request("/reviews")).status).toBe(401);
+    const res = await app.request("/reviews", { headers: { Authorization: `Bearer ${ADMIN_TOKEN}` } });
+    expect(await res.json()).toEqual({ ok: true, data: { reviews: [] } });
+    expect(res.headers.get("Cache-Control")).toContain("no-store");
+    expect(asked).toEqual(["admin"]);
   });
 });
 

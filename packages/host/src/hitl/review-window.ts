@@ -21,9 +21,12 @@ const SETTLE_WINDOW_SEC = 86_400;
  */
 export const runRetentionSecOf = (reviewWindowSec: number): number => reviewWindowSec + SETTLE_WINDOW_SEC;
 
+/** When a review that opened at `sinceMs` closes. */
+export const reviewClosesAt = (sinceMs: number, reviewWindow: DurationMs): EpochMs => addDuration(epochMsOf(sinceMs), reviewWindow);
+
 /** Whether the run waits at a review whose window has passed. It starts when the run parks, and is the one configured now: a changed setting applies to runs already waiting. */
 export const reviewWindowClosed = (
   { status, updatedAtMs }: Pick<RunMetadata, "status" | "updatedAtMs">,
   reviewWindow: DurationMs,
   nowMs: EpochMs,
-): boolean => status.kind === "suspended" && nowMs >= addDuration(epochMsOf(updatedAtMs), reviewWindow);
+): boolean => status.kind === "suspended" && nowMs >= reviewClosesAt(updatedAtMs, reviewWindow);

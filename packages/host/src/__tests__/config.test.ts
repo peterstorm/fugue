@@ -780,6 +780,23 @@ describe("HostConfigSchema", () => {
     expect(JSON.stringify(refused)).not.toContain("AAsecret");
   });
 
+  // ── Reviews shown by another app (ADR-0142) ────────────────────────────────
+
+  it("HITL_REVIEWS_VIA_API is off unless set", () => {
+    const parsed = [{}, { HITL_REVIEWS_VIA_API: "true" }].map((env) => parseHostConfig({ ...validEnv, ...env }));
+    expect(parsed.map((config) => config.ok && config.value.HITL_REVIEWS_VIA_API)).toEqual([false, true]);
+  });
+
+  it.each([
+    ["a Teams bot", { BOT_APP_ID: "aaaaaaaa-0000-4000-8000-00000000000b", BOT_APP_PASSWORD: "pw" }],
+    ["a Teams webhook", { TEAMS_WEBHOOK_URL: "https://hook.example/x" }],
+    ["Telegram", TELEGRAM_ENV],
+  ])("REJECTS at boot HITL_REVIEWS_VIA_API beside %s, which is accepted without it", (_case, env) => {
+    const refused = parseHostConfig({ ...validEnv, ...env, HITL_REVIEWS_VIA_API: "true" });
+    expect(refused.ok ? "" : hostErrorMessage(refused.error)).toContain("HITL_REVIEWS_VIA_API: Must not be set together with");
+    expect(parseHostConfig({ ...validEnv, ...env, HITL_REVIEWS_VIA_API: "false" }).ok).toBe(true);
+  });
+
   // ── HITL_APPROVER_GROUPS validation (ADR-0128) ─────────────────────────────
   const APPROVER_GROUP = "aaaaaaaa-0000-4000-8000-00000000000a";
 

@@ -18,6 +18,7 @@
  *   - `TEAMS_WEBHOOK_URL` selects the webhook transport with the explicit
  *     `HITL_APPROVAL_BASE_URL` or the `http://localhost:<PORT>` default;
  *   - complete Telegram settings select Telegram (ADR-0138);
+ *   - `HITL_REVIEWS_VIA_API` selects the transport that sends nothing (ADR-0142);
  *   - no transport configured → disabled/unconfigured (HITL stays off).
  */
 
@@ -41,6 +42,7 @@ const base = (overrides: Partial<SelectionConfig> = {}): SelectionConfig => ({
   PORT: 8080,
   BOT_APP_ID: undefined,
   telegram: undefined,
+  HITL_REVIEWS_VIA_API: false,
   ...overrides,
 });
 
@@ -139,6 +141,10 @@ describe("selectHitlNotifierTransport (boot wiring, ADR-0060)", () => {
       approvers: unwrap(parseTelegramApprovers({ "7": ["sales"] })),
     };
     expect(selectHitlNotifierTransport(base({ telegram: settings }))).toEqual({ kind: "telegram", settings });
+  });
+
+  it("HITL_REVIEWS_VIA_API selects the transport that sends nothing (ADR-0142)", () => {
+    expect(selectHitlNotifierTransport(base({ HITL_REVIEWS_VIA_API: true }))).toEqual({ kind: "api" });
   });
 
   it("no transport configured → disabled/unconfigured (HITL stays off)", () => {

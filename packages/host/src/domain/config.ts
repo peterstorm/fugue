@@ -498,6 +498,11 @@ const HostConfigFieldsSchema = z.object({
     "HITL_TEAM_CHANNELS must be a JSON object of aadGroupId → non-empty fugue team id",
   ),
   /**
+   * Another app shows the reviews (ADR-0142): the host sends none, and answers the
+   * open ones at `GET /reviews`. In place of the Teams and Telegram transports.
+   */
+  HITL_REVIEWS_VIA_API: booleanEnvFlag(),
+  /**
    * The bot that asks for reviews in Telegram and takes Approve and Reject there
    * (ADR-0138), in place of the Teams transports. Set together with the two maps
    * below; a multi-tenant host refuses it. Sensitive: never logged. See ../../docs/hitl-telegram.md.
@@ -895,6 +900,13 @@ const telegramIssues = (c: HostConfigFields): readonly ConfigIssue[] => {
   return telegram.ok ? [] : telegram.error;
 };
 
+const reviewsViaApiIssues = (c: HostConfigFields): readonly ConfigIssue[] =>
+  issueWhen(
+    c.HITL_REVIEWS_VIA_API && [c.BOT_APP_ID, c.TEAMS_WEBHOOK_URL, c.HITL_TELEGRAM_BOT_TOKEN].some((other) => other !== undefined),
+    "HITL_REVIEWS_VIA_API",
+    "Must not be set together with BOT_APP_ID, TEAMS_WEBHOOK_URL or HITL_TELEGRAM_BOT_TOKEN: a host asks for its reviews in one place",
+  );
+
 const approverSourceIssues = (c: HostConfigFields): readonly ConfigIssue[] => {
   const source = approverSourceOf(c);
   return source.ok ? [] : source.error;
@@ -1008,6 +1020,7 @@ const HOST_CONFIG_CHECKS: readonly ((c: HostConfigFields) => readonly ConfigIssu
   botTransportIssues,
   approverSourceIssues,
   telegramIssues,
+  reviewsViaApiIssues,
   realmIssuerIssues,
   reviewPageIssues,
   workerModeIssues,

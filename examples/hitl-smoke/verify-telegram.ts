@@ -15,86 +15,16 @@
  * STOP_SIGNAL=SIGKILL kills the first host instead, which takes 90 seconds longer.
  */
 
-import { z } from "zod";
 import { startLocalTelegram } from "./local-telegram.js";
 import type { LocalTelegram, ShownMessage } from "./local-telegram.js";
+import { check, onEmptyRedis, settled, startHost, until } from "./smoke-host.js";
+import type { Host } from "./smoke-host.js";
 
 const LISTED = 7;
 const UNLISTED = 9;
 const CHAT = -100;
-const ADMIN_TOKEN = "smoke-admin-token-0123456789";
-const REDIS_URL = process.env["REDIS_URL"] ?? "redis://127.0.0.1:6379/15";
 const FIRST_PORT = Number(process.env["PORT"] ?? 3610);
 const STOP_SIGNAL = process.env["STOP_SIGNAL"] === "SIGKILL" ? "SIGKILL" : "SIGTERM";
-const ROOT = `${import.meta.dir}/../..`;
-
-const RunSchema = z.object({ data: z.object({ runId: z.string(), status: z.string(), error: z.object({ kind: z.string(), message: z.string().optional() }).optional() }) });
-type Run = z.output<typeof RunSchema>["data"];
-
-const until = async <T>(what: string, seconds: number, look: () => T | undefined | Promise<T | undefined>): Promise<T> => {
-  for (const end = Date.now() + seconds * 1_000; Date.now() < end; await Bun.sleep(100)) {
-    const seen = await look();
-    if (seen !== undefined) return seen;
-  }
-  throw new Error(`timed out after ${seconds} s waiting for ${what}`);
-};
-
-const check = (what: string, holds: boolean): void => {
-  if (!holds) throw new Error(`✖ ${what}`);
-  console.log(`✔ ${what}`);
-};
-
-const startHost = async (port: number, settings: Readonly<Record<string, string>>, preload: readonly string[]) => {
-  const log = `${process.env["TMPDIR"] ?? "/tmp"}/fugue-telegram-host-${port}.log`;
-  const host = Bun.spawn([process.execPath, ...preload.flatMap((file) => ["--preload", file]), "packages/host/src/main.ts"], {
-    cwd: ROOT,
-    env: {
-      PATH: process.env["PATH"] ?? "", HOME: process.env["HOME"] ?? "", PORT: String(port), REDIS_URL, ADMIN_TOKEN,
-      DAGS_LOCAL_PATH: import.meta.dir, DAGS_REPO_URL: "local-smoke", LLM_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "sk-ant-smoke-placeholder",
-      ...settings,
-    },
-    stdin: "ignore", stdout: Bun.file(log), stderr: Bun.file(log),
-  });
-  const base = `http://127.0.0.1:${port}`;
-  const stop = async (signal: "SIGTERM" | "SIGKILL" = "SIGTERM"): Promise<void> => {
-    host.kill(signal);
-    await host.exited;
-  };
-  try {
-    await until(`the host on ${port} (log: ${log})`, 30, async () => {
-      if (host.exitCode !== null) throw new Error(`the host on ${port} exited with ${host.exitCode}; see ${log}`);
-      // unread-failure: not listening yet is what is being waited for
-      return (await fetch(`${base}/health`).catch(() => undefined))?.ok || undefined;
-    });
-  } catch (e) {
-    await stop("SIGKILL");
-    throw e;
-  }
-  const call = async (path: string, body?: unknown): Promise<Run> => {
-    const response = await fetch(base + path, {
-      method: body === undefined ? "GET" : "POST",
-      headers: { authorization: `Bearer ${ADMIN_TOKEN}`, "content-type": "application/json" },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    const text = await response.text();
-    const run = RunSchema.safeParse(JSON.parse(text));
-    if (!response.ok || !run.success) throw new Error(`${path} answered ${response.status}: ${text}`);
-    return run.data.data;
-  };
-  return {
-    log,
-    startRun: () => call("/dags/approval-demo/run", { orderId: `order-${port}`, amount: 42 }),
-    run: (id: string) => call(`/runs/${id}`),
-    stop,
-  };
-};
-type Host = Awaited<ReturnType<typeof startHost>>;
-
-const settled = (host: Host, id: string, seconds: number): Promise<Run> =>
-  until(`run ${id} to end`, seconds, async () => {
-    const run = await host.run(id);
-    return run.status === "completed" || run.status === "failed" ? run : undefined;
-  });
 
 /** A review of its own run, posted and parked. */
 const reviewOn = async (host: Host, telegram: LocalTelegram): Promise<{ readonly id: string; readonly message: () => ShownMessage }> => {
@@ -163,14 +93,9 @@ const againstTelegram = async (settings: Readonly<Record<string, string>>): Prom
   }
 };
 
-const redis = new Bun.RedisClient(REDIS_URL);
-if ((await redis.randomkey()) !== null) throw new Error("REDIS_URL must name an empty database: this check empties it when it ends");
-try {
+await onEmptyRedis(() => {
   const { HITL_TELEGRAM_BOT_TOKEN, HITL_TELEGRAM_CHATS, HITL_TELEGRAM_APPROVERS } = process.env;
-  await (HITL_TELEGRAM_BOT_TOKEN === undefined
+  return HITL_TELEGRAM_BOT_TOKEN === undefined
     ? againstLocal()
-    : againstTelegram({ HITL_TELEGRAM_BOT_TOKEN, HITL_TELEGRAM_CHATS: HITL_TELEGRAM_CHATS ?? "", HITL_TELEGRAM_APPROVERS: HITL_TELEGRAM_APPROVERS ?? "" }));
-} finally {
-  await redis.send("FLUSHDB", []);
-  redis.close();
-}
+    : againstTelegram({ HITL_TELEGRAM_BOT_TOKEN, HITL_TELEGRAM_CHATS: HITL_TELEGRAM_CHATS ?? "", HITL_TELEGRAM_APPROVERS: HITL_TELEGRAM_APPROVERS ?? "" });
+});

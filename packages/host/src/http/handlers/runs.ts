@@ -1,5 +1,6 @@
 /**
  * HITL run handlers (ADR-0060):
+ *   GET  /reviews                — the open reviews the caller may decide (ADR-0142).
  *   GET  /runs/:runId            — poll a run's LC-2 status.
  *   GET  /runs/:runId/review     — what a suspended run has under review, whole (ADR-0123).
  *   POST /runs/:runId/approve    — one approval attempt at the named or current gate (FR-028).
@@ -7,8 +8,9 @@
  *
  * Authorization uses the immutable owning team captured on the run at durable
  * acceptance, so later DAG reassignment or removal cannot change access to a
- * historical run. The poll checks it here; a review read, approval and
- * re-authorization are authorized by the service against the run it loads.
+ * historical run. The poll checks it here; the list of open reviews, a
+ * review read, approval and re-authorization are authorized by the service
+ * against the runs it loads.
  */
 
 import { requireAuthIdentity, callerTeamLabel } from "./dag-access.js";
@@ -259,6 +261,17 @@ const reviewResponse = (c: Context<HostEnv>, runId: RunId, identity: AuthIdentit
     .with({ outcome: "unauthorized" }, ({ view }) => forbidden(c, identity, view))
     .with({ outcome: "run-unknown" }, () => runNotFound(c, runId))
     .exhaustive();
+
+export const createListReviewsHandler = (deps: RunsHandlerDeps) =>
+  async (c: Context<HostEnv>): Promise<Response> => {
+    if (!deps.hitl) return hitlNotConfigured(c);
+    const authed = requireAuthIdentity(c);
+    if (!authed.ok) return authed.response;
+    const listed = await deps.hitl.listOpenReviews(authed.identity);
+    if (listed.ok) return successResponse(c, { reviews: listed.value });
+    const { status, message } = discloseHostError(listed.error);
+    return errorResponse(c, status, listed.error.kind, message);
+  };
 
 export const createReadReviewHandler = (deps: RunsHandlerDeps) =>
   async (c: Context<HostEnv>): Promise<Response> => {

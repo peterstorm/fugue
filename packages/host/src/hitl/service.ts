@@ -2,7 +2,7 @@
  * HITL run service (ADR-0060) — the durable-requeue engine, provider-agnostic.
  * This module is its interface and its construction; each operation is its own
  * module: start-run, process-run, approve-run, reauthorize-run, reconcile-runs,
- * read-run-view and review.
+ * read-run-view, open-reviews and review.
  *
  * INV-4 sibling: the run-authority lifecycle owns custody release; the service
  * releases nothing itself. INV-7: custody is re-established only through the
@@ -26,7 +26,9 @@ import type {
 } from "./ports.js";
 import type { ApprovalRequest, RunView } from "./types.js";
 import { readReview } from "./review.js";
+import { listOpenReviews } from "./open-reviews.js";
 import type {
+  OpenReview,
   ReviewAnswer,
   ApprovalAnswer,
   ReauthorizationPresentation,
@@ -91,6 +93,8 @@ export interface HitlRunService {
   reconcileActiveRuns(): Promise<Result<readonly ReconciliationAttempt[], HostError>>;
   /** A run's view (status poll) at the service clock; `ok(null)` if unknown. */
   getRun(runId: RunId): Promise<Result<RunView | null, HostError>>;
+  /** The reviews that wait for a decision `identity` may make, for an app that shows them itself (ADR-0142). Not audited: no output is in it. */
+  listOpenReviews(identity: AuthIdentity): Promise<Result<readonly OpenReview[], HostError>>;
   /**
    * What a suspended run has under review, whole (ADR-0123), for a caller who
    * may decide it. Each output shown and each unauthorized caller is audited once.
@@ -124,6 +128,7 @@ export const createHitlRunService = (deps: HitlRunServiceDeps): HitlRunService =
     reauthorizeRun: (runId, presentation) => sequenced(runId, () => reauthorizeRun(ctx, runId, presentation)),
     reconcileActiveRuns: () => reconcileActiveRuns(ctx),
     getRun: (runId) => getRun(ctx, runId),
+    listOpenReviews: (identity) => listOpenReviews(ctx, identity),
     readReview: (runId, identity) =>
       readReview({ ...ctx, viewRun: (id, nowMs) => viewRun(ctx, id, nowMs) }, runId, identity, readEpochMs(ctx.clock)),
   };

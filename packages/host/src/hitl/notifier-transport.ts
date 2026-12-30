@@ -7,8 +7,8 @@ import type { HostConfig } from "../domain/config.js";
 import type { TelegramSettings } from "../domain/telegram-settings.js";
 
 /**
- * HITL notifier transport (ADR-0060, ADR-0138). Telegram is never configured
- * beside another. Of the Teams ones, precedence: a Bot Framework id with its
+ * HITL notifier transport (ADR-0060, ADR-0138, ADR-0142). Telegram, and an app
+ * that asks for the reviews, are never configured beside another. Of the Teams ones, precedence: a Bot Framework id with its
  * credential, then `TEAMS_WEBHOOK_URL` (so a webhook beats a bot with none),
  * then a lone `BOT_APP_ID` (disabled, warned once), then unconfigured.
  */
@@ -26,6 +26,8 @@ export type HitlNotifierSelection =
       readonly approvalBaseUrl: string;
     }
   | { readonly kind: "telegram"; readonly settings: TelegramSettings }
+  /** Nothing is sent: another app asks for the open reviews. */
+  | { readonly kind: "api" }
   | {
       readonly kind: "disabled";
       readonly reason: "bot-credential-missing" | "unconfigured";
@@ -34,10 +36,11 @@ export type HitlNotifierSelection =
 export type HitlTransportConfig = Pick<
   HostConfig,
   | "BOT_APP_ID" | "BOT_APP_CERTIFICATE_PATH" | "BOT_APP_PASSWORD" | "BOT_TOKEN_URL"
-  | "TEAMS_WEBHOOK_URL" | "HITL_APPROVAL_BASE_URL" | "PORT" | "telegram"
+  | "TEAMS_WEBHOOK_URL" | "HITL_APPROVAL_BASE_URL" | "PORT" | "telegram" | "HITL_REVIEWS_VIA_API"
 >;
 
 export const selectHitlNotifierTransport = (config: HitlTransportConfig): HitlNotifierSelection => {
+  if (config.HITL_REVIEWS_VIA_API) return { kind: "api" };
   if (config.telegram !== undefined) return { kind: "telegram", settings: config.telegram };
   const credential = botCredentialOf(config);
   if (config.BOT_APP_ID !== undefined && credential.ok) { // unread-failure: a bot without one is reported as disabled below

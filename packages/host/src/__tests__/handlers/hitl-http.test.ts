@@ -10,7 +10,7 @@ import type { FrameworkError, NodeId, NodeContext } from "@fuguejs/framework";
 import { z } from "zod";
 import type { HostEnv } from "../../http/env.js";
 import type { RunDagDeps } from "../../http/handlers/run-dag.js";
-import { createGetRunHandler, createApproveRunHandler, createReadReviewHandler } from "../../http/handlers/runs.js";
+import { createGetRunHandler, createApproveRunHandler, createListReviewsHandler, createReadReviewHandler } from "../../http/handlers/runs.js";
 import type { RegisteredDag, Registry } from "../../domain/registry.js";
 import { freeze } from "../../domain/registry.js";
 import type { HostState } from "../../domain/host-state.js";
@@ -182,6 +182,7 @@ const hitlHolding = (run: RunMetadata | null = record()): ApprovalService => ({
 /** The run route mounted beside the runs routes (GET /runs/:runId, POST /runs/:runId/approve), over one deps. */
 const app = (deps: RunDagDeps, state: HostState, identity: AuthIdentity = { kind: "admin" }): Hono<HostEnv> =>
   runRouteApp(deps, state, identity, (mount) => {
+    mount.get("/reviews", createListReviewsHandler(deps));
     mount.get("/runs/:runId", createGetRunHandler(deps));
     mount.get("/runs/:runId/review", createReadReviewHandler(deps));
     mount.post("/runs/:runId/approve", createApproveRunHandler(deps));
@@ -506,6 +507,28 @@ describe("GET /runs/:runId/review (ADR-0123)", () => {
     expect(failed.status).toBe(500);
     expect(await failed.json()).toMatchObject({ message: GENERIC_SERVER_FAULT_MESSAGE });
     expect((await app(baseRunDagDeps(), state).request("/runs/run-1/review")).status).toBe(501);
+  });
+});
+
+// ── GET /reviews ─────────────────────────────────────────────────────────────
+
+describe("GET /reviews (ADR-0142)", () => {
+  const state = readyState([makeRegisteredDag("hitl-dag", true)]);
+  const list = (answer: Awaited<ReturnType<HitlRunService["listOpenReviews"]>>) =>
+    app(baseRunDagDeps({ hitl: { ...hitlHolding(), listOpenReviews: async () => answer } }), state).request("/reviews");
+
+  it("answers what is open", async () => {
+    const review = { runId: mkRunId("run-1"), dagId: dagId("hitl-dag"), nodeId: "review" as NodeId, opening: OPENING, prompt: nonEmptyString("ok?"), openUntil: epochMsOf(9) };
+    const res = await list(ok([review]));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, data: { reviews: [review] } });
+  });
+
+  it("a failure is answered as one, never as an empty list, and a host without HITL answers 501", async () => {
+    const failed = await list(err({ kind: "redis-unavailable", operation: "SMEMBERS secret-key" }));
+    expect(failed.status).toBe(503);
+    expect(JSON.stringify(await failed.json())).not.toContain("secret-key");
+    expect((await app(baseRunDagDeps(), state).request("/reviews")).status).toBe(501);
   });
 });
 

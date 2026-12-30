@@ -136,6 +136,7 @@ describe("createRouter — no path gets past the wildcard middleware", () => {
     ["POST", (s) => `/dags/${s}/run`],
     ["GET", (s) => `/runs/${s}`],
     ["GET", (s) => `/runs/${s}/review`],
+    ["GET", () => "/reviews"],
     ["POST", (s) => `/runs/${s}/approve`],
     ["POST", (s) => `/runs/${s}/delegation`],
   ];

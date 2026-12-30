@@ -657,7 +657,9 @@ the clicker's `aadObjectId` is authorized through their Entra groups
 same `canAccessDag` predicate, and conversations route per team through
 `HITL_TEAM_CHANNELS`), or, on a single-tenant host, from a Telegram bot (the user id
 of whoever pressed is authorized the same way through the list
-`HITL_TELEGRAM_APPROVERS`, ADR 0138).
+`HITL_TELEGRAM_APPROVERS`, ADR 0138). An app that shows the
+reviews itself reads them at `GET /reviews`, scoped to its token's team, and decides
+through the same route (ADR 0142).
 
 - **One decision, one write.** The whole decision and its approver are stored
   in one first-writer-wins write (ADR 0102). Every attempt (accepted, duplicate,

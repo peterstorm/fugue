@@ -118,6 +118,7 @@ describe("POST /runs/:runId/delegation answers a refusal through the shared rend
       reconcileActiveRuns: unreached,
       getRun: unreached,
       readReview: unreached,
+      listOpenReviews: unreached,
     };
   };
 
