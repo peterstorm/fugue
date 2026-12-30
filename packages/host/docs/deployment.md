@@ -236,12 +236,13 @@ oc create secret generic fugue-git-credentials \
 These are off by default. Add the relevant block to the host's env when a team's
 DAGs need them.
 
-**Human-in-the-loop (approvals in Teams or Telegram).** Required when any DAG declares a
+**Human-in-the-loop (approvals in Teams, in Telegram or in your own app).** Required when any DAG declares a
 `humanReview` gate — HITL runs on the durable BullMQ-over-Redis queue backend
 (no extra service; it reuses `REDIS_URL`). Setting the webhook URL, `BOT_APP_ID`
-with its credential, or the three Telegram settings enables HITL; a `humanReview` DAG is refused
-with 501 when no transport is configured. See [`hitl-teams.md`](./hitl-teams.md) and
-[`hitl-telegram.md`](./hitl-telegram.md).
+with its credential, the three Telegram settings or `HITL_REVIEWS_VIA_API` enables HITL; a
+`humanReview` DAG is refused with 501 when no transport is configured. See
+[`hitl-teams.md`](./hitl-teams.md), [`hitl-telegram.md`](./hitl-telegram.md) and
+[`hitl-own-app.md`](./hitl-own-app.md).
 
 | Env var | Required | Purpose |
 |---------|----------|---------|
@@ -257,6 +258,7 @@ with 501 when no transport is configured. See [`hitl-teams.md`](./hitl-teams.md)
 | `HITL_TELEGRAM_BOT_TOKEN` | Telegram transport | The bot's token. Sensitive. Refused beside a Teams transport and on a multi-tenant host. The host calls `https://api.telegram.org`, and nothing calls the host (ADR-0138) |
 | `HITL_TELEGRAM_CHATS` | Telegram transport | JSON map from team id to chat id |
 | `HITL_TELEGRAM_APPROVERS` | Telegram transport | JSON map from Telegram user id to team ids |
+| `HITL_REVIEWS_VIA_API` | your own app | `true`: the host sends no reviews; an app reads them at `GET /reviews` (ADR-0142). Refused beside a Teams or Telegram transport |
 | `HITL_RUN_TTL_SEC` | optional | How long a review can be decided (default 604800 = 7 days). Runs and decisions are kept one day longer (ADR-0137) |
 | `HITL_LOCK_TTL_SEC` | optional | Single-flight lock TTL per run slice (default 300). Renewed while the slice runs, so it is not a time limit. It is how long a run stands still after its host was killed |
 | `HITL_WORKER_CONCURRENCY` | optional | Concurrent HITL run slices the worker processes (default 4) |

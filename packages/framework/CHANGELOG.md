@@ -9,6 +9,14 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `GET /reviews` answers the reviews that wait for a decision the caller may make, so an app can show them
+  without having started the runs ([guide](../host/docs/hitl-own-app.md),
+  [ADR-0142](../../docs/adr/0142-another-app-can-show-the-reviews.md)).
+- `HITL_REVIEWS_VIA_API=true` lets a host run DAGs with a review without Teams or Telegram: it sends nothing,
+  and your own app reads the reviews and sends the decisions.
+
 ## [0.26.0] — 2026-12-30
 
 ### Changed

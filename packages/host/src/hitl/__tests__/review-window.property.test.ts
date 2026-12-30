@@ -5,7 +5,7 @@ import * as fc from "fast-check";
 import { nonEmptyString } from "@fuguejs/framework";
 import type { NodeId } from "@fuguejs/framework";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
-import { reviewWindowClosed, runRetentionSecOf } from "../review-window.js";
+import { reviewWindowClosed, runRetentionSecOf, sameSuspension } from "../review-window.js";
 import type { RunStatus } from "../run-status.js";
 import { tryRunTimestampMs } from "../types.js";
 import { unwrap } from "./fixtures/identity-generators.js";
@@ -32,6 +32,16 @@ describe("the review window (ADR-0137)", () => {
     ];
     await fc.assert(fc.property(fc.constantFrom(...others), parkedAt, windowSec, (status, updatedAtMs, sec) => {
       expect(reviewWindowClosed({ status, updatedAtMs }, durationOfSeconds(sec), epochMsOf(updatedAtMs + sec * 2_000))).toBe(false);
+    }));
+  });
+
+  it("a run is in the same suspension only at the same gate since the same write", async () => {
+    const suspension = fc.record({ nodeId: fc.constantFrom("review" as NodeId, "send" as NodeId), at: parkedAt })
+      .map(({ nodeId, at }) => ({ nodeId, record: { status: { ...SUSPENDED, nodeId } satisfies RunStatus, updatedAtMs: at } }));
+    await fc.assert(fc.property(suspension, suspension, (a, b) => {
+      expect(sameSuspension(a.record, { ...a.record })).toBe(true);
+      expect(sameSuspension(a.record, { ...a.record, status: b.record.status })).toBe(a.nodeId === b.nodeId);
+      expect(sameSuspension(a.record, { ...a.record, updatedAtMs: b.record.updatedAtMs })).toBe(a.record.updatedAtMs === b.record.updatedAtMs);
     }));
   });
 

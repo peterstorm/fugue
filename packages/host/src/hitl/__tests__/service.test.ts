@@ -2100,6 +2100,16 @@ describe("HITL run service — reading the output under review (ADR-0123)", () =
     ]);
   });
 
+  it("lists the review to its own team, as it is read, until it is decided (ADR-0142)", async () => {
+    const { service, audit, runId, dec } = await parked();
+    const opening = unwrap(await dec.port.getOpening(runId, "review" as NodeId))!;
+    expect(await service.listOpenReviews(BOB_IDENTITY)).toMatchObject({ ok: true, value: [{ runId, nodeId: "review", opening, prompt: "Approve the draft?" }] });
+    expect(await service.listOpenReviews(OUTSIDER_IDENTITY)).toEqual(ok([]));
+    expect(audit.records).toEqual([]);
+    await service.decide(runId, "review" as NodeId, { kind: "approve" });
+    expect(await service.listOpenReviews(BOB_IDENTITY)).toEqual(ok([]));
+  });
+
   it("refuses a caller who may not decide the gate, reading no checkpoint, and audits the refusal", async () => {
     const { service, audit, runId, store } = await parked();
     store.runs.set(runId, { ...store.runs.get(runId)!, checkpoint: "never read" });

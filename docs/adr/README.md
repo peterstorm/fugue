@@ -223,3 +223,5 @@ ADR [0139](0139-every-decision-names-the-review-it-was-made-on.md) (2026-12-30) 
 ADR [0140](0140-a-tool-says-what-happens-when-it-runs-twice.md) (2026-12-30, issue #70) requires every tool that a model calls to say what it does outside, gives it an idempotency key, and keeps the answers of a node whose tools act out of the Response Cache. Amends [0012](0012-tool-call-surface.md) and [0118](0118-an-effect-says-what-happens-when-it-runs-twice.md).
 
 ADR [0141](0141-claude-is-held-to-the-schema-by-the-output-format.md) (2026-12-30) asks Claude for a structured answer with the API's output format instead of a forced tool, which current models refuse, and states the schema in the prompt where the format cannot express it. Amends [0012](0012-tool-call-surface.md).
+
+ADR [0142](0142-another-app-can-show-the-reviews.md) (2026-12-30) lists the open reviews at `GET /reviews` and lets a host leave showing them to another app, which asks for them, so a chat bot that another program already reads can be used. Amends [0060](0060-hitl-suspend-resume-primitive.md) and [0138](0138-reviews-in-telegram-by-long-polling.md).

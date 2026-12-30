@@ -558,6 +558,7 @@ Authorization check: `identity.team === dag.team` → allowed. Admin always allo
 
 | Method | Path | Purpose |
 |--------|------|---------|
+| `GET` | `/reviews` | The open reviews of the caller's teams (ADR-0142) |
 | `GET` | `/runs/:runId` | Run status, review block (with the acting principal) or awaiting-reauthorization block |
 | `POST` | `/runs/:runId/approve` | One approval attempt at the run's current gate |
 | `POST` | `/runs/:runId/delegation` | The initiator's re-authorization of a parked run |

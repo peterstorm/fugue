@@ -66,13 +66,16 @@ it("polls once its worker runs, and on shutdown ends the poll before it drains",
   }
 });
 
-it("a host with the Teams bot says so, and polls nothing", async () => {
+it.each([
+  ["the Teams bot", { BOT_APP_ID: A_BOT, BOT_APP_PASSWORD: "pw" }, "(Bot Framework in-Teams transport)"],
+  ["reviews that another app shows", { HITL_REVIEWS_VIA_API: "true" }, "(no transport: another app shows the reviews it reads at GET /reviews)"],
+])("a host with %s says so, and polls nothing", async (_transport, env, said) => {
   const events: string[] = [];
   quietTelegram(events);
   const socket = join(tmpdir(), `fugue-bot-${crypto.randomUUID()}.sock`);
   const logger = testLogger();
   const booted = await createHost({
-    config: makeConfig({ BOT_APP_ID: A_BOT, BOT_APP_PASSWORD: "pw" }),
+    config: makeConfig(env),
     git: fakeGit(), loader: fakeLoader(), redis: fakeRedis().port, sharedInfra: fakeInfra(createMemoryRedis().port),
     logger, tenant: mkTenant("acme"), bind: { unix: socket }, queueBackend: queueRecording(events),
   });
@@ -80,7 +83,7 @@ it("a host with the Teams bot says so, and polls nothing", async () => {
     if (!booted.ok) throw new Error(JSON.stringify(booted.error));
     await booted.value.shutdown();
     expect(events).toEqual(["worker-started", "worker-closed"]);
-    expect(JSON.stringify(logger.logs)).toContain("HITL durable run engine enabled (Bot Framework in-Teams transport)");
+    expect(JSON.stringify(logger.logs)).toContain(`HITL durable run engine enabled ${said}`);
   } finally {
     rmSync(socket, { force: true });
   }

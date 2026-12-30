@@ -9,6 +9,7 @@ import type { DelegatedHeader, RunAuthorityIdentity } from "../domain/run-author
 import type { RunId, DagId, NodeId, NonEmptyString } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
 import type { AgentClientId } from "../domain/auth.js";
+import type { EpochMs } from "../domain/primitives.js";
 import type {
   DelegatedAudienceAnswer,
   RunAuthorityLifecycle,
@@ -44,6 +45,9 @@ export type GateReview = {
   readonly executesAs: ActingPrincipal;
   readonly output: unknown;
 };
+
+/** A review that waits for a decision, as a decision names it; its output is not here. */
+export type OpenReview = Pick<GateReview, "runId" | "dagId" | "nodeId" | "opening" | "prompt"> & { readonly openUntil: EpochMs };
 
 export type ReviewAnswer =
   | { readonly outcome: "shown"; readonly review: GateReview }

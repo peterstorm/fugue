@@ -92,6 +92,16 @@ Set `BOT_APP_ID` with `BOT_APP_CERTIFICATE_PATH` or `BOT_APP_PASSWORD`, point th
 `https://<host>/teams/messages`, and install it in a channel. Same engine — only
 the transport changes. That step needs an Azure Bot registration (company tenant).
 
+## Reviews in your own app
+
+```bash
+REDIS_URL=redis://127.0.0.1:6379/15 bun examples/hitl-smoke/verify-own-app.ts
+```
+
+Checks a host whose reviews another app shows (ADR-0142): the app asks for the open reviews with
+its team's token, reads one, approves it and learns how the run ended. The database must be empty.
+It takes a few seconds.
+
 ## Reviews in Telegram
 
 ```bash

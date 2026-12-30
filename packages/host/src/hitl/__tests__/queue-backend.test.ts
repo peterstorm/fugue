@@ -10,10 +10,11 @@ const fakeBackend = (close: () => Promise<void> = async () => {}): QueueBackend 
   ({ close }) as unknown as QueueBackend;
 
 const configWith = (settings: Partial<HitlQueueConfig> = {}): HitlQueueConfig => ({
-  REDIS_URL: "redis://queue", PORT: 8080, BOT_APP_ID: undefined, telegram: undefined, ...settings,
+  REDIS_URL: "redis://queue", PORT: 8080, BOT_APP_ID: undefined, telegram: undefined, HITL_REVIEWS_VIA_API: false, ...settings,
 });
 
 const TRANSPORTS: Readonly<Record<string, Partial<HitlQueueConfig>>> = {
+  "an app that asks for the reviews": { HITL_REVIEWS_VIA_API: true },
   "the Teams webhook": { TEAMS_WEBHOOK_URL: "https://hook.example.com/hook" },
   "the Teams bot": { BOT_APP_ID: A_BOT, BOT_APP_PASSWORD: "pw" },
   Telegram: {

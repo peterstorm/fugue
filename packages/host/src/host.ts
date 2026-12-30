@@ -78,6 +78,7 @@ import { runRetentionSecOf } from "./hitl/review-window.js";
 import { createReviewCards } from "./hitl/adapters/bot/review-cards.js";
 import type { ReviewCards } from "./hitl/adapters/bot/review-cards.js";
 import { handleBotActivity } from "./hitl/adapters/bot/messages-handler.js";
+import { createApiNotifier } from "./hitl/adapters/api-notifier.js";
 import { createTelegramApi } from "./hitl/adapters/telegram/api.js";
 import { createTelegramNotifier } from "./hitl/adapters/telegram/notifier.js";
 import { startTelegramPoller } from "./hitl/adapters/telegram/poller.js";
@@ -287,6 +288,7 @@ export type HitlWiring =
 /** How a decision made at the review itself comes back; each kind holds what it shares with its notifier. */
 type InboundWiring =
   | { readonly kind: "webhook"; readonly approvalBaseUrl: string }
+  | { readonly kind: "api" }
   | { readonly kind: "bot"; readonly selection: BotSelection; readonly conversations: ConversationStorePort; readonly cards: ReviewCards }
   | ({ readonly kind: "telegram" } & TelegramWiring);
 
@@ -354,6 +356,7 @@ export const buildHitlNotifier = (
       ),
       inbound: { kind: "webhook", approvalBaseUrl: webhook.approvalBaseUrl },
     }))
+    .with({ kind: "api" }, (): NotifierWiring => ({ kind: "wired", notifier: createApiNotifier(args.sharedInfra.logger), inbound: { kind: "api" } }))
     .with({ kind: "telegram" }, ({ settings }): NotifierWiring => {
       const telegram = wireTelegram(settings, args);
       return {
@@ -507,6 +510,10 @@ const connectInbound = (
     .returnType<Inbound>()
     .with({ kind: "bot" }, (bot) => ({ teamsBotHandle: connectBot(bot, args, service) }))
     .with({ kind: "telegram" }, (telegram) => ({ poller: startPolling(telegram, args, service) }))
+    .with({ kind: "api" }, () => {
+      args.logger.info("HITL durable run engine enabled (no transport: another app shows the reviews it reads at GET /reviews)");
+      return {};
+    })
     .with({ kind: "webhook" }, ({ approvalBaseUrl }) => {
       announceWebhook(approvalBaseUrl, args);
       return {};

@@ -13,6 +13,8 @@ The output under review is in them. Do not use this for data that may not go the
 
 1. **Make the bot.** Send `/newbot` to [@BotFather](https://t.me/BotFather) and keep the token it
    gives you. Use a bot that nothing else reads: Telegram delivers each press once, to one program.
+   If you want the reviews in a bot that another program of yours reads, let that program show them:
+   see [`hitl-own-app.md`](./hitl-own-app.md).
 2. **Say hello.** Send your bot `/start`, or add it to a group and send `/start` there. A bot
    cannot write to somebody who never wrote to it.
 3. **Find the ids.** Before the host runs with this bot:
