@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.26.0] — 2026-12-30
+
 ### Changed
 
 - `AnthropicLlmClient.sendStructured` asks for its answer with the API's output format instead of a forced
