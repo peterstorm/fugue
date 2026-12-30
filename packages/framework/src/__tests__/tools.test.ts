@@ -8,6 +8,7 @@ const makeTool = (name: string): ToolDef<unknown, unknown> => ({
   description: "",
   inputSchema: z.unknown(),
   outputSchema: z.unknown(),
+  sideEffects: { kind: "none" },
   run: async () => "",
 });
 
@@ -75,6 +76,7 @@ describe("tool() smart constructor", () => {
       description: "A tool",
       inputSchema: z.object({ query: z.string() }),
       outputSchema: z.string(),
+      sideEffects: { kind: "none" },
       run: async (input) => `result: ${input.query}`,
     });
     expect(def.name as string).toBe("my_tool");
@@ -88,6 +90,7 @@ describe("tool() smart constructor", () => {
         description: "",
         inputSchema: z.object({}),
         outputSchema: z.string(),
+        sideEffects: { kind: "none" },
         run: async () => "",
       }),
     ).toThrow(/Invalid tool name/);

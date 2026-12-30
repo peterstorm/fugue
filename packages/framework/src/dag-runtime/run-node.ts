@@ -16,6 +16,7 @@ import {
 import { safeErrorMessage } from "../types/safe-error.js";
 import type {
   Capability,
+  CheckpointWriter,
   NodeContext,
   TypedNodeContext,
   ValidatedNodeContext,
@@ -34,7 +35,7 @@ import { readOwnDataProperty } from "../types/own-data.js";
 import { bestEffort } from "./best-effort.js";
 import { validateInput, validateOutput } from "../shared/validate.js";
 import { buildNodeInput } from "../shared/build-input.js";
-import { idempotencyKeyFor } from "./idempotency-key.js";
+import { idempotencyKeyFor } from "../shared/idempotency-key.js";
 import { withTracedNodeSpan, EMPTY_OUTCOME, type NodeSpanOutcome } from "./node-span.js";
 import { resolveContentFilter } from "../tracing/content-filter.js";
 import type { IncomingSources } from "../shared/incoming.js";
@@ -280,6 +281,64 @@ interface RunNodeOpts {
   readonly minting?: MintingAuthority | undefined;
 }
 
+/** What a node requires, and which of it the broker says it mints. */
+interface BrokerClaims {
+  readonly required: readonly Capability[];
+  readonly claimed: ReadonlySet<Capability>;
+}
+
+/**
+ * Snapshot both sides of the broker claim before the awaited extension seam, so
+ * a broker cannot rewrite the requirements or `provides()` answers mid-mint.
+ */
+const snapshotClaims = (
+  node: DagDef["nodes"][number],
+  { broker }: MintingAuthority,
+): Result<BrokerClaims, FrameworkError> => {
+  try {
+    const required: readonly Capability[] = Object.freeze([...node.requires]);
+    return ok({ required, claimed: new Set(required.filter((capability) => broker.provides?.(capability) === true)) });
+  } catch (caught) {
+    return err(brokerContractViolation(node.id, `requirements/claims snapshot threw: ${safeErrorMessage(caught)}`));
+  }
+};
+
+/**
+ * The broker is a public extension seam, so its Result-only contract is
+ * enforced, not assumed. Unfenced, a throw would hit `node-span.ts`'s catch,
+ * which classifies it retriable and re-fires the broker (token egress) on
+ * every retry. A thrown or malformed result is a deterministic contract
+ * violation, hence non-retriable; a transient outage must be returned as
+ * typed `infra-unreachable`.
+ */
+const mintFenced = async (
+  { broker }: MintingAuthority,
+  invocation: Parameters<MintingAuthority["broker"]["mintFor"]>[0],
+  nodeId: NodeId,
+  required: readonly Capability[],
+): Promise<Result<CapabilityBagSnapshot, FrameworkError>> => {
+  try {
+    return parseBrokerResult(await broker.mintFor(invocation, required), nodeId);
+  } catch (caught) {
+    return err(brokerContractViolation(nodeId, `call/result inspection threw: ${safeErrorMessage(caught)}`));
+  }
+};
+
+/**
+ * The capabilities `provides()` promised and `mintFor` left out. Checked before
+ * the merge: a static base client must never satisfy a promised one.
+ */
+const undeliveredCapabilities = (
+  { required, claimed }: BrokerClaims,
+  minted: CapabilityBagSnapshot,
+  nodeId: NodeId,
+): FrameworkError | undefined => {
+  const [first, ...rest] = required
+    .filter((capability) => claimed.has(capability) && (!Object.hasOwn(minted, capability) || minted[capability] == null))
+    .map((capability) => ({ nodeId, capability }));
+  return first === undefined ? undefined : { kind: "missing-capability", missing: [first, ...rest] };
+};
+
 /**
  * Resolve the node context this invocation runs with: identity on `ctx` with no
  * broker; otherwise the node's `requires` minted against an `Invocation` carrying
@@ -302,48 +361,16 @@ const resolveMintedNodeContext = async (args: {
   };
 
   const inv = invocationFor(minting, { runId: ctx.runId, dagId, nodeId });
-  // Snapshot both sides of the broker claim before the awaited extension seam,
-  // so a broker cannot rewrite the requirements or `provides()` answers mid-mint.
-  let requiredCapabilities: readonly Capability[];
-  let brokerClaims: ReadonlySet<Capability>;
-  try {
-    requiredCapabilities = Object.freeze([...node.requires]);
-    brokerClaims = new Set(
-      requiredCapabilities.filter(
-        (capability) => minting.broker.provides?.(capability) === true,
-      ),
-    );
-  } catch (caught) {
-    return refuse("capability minting refused", brokerContractViolation(
-      nodeId,
-      `requirements/claims snapshot threw: ${safeErrorMessage(caught)}`,
-    ));
-  }
-  // The broker is a public extension seam, so its Result-only contract is
-  // enforced, not assumed. Unfenced, a throw would hit `node-span.ts`'s catch,
-  // which classifies it retriable and re-fires the broker (token egress) on
-  // every retry. A thrown or malformed result is a deterministic contract
-  // violation, hence non-retriable; a transient outage must be returned as
-  // typed `infra-unreachable`.
-  let minted: Result<CapabilityBagSnapshot, FrameworkError>;
-  try {
-    minted = parseBrokerResult(
-      await minting.broker.mintFor(inv, requiredCapabilities),
-      nodeId,
-    );
-  } catch (caught) {
-    minted = err(brokerContractViolation(
-      nodeId,
-      `call/result inspection threw: ${safeErrorMessage(caught)}`,
-    ));
-  }
+  const claims = snapshotClaims(node, minting);
+  if (!claims.ok) return refuse("capability minting refused", claims.error);
+  const minted = await mintFenced(minting, inv, nodeId, claims.value.required);
   if (!minted.ok) return refuse("capability minting refused", minted.error);
+  const { required, claimed } = claims.value;
+
   // A returned key must be declared by this node and claimed by the snapshotted
   // `provides` view, or the broker could inject authority the DAG never requested.
   const overdelivered = Object.keys(minted.value).filter(
-    (key) =>
-      !requiredCapabilities.includes(key as Capability) ||
-      !brokerClaims.has(key as Capability),
+    (key) => !required.includes(key as Capability) || !claimed.has(key as Capability),
   );
   if (overdelivered.length > 0) {
     return refuse("capability minting refused", brokerContractViolation(
@@ -351,23 +378,8 @@ const resolveMintedNodeContext = async (args: {
       `returned undeclared or unclaimed capabilities: ${overdelivered.sort().join(", ")}`,
     ));
   }
-
-  // Check delivery before the merge: a static base client must never satisfy a
-  // capability `provides()` promised to mint.
-  const [firstUndelivered, ...restUndelivered] = requiredCapabilities.filter(
-    (cap) =>
-      brokerClaims.has(cap) &&
-      (!Object.hasOwn(minted.value, cap) || minted.value[cap] == null),
-  );
-  if (firstUndelivered !== undefined) {
-    return refuse("broker claimed but did not deliver capabilities", {
-      kind: "missing-capability" as const,
-      missing: [
-        { nodeId, capability: firstUndelivered },
-        ...restUndelivered.map((capability) => ({ nodeId, capability })),
-      ],
-    });
-  }
+  const undelivered = undeliveredCapabilities(claims.value, minted.value, nodeId);
+  if (undelivered !== undefined) return refuse("broker claimed but did not deliver capabilities", undelivered);
 
   const metered = meterScopedLlmCapabilities(minted.value, minting, nodeId);
   if (!metered.ok) return refuse("capability metering refused", metered.error);
@@ -385,181 +397,225 @@ const resolveMintedNodeContext = async (args: {
   return ok(merged.value);
 };
 
+type EmitNodeError = (error: string, frameworkError: FrameworkError, extra?: { readonly stack?: string }) => void;
+
+type NodeExecution = Readonly<{ scope: ExecutionScope; executionEpoch: FreshnessExecutionEpoch }>;
+
+/** What every step of one node's run works with. */
+interface NodeCall {
+  readonly node: DagDef["nodes"][number];
+  readonly ctx: ValidatedNodeContext;
+  readonly dagId: DagId;
+  readonly execution: NodeExecution;
+  readonly nowFn: () => number;
+  readonly stamp: () => Date;
+  readonly emitNodeError: EmitNodeError;
+}
+
+/**
+ * The one `node-error` emission for a node. `sideEffects` rides on every
+ * failure event so buffered post-mortems can identify a writer even when
+ * input validation failed.
+ */
+const nodeErrorEmission = (
+  { node, ctx, dagId, stamp }: Pick<NodeCall, "node" | "ctx" | "dagId" | "stamp">,
+): EmitNodeError => (error, frameworkError, extra) => {
+  // Fenced: a hostile clock in `stamp()` throws before `emit` is entered, and
+  // three callers run before `withTracedNodeSpan`'s catch. The typed `Err`
+  // returned alongside each call is the authoritative outcome.
+  bestEffort("runNodeShared", "node-error emission", () =>
+    emit(ctx, {
+      type: "node-error",
+      runId: ctx.runId,
+      dagId,
+      nodeId: node.id,
+      sideEffects: node.sideEffects,
+      timestamp: stamp(),
+      error,
+      ...(extra?.stack !== undefined ? { stack: extra.stack } : {}),
+      frameworkError,
+    }),
+  );
+};
+
+/** Checkpoint resume hit: re-validate and return the cached value without a span. */
+const replayedOutput = ({ node, ctx, dagId, stamp, emitNodeError }: NodeCall, cached: unknown): Result<unknown, FrameworkError> => {
+  const validated = validateOutput(node.outputSchema, cached, node.id);
+  if (!validated.ok) {
+    emitNodeError(`checkpoint replay rejected: ${messageOf(validated.error)}`, validated.error);
+    return validated;
+  }
+  bestEffort("runNodeShared", "node-skipped emission", () =>
+    emit(ctx, {
+      type: "node-skipped",
+      runId: ctx.runId,
+      dagId,
+      nodeId: node.id,
+      timestamp: stamp(),
+      reason: "checkpoint",
+    }),
+  );
+  return ok(validated.value);
+};
+
+/**
+ * The node's parsed input and its idempotency key. Failures here come before the
+ * span and still emit node-error, so a buffered observer does not see the node
+ * simply disappear.
+ */
+const prepareInput = (
+  { node, ctx, dagId, emitNodeError }: NodeCall,
+  outputs: ReadonlyMap<NodeId, unknown>,
+  incoming: IncomingSources,
+): Result<{ readonly input: unknown; readonly idempotencyKey: string | undefined }, FrameworkError> => {
+  const assembled = buildNodeInput(outputs, incoming, node.id);
+  if (!assembled.ok) {
+    emitNodeError(`input assembly failed: ${messageOf(assembled.error)}`, assembled.error);
+    return assembled;
+  }
+  const input = validateInput(node.inputSchema, assembled.value, node.id);
+  if (!input.ok) {
+    emitNodeError(`input validation failed: ${messageOf(input.error)}`, input.error);
+    return input;
+  }
+  const keyed = idempotencyKeyFor(
+    { idempotencyNamespace: ctx.idempotencyNamespace, dagId }, node.id, node.sideEffects, input.value,
+  );
+  if (!keyed.ok) {
+    emitNodeError(messageOf(keyed.error), keyed.error);
+    return keyed;
+  }
+  return ok({ input: input.value, idempotencyKey: keyed.value });
+};
+
+/**
+ * Call the node's own code. Capability erasure boundary: `run` is typed against
+ * the narrow `EffectNodeContext<R, S>`; the casts are sound because base
+ * capabilities were proved at run start, minted ones at dispatch, and the key
+ * by `prepareInput`.
+ */
+const invokeNode = async (
+  { node, execution, nowFn }: NodeCall,
+  input: unknown,
+  runCtx: NodeContext,
+): Promise<Result<unknown, FrameworkError>> => {
+  if (node.kind !== "map") {
+    const runFn = node.run as (input: unknown, ctx: NodeContext) => Promise<Result<unknown, FrameworkError>>;
+    return runFn(input, runCtx);
+  }
+  return execution.scope.kind !== "root"
+    ? err({ kind: "validation", nodeId: node.id, message: "nested mapped execution is unsupported" })
+    : runMappedFan(node, input, runCtx as TypedNodeContext<readonly ["checkpointer"]>,
+        execution.executionEpoch, execution.scope.executeMappedChild, execution.scope.fan, nowFn);
+};
+
+/** The node's validated output; a thrown, returned or invalid one is emitted and comes back typed. */
+const nodeOutput = async (
+  call: NodeCall,
+  input: unknown,
+  runCtx: NodeContext,
+): Promise<Result<unknown, FrameworkError>> => {
+  const { node, emitNodeError } = call;
+  let runResult: Result<unknown, FrameworkError>;
+  try {
+    runResult = await invokeNode(call, input, runCtx);
+  } catch (caught) {
+    const frameworkError = asNodeFrameworkError(caught, node.id);
+    const stack = frameworkError.kind === "node-crash" ? frameworkError.stack : undefined;
+    emitNodeError(messageOf(frameworkError), frameworkError, { ...(stack !== undefined ? { stack } : {}) });
+    return err(frameworkError);
+  }
+  if (!runResult.ok) {
+    const frameworkError = asNodeFrameworkError(runResult.error, node.id);
+    emitNodeError(messageOf(frameworkError), frameworkError);
+    return err(frameworkError);
+  }
+  const output = validateOutput(node.outputSchema, runResult.value, node.id);
+  if (!output.ok) emitNodeError(`output validation failed: ${messageOf(output.error)}`, output.error);
+  return output;
+};
+
+/** Hand the output to the caller's own `checkpointWriter`; the run fails when it cannot be written. */
+const writeOutput = async (
+  { node, ctx, execution, emitNodeError }: NodeCall,
+  writer: CheckpointWriter,
+  output: unknown,
+): Promise<Result<void, FrameworkError>> => {
+  try {
+    await writer.write(ctx.runId, node.id, output,
+      execution.scope.kind === "mapped-child" ? execution.scope.scope : undefined);
+    return ok(undefined);
+  } catch (e) {
+    const message = safeErrorMessage(e);
+    const error: FrameworkError = { kind: "checkpoint-write-failed", runId: ctx.runId, nodeId: node.id, message };
+    emitNodeError(`checkpoint-write-failed: ${message}`, error);
+    return err(error);
+  }
+};
+
+/** Everything that happens inside the node's span, from node-start to node-end. */
+const executeNode = async (
+  call: NodeCall,
+  input: unknown,
+  idempotencyKey: string | undefined,
+  minting: MintingAuthority | undefined,
+): Promise<Result<unknown, FrameworkError>> => {
+  const { node, ctx, dagId, nowFn, stamp, emitNodeError } = call;
+  const nodeId = node.id;
+  const event = { runId: ctx.runId, dagId, nodeId, sideEffects: node.sideEffects };
+  const nodeStart = nowFn();
+  emit(ctx, { type: "node-start", ...event, timestamp: stamp() });
+
+  const resolved = await resolveMintedNodeContext({ ctx, node, nodeId, dagId, minting, emitNodeError });
+  if (!resolved.ok) return err(resolved.error);
+  const runCtx: NodeContext = {
+    ...resolved.value,
+    // A DAG can run with another DAG's context; its tools' keys are scoped by these.
+    dagId,
+    nodeId,
+    // Sub-span timestamps share the runtime clock with node-start/node-end, not
+    // the node-visible ClockCapability (a separate domain-time seam).
+    eventTimestamp: stamp,
+    ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+  };
+
+  const output = await nodeOutput(call, input, runCtx);
+  if (!output.ok) return output;
+  if (ctx.checkpointWriter) {
+    const written = await writeOutput(call, ctx.checkpointWriter, output.value);
+    if (!written.ok) return written;
+  }
+
+  // Duration is read before the timestamp: the clock-call order is observable.
+  const duration = nowFn() - nodeStart;
+  emit(ctx, { type: "node-end", ...event, timestamp: stamp(), duration, output: output.value });
+  return ok(output.value);
+};
+
 export const runNodeShared = async (
   node: DagDef["nodes"][number],
   ctx: ValidatedNodeContext,
   dagId: DagId,
   outputs: ReadonlyMap<NodeId, unknown>,
   incoming: IncomingSources,
-  execution: Readonly<{ scope: ExecutionScope; executionEpoch: FreshnessExecutionEpoch }>,
+  execution: NodeExecution,
   opts: RunNodeOpts = {},
 ): Promise<{ result: Result<unknown, FrameworkError>; outcome: NodeSpanOutcome }> => {
-  const nodeId = node.id;
   const nowFn = opts.now ?? Date.now;
   const stamp = (): Date => new Date(nowFn());
-
-  /**
-   * The one `node-error` emission for this node. `sideEffects` rides on every
-   * failure event so buffered post-mortems can identify a writer even when
-   * input validation failed.
-   */
-  const emitNodeError = (
-    error: string,
-    frameworkError: FrameworkError,
-    extra?: { readonly stack?: string },
-  ): void => {
-    // Fenced: a hostile clock in `stamp()` throws before `emit` is entered, and
-    // three callers run before `withTracedNodeSpan`'s catch. The typed `Err`
-    // returned alongside each call is the authoritative outcome.
-    bestEffort("runNodeShared", "node-error emission", () =>
-      emit(ctx, {
-        type: "node-error",
-        runId: ctx.runId,
-        dagId,
-        nodeId,
-        sideEffects: node.sideEffects,
-        timestamp: stamp(),
-        error,
-        ...(extra?.stack !== undefined ? { stack: extra.stack } : {}),
-        frameworkError,
-      }),
-    );
+  const call: NodeCall = {
+    node, ctx, dagId, execution, nowFn, stamp, emitNodeError: nodeErrorEmission({ node, ctx, dagId, stamp }),
   };
 
-  // Checkpoint resume hit: re-validate and return the cached value without a span.
-  if (opts.checkpoint?.has(nodeId)) {
-    const cached = opts.checkpoint.get(nodeId);
-    const validated = validateOutput(node.outputSchema, cached, nodeId);
-    if (!validated.ok) {
-      emitNodeError(`checkpoint replay rejected: ${messageOf(validated.error)}`, validated.error);
-      return { result: validated, outcome: EMPTY_OUTCOME };
-    }
-    bestEffort("runNodeShared", "node-skipped emission", () =>
-      emit(ctx, {
-        type: "node-skipped",
-        runId: ctx.runId,
-        dagId,
-        nodeId,
-        timestamp: stamp(),
-        reason: "checkpoint",
-      }),
-    );
-    return { result: ok(validated.value), outcome: EMPTY_OUTCOME };
+  if (opts.checkpoint?.has(node.id)) {
+    return { result: replayedOutput(call, opts.checkpoint.get(node.id)), outcome: EMPTY_OUTCOME };
   }
+  const prepared = prepareInput(call, outputs, incoming);
+  if (!prepared.ok) return { result: prepared, outcome: EMPTY_OUTCOME };
+  const { input, idempotencyKey } = prepared.value;
 
-  const nodeInputResult = buildNodeInput(outputs, incoming, nodeId);
-  // Pre-span failures still emit node-error, so a buffered observer does not
-  // see the node simply disappear.
-  if (!nodeInputResult.ok) {
-    emitNodeError(`input assembly failed: ${messageOf(nodeInputResult.error)}`, nodeInputResult.error);
-    return { result: nodeInputResult, outcome: EMPTY_OUTCOME };
-  }
-  const nodeInput = nodeInputResult.value;
-
-  const inputResult = validateInput(node.inputSchema, nodeInput, nodeId);
-  if (!inputResult.ok) {
-    emitNodeError(`input validation failed: ${messageOf(inputResult.error)}`, inputResult.error);
-    return { result: inputResult, outcome: EMPTY_OUTCOME };
-  }
-
-  const keyed = idempotencyKeyFor(
-    { idempotencyNamespace: ctx.idempotencyNamespace, dagId }, nodeId, node.sideEffects, inputResult.value,
+  return withTracedNodeSpan(
+    node.id, node.kind, input, resolveContentFilter(ctx), node.sideEffects,
+    () => executeNode(call, input, idempotencyKey, opts.minting), idempotencyKey,
   );
-  if (!keyed.ok) {
-    emitNodeError(messageOf(keyed.error), keyed.error);
-    return { result: keyed, outcome: EMPTY_OUTCOME };
-  }
-  const idempotencyKey = keyed.value;
-
-  return withTracedNodeSpan(nodeId, node.kind, inputResult.value, resolveContentFilter(ctx), node.sideEffects, async () => {
-    const nodeStart = nowFn();
-    emit(ctx, { type: "node-start", runId: ctx.runId, dagId, nodeId, sideEffects: node.sideEffects, timestamp: stamp() });
-
-    const resolved = await resolveMintedNodeContext({
-      ctx,
-      node,
-      nodeId,
-      dagId,
-      minting: opts.minting,
-      emitNodeError,
-    });
-    if (!resolved.ok) return err(resolved.error);
-    // Sub-span timestamps share the runtime clock with node-start/node-end, not
-    // the node-visible ClockCapability (a separate domain-time seam).
-    const runCtx: NodeContext = {
-      ...resolved.value,
-      eventTimestamp: stamp,
-      ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
-    };
-
-    let runResult: Result<unknown, FrameworkError>;
-    try {
-      // Capability erasure boundary: `run` is typed against the narrow
-      // `EffectNodeContext<R, S>`; the casts are sound because base capabilities
-      // were proved at run start, minted ones at dispatch, and the key above.
-      if (node.kind === "map") {
-        runResult = execution.scope.kind !== "root"
-          ? err({ kind: "validation", nodeId, message: "nested mapped execution is unsupported" })
-          : await runMappedFan(node, inputResult.value,
-              runCtx as TypedNodeContext<readonly ["checkpointer"]>,
-              execution.executionEpoch, execution.scope.executeMappedChild, execution.scope.fan, nowFn);
-      } else {
-        const runFn = node.run as (
-          input: unknown,
-          ctx: NodeContext,
-        ) => Promise<Result<unknown, FrameworkError>>;
-        runResult = await runFn(inputResult.value, runCtx);
-      }
-    } catch (caught) {
-      const frameworkError = asNodeFrameworkError(caught, nodeId);
-      const message = messageOf(frameworkError);
-      const stack = frameworkError.kind === "node-crash" ? frameworkError.stack : undefined;
-      emitNodeError(message, frameworkError, { ...(stack !== undefined ? { stack } : {}) });
-      return err(frameworkError);
-    }
-
-    if (!runResult.ok) {
-      const frameworkError = asNodeFrameworkError(runResult.error, nodeId);
-      emitNodeError(messageOf(frameworkError), frameworkError);
-      return err(frameworkError);
-    }
-
-    const outputResult = validateOutput(node.outputSchema, runResult.value, nodeId);
-    if (!outputResult.ok) {
-      emitNodeError(`output validation failed: ${messageOf(outputResult.error)}`, outputResult.error);
-      return outputResult;
-    }
-
-    if (ctx.checkpointWriter) {
-      try {
-        await ctx.checkpointWriter.write(ctx.runId, nodeId, outputResult.value,
-          execution.scope.kind === "mapped-child" ? execution.scope.scope : undefined);
-      } catch (e) {
-        const message = safeErrorMessage(e);
-        const cpwError: FrameworkError = {
-          kind: "checkpoint-write-failed" as const,
-          runId: ctx.runId,
-          nodeId,
-          message,
-        };
-        emitNodeError(`checkpoint-write-failed: ${message}`, cpwError);
-        return err(cpwError);
-      }
-    }
-
-    // Duration is read before the timestamp: the clock-call order is observable.
-    const duration = nowFn() - nodeStart;
-    emit(ctx, {
-      type: "node-end",
-      runId: ctx.runId,
-      dagId,
-      nodeId,
-      sideEffects: node.sideEffects,
-      timestamp: stamp(),
-      duration,
-      output: outputResult.value,
-    });
-
-    return ok(outputResult.value);
-  }, idempotencyKey);
 };

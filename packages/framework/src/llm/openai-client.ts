@@ -10,7 +10,7 @@ import type {
   LlmRequest,
   LlmResponse,
   SendWithToolsRequest,
-  ToolDef,
+  AnyToolDef,
 } from "../types/llm.js";
 import type { NodeContext } from "../types/node.js";
 import type { TokenUsage } from "../types/token-usage.js";
@@ -151,7 +151,7 @@ const incompleteDetail = (response: ResponsesApiResponse): string =>
     response.incomplete_details?.reason ? `, reason: ${response.incomplete_details.reason}` : ""
   }`;
 
-const toolToOpenAiSpec = (tool: ToolDef<any, any>): Record<string, unknown> => ({
+const toolToOpenAiSpec = (tool: AnyToolDef): Record<string, unknown> => ({
   type: "function",
   name: tool.name,
   description: tool.description,

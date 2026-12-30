@@ -442,17 +442,37 @@ createLlmWithToolsNode<I, O>({
   inputSchema: z.ZodType<I>,
   outputSchema: z.ZodType<O>,
   model: string,
-  tools: readonly ToolDef<unknown, unknown>[],
+  tools: readonly AnyToolDef[],          // built with `tool({ … })`
   buildUser: (input: I) => string,       // user message builder
   system?: string,
   promptName?: string,                   // optional registry lookup
-  toolChoice?: "auto" | "required" | { name: string },
+  toolChoice?: "auto" | "any" | "none",
   maxIterations?: number,                // default: 10
   thinking?: { type: "enabled"; budgetTokens: number },
   skipWhen?: (input: I) => boolean,
   skipDefault?: O,
+  computeCacheKey?: (input: I) => string, // not with a tool that writes or makes an external call
 })
 ```
+
+A tool says what it does outside, and `run` returns the plain output. An error it
+throws goes back to the model.
+
+```ts
+import { resourceName, tool } from "@fuguejs/framework";
+
+const lookupOrder = tool({
+  name: "lookup_order",
+  description: "Read an order by its id.",
+  inputSchema: z.object({ orderId: z.string() }),
+  outputSchema: OrderSchema,
+  sideEffects: { kind: "reads", resource: resourceName("shop:orders") },
+  run: async ({ orderId }) => shop.order(orderId),
+});
+```
+
+`kind` is `none`, `reads`, `writes` or `external-call`; for the last two see
+[Tools with an effect](#tools-with-an-effect).
 
 ### `createGuardrailNode` — pure validation (never blocks pipeline)
 
@@ -687,6 +707,39 @@ sideEffects: {
   capabilities `null`; prefer a factory.
 - Changing the DAG id, the node id or the key function changes the key. Let runs
   in flight finish first.
+
+### Tools with an effect
+
+A tool loop is one node. When that node is retried, everything its tools did is
+done again: after an answer that does not fit the schema, a rate limit in a late
+turn, or a crash. Prefer to let the model answer with *what* to do, and do it in
+a node after it. When a tool must act itself, it declares the same as a node:
+
+```ts
+import { resourceName, tool } from "@fuguejs/framework";
+
+const refundOrder = tool({
+  name: "refund_order",
+  description: "Refund an order in full.",
+  inputSchema: z.object({ orderId: z.string(), note: z.string() }),
+  outputSchema: z.object({ refundId: z.string() }),
+  sideEffects: {
+    kind: "external-call",
+    resource: resourceName("psp:refunds"),
+    idempotencyKey: ({ orderId }) => orderId,
+  },
+  run: async ({ orderId, note }, ctx) => psp.refund(orderId, note, { idempotencyKey: ctx.idempotencyKey }),
+});
+```
+
+- **Leave free text out of the key.** The model chooses the input, and can word
+  `note` differently on a retry. A key made from it would refund twice.
+- The key is scoped like a node's, and also to the tool's name. Renaming a tool
+  changes its keys, so let runs in flight finish first.
+- With a key that is empty, or a key function that throws, the tool does not run
+  and the model is told why.
+- A node with such a tool does not use the Response Cache, since a cached answer
+  would say that the refund was made. `computeCacheKey` is refused there.
 
 ### Freshness witnesses — optimistic concurrency for read-then-write
 

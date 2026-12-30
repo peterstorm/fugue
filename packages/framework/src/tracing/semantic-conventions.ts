@@ -35,6 +35,10 @@ export const AI_NODE_SIDE_EFFECTS_KIND = "ai.node.side_effects.kind";
 export const AI_NODE_SIDE_EFFECTS_RESOURCE = "ai.node.side_effects.resource";
 export const AI_NODE_IDEMPOTENCY_KEY = "ai.node.idempotency_key";
 
+export const AI_TOOL_SIDE_EFFECTS_KIND = "ai.tool.side_effects.kind";
+export const AI_TOOL_SIDE_EFFECTS_RESOURCE = "ai.tool.side_effects.resource";
+export const AI_TOOL_IDEMPOTENCY_KEY = "ai.tool.idempotency_key";
+
 export const AI_ROUTE_CONFIDENCE_BUCKET = "ai.route.confidence_bucket";
 export const AI_ROUTE_CONFIDENCE_SOURCE = "ai.route.confidence_source";
 

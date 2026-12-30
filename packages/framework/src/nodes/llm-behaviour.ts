@@ -2,14 +2,14 @@ import type { z } from "zod";
 import { schemaContractHash } from "../llm/schema-identity.js";
 import { stableHash } from "../shared/hash.js";
 import type { FieldCoverage, LlmBehaviour, LlmSettings } from "../types/llm-behaviour.js";
-import type { SendWithToolsRequest, ToolDef } from "../types/llm.js";
+import type { AnyToolDef, SendWithToolsRequest, ToolDef } from "../types/llm.js";
 
 interface LlmSettingsInput {
   readonly model: string;
   readonly outputSchema: z.ZodType;
   readonly thinking: { readonly budgetTokens: number } | undefined;
   readonly toolLoop?: {
-    readonly tools: readonly ToolDef<unknown, unknown>[];
+    readonly tools: readonly AnyToolDef[];
     readonly toolChoice: SendWithToolsRequest<unknown>["toolChoice"];
     readonly maxIterations: number | undefined;
   };
@@ -21,11 +21,12 @@ export const TOOL_FIELD_COVERAGE = {
   description: { tracked: "tools" },
   inputSchema: { tracked: "tools" },
   outputSchema: { tracked: "tools" },
+  sideEffects: { excluded: "what a repeat does; the model does not see it" },
   run: { excluded: "code has no stable identity" },
 } as const satisfies Record<keyof ToolDef<unknown, unknown>, FieldCoverage<keyof LlmBehaviour>>;
 
 /** Tool order does not change what the model may call, so it does not count. */
-const toolsHash = (tools: readonly ToolDef<unknown, unknown>[]): string =>
+const toolsHash = (tools: readonly AnyToolDef[]): string =>
   stableHash(Object.fromEntries(tools.map(({ name, description, inputSchema, outputSchema }) =>
     [name, { description, input: schemaContractHash(inputSchema), output: schemaContractHash(outputSchema) }])));
 

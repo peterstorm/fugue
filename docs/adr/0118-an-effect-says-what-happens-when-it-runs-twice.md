@@ -1,7 +1,7 @@
 # ADR-0118: An effect says what happens when it runs twice
 
 ## Status
-Accepted (2026-12-22).
+Accepted (2026-12-22). Amended by [0140](0140-a-tool-says-what-happens-when-it-runs-twice.md).
 
 ## Context
 
@@ -21,7 +21,7 @@ Option 3.
 
 **Every effect declares one of two things**: `idempotencyKey`, or `safeToRepeat` with the reason. The types refuse both, and `defineDag` refuses neither and both. The factories' types also refuse neither; a hand-written node typed with the full `SideEffectProfile` can leave it out, because the exemption for model calls is not tied to the node's kind by type.
 
-**`external-call` is held to the same rule as `writes`.** A charge or an email is as harmful to repeat as a row insert, and a pure lookup is `reads`. LLM nodes are exempt: a repeated model call costs money, which the budget covers, and changes nothing. The type of a node the LLM factories build has no place for a key, since no provider call would carry it. Tools that a model calls are not covered; #70 audits them.
+**`external-call` is held to the same rule as `writes`.** A charge or an email is as harmful to repeat as a row insert, and a pure lookup is `reads`. LLM nodes are exempt: a repeated model call costs money, which the budget covers, and changes nothing. The type of a node the LLM factories build has no place for a key, since no provider call would carry it. Tools that a model calls have their own declaration (ADR-0140).
 
 **The scope is tenant, DAG, node, and inside a map the map node and item index.**
 

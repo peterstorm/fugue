@@ -12,13 +12,12 @@ import { describe, it, expect } from "bun:test";
 import { z } from "zod";
 import type Anthropic from "@anthropic-ai/sdk";
 import { AnthropicLlmClient } from "../llm/anthropic-client.js";
-import { tool } from "../llm/tools.js";
 import { makeNodeContext } from "../shared/index.js";
 import { unwrap } from "../types/result.js";
 import { uncachedInputTokens } from "../types/token-usage.js";
-import type { ToolDef } from "../types/llm.js";
 import type { DagId, RunId } from "../types/ids.js";
 import { N } from "./_id-helpers.js";
+import { lookupTool } from "./_llm-mocks.js";
 import {
   anthropicUsageBlock,
   breakpointsIn,
@@ -45,13 +44,7 @@ const twoTurnClient = (turnUsages: readonly Anthropic.Message["usage"][]) => {
   return { client, seen };
 };
 
-const lookupTool = tool({
-  name: "lookup",
-  description: "test tool",
-  inputSchema: z.object({ id: z.string() }),
-  outputSchema: z.object({ found: z.boolean() }),
-  run: async () => ({ found: true }),
-}) as ToolDef<unknown, unknown>;
+const lookup = lookupTool("lookup", async () => ({ found: true }));
 
 const RUNTIME = makeNodeContext({
   runId: "prompt-cache-run" as RunId,
@@ -75,7 +68,7 @@ const runLoop = async (
       system: "SYS",
       user: "hello",
       model: "claude-test",
-      tools: [lookupTool],
+      tools: [lookup],
       schema,
       nodeId: N("n1"),
       ...(cache ? { cache } : {}),

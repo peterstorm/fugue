@@ -5,19 +5,20 @@ import type { NodeId } from "../types/ids.js";
 import type { ModelCallSideEffects } from "../types/side-effects.js";
 import type {
   ConversationCachePolicy,
-  LlmClient,
   SendWithToolsRequest,
-  ToolDef,
+  AnyToolDef,
 } from "../types/llm.js";
 import { type Result, ok } from "../types/result.js";
 import { resourceName } from "../types/freshness.js";
 import { stableHash } from "../shared/hash.js";
+import { isEffect } from "../shared/repeat-declaration.js";
+import { copyTool, ensureToolEffects } from "../llm/tools.js";
 import { nodeId } from "../types/ids.js";
 import { computePromptHash } from "../prompts/hash.js";
 import { runLlmCallPipeline } from "./llm-pipeline.js";
 import { llmSettings } from "./llm-behaviour.js";
-import type { FieldCoverage, LlmBehaviour } from "../types/llm-behaviour.js";
-import type { PromptAccess } from "../types/node.js";
+import type { FieldCoverage, LlmBehaviour, LlmSettings } from "../types/llm-behaviour.js";
+import type { PromptAccess, TypedNodeContext } from "../types/node.js";
 
 /** `skipWhen` and `skipDefault` come together or not at all. */
 type LlmWithToolsSkipConfig<I, O> =
@@ -29,7 +30,7 @@ interface LlmWithToolsNodeConfigBase<I, O> {
   readonly inputSchema: z.ZodType<I>;
   readonly outputSchema: z.ZodType<O>;
   readonly model: string;
-  readonly tools: readonly ToolDef<unknown, unknown>[];
+  readonly tools: readonly AnyToolDef[];
   readonly toolChoice?: SendWithToolsRequest<O>["toolChoice"];
   /** Cap on tool-use turns. Default 10. */
   readonly maxIterations?: number;
@@ -43,6 +44,7 @@ interface LlmWithToolsNodeConfigBase<I, O> {
    * Override the cache key (default hashes the user message and input). The
    * model, system prompt, thinking, output schema and tool settings are always
    * added; the user message is not, so a custom key must cover `buildUser`.
+   * Refused when a tool has an effect: such a node's answers are not cached.
    */
   readonly computeCacheKey?: (input: I) => string;
   /** Disable the FR-021 validation retry. Default `false` (one retry). */
@@ -92,11 +94,82 @@ export type LlmWithToolsNodeDef<I, O> =
     readonly promptName?: string;
   };
 
-/** Like `createLlmNode`, but via `sendWithTools` so the model can call tools before answering. */
+/**
+ * The node's own copy of its tools, so that no later change to the caller's list
+ * can add an effect behind `acts`, and whether one of them has an effect.
+ */
+const ownTools = (
+  { tools: given, computeCacheKey, id }: Pick<LlmWithToolsNodeConfig<never, unknown>, "tools" | "computeCacheKey" | "id">,
+): { readonly tools: readonly AnyToolDef[]; readonly acts: boolean } => {
+  const tools = given.map((tool) => copyTool(tool, tool.name));
+  ensureToolEffects(tools);
+  const acts = tools.some(({ sideEffects }) => isEffect(sideEffects.kind));
+  if (acts && computeCacheKey !== undefined) {
+    throw new Error(`Node '${id}' has a tool with an effect, so its answers are not cached; remove computeCacheKey`);
+  }
+  return { tools, acts };
+};
+
+/** What `createLlmWithToolsNode` settles once, for every run of the node. */
+interface ToolLoopPlan {
+  readonly id: NodeId;
+  readonly tools: readonly AnyToolDef[];
+  readonly acts: boolean;
+  readonly settings: () => LlmSettings;
+  readonly systemPromptFrom: (prompts: PromptAccess | null) => string;
+}
+
+const runToolLoop = async <I, O>(
+  config: LlmWithToolsNodeConfig<I, O>,
+  { id, tools, acts, settings, systemPromptFrom }: ToolLoopPlan,
+  input: I,
+  ctx: TypedNodeContext<readonly ["llm"]>,
+): Promise<Result<O, FrameworkError>> => {
+  const system = systemPromptFrom(ctx.prompts);
+  const user = config.buildUser(input);
+  const cacheKey = acts
+    ? null
+    : config.computeCacheKey?.(input) ?? `${config.id}:${stableHash({ user, input })}`;
+  const request: SendWithToolsRequest<O> = {
+    system,
+    user,
+    model: config.model,
+    tools,
+    schema: config.outputSchema,
+    maxIterations: config.maxIterations,
+    toolChoice: config.toolChoice,
+    nodeId: id,
+    ...(config.thinking ? { thinking: config.thinking } : {}),
+    ...(config.cache ? { cache: config.cache } : {}),
+    ...(ctx.signal ? { signal: ctx.signal } : {}),
+  };
+  return runLlmCallPipeline(
+    {
+      nodeId: id,
+      behaviour: { ...settings(), prompt: computePromptHash(system) },
+      outputSchema: config.outputSchema,
+      prompts: { system, user },
+      cacheKey,
+      disableValidationRetry: config.disableValidationRetry,
+      promptName: config.promptName,
+      cache: config.cache,
+    },
+    () => ctx.llm.sendWithTools(request, ctx),
+    ctx,
+  );
+};
+
+/**
+ * Like `createLlmNode`, but via `sendWithTools` so the model can call tools
+ * before answering. When a tool writes or makes an external call, the node does
+ * not use the Response Cache: a cached answer would say that something was done
+ * without doing it (ADR-0140).
+ */
 export const createLlmWithToolsNode = <I, O>(
   config: LlmWithToolsNodeConfig<I, O>,
 ): LlmWithToolsNodeDef<I, O> => {
   const id = nodeId(config.id);
+  const { tools, acts } = ownTools(config);
   // `prompts` is opt-in (not in `requires`); the registry entry wins when present.
   const systemPromptFrom = (prompts: PromptAccess | null): string =>
     (config.promptName ? prompts?.get(`${config.promptName}-system`) : undefined) ||
@@ -106,7 +179,7 @@ export const createLlmWithToolsNode = <I, O>(
     model: config.model,
     outputSchema: config.outputSchema,
     thinking: config.thinking,
-    toolLoop: { tools: config.tools, toolChoice: config.toolChoice, maxIterations: config.maxIterations },
+    toolLoop: { tools, toolChoice: config.toolChoice, maxIterations: config.maxIterations },
   });
   return {
     id,
@@ -124,53 +197,9 @@ export const createLlmWithToolsNode = <I, O>(
       promptHash: (prompts) =>
         config.promptName && prompts === null ? null : computePromptHash(systemPromptFrom(prompts)),
     },
-    run: async (input, ctx): Promise<Result<O, FrameworkError>> => {
-      if (config.skipWhen?.(input)) {
-        return ok(config.skipDefault as O);
-      }
-
-      const llmClient: LlmClient = ctx.llm;
-
-      const systemPrompt = systemPromptFrom(ctx.prompts);
-
-      const userMessage = config.buildUser(input);
-
-      const cacheKey =
-        config.computeCacheKey?.(input) ??
-        `${config.id}:${stableHash({
-          user: userMessage,
-          input,
-        })}`;
-
-      return runLlmCallPipeline(
-        {
-          nodeId: id,
-          behaviour: { ...settings(), prompt: computePromptHash(systemPrompt) },
-          outputSchema: config.outputSchema,
-          prompts: { system: systemPrompt, user: userMessage },
-          cacheKey,
-          disableValidationRetry: config.disableValidationRetry,
-          promptName: config.promptName,
-          cache: config.cache,
-        },
-        () => {
-          const req: SendWithToolsRequest<O> = {
-            system: systemPrompt,
-            user: userMessage,
-            model: config.model,
-            tools: config.tools,
-            schema: config.outputSchema,
-            maxIterations: config.maxIterations,
-            toolChoice: config.toolChoice,
-            nodeId: id,
-            ...(config.thinking ? { thinking: config.thinking } : {}),
-            ...(config.cache ? { cache: config.cache } : {}),
-            ...(ctx.signal ? { signal: ctx.signal } : {}),
-          };
-          return llmClient.sendWithTools(req, ctx);
-        },
-        ctx,
-      );
-    },
+    run: async (input, ctx): Promise<Result<O, FrameworkError>> =>
+      config.skipWhen?.(input)
+        ? ok(config.skipDefault as O)
+        : runToolLoop(config, { id, tools, acts, settings, systemPromptFrom }, input, ctx),
   };
 };

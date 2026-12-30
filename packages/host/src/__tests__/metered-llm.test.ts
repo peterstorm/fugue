@@ -13,6 +13,8 @@ import { z } from "zod";
 import {
   ok,
   err,
+  FakeLlmClient,
+  makeNodeContext,
   dagId as makeDagId,
   runId as makeRunId,
   nodeId as makeNodeId,
@@ -21,6 +23,7 @@ import {
   observedOf,
   NO_SPEND,
   pricedCall,
+  resourceName,
   tool,
   usdToMicros,
   llmModelId,
@@ -353,6 +356,7 @@ describe("metered-llm: request boundary snapshots", () => {
       description: "Echo input",
       inputSchema: z.object({ text: z.string() }),
       outputSchema: z.object({ text: z.string() }),
+      sideEffects: { kind: "none" },
       run: async ({ text }) => ({ text }),
     });
     const source = { ...toolsReq(nodeA), tools: [echo] };
@@ -365,6 +369,34 @@ describe("metered-llm: request boundary snapshots", () => {
     expect(received?.tools[0]).not.toBe(echo);
     expect(received?.tools[0]?.name).toBe(echo.name);
     expect(received?.tools[0]?.run).toBe(echo.run);
+    expect(received?.tools[0]?.sideEffects).toEqual({ kind: "none" });
+    expect(received?.tools[0]?.sideEffects).not.toBe(echo.sideEffects);
+    expect(Object.isFrozen(received?.tools[0]?.sideEffects)).toBe(true);
+  });
+
+  it("lets a tool with an effect act with its idempotency key, and refuses one without sideEffects", async () => {
+    const sent: string[] = [];
+    const refund = tool({
+      name: "refund", description: "", inputSchema: z.object({ order: z.string() }), outputSchema: z.object({}),
+      sideEffects: { kind: "writes", resource: resourceName("psp"), idempotencyKey: ({ order }) => order },
+      run: async (_input, ctx) => { sent.push(ctx.idempotencyKey); return {}; },
+    });
+    const inner = new FakeLlmClient(new Map(), {
+      withToolsScript: [
+        { type: "tool_use", calls: [{ id: "c", name: "refund", input: { order: "o-1" } }] },
+        { type: "final", content: {} },
+      ],
+    });
+    const metered = createMeteredLlm(inner, { logger: collectLogs().logger });
+    const ctx = makeNodeContext({ runId: makeRunId("run-1"), dagId: makeDagId("support"), llm: metered });
+
+    expect((await metered.sendWithTools({ ...toolsReq(nodeA), tools: [refund] }, ctx)).ok).toBe(true);
+    expect(sent).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/)]);
+
+    const { sideEffects: _undeclared, ...rest } = refund;
+    const refused = await metered.sendWithTools({ ...toolsReq(nodeA), tools: [rest as typeof refund] }, ctx);
+    expect(refused).toMatchObject({ ok: false, error: { kind: "validation" } });
+    expect(sent).toHaveLength(1);
   });
 
   it("passes one frozen own-data snapshot to pricing and the provider", async () => {
@@ -1488,6 +1520,60 @@ describe("metered-llm: request parameter validation", () => {
     if (!result.ok) expect(result.error.kind).toBe("validation");
     expect(calls).toHaveLength(0);
   };
+
+  const without = (key: string, request: object): object => {
+    const copy: Record<string, unknown> = { ...request };
+    delete copy[key];
+    return copy;
+  };
+  const structured = structuredReq(nodeA);
+  const loop = toolsReq(nodeA);
+  const echoLike = { name: "e", description: "", inputSchema: z.unknown(), outputSchema: z.unknown(), sideEffects: { kind: "none" }, run: async () => 1 };
+
+  it.each([
+    ["no system", without("system", structured), "request.system is required"],
+    ["a user that is no string", { ...structured, user: 1 }, "request.user must be a string"],
+    ["an empty model", { ...structured, model: "" }, "request.model must be a non-empty string"],
+    ["no nodeId", without("nodeId", structured), "request.nodeId is required"],
+    ["a nodeId that is no string", { ...structured, nodeId: 1 }, "request.nodeId must be a string"],
+    ["a malformed nodeId", { ...structured, nodeId: "no spaces" }, "request.nodeId invalid"],
+    ["no schema", without("schema", structured), "request.schema is required"],
+    ["a schema that is no schema", { ...structured, schema: {} }, "request.schema must expose safeParse"],
+    ["malformed thinking", { ...structured, thinking: { type: "enabled" } }, "request.thinking"],
+    ["a cache policy for tool loops only", { ...structured, cache: { kind: "conversation", ttl: "5m" } }, "request.cache"],
+    ["a signal that is null", { ...structured, signal: null }, "request.signal must be an object"],
+    ["a signal that is text", { ...structured, signal: "abort" }, "request.signal must be an object"],
+    ["a temperature that is text", { ...structured, temperature: "0" }, "request.temperature"],
+    ["a temperature that is not finite", { ...structured, temperature: Number.NaN }, "request.temperature"],
+    ["a temperature below 0", { ...structured, temperature: -0.1 }, "request.temperature"],
+    ["a temperature above 1", { ...structured, temperature: 1.1 }, "request.temperature"],
+    ["a tracer that is text", { ...structured, tracer: "t" }, "request.tracer"],
+    ["no tools", without("tools", loop), "request.tools is required"],
+    ["tools that are no list", { ...loop, tools: {} }, "request.tools must be an array"],
+    ["a tool without sideEffects", { ...loop, tools: [without("sideEffects", echoLike)] }, "request.tools[0] must contain exactly"],
+    ["sideEffects that are no object", { ...loop, tools: [echoLike, { ...echoLike, sideEffects: "none" }] }, "request.tools[1].sideEffects must be an object"],
+    ["maxIterations of 0", { ...loop, maxIterations: 0 }, "request.maxIterations"],
+    ["a fractional maxIterations", { ...loop, maxIterations: 1.5 }, "request.maxIterations"],
+    ["a deadline that is text", { ...loop, deadlineMs: "1" }, "request.deadlineMs"],
+    ["an infinite deadline", { ...loop, deadlineMs: Number.POSITIVE_INFINITY }, "request.deadlineMs"],
+    ["a deadline of 0", { ...loop, deadlineMs: 0 }, "request.deadlineMs"],
+    ["an unknown toolChoice", { ...loop, toolChoice: "required" }, "request.toolChoice must be auto, any, or none"],
+  ])("names the refused field for %s", async (_name, request, problem) => {
+    const { metered, calls } = meteredWithSpy();
+    const answer = "tools" in request || problem.startsWith("request.tools")
+      ? await metered.sendWithTools(request as SendWithToolsRequest<unknown>, fakeCtx)
+      : await metered.sendStructured(request as LlmRequest<unknown>);
+    expectRejectedBeforeEgress(answer, calls);
+    expect(answer).toMatchObject({ error: { message: expect.stringContaining(problem) } });
+  });
+
+  it("accepts the smallest maxIterations and deadline, and an AbortSignal", async () => {
+    const { metered, calls } = meteredWithSpy();
+    const signal = new AbortController().signal;
+    expect((await metered.sendStructured({ ...structured, signal })).ok).toBe(true);
+    expect((await metered.sendWithTools({ ...loop, maxIterations: 1, deadlineMs: 0.5 }, fakeCtx)).ok).toBe(true);
+    expect(calls).toHaveLength(2);
+  });
 
   it("accepts a well-formed thinking budget and rejects every malformed one", async () => {
     const accepted = meteredWithSpy();

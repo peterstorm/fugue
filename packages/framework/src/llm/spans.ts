@@ -2,6 +2,9 @@ import { SpanStatusCode, trace } from "@opentelemetry/api";
 import type { Tracer } from "../types/node.js";
 import { fwLogger } from "../logger.js";
 import {
+  AI_TOOL_IDEMPOTENCY_KEY,
+  AI_TOOL_SIDE_EFFECTS_KIND,
+  AI_TOOL_SIDE_EFFECTS_RESOURCE,
   ERROR_TYPE,
   GEN_AI_OPERATION_NAME,
   GEN_AI_REQUEST_MAX_TOKENS,
@@ -23,6 +26,7 @@ import {
   genAiProviderAttributes,
   type GenAiProviderName,
 } from "../tracing/semantic-conventions.js";
+import type { ToolSideEffects } from "../types/side-effects.js";
 import type { TokenUsage } from "../types/token-usage.js";
 
 export interface LlmSpanMeta {
@@ -92,6 +96,18 @@ export async function withToolSpan<T>(
     return fn();
   });
 }
+
+/** Set what a tool does outside, and its scoped key, on the active tool span; the key matches the receiving system's log. */
+export const setToolEffectAttributes = (
+  { kind, resource }: ToolSideEffects<never>,
+  idempotencyKey: string | undefined,
+): void => {
+  const span = trace.getActiveSpan();
+  if (!span) return;
+  span.setAttribute(AI_TOOL_SIDE_EFFECTS_KIND, kind);
+  if (resource !== undefined) span.setAttribute(AI_TOOL_SIDE_EFFECTS_RESOURCE, resource);
+  if (idempotencyKey !== undefined) span.setAttribute(AI_TOOL_IDEMPOTENCY_KEY, idempotencyKey);
+};
 
 /**
  * Set token-usage attributes on the active LLM span. The cache attributes are

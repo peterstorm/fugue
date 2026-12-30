@@ -6,8 +6,11 @@ import { tool } from "../llm/tools.js";
 import type { NodeContext } from "../types/node.js";
 import type { Tracer } from "../types/tracer.js";
 import type { ToolCall } from "../llm/tool-dispatch.js";
+import { N } from "./_id-helpers.js";
 import { stubLlmClient } from "./_llm-mocks.js";
 import { testNodeContext } from "./_context-factories.js";
+
+const NODE = N("agent");
 
 const makeCtx = (overrides: Partial<NodeContext> = {}): NodeContext =>
   testNodeContext({ llm: stubLlmClient, ...overrides });
@@ -17,6 +20,7 @@ const echoTool: ToolDef<{ msg: string }, { echo: string }> = tool({
   description: "Echo input",
   inputSchema: z.object({ msg: z.string() }),
   outputSchema: z.object({ echo: z.string() }),
+  sideEffects: { kind: "none" },
   run: async ({ msg }) => ({ echo: msg }),
 });
 
@@ -25,20 +29,21 @@ const failTool: ToolDef<{ msg: string }, { echo: string }> = tool({
   description: "Always throws",
   inputSchema: z.object({ msg: z.string() }),
   outputSchema: z.object({ echo: z.string() }),
+  sideEffects: { kind: "none" },
   run: async () => { throw new Error("tool-exploded"); },
 });
 
 describe("dispatchToolCall", () => {
   test("returns error result for unknown tool", async () => {
     const call: ToolCall = { id: "c1", name: "nonexistent", input: {} };
-    const result = await dispatchToolCall(call, [echoTool], makeCtx());
+    const result = await dispatchToolCall(call, [echoTool], makeCtx(), NODE);
     expect(result.isError).toBe(true);
     expect(result.content).toEqual({ error: "unknown_tool: nonexistent" });
   });
 
   test("returns error result when tool throws", async () => {
     const call: ToolCall = { id: "c1", name: "fail", input: { msg: "hi" } };
-    const result = await dispatchToolCall(call, [failTool], makeCtx());
+    const result = await dispatchToolCall(call, [failTool], makeCtx(), NODE);
     expect(result.isError).toBe(true);
     expect(result.content).toEqual({ error: "tool-exploded" });
   });
@@ -52,7 +57,7 @@ describe("dispatchToolCall", () => {
     };
 
     const call: ToolCall = { id: "c1", name: "fail", input: { msg: "hi" } };
-    await dispatchToolCall(call, [failTool], makeCtx({ observer }));
+    await dispatchToolCall(call, [failTool], makeCtx({ observer }), NODE);
 
     expect(events).toHaveLength(1);
     expect((events[0] as any).attributes["tool.error"]).toBe(true);
@@ -62,14 +67,14 @@ describe("dispatchToolCall", () => {
 
   test("returns error result when input validation fails", async () => {
     const call: ToolCall = { id: "c1", name: "echo", input: { msg: 123 } };
-    const result = await dispatchToolCall(call, [echoTool], makeCtx());
+    const result = await dispatchToolCall(call, [echoTool], makeCtx(), NODE);
     expect(result.isError).toBe(true);
     expect((result.content as any).error).toContain("invalid_input");
   });
 
   test("returns successful result for valid call", async () => {
     const call: ToolCall = { id: "c1", name: "echo", input: { msg: "hello" } };
-    const result = await dispatchToolCall(call, [echoTool], makeCtx());
+    const result = await dispatchToolCall(call, [echoTool], makeCtx(), NODE);
     expect(result.isError).toBe(false);
     expect(result.content).toEqual({ echo: "hello" });
   });
@@ -81,7 +86,7 @@ describe("dispatchToolCallsWithSpans", () => {
       { id: "c1", name: "echo", input: { msg: "a" } },
       { id: "c2", name: "echo", input: { msg: "b" } },
     ];
-    const results = await dispatchToolCallsWithSpans(calls, [echoTool], makeCtx());
+    const results = await dispatchToolCallsWithSpans(calls, [echoTool], makeCtx(), { nodeId: NODE });
     expect(results).toHaveLength(2);
     expect(results[0]!.content).toEqual({ echo: "a" });
     expect(results[1]!.content).toEqual({ echo: "b" });
@@ -93,7 +98,7 @@ describe("dispatchToolCallsWithSpans", () => {
     };
     const calls: ToolCall[] = [{ id: "c1", name: "echo", input: { msg: "a" } }];
     await expect(
-      dispatchToolCallsWithSpans(calls, [echoTool], makeCtx({ tracer: brokenTracer })),
+      dispatchToolCallsWithSpans(calls, [echoTool], makeCtx({ tracer: brokenTracer }), { nodeId: NODE }),
     ).rejects.toThrow("tracer-broken");
   });
 
@@ -102,7 +107,7 @@ describe("dispatchToolCallsWithSpans", () => {
     const results = await dispatchToolCallsWithSpans(
       calls,
       [echoTool],
-      makeCtx({ tracer: undefined as unknown as Tracer }),
+      makeCtx({ tracer: undefined as unknown as Tracer }), { nodeId: NODE },
     );
     expect(results[0]!.content).toEqual({ echo: "x" });
   });
@@ -112,14 +117,14 @@ describe("asToolContext null-llm guard", () => {
   test("dispatchToolCallsWithSpans throws an authoring error when ctx.llm is null", async () => {
     const calls: ToolCall[] = [{ id: "c1", name: "echo", input: { msg: "hi" } }];
     await expect(
-      dispatchToolCallsWithSpans(calls, [echoTool], makeCtx({ llm: null })),
+      dispatchToolCallsWithSpans(calls, [echoTool], makeCtx({ llm: null }), { nodeId: NODE }),
     ).rejects.toThrow(/ctx\.llm is null/);
   });
 
   test("the guard names the missing requires declaration", async () => {
     const calls: ToolCall[] = [{ id: "c1", name: "echo", input: { msg: "hi" } }];
     await expect(
-      dispatchToolCallsWithSpans(calls, [echoTool], makeCtx({ llm: null })),
+      dispatchToolCallsWithSpans(calls, [echoTool], makeCtx({ llm: null }), { nodeId: NODE }),
     ).rejects.toThrow(/requires: \["llm"\]/);
   });
 });

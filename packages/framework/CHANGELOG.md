@@ -9,6 +9,28 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** every tool a model can call declares `sideEffects`, as a node does. Add
+  `sideEffects: { kind: "none" }`, or `{ kind: "reads", resource }`, to a tool without an effect. One that
+  writes or makes an external call also needs `idempotencyKey` or `safeToRepeat`. A declared key reaches the
+  tool as `ctx.idempotencyKey`, the same on a retry or resume when the model asks for the same command
+  ([guide](docs/llm-dag-authoring.md#tools-with-an-effect),
+  [ADR-0140](../../docs/adr/0140-a-tool-says-what-happens-when-it-runs-twice.md)).
+- A list of tools takes tools of different types without a cast (`AnyToolDef`).
+- **Breaking:** a node or tool of kind `none` or `reads` with an `idempotencyKey` or `safeToRepeat` is refused
+  at run time too, as its type already did.
+- `dispatchToolCallsWithSpans` is exported, for an `LlmClient` of your own to run its tools with. The context a
+  node receives has its `nodeId`.
+
+### Fixed
+
+- A tool-loop node with a Response Cache could answer that something was done without doing it: the second
+  identical request got the stored answer, and the tool did not run. A node with a tool that writes or makes
+  an external call no longer uses that cache, and refuses `computeCacheKey`.
+- `tool()` given an instance of a class lost its `run` method, so every call of that tool failed while the run
+  could still succeed. It now keeps inherited members and calls `run` on the object itself.
+
 ## [0.24.0] — 2026-12-30
 
 ### Added

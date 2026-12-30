@@ -15,6 +15,7 @@ import { frameworkError } from "../types/error-factories.js";
 import type { NodeId } from "../types/ids.js";
 import { nodeId, tryNodeId, tryDagId, DAG_INPUT, isDagInput } from "../types/ids.js";
 import { type Result, ok, err } from "../types/result.js";
+import { declaresNoRepeat, isReason, repeatProblem } from "./repeat-declaration.js";
 import { checkEdgeSchemas, describeEdgeSchemaMismatch, isEdgeSchemaMismatch } from "./edge-schemas.js";
 import { CONFIDENCE_ORDER, type ConfidenceBucket } from "../types/confidence.js";
 
@@ -228,8 +229,6 @@ export const snapshotMappedChild = (mapNodeId: NodeId, child: DagDef): Result<Da
     return err(validationErr(mapNodeId, `invalid mapped child: ${safeErrorMessage(cause)}`));
   }
 };
-
-const isReason = (value: unknown): boolean => typeof value === "string" && value.trim() !== "";
 
 /** A map node's fixed profile: only the checkpointer, fan-completion writes, no confidence extractor. */
 const checkMapProfile = (node: MapNodeDef): Violation => {
@@ -483,27 +482,10 @@ const checkElseTotality = (id: NodeId, out: readonly EdgeDef[]): Violation => {
  */
 const checkRepeatDeclared = (node: NodeDefOf): Violation => {
   if (node.kind === "map") return undefined;
-  const { kind, idempotencyKey, safeToRepeat } = node.sideEffects as Readonly<Record<string, unknown>>;
-  if (kind !== "writes" && kind !== "external-call") return undefined;
-  const refuse = (problem: string): FrameworkError => validationErr(node.id, `Node '${node.id}' ${problem}`);
-  if (idempotencyKey === undefined && safeToRepeat === undefined) {
-    if (kind === "external-call" && node.kind === "llm") return undefined;
-    return refuse(
-      `declares '${kind}' but not what happens when it runs twice, and a retry or resume can do that. ` +
-      `Add to sideEffects either idempotencyKey: (input) => string, and pass ctx.idempotencyKey to the system that ` +
-      `deduplicates, or safeToRepeat: "<why a repeat is harmless>"`,
-    );
-  }
-  if (idempotencyKey !== undefined && safeToRepeat !== undefined) {
-    return refuse("declares both idempotencyKey and safeToRepeat; keep one");
-  }
-  if (idempotencyKey !== undefined && typeof idempotencyKey !== "function") {
-    return refuse("sideEffects.idempotencyKey must be a function of the input");
-  }
-  if (safeToRepeat !== undefined && !isReason(safeToRepeat)) {
-    return refuse("sideEffects.safeToRepeat must say why a repeat is harmless");
-  }
-  return undefined;
+  const sideEffects = node.sideEffects as Readonly<Record<string, unknown>>;
+  if (node.kind === "llm" && sideEffects.kind === "external-call" && declaresNoRepeat(sideEffects)) return undefined;
+  const problem = repeatProblem(sideEffects);
+  return problem === undefined ? undefined : validationErr(node.id, `Node '${node.id}' ${problem}`);
 };
 
 /** A writes node declaring one freshness extractor must declare its twin. */

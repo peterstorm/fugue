@@ -248,6 +248,8 @@ export interface BaseNodeContext {
    * with that context has its own keys as well.
    */
   readonly idempotencyNamespace?: string;
+  /** The node this context was given to; the runtime sets it. It is part of the idempotency key of each tool the node runs. */
+  readonly nodeId?: NodeId;
 }
 
 // `BUILTIN_CAPABILITY_KEYS` equals the capability-named fields of
@@ -270,6 +272,7 @@ export type _BuiltinKeysComplete = _StaticAssert<
 export const RESERVED_NON_CAPABILITY_KEYS = [
   "runId",
   "dagId",
+  "nodeId",
   "logger",
   "tracer",
   "observer",

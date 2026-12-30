@@ -12,7 +12,7 @@ import type {
   LlmRequest,
   LlmResponse,
   SendWithToolsRequest,
-  ToolDef,
+  AnyToolDef,
 } from "../types/llm.js";
 import type { NodeContext } from "../types/node.js";
 import type { TokenUsage } from "../types/token-usage.js";
@@ -60,7 +60,7 @@ const appendSchemaInstruction = (system: string, schema: z.ZodType<any>): string
   return `${system}\n\nWhen you have the final answer, respond with ONLY a JSON object matching this schema (no prose, no code fences):\n${JSON.stringify(json)}`;
 };
 
-const toolToAnthropicSpec = (tool: ToolDef<any, any>): Anthropic.Tool => {
+const toolToAnthropicSpec = (tool: AnyToolDef): Anthropic.Tool => {
   const json = zodToJsonSchema(tool.inputSchema);
   return {
     name: tool.name,

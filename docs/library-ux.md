@@ -1220,12 +1220,9 @@ no per-tool span wiring on the caller's side.
 
 ```ts
 import { z } from "zod";
-import type { ToolDef } from "@fuguejs/framework";
+import { resourceName, tool } from "@fuguejs/framework";
 
-const lookupDealsByCustomer: ToolDef<
-  { customerId: string; limit?: number },
-  { deals: Array<{ id: string; amount: number; closedAt: string }> }
-> = {
+const lookupDealsByCustomer = tool({
   name: "lookup_deals_by_customer",          // ^[A-Za-z0-9_-]{1,64}$
   description: "Fetch closed deals for a customer (most recent first).",
   inputSchema: z.object({
@@ -1239,18 +1236,23 @@ const lookupDealsByCustomer: ToolDef<
       closedAt: z.string(),
     })),
   }),
+  sideEffects: { kind: "reads", resource: resourceName("crm:deals") },
   run: async ({ customerId, limit }, ctx) => {
     // Any async I/O. ctx.cache, ctx.logger, ctx.signal are all in scope.
     const deals = await crm.deals(customerId, limit);
     return { deals };
   },
-};
+});
 ```
 
 `inputSchema` translates to JSON Schema for the provider; `outputSchema`
 is validated *after* `run` returns. Validation failures and thrown errors
 both become `is_error: true` results that the model sees and can react to
 — they don't crash the node.
+
+`sideEffects` says what a call does outside. A tool that writes or makes an
+external call also declares `idempotencyKey` or `safeToRepeat`, because the loop
+runs again when its node is retried (ADR-0140).
 
 ### 7.2 Calling `sendWithTools` from an LLM node
 

@@ -75,7 +75,7 @@ gates, freshness-aware state management, and production observability.
 
 | Term | Definition |
 |------|-----------|
-| **Side-Effect Profile** | Declared on every node: `"none"`, `"reads"`, `"writes"`, `"external-call"`. Determines freshness tracking behavior. |
+| **Side-Effect Profile** | Declared on every node and every tool a model calls: `"none"`, `"reads"`, `"writes"`, `"external-call"`. The last two also declare an idempotency key or why a repeat is harmless (ADR-0118, ADR-0140); a model call on an LLM node is exempt. On a node it determines freshness tracking. |
 | **Witness** | A token asserting the version of a resource at a point in time: `{ kind, resource, value }`. |
 | **Freshness Violation** | Detected when a write's `conditionedOn` witness has been superseded by a later write to the same resource. Its event derives the resource solely from `conditionedOnWitness.resource`; no duplicate resource field can drift. |
 | **FreshnessIndex** | Port interface for witness tracking. Conflict lookup and durable logical-write acknowledgement are separate questions: `findConflict` selects the latest write, while `hasRecordedWrite` addresses `(runId, nodeId, executionEpoch, newWitness)` even after supersession. Three adapters: `InMemoryFreshnessIndex` (single-process), Redis-backed (distributed), file-backed (digest-addressed singletons, `@fuguejs/framework/file` subpath). |

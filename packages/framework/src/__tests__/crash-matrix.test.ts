@@ -5,6 +5,7 @@ import { describe, expect, it, setDefaultTimeout } from "bun:test";
 import * as fc from "fast-check";
 import { z } from "zod";
 import { defineDag } from "../executor/index.js";
+import { FakeLlmClient } from "../llm/fake-client.js";
 import { createFetchNode } from "../nodes/fetch.js";
 import { createMapNode } from "../nodes/map.js";
 import { withHumanReview } from "../nodes/human-review.js";
@@ -17,6 +18,7 @@ import { DAG_INPUT } from "../types/ids.js";
 import { err, ok } from "../types/result.js";
 import { resourceName, witness, witnessValue } from "../types/witness.js";
 import { N, R } from "./_id-helpers.js";
+import { lookupTool } from "./_llm-mocks.js";
 
 // A fault in the kit mostly shows as a run that never ends; a run takes milliseconds.
 setDefaultTimeout(1_000);
@@ -362,6 +364,25 @@ describe("a DAG that survives every crash", () => {
 });
 
 describe("a DAG that does not", () => {
+  it("never reads its key, also when it runs a tool: the tool's own key does not count for the node", async () => {
+    const report = await crashMatrix(() => {
+      const look = lookupTool("look", async () => ({ found: true }));
+      const charge = createFetchNode({
+        id: "charge", inputSchema: Invoice, outputSchema: Invoice, requires: ["llm"] as const,
+        sideEffects: { kind: "writes", resource: PSP, idempotencyKey: ({ invoiceId }) => invoiceId },
+        fetch: async (_input, ctx) => {
+          const answer = await ctx.llm.sendWithTools({ system: "", user: "", model: "m", tools: [look], schema: Invoice, nodeId: N("charge") }, ctx);
+          return answer.ok ? ok(answer.value.output) : answer;
+        },
+      });
+      const llm = new FakeLlmClient(new Map(), {
+        withToolsScript: [{ type: "tool_use", calls: [{ id: "c", name: "look", input: { id: "1" } }] }, { type: "final", content: INVOICE }],
+      });
+      return { dag: line([charge]), input: INVOICE, capabilities: { llm } };
+    });
+    expect(first(report, "key-unused")?.node).toBe("billing/charge");
+  });
+
   it("never reads its key: nothing can deduplicate the effect", async () => {
     const report = await crashMatrix(() => {
       let charges = 0;

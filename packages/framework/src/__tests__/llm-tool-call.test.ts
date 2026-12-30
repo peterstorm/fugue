@@ -52,6 +52,7 @@ const addNumbers: ToolDef<{ a: number; b: number }, { sum: number }> = tool({
   description: "Add two numbers",
   inputSchema: z.object({ a: z.number(), b: z.number() }),
   outputSchema: z.object({ sum: z.number() }),
+  sideEffects: { kind: "none" },
   run: async ({ a, b }) => ({ sum: a + b }),
 });
 
@@ -304,6 +305,7 @@ describe("FakeLlmClient.sendWithTools — loop behavior", () => {
       description: "x",
       inputSchema: z.any(),
       outputSchema: z.any(),
+      sideEffects: { kind: "none" },
       run: async () => ({}),
     } as unknown as ToolDef<unknown, unknown>;
     const client = new FakeLlmClient(new Map(), {
