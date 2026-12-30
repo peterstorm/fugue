@@ -31,6 +31,10 @@ pre-1.0, so a minor bump may carry breaking changes.
 - `tool()` given an instance of a class lost its `run` method, so every call of that tool failed while the run
   could still succeed. It now keeps inherited members and calls `run` on the object itself.
 
+- **Host:** a `dynamics:read` call that Dataverse refused, throttled or did not answer said "Graph denied",
+  "Graph throttled" or "Graph unreachable", so people looked for the problem in the wrong service. It now
+  names Dataverse. The `kind`, status and code are unchanged.
+
 ## [0.24.0] — 2026-12-30
 
 ### Added

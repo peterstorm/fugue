@@ -198,8 +198,23 @@ describe("graph-capability — error mapping (FR-502)", () => {
     const r = await buildDynamicsReadHandle("tok", http, DYN_HOST).read({ entity: "accounts" });
     expect(r).toEqual({
       ok: false,
-      error: { kind: "downstream-denied", resource: `https://${DYN_HOST}/api/data/v9.2/accounts`, reason: "Graph denied (HTTP 403, 0x80040220)" },
+      error: { kind: "downstream-denied", resource: `https://${DYN_HOST}/api/data/v9.2/accounts`, reason: "Dataverse denied (HTTP 403, 0x80040220)" },
     });
+  });
+
+  it.each([
+    [429, "Dataverse throttled (HTTP 429)"],
+    [500, "Dataverse unreachable or unexpected status (HTTP 500)"],
+  ])("a Dataverse %p names Dataverse, not Graph", async (status, message) => {
+    const { http } = recordingHttp({ status, json: {} });
+    expect(await buildDynamicsReadHandle("tok", http, DYN_HOST).read({ entity: "accounts" }))
+      .toMatchObject({ ok: false, error: { kind: "infra-unreachable", message } });
+  });
+
+  it("a request that never reached Dataverse names Dataverse", async () => {
+    const { http } = recordingHttp(() => { throw new Error("ECONNRESET"); });
+    expect(await buildDynamicsReadHandle("tok", http, DYN_HOST).read({ entity: "accounts" }))
+      .toMatchObject({ ok: false, error: { kind: "infra-unreachable", message: "Dataverse transport failure: ECONNRESET" } });
   });
 
   it("a transport rejection's text stays operator detail: infra-unreachable, a 503 class, never a 4xx", async () => {
@@ -272,43 +287,43 @@ describe("graph-capability — error mapping (FR-502)", () => {
 
 // ── #59: readGraphError — the caller reads status + bounded code, the operator the rest ──
 
-describe("readGraphError — caller reason vs operator record (#59)", () => {
-  const REASON_SHAPE = /^Graph denied \(HTTP \d{3}(, [A-Za-z0-9_.-]{1,64})?\)$/;
+describe("readGraphError — caller refusal vs operator record (#59)", () => {
+  const REFUSAL_SHAPE = /^denied \(HTTP \d{3}(, [A-Za-z0-9_.-]{1,64})?\)$/;
   const status = fc.integer({ min: 100, max: 599 });
   /** Strings drawn from the code charset: the messages most able to pass for a code. */
   const codeLike = (minLength: number) => fc.stringMatching(new RegExp(`^[A-Za-z0-9_.-]{${minLength},64}$`));
   const anyMessage = fc.oneof(fc.string(), codeLike(1));
   const bodyOf = (code: unknown, message?: unknown) => ({ error: message === undefined ? { code } : { code, message } });
 
-  it("property: the upstream message never changes the reason, whatever it holds", async () => {
+  it("property: the upstream message never changes the refusal, whatever it holds", async () => {
     await fc.assert(
       fc.property(status, fc.option(fc.oneof(fc.string(), codeLike(1))), anyMessage, anyMessage, (s, code, m1, m2) => {
-        const withM1 = readGraphError(s, bodyOf(code ?? undefined, m1)).reason;
-        expect(readGraphError(s, bodyOf(code ?? undefined, m2)).reason).toBe(withM1);
-        expect(readGraphError(s, bodyOf(code ?? undefined)).reason).toBe(withM1);
+        const withM1 = readGraphError(s, bodyOf(code ?? undefined, m1)).refusal;
+        expect(readGraphError(s, bodyOf(code ?? undefined, m2)).refusal).toBe(withM1);
+        expect(readGraphError(s, bodyOf(code ?? undefined)).refusal).toBe(withM1);
       }),
     );
   });
 
-  it("property: a code-charset message appears in the reason only as (part of) the code", async () => {
+  it("property: a code-charset message appears in the refusal only as (part of) the code", async () => {
     // 7+ characters: longer than any code-charset run in the fixed text ("denied"
     // is 6), so the message can only be found inside the code.
     await fc.assert(
       fc.property(status, codeLike(1), codeLike(7), (s, code, message) => {
-        const { reason } = readGraphError(s, bodyOf(code, message));
-        if (reason.includes(message)) expect(code.includes(message)).toBe(true);
+        const { refusal } = readGraphError(s, bodyOf(code, message));
+        if (refusal.includes(message)) expect(code.includes(message)).toBe(true);
       }),
     );
   });
 
   it("a message equal to a bounded code appears, because it IS the code", () => {
-    expect(readGraphError(403, bodyOf("ErrorAccessDenied", "ErrorAccessDenied")).reason).toBe("Graph denied (HTTP 403, ErrorAccessDenied)");
+    expect(readGraphError(403, bodyOf("ErrorAccessDenied", "ErrorAccessDenied")).refusal).toBe("denied (HTTP 403, ErrorAccessDenied)");
   });
 
-  it("property: total over any body, and the reason is always status plus an optional bounded code", async () => {
+  it("property: total over any body, and the refusal is always status plus an optional bounded code", async () => {
     await fc.assert(
       fc.property(status, fc.anything(), (s, body) => {
-        expect(readGraphError(s, body).reason).toMatch(REASON_SHAPE);
+        expect(readGraphError(s, body).refusal).toMatch(REFUSAL_SHAPE);
       }),
     );
   });
@@ -330,15 +345,15 @@ describe("readGraphError — caller reason vs operator record (#59)", () => {
     ["non-ASCII letters", "AdgangNægtet"],
     ["a colon and an address", "denied:leaddesk@contoso.com"],
     ["the empty string", ""],
-  ])("drops a code with %s from the reason, and keeps it for the operator", (_label, code) => {
+  ])("drops a code with %s from the refusal, and keeps it for the operator", (_label, code) => {
     const reading = readGraphError(403, bodyOf(code, "msg"));
-    expect(reading.reason).toBe("Graph denied (HTTP 403)");
+    expect(reading.refusal).toBe("denied (HTTP 403)");
     expect(reading.upstream).toEqual({ status: 403, code, message: "msg" });
   });
 
   it("keeps a 64-character code (the bound is inclusive)", () => {
     const code = "A".repeat(64);
-    expect(readGraphError(401, bodyOf(code)).reason).toBe(`Graph denied (HTTP 401, ${code})`);
+    expect(readGraphError(401, bodyOf(code)).refusal).toBe(`denied (HTTP 401, ${code})`);
   });
 
   it.each([
@@ -346,7 +361,7 @@ describe("readGraphError — caller reason vs operator record (#59)", () => {
     ["a non-string code and message", { error: { code: 42, message: { nested: true } } }],
     ["an error that is a string", { error: "denied" }],
   ])("falls back to the status alone for %s", (_label, body) => {
-    expect(readGraphError(404, body)).toEqual({ reason: "Graph denied (HTTP 404)", upstream: { status: 404 } });
+    expect(readGraphError(404, body)).toEqual({ refusal: "denied (HTTP 404)", upstream: { status: 404 } });
   });
 });
 

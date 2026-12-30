@@ -5,11 +5,11 @@
  * method: no `client`, `token` or `apiKey` field is reachable (SC-007). Egress is
  * the injected `GraphHttp` transport, never a hardcoded `fetch`.
  *
- * Error mapping: a Graph authorization status is `downstream-denied`; a transport
+ * Error mapping: an authorization status is `downstream-denied`; a transport
  * rejection, throttle or unexpected status is `infra-unreachable`. Operations
  * never throw. A denial's `reason`, returned to the caller at 403, carries the
- * status and a bounded upstream code only; the upstream message goes to the
- * operator log.
+ * service, the status and a bounded upstream code only; the upstream message
+ * goes to the operator log.
  *
  * @satisfies US7 — the node calls Graph/Dynamics through a narrowly-scoped handle.
  * @satisfies FR-405 — the operation/URL narrowing half (the token-request half,
@@ -56,6 +56,9 @@ export interface GraphHttp {
 
 const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
 
+/** Who answered, as an error names it: `dynamics:read` asks Dataverse, the other scopes Graph. */
+type DownstreamService = "Graph" | "Dataverse";
+
 /** The Graph and Dataverse error envelope, `{ error: { code, message } }`; non-string fields are ignored. */
 const graphErrorBodySchema = z.object({
   error: z.object({
@@ -89,10 +92,10 @@ export interface GraphUpstreamError {
   readonly message?: string;
 }
 
-/** A non-2xx Graph or Dataverse answer, read once: the caller's reason and the operator's record. */
+/** A non-2xx Graph or Dataverse answer, read once: what the caller may read and the operator's record. */
 export interface GraphErrorReading {
-  /** `Graph denied (HTTP <status>, <code>)`, or `Graph denied (HTTP <status>)` with no bounded code. */
-  readonly reason: string;
+  /** `denied (HTTP <status>, <code>)`, or `denied (HTTP <status>)` with no bounded code. */
+  readonly refusal: string;
   readonly upstream: GraphUpstreamError;
 }
 
@@ -100,16 +103,17 @@ export interface GraphErrorReading {
 export const isGraphSuccess = (status: number): boolean => status >= 200 && status < 300;
 
 /**
- * Read a non-2xx answer's body (#59). The caller-facing `reason` carries the
+ * Read a non-2xx answer's body (#59). The caller-facing `refusal` carries the
  * status and a bounded code, never the upstream message; `upstream` keeps both,
  * cut to 500 characters, for the operator log.
  */
 export const readGraphError = (status: number, json: unknown): GraphErrorReading => {
   const body = graphErrorBodySchema.safeParse(json);
+  // unread-failure: a body in another shape leaves the status alone to report
   const { code, message } = body.success ? body.data.error : {};
   const callerCode = graphErrorCodeSchema.safeParse(code);
   return {
-    reason: callerCode.success ? `Graph denied (HTTP ${status}, ${callerCode.data})` : `Graph denied (HTTP ${status})`,
+    refusal: callerCode.success ? `denied (HTTP ${status}, ${callerCode.data})` : `denied (HTTP ${status})`,
     upstream: {
       status,
       ...(code === undefined ? {} : { code: boundedForOperator(code) }),
@@ -132,32 +136,33 @@ const graphUnreachable = (message: string): FrameworkError => ({
  * 429/503 are a named throttle.
  */
 const mapGraphError = (
+  service: DownstreamService,
   resource: string,
   res: GraphResponse,
 ): FrameworkError => {
   if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 404) {
     // The upstream message is logged by the transport (fetch-graph-http.ts).
-    return { kind: "downstream-denied", resource, reason: readGraphError(res.status, res.json).reason };
+    return { kind: "downstream-denied", resource, reason: `${service} ${readGraphError(res.status, res.json).refusal}` };
   }
-  if (res.status === 429 || res.status === 503) return graphUnreachable(`Graph throttled (HTTP ${res.status})`);
-  return graphUnreachable(`Graph unreachable or unexpected status (HTTP ${res.status})`);
+  if (res.status === 429 || res.status === 503) return graphUnreachable(`${service} throttled (HTTP ${res.status})`);
+  return graphUnreachable(`${service} unreachable or unexpected status (HTTP ${res.status})`);
 };
 
-/** One Graph request: the raw 2xx response for the caller to shape, or the mapped error. Never throws. */
+/** One request to `service`: the raw 2xx response for the caller to shape, or the mapped error. Never throws. */
 const runGraph = async (
   http: GraphHttp,
+  service: DownstreamService,
   req: GraphRequest,
-  resource: string,
 ): Promise<Result<GraphResponse, FrameworkError>> => {
   let res: GraphResponse;
   try {
     res = await http.request(req);
   } catch (e) {
     // `infra-unreachable` is a 503, whose message the host logs and does not return.
-    return err(graphUnreachable(`Graph transport failure: ${e instanceof Error ? e.message : String(e)}`));
+    return err(graphUnreachable(`${service} transport failure: ${e instanceof Error ? e.message : String(e)}`));
   }
   if (isGraphSuccess(res.status)) return ok(res);
-  return err(mapGraphError(resource, res));
+  return err(mapGraphError(service, req.url, res));
 };
 
 // Each handle's only own member is its operation: `Object.keys(handle)` is exactly `[operation]` (SC-007).
@@ -172,6 +177,7 @@ export const buildMailSendHandle = (token: string, http: GraphHttp): MailSendHan
     const url = `${GRAPH_BASE}/users/${encodeURIComponent(message.from)}/sendMail`;
     const ran = await runGraph(
       http,
+      "Graph",
       {
         method: "POST",
         url,
@@ -184,7 +190,6 @@ export const buildMailSendHandle = (token: string, http: GraphHttp): MailSendHan
           },
         },
       },
-      url,
     );
     if (!ran.ok) return err(ran.error);
     // Graph guarantees no message id on its 202: `"accepted"` is an intentional sentinel.
@@ -198,7 +203,7 @@ export const buildMailSendHandle = (token: string, http: GraphHttp): MailSendHan
 export const buildSitesReadHandle = (token: string, http: GraphHttp): SitesReadHandle => ({
   readSite: async (siteId: string): Promise<Result<SiteContent, FrameworkError>> => {
     const url = `${GRAPH_BASE}/sites/${encodeURIComponent(siteId)}`;
-    const ran = await runGraph(http, { method: "GET", url, bearer: token }, url);
+    const ran = await runGraph(http, "Graph", { method: "GET", url, bearer: token });
     if (!ran.ok) return err(ran.error);
     const title = [ran.value.json.displayName, ran.value.json.name]
       .find((value): value is string => typeof value === "string");
@@ -218,20 +223,20 @@ export const buildDynamicsReadHandle = (
     const base = `https://${orgHost}/api/data/v9.2`;
     const filter = query.filter !== undefined ? `?$filter=${encodeURIComponent(query.filter)}` : "";
     const url = `${base}/${encodeURIComponent(query.entity)}${filter}`;
-    const ran = await runGraph(http, { method: "GET", url, bearer: token }, url);
+    const ran = await runGraph(http, "Dataverse", { method: "GET", url, bearer: token });
     if (!ran.ok) return err(ran.error);
     const value = ran.value.json.value;
     // A Dataverse collection always carries `value`; its absence on a 2xx is a
     // malformed success, never "matched nothing".
     if (!Array.isArray(value)) {
-      return err(graphUnreachable(`Dynamics returned 2xx for entity '${query.entity}' with no 'value' array`));
+      return err(graphUnreachable(`Dataverse returned 2xx for entity '${query.entity}' with no 'value' array`));
     }
     const rows = value.filter((r): r is Record<string, unknown> => r !== null && typeof r === "object");
     // Likewise a non-object row: a quietly smaller row set would read as fewer matches.
     if (rows.length !== value.length) {
       return err(
         graphUnreachable(
-          `Dynamics returned 2xx for entity '${query.entity}' with ${value.length - rows.length} non-object row(s) in 'value'`,
+          `Dataverse returned 2xx for entity '${query.entity}' with ${value.length - rows.length} non-object row(s) in 'value'`,
         ),
       );
     }
