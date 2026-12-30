@@ -1018,7 +1018,7 @@ usage.cacheReadTokens     //  9_000  — billed at the model's cached rate
 uncachedInputTokens(usage)//  1_000  — derived
 ```
 
-Cost weights the three classes separately: uncached at 1.0x, cache-write at 1.25x (`5m`) or 2.0x (`1h`), cache-read at the model's own cached rate. Traces carry `gen_ai.usage.cache_read_input_tokens`, `ai.prompt_cache.policy`, `ai.prompt_cache.effective`, and `ai.llm.cost_priced`; an unknown model's zero display estimate is therefore distinguishable from genuinely priced/free telemetry.
+Cost weights the three classes separately: uncached at 1.0x, cache-write at 1.25x (`5m`) or 2.0x (`1h`), cache-read at the model's own cached rate. A model can also price a long prompt higher (`claude-haiku-5-5`, above 100,000 tokens). A tool loop reports its turns as one usage, so for such a model the cost of a loop is an upper bound. Traces carry `gen_ai.usage.cache_read_input_tokens`, `ai.prompt_cache.policy`, `ai.prompt_cache.effective`, and `ai.llm.cost_priced`; an unknown model's zero display estimate is therefore distinguishable from genuinely priced/free telemetry.
 
 ### Why It Matters
 
@@ -1085,7 +1085,7 @@ node tests should inject `fixedBudgetCapability` from
 
 ### Why It Matters
 
-Before prompt caching, a token count was a serviceable proxy for money. It no longer is: a cache read bills at 0.1x or less with Claude and a write at up to 2.0x, so three runs reporting the same 110,000 tokens can span **13.8x** in real cost. A ceiling that cannot see that difference is not protecting a budget.
+Before prompt caching, a token count was a serviceable proxy for money. It no longer is: a cache read bills at a fraction, 0.1x or less with the Claude models that are served, and a write at up to 2.0x, so three runs reporting the same 110,000 tokens can span **13.8x** in input cost at a 0.1x read. A ceiling that cannot see that difference is not protecting a budget.
 
 Overshoot is bounded rather than eliminated: the check runs before the call against spend that settles after it, so exactly one call passes a reached ceiling in the sequential case. Concurrency reservations constrain warm bursts using the largest settled call learned so far; a cold first burst, or concurrent calls larger than that projection, can exceed the learned estimate until settlement widens it. See ADR-0082.
 

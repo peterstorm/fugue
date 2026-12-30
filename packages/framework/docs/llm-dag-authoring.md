@@ -532,7 +532,7 @@ createEvalJudgeNode({
 `model` is a provider model-id string passed through to the configured LLM
 client — the framework does not validate it (`fugue capabilities` lists
 *capabilities*, not models). Use a **current** id; ids carrying an explicit
-release date (e.g. `claude-sonnet-4-5`) are usually the stale form and get
+release date (e.g. `claude-sonnet-4-20250514`) are usually the stale form and get
 retired. As of this writing the current Claude ids are `claude-opus-5-6`
 (the one to start with) and `claude-sonnet-5-6` (faster and cheaper); the
 authoritative list lives in the host's LLM-provider configuration, not in

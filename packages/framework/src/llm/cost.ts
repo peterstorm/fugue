@@ -36,6 +36,7 @@ const OPUS_4_5 = rates(5, 0.5, 25);
 const SONNET_5_5 = rates(2, 0.1, 10);
 const SONNET_4 = rates(3, 0.3, 15);
 const HAIKU_4_5 = rates(1, 0.1, 5);
+const GPT_4O = rates(2.5, 1.25, 10);
 
 /**
  * Framework pricing authority. Both admission and settlement read this exact,
@@ -80,9 +81,9 @@ export const PRICE_TABLE: Readonly<Record<string, Readonly<CostRates>>> = Object
   "claude-3-sonnet-20240229": SONNET_4,
   "claude-3-haiku-20240307": rates(0.25, 0.03, 1.25),
   // OpenAI
-  "gpt-4o": rates(2.5, 1.25, 10),
+  "gpt-4o": GPT_4O,
   "gpt-4o-mini": rates(0.15, 0.075, 0.6),
-  "gpt-4o-2024-11-20": rates(2.5, 1.25, 10),
+  "gpt-4o-2024-11-20": GPT_4O,
   // Lists no cached price, so a cached token costs the full input price.
   "gpt-4-turbo": rates(10, 10, 30),
   "o3-mini": rates(1.1, 0.55, 4.4),
@@ -106,9 +107,10 @@ export const DEFAULT_CACHE_TTL: CacheTtl = "5m";
 
 /**
  * What a cache write costs, as a multiple of the base input rate. The premium
- * is the reason prompt caching is opt-in. With Claude's dearest cached read
- * (0.1x) a 5-minute entry breaks even on the second request (1.25 + 0.1 < 2.0)
- * and a 1-hour entry on the third (2.0 + 0.2 < 3.0).
+ * is the reason prompt caching is opt-in. A cached read of a Claude
+ * model that is served costs at most 0.1x, so a 5-minute entry breaks even on
+ * the second request (1.25 + 0.1 < 2.0) and a 1-hour entry on the third
+ * (2.0 + 0.2 < 3.0).
  */
 export const CACHE_WRITE_MULTIPLIER: Readonly<Record<CacheTtl, number>> = Object.freeze({
   "5m": 1.25,
@@ -118,7 +120,7 @@ export const CACHE_WRITE_MULTIPLIER: Readonly<Record<CacheTtl, number>> = Object
 /**
  * The cost calculation every USD figure derives from, split by how each token
  * was billed (charging cache reads at the full input rate would overstate a
- * cached run 10x or more). `writeTtl` is a parameter rather than a `TokenUsage` field:
+ * cached run, up to 40x). `writeTtl` is a parameter rather than a `TokenUsage` field:
  * it is fixed per request, and keeps the usage value a simple monoid. The
  * components are emitted on the `llm.cost` span event; `total` is what cost
  * callers read.
@@ -135,8 +137,8 @@ export interface CostBreakdownUsd {
 
 /**
  * The rates that a request of this size is billed at. A tool loop reports its
- * turns as one usage, so a loop of short prompts can count as a long one: a
- * budget may stop too early, never too late.
+ * turns as one usage, so a loop of short prompts can count as a long one. Its
+ * cost is then an upper bound: a budget may stop too early, never too late.
  */
 const ratesOf = ({ longPrompt, ...standard }: CostRates, { tokensIn }: TokenUsage): TokenRates =>
   longPrompt !== undefined && tokensIn > longPrompt.aboveTokens ? longPrompt.rates : standard;
@@ -147,14 +149,14 @@ export const costBreakdownUsd = (
   writeTtl: CacheTtl = DEFAULT_CACHE_TTL,
 ): CostBreakdownUsd => {
   const perMillion = (tokens: number, rate: number): number => (tokens * rate) / 1_000_000;
-  const rates = ratesOf(modelRates, usage);
-  const uncachedInput = perMillion(uncachedInputTokens(usage), rates.inputPer1M);
+  const billed = ratesOf(modelRates, usage);
+  const uncachedInput = perMillion(uncachedInputTokens(usage), billed.inputPer1M);
   const cacheWrite = perMillion(
     usage.cacheWriteTokens * CACHE_WRITE_MULTIPLIER[writeTtl],
-    rates.inputPer1M,
+    billed.inputPer1M,
   );
-  const cacheRead = perMillion(usage.cacheReadTokens, rates.cacheReadPer1M);
-  const output = perMillion(usage.tokensOut, rates.outputPer1M);
+  const cacheRead = perMillion(usage.cacheReadTokens, billed.cacheReadPer1M);
+  const output = perMillion(usage.tokensOut, billed.outputPer1M);
   return {
     uncachedInput,
     cacheWrite,
@@ -212,8 +214,8 @@ export const spendOfUnknownCall = (model: string): Spend =>
   );
 
 /**
- * Cost of one call (or an accumulated run) in USD, warning once per call when
- * the model has no price-table entry. Per-span enrichment uses
+ * Cost of one call in USD, warning when the model has no price-table entry. Add
+ * the costs of several calls, not their usage: a long prompt has its own price. Per-span enrichment uses
  * `costUsd(costRatesFor(model), …)` to avoid a log line per span.
  */
 export function computeCostUsd(

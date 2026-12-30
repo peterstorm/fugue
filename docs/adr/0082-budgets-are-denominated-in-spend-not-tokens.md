@@ -6,6 +6,8 @@ Accepted
 ## Date
 2026-08-27
 
+> **Amended 2026-12-30:** a cached read has no single multiplier any more. Each model states its own cached rate in `PRICE_TABLE`: half the input rate for `gpt-4o`, and 0.025x to 0.1x for the Claude models that are served. The 0.1x below is the rate this decision was made with.
+
 ## Context
 
 The host has enforced a per-run LLM budget since W1: `llmBudgetTokens`, compared before every call against a cumulative of `tokensIn + tokensOut`, with a concurrency reservation bounding overshoot. It is careful code and it worked, because before prompt caching every prompt token cost the same and a token count was a serviceable proxy for money.

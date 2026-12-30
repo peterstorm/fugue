@@ -6,6 +6,8 @@ Accepted
 ## Date
 2026-08-26
 
+> **Amended 2026-12-30:** a cached read has no single multiplier any more. Each model states its own cached rate in `PRICE_TABLE`: half the input rate for `gpt-4o`, and 0.025x to 0.1x for the Claude models that are served. The 0.1x below is the rate this decision was made with.
+
 ## Context
 
 Fugue sent no `cache_control` anywhere. Every `sendWithTools` turn re-sent the system prompt, the appended JSON-schema instruction, every tool spec and the entire accumulated message history at full input price; a ten-turn loop paid for its prefix ten times. Anthropic prices a cache read at roughly 0.1x the base input rate, so the break-even is two requests. The absence also blocks F1 (runtime-width fan-out): fan-out multiplies one shared prefix by N, and without caching that is N full-price copies.
