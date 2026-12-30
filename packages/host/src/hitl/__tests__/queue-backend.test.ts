@@ -6,7 +6,7 @@ const fakeBackend = (close: () => Promise<void> = async () => {}): QueueBackend 
   ({ close }) as unknown as QueueBackend;
 
 describe("HITL queue backend wiring", () => {
-  it("does not load BullMQ when neither Teams transport is configured", async () => {
+  it("does not load BullMQ when no review transport is configured", async () => {
     let loads = 0;
     const result = await createHitlQueueBackend(
       { REDIS_URL: "redis://localhost" },
@@ -20,7 +20,7 @@ describe("HITL queue backend wiring", () => {
     expect(loads).toBe(0);
   });
 
-  for (const transport of ["TEAMS_WEBHOOK_URL", "BOT_APP_ID"] as const) {
+  for (const transport of ["TEAMS_WEBHOOK_URL", "BOT_APP_ID", "HITL_TELEGRAM_BOT_TOKEN"] as const) {
     it(`constructs one backend when ${transport} is configured`, async () => {
       const info: string[] = [];
       const urls: string[] = [];

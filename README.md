@@ -75,6 +75,7 @@ A production container image is at [`packages/host/Dockerfile`](packages/host/Do
 - **[Multi-Tenant Deployment](packages/host/docs/multi-tenant-deployment.md)** — one pod, many teams: supervisor + process-per-tenant workers, per-tenant DAG/secret isolation
 - **[Authentication](packages/host/docs/auth.md)** — admin / team-token / OIDC auth and team isolation
 - **[Human-in-the-Loop in Teams](packages/host/docs/hitl-teams.md)** — approval transports (webhook + Bot Framework)
+- **[Human Review in Telegram](packages/host/docs/hitl-telegram.md)** — approve and reject in a Telegram chat, without a public address
 
 **Reference**
 - **[Team Security & Capabilities](docs/team-security-and-capabilities.md)** — single source of truth for team/tenant isolation, inbound host/DAG auth, and per-agent Entra capability minting (the system as implemented, its four-axis status matrix, and the replaced 2026-06 design as history)

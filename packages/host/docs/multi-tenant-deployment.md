@@ -287,6 +287,9 @@ run waits for a free slot, and the supervisor logs a warning at every sweep.
 
 ### Reviews in Teams
 
+Reviews in [Telegram](./hitl-telegram.md) work on a single-tenant host only: the supervisor refuses
+to start with `HITL_TELEGRAM_BOT_TOKEN`, and so does a tenant's worker.
+
 A tenant whose DAGs ask for a human review can have it answered in Teams. How to make the bot
 and who may approve is in [`hitl-teams.md`](./hitl-teams.md). On this host:
 

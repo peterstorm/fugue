@@ -757,6 +757,29 @@ describe("HostConfigSchema", () => {
     expect(result.ok).toBe(false);
   });
 
+  // ── Reviews in Telegram (ADR-0138) ─────────────────────────────────────────
+
+  const TELEGRAM_ENV = { HITL_TELEGRAM_BOT_TOKEN: "123:AAsecret", HITL_TELEGRAM_CHATS: '{"Sales": -100123}', HITL_TELEGRAM_APPROVERS: '{"7": ["Sales"]}' };
+
+  it("reads the Telegram settings, teams in canonical form", () => {
+    const set = parseHostConfig({ ...validEnv, ...TELEGRAM_ENV });
+    if (!set.ok) throw new Error(JSON.stringify(set.error));
+    expect<unknown>([...(set.value.HITL_TELEGRAM_CHATS ?? [])]).toEqual([["sales", -100123]]);
+    expect<unknown>([...(set.value.HITL_TELEGRAM_APPROVERS ?? [])]).toEqual([[7, ["sales"]]]);
+  });
+
+  it.each([
+    ["a token that is none", { HITL_TELEGRAM_BOT_TOKEN: "AAsecret" }, "HITL_TELEGRAM_BOT_TOKEN: must be the token BotFather gave"],
+    ["a chat id as text", { HITL_TELEGRAM_CHATS: '{"sales": "42"}' }, "HITL_TELEGRAM_CHATS: HITL_TELEGRAM_CHATS must be a JSON object of team id → numeric chat id"],
+    ["no approvers", { HITL_TELEGRAM_APPROVERS: undefined }, "HITL_TELEGRAM_APPROVERS: Required for reviews in Telegram"],
+    ["a Teams webhook too", { TEAMS_WEBHOOK_URL: "https://hook.example/x" }, "HITL_TELEGRAM_BOT_TOKEN: Must not be set together with BOT_APP_ID or TEAMS_WEBHOOK_URL"],
+    ["a tenant's worker", { TENANT_ID: "acme", FUGUE_SECRETS_REF: "x" }, "HITL_TELEGRAM_BOT_TOKEN: reviews in Telegram work on a single-tenant host only"],
+  ])("REJECTS at boot Telegram settings with %s, never echoing the token", (_case, env, message) => {
+    const refused = parseHostConfig({ ...validEnv, ...TELEGRAM_ENV, ...env });
+    expect(refused.ok ? "" : hostErrorMessage(refused.error)).toContain(message);
+    expect(JSON.stringify(refused)).not.toContain("AAsecret");
+  });
+
   // ── HITL_APPROVER_GROUPS validation (ADR-0128) ─────────────────────────────
   const APPROVER_GROUP = "aaaaaaaa-0000-4000-8000-00000000000a";
 

@@ -6,6 +6,7 @@ export interface HitlQueueConfig {
   readonly REDIS_URL: string;
   readonly TEAMS_WEBHOOK_URL?: string | undefined;
   readonly BOT_APP_ID?: string | undefined;
+  readonly HITL_TELEGRAM_BOT_TOKEN?: string | undefined;
 }
 
 type BullMqFactory = (redisUrl: string) => QueueBackend;
@@ -22,8 +23,7 @@ export const createHitlQueueBackend = async (
   logger: Pick<LogPort, "info">,
   load: LoadBullMqFactory = loadBullMqFactory,
 ): Promise<QueueBackend | undefined> => {
-  const configured =
-    config.TEAMS_WEBHOOK_URL !== undefined || config.BOT_APP_ID !== undefined;
+  const configured = [config.TEAMS_WEBHOOK_URL, config.BOT_APP_ID, config.HITL_TELEGRAM_BOT_TOKEN].some((setting) => setting !== undefined);
   if (!configured) return undefined;
 
   const createBackend = await load();

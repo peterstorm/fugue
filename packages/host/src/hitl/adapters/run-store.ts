@@ -22,7 +22,7 @@
 
 import { isJsonObject } from "../json-object.js";
 import { runLeaseKey } from "./run-lease-key.js";
-import { DecidedAtMsSchema, NodeIdSchema, approvalChannelShapes } from "./persisted-approval.js";
+import { DecidedAtMsSchema, NodeIdSchema, persistedPerChannel } from "./persisted-approval.js";
 import {
   encodeReadable,
   parseRunCreationIntent,
@@ -88,10 +88,7 @@ const HUMAN_ACTION_KINDS: { readonly [K in HumanAction["kind"]]: K } = {
 
 const approvalRecordFields = { nodeId: NodeIdSchema, action: z.enum(HUMAN_ACTION_KINDS), decidedAtMs: DecidedAtMsSchema } as const;
 
-const ApprovalRecordSchema: z.ZodType<ApprovalRecord> = z.discriminatedUnion("channel", [
-  z.strictObject({ ...approvalChannelShapes.http, ...approvalRecordFields }),
-  z.strictObject({ ...approvalChannelShapes.teams, ...approvalRecordFields }),
-]);
+const ApprovalRecordSchema: z.ZodType<ApprovalRecord> = persistedPerChannel(approvalRecordFields);
 
 /** What the checkpoint key holds once a slice has written it: the framework checkpoint and the run's approvals. */
 const CheckpointEnvelopeSchema: z.ZodType<CheckpointEnvelope> = z.strictObject({

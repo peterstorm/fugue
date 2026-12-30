@@ -10,16 +10,20 @@
  * channel handed over, the audit record, and the decision stored at the gate.
  */
 
-import { ok } from "@fuguejs/framework";
-import type { NodeId } from "@fuguejs/framework";
+import { nonEmptyString, ok } from "@fuguejs/framework";
+import type { DagId, NodeId, RunId } from "@fuguejs/framework";
 import { createRedisDecisionStore } from "../../adapters/decision-store.js";
 import { createInMemoryHitlRedis } from "../../adapters/__tests__/fixtures/in-memory-hitl-redis.js";
 import type { HitlDecisionAuditRecord } from "../../decision.js";
 import { createHitlRunService } from "../../service.js";
 import type { HitlRunService } from "../../service.js";
 import type { DecisionStorePort, RunStorePort } from "../../ports.js";
+import { tryRunTimestampMs } from "../../types.js";
 import type { ApprovalRequest, HitlDecision, RunMetadata } from "../../types.js";
+import { recordedAs } from "../../../domain/__tests__/fixtures/admitted-run.js";
+import { markTeam } from "../../../domain/auth.js";
 import { durationOfSeconds } from "../../../domain/duration.js";
+import { unbrokeredAccessOf } from "../../../domain/run-access.js";
 import { tenantId } from "../../../domain/tenant.js";
 import { BINDING_RUN_AUTHORITY } from "./run-authority-owner.js";
 import type { HitlRunAuthority } from "./run-authority-owner.js";
@@ -111,3 +115,17 @@ export const approvalServiceOver = (record: RunMetadata | null, options: Approva
     decisionAt: async (nodeId) => (record === null ? null : unwrap(await decisions.getDecision(record.runId, nodeId as NodeId))),
   };
 };
+
+/** run-1 of the lead-desk DAG, owned by sales, parked at its `review` gate. */
+export const suspendedRecord = (overrides: Partial<RunMetadata> = {}): RunMetadata =>
+  recordedAs({
+    runId: "run-1" as RunId,
+    dagId: "lead-desk" as DagId,
+    ownerTeam: markTeam("sales"),
+    input: {},
+    authority: { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) },
+    status: { kind: "suspended", nodeId: "review" as NodeId, prompt: nonEmptyString("ok?") },
+    createdAtMs: unwrap(tryRunTimestampMs(1)),
+    updatedAtMs: unwrap(tryRunTimestampMs(1)),
+    ...overrides,
+  });

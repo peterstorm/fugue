@@ -241,7 +241,7 @@ The frontend's Entra application is a single-page application client listed in `
 
 ## Approvals
 
-A HITL decision and its approver are written as one value in one first-writer-wins write (ADR 0102). An accepted decision cannot exist without its approver. The approver is a realm user (realm subject and Entra principal), a team token, the admin, or a Teams user (Entra object id), and the decision records which channel it came from. Every attempt is audited as `hitl-decision` with its outcome (`accepted`, `duplicate`, `not-pending`, `unauthorized`). The review card and the accepted record state the principal the gated step will act as: the agent, and for a delegating run the initiator it acts on behalf of and for which capabilities. Approval lends no authority: approving a step does not change whose authority it runs under.
+A HITL decision and its approver are written as one value in one first-writer-wins write (ADR 0102). An accepted decision cannot exist without its approver. The approver is a realm user (realm subject and Entra principal), a team token, the admin, a Teams user (Entra object id), or a Telegram user (Telegram user id), and the decision records which channel it came from. Every attempt is audited as `hitl-decision` with its outcome (`accepted`, `duplicate`, `not-pending`, `unauthorized`). The review card and the accepted record state the principal the gated step will act as: the agent, and for a delegating run the initiator it acts on behalf of and for which capabilities. Approval lends no authority: approving a step does not change whose authority it runs under.
 
 ---
 

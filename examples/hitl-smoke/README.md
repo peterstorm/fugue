@@ -90,3 +90,15 @@ bun run test:redis        # Redis-backed HITL stores + engine
 Set `BOT_APP_ID` with `BOT_APP_CERTIFICATE_PATH` or `BOT_APP_PASSWORD`, point the bot's messaging endpoint at
 `https://<host>/teams/messages`, and install it in a channel. Same engine — only
 the transport changes. That step needs an Azure Bot registration (company tenant).
+
+## Reviews in Telegram
+
+```bash
+REDIS_URL=redis://127.0.0.1:6379/15 bun examples/hitl-smoke/verify-telegram.ts
+```
+
+Checks reviews in a Telegram chat (ADR-0138) with two host processes on one Redis database,
+which must be empty, and a Telegram of its own on localhost. It takes about ten seconds.
+`STOP_SIGNAL=SIGKILL` kills the first host instead of stopping it, and takes 90 seconds longer.
+With a real bot's settings exported it asks for one review in the real Telegram and waits for
+you to press: see [`hitl-telegram.md`](../../packages/host/docs/hitl-telegram.md).

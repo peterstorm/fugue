@@ -10,6 +10,7 @@ Shipped in this package — read from node_modules/@fuguejs/host/docs/:
 - [`docs/auth.md`](./docs/auth.md) — admin / team-token / OIDC auth and team isolation.
 - [`docs/deployment.md`](./docs/deployment.md) — container + Redis + OpenShift deployment.
 - [`docs/hitl-teams.md`](./docs/hitl-teams.md) — human-in-the-loop approvals in Microsoft Teams (webhook + Bot Framework transports).
+- [`docs/hitl-telegram.md`](./docs/hitl-telegram.md) — human review in a Telegram chat, for a host without a public address.
 
 For authoring DAGs themselves, see [`@fuguejs/framework/docs/llm-dag-authoring.md`](../framework/docs/llm-dag-authoring.md).
 
@@ -417,6 +418,9 @@ Only needed when a DAG uses human-review gates or identity-scoped capabilities. 
 | `BOT_TOKEN_URL` | — | Bot Framework token endpoint override |
 | `HITL_APPROVER_GROUPS` | — | Entra group id → team ids: who may approve in Teams, asked of Microsoft Graph at every click (ADR-0128). Needs the tenant's `BOT_TOKEN_URL` |
 | `HITL_APPROVER_TEAMS` | — | User object id → team ids, a hand-kept list in place of the groups |
+| `HITL_TELEGRAM_BOT_TOKEN` | — | A Telegram bot's token: reviews go to Telegram, in place of Teams (ADR-0138). Needs the two maps below; single-tenant hosts only. Sensitive |
+| `HITL_TELEGRAM_CHATS` | — | Team id → Telegram chat id: where each team's reviews go |
+| `HITL_TELEGRAM_APPROVERS` | — | Telegram user id → team ids: who may approve there |
 | `REALM_JWT_ISSUER` | — | OIDC issuer for end-user (realm) JWT validation; setting it also makes the host *brokered* (ADR 0097) |
 | `REALM_JWT_AUDIENCE` | `fugue-host` | Expected audience for realm JWTs |
 | `AGENT_CLIENT_SCOPES` | — | Fail-closed scope policy for brokered capability tokens |
@@ -542,7 +546,7 @@ For the full auth guide (token anatomy, security internals, rotation workflow, o
 
 ### Human-in-the-Loop (HITL)
 
-A DAG that reaches a `humanReview` gate suspends and the run is durably parked. Approvers drive it forward over HTTP, or in Microsoft Teams (see [`docs/hitl-teams.md`](docs/hitl-teams.md)).
+A DAG that reaches a `humanReview` gate suspends and the run is durably parked. Approvers drive it forward over HTTP, in Microsoft Teams (see [`docs/hitl-teams.md`](docs/hitl-teams.md)) or in Telegram (see [`docs/hitl-telegram.md`](docs/hitl-telegram.md)).
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -737,3 +741,4 @@ Focused package commands are not repository parity evidence and Redis-gated suit
 | [`docs/writing-dags.md`](docs/writing-dags.md) | DAG authoring: directory convention, contract, prompts, per-DAG config |
 | [`docs/deployment.md`](docs/deployment.md) | OpenShift deployment: container, Redis, secrets, monitoring, scaling |
 | [`docs/hitl-teams.md`](docs/hitl-teams.md) | Human-in-the-loop approvals in Microsoft Teams: webhook + Bot Framework transports |
+| [`docs/hitl-telegram.md`](docs/hitl-telegram.md) | Human review in a Telegram chat: setup, who may approve, restarts, troubleshooting |

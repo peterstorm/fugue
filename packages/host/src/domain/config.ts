@@ -14,6 +14,8 @@ import { ok, err, mapErr, fanConcurrencyCap } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import { parseApproverGroups } from "./approver-groups.js";
 import { approverSourceOf } from "./approver-source.js";
+import { TELEGRAM_NEEDS_ONE_TENANT, parseTelegramApprovers, parseTelegramBotToken, parseTelegramChats, telegramSettingsOf } from "./telegram-settings.js";
+import type { TelegramBotToken } from "./telegram-settings.js";
 import type { ApproverSource } from "./approver-source.js";
 import { botCredentialOf } from "./bot-credential.js";
 import type { HostError } from "./host-error.js";
@@ -496,6 +498,29 @@ const HostConfigFieldsSchema = z.object({
     "HITL_TEAM_CHANNELS must be a JSON object of aadGroupId → non-empty fugue team id",
   ),
   /**
+   * The bot that asks for reviews in Telegram and takes Approve and Reject there
+   * (ADR-0138), in place of the Teams transports. Set together with the two maps
+   * below; a multi-tenant host refuses it. Sensitive: never logged. See ../../docs/hitl-telegram.md.
+   */
+  HITL_TELEGRAM_BOT_TOKEN: z
+    .string()
+    .optional()
+    .transform((raw, ctx): TelegramBotToken | undefined => (raw === undefined ? undefined : valueOrIssue(parseTelegramBotToken(raw), ctx))),
+  /** `{ "<team>": <chat id> }`: where each team's reviews go. A team without one gets none, never another team's chat. */
+  HITL_TELEGRAM_CHATS: presentJsonEnv(
+    z.record(z.string(), z.number()),
+    "HITL_TELEGRAM_CHATS must be valid JSON",
+    "HITL_TELEGRAM_CHATS must be a JSON object of team id → numeric chat id",
+    parseTelegramChats,
+  ),
+  /** `{ "<Telegram user id>": ["<team>", …] }`: who may decide which teams' reviews, whatever chat they press in. */
+  HITL_TELEGRAM_APPROVERS: presentJsonEnv(
+    z.record(z.string(), z.array(z.string())),
+    "HITL_TELEGRAM_APPROVERS must be valid JSON",
+    "HITL_TELEGRAM_APPROVERS must be a JSON object of Telegram user id → string[] (team ids)",
+    parseTelegramApprovers,
+  ),
+  /**
    * Comma-separated `mlflow` and/or `foundry`; unset → tracing off. Decided with
    * the settings below by `observabilityPlanOf`.
    */
@@ -865,6 +890,11 @@ export const botTransportIssues = (
     : issueWhen(c.BOT_APP_ID !== undefined, "BOT_APP_PASSWORD", "BOT_APP_CERTIFICATE_PATH or BOT_APP_PASSWORD is required when BOT_APP_ID is set");
 };
 
+const telegramIssues = (c: HostConfigFields): readonly ConfigIssue[] => {
+  const telegram = telegramSettingsOf(c);
+  return telegram.ok ? [] : telegram.error;
+};
+
 const approverSourceIssues = (c: HostConfigFields): readonly ConfigIssue[] => {
   const source = approverSourceOf(c);
   return source.ok ? [] : source.error;
@@ -977,6 +1007,7 @@ const HOST_CONFIG_CHECKS: readonly ((c: HostConfigFields) => readonly ConfigIssu
   cdratorBasicClientIssues,
   botTransportIssues,
   approverSourceIssues,
+  telegramIssues,
   realmIssuerIssues,
   reviewPageIssues,
   workerModeIssues,
@@ -1098,9 +1129,12 @@ export const parseHostConfig = (env: Record<string, string | undefined>): Result
 /** The multi-tenant supervisor's config: the host's, without what only a single-tenant host can serve. */
 export const parseSupervisorConfig = (env: Record<string, string | undefined>): Result<HostConfig, HostError> => {
   const parsed = parseHostConfig(env);
-  if (!parsed.ok || parsed.value.REVIEW_PAGE_CLIENT_ID === undefined) return parsed;
-  const { field, message } = REVIEW_PAGE_NEEDS_ONE_TENANT;
-  return err({ kind: "config-invalid", message: keyedMessage([{ key: field, message }]) });
+  if (!parsed.ok) return parsed;
+  const refused = [
+    ...(parsed.value.REVIEW_PAGE_CLIENT_ID === undefined ? [] : [REVIEW_PAGE_NEEDS_ONE_TENANT]),
+    ...(parsed.value.HITL_TELEGRAM_BOT_TOKEN === undefined ? [] : [TELEGRAM_NEEDS_ONE_TENANT]),
+  ];
+  return refused.length === 0 ? parsed : refusedFor(refused);
 };
 
 /** The one rendering every config refusal uses. No issue echoes a value. */

@@ -26,7 +26,7 @@ import type { DecisionStorePort, PendingReview } from "../ports.js";
 import type { DecidedAction, HitlDecision, ResolvePendingResult } from "../types.js";
 import { logWithoutThrowing } from "../../diagnostic-logging.js";
 import { serializeLossless } from "./lossless-json.js";
-import { DecidedAtMsSchema, NodeIdSchema, approvalChannelShapes } from "./persisted-approval.js";
+import { DecidedAtMsSchema, NodeIdSchema, persistedPerChannel } from "./persisted-approval.js";
 
 /**
  * A persisted `HumanAction`, parsed (it drives the exhaustive transition match
@@ -50,10 +50,7 @@ type ExhaustiveHumanActionSchema = [MissingHumanActionKind] extends [never]
 const HumanActionSchema: ExhaustiveHumanActionSchema = HumanActionSchemaDefinition;
 
 /** The persisted decision (FR-028): one strict object per channel. */
-const StoredDecisionSchema: z.ZodType<HitlDecision> = z.discriminatedUnion("channel", [
-  z.strictObject({ ...approvalChannelShapes.http, action: HumanActionSchema, decidedAtMs: DecidedAtMsSchema }),
-  z.strictObject({ ...approvalChannelShapes.teams, action: HumanActionSchema, decidedAtMs: DecidedAtMsSchema }),
-]);
+const StoredDecisionSchema: z.ZodType<HitlDecision> = persistedPerChannel({ action: HumanActionSchema, decidedAtMs: DecidedAtMsSchema });
 
 /** A stored decision that is not one whole `HitlDecision`: never delivered, never resumed on. */
 export type StoredDecisionCorrupt = { readonly kind: "stored-decision-corrupt"; readonly issues: readonly string[] };

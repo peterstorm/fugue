@@ -9,7 +9,7 @@ import { match } from "ts-pattern";
 import { ok, err } from "@fuguejs/framework";
 import type { HumanAction, HumanReviewOutcome, NodeId, Result, RunId } from "@fuguejs/framework";
 import { canAccessDag } from "../domain/auth.js";
-import type { AuthIdentity, Team, TeamsApprover } from "../domain/auth.js";
+import type { AuthIdentity, Team, TeamsApprover, TelegramApprover } from "../domain/auth.js";
 import type { EpochMs } from "../domain/primitives.js";
 import type { Initiator, RunAuthority } from "../domain/run-authority-contract.js";
 import type {
@@ -23,13 +23,11 @@ import type {
   DecidedAction,
   DecisionAttemptOutcome,
   HitlDecision,
-  HttpApproverRef,
   RefusedChannel,
   ResolvePendingResult,
   RunView,
   TeamsActivityId,
   TeamsApproverRef,
-  TeamsClicker,
   UnauthorizedAttempt,
   UnknownApprover,
   UnknownRunAttempt,
@@ -40,46 +38,51 @@ import { httpApproverOf } from "./identity.js";
 // ── Authorization ────────────────────────────────────────────────────────────
 
 /** May `identity` decide a gate of a run its `ownerTeam` owns? Exactly `canAccessDag`. */
-export const authorizeApproval = (identity: AuthIdentity | TeamsApprover, ownerTeam: Team): Result<void, "unauthorized"> =>
+export const authorizeApproval = (identity: AuthIdentity | TeamsApprover | TelegramApprover, ownerTeam: Team): Result<void, "unauthorized"> =>
   canAccessDag(identity, ownerTeam) ? ok(undefined) : err("unauthorized");
 
-const teamsApproverRefOf = (clicker: TeamsClicker): TeamsApproverRef | UnknownApprover =>
-  clicker.kind === "unknown" ? clicker : { kind: "teams-user", aadObjectId: clicker.aadObjectId };
+/** The channel a request came in on and the approver it names. A click naming none is unauthorized wherever it lands, known run or not. */
+const namedChannelOf = (request: ApprovalRequest): Result<ApprovalChannel, UnauthorizedAttempt> =>
+  match(request)
+    .returnType<Result<ApprovalChannel, UnauthorizedAttempt>>()
+    .with({ channel: "http" }, ({ identity }) => ok({ channel: "http", approver: httpApproverOf(identity) }))
+    .with({ channel: "teams" }, ({ clicker, teamsActivityId }) =>
+      clicker.kind === "unknown"
+        ? err({ kind: "unauthorized", channel: "teams", approver: clicker, teamsActivityId })
+        : ok({ channel: "teams", approver: { kind: "teams-user", aadObjectId: clicker.aadObjectId }, teamsActivityId }))
+    .with({ channel: "telegram" }, ({ presser: { telegramUserId }, telegramPressId }) =>
+      ok({ channel: "telegram", approver: { kind: "telegram-user", telegramUserId }, telegramPressId }))
+    .exhaustive();
 
-/** A click naming no approver is unauthorized wherever it lands, known run or not. */
-const teamsApproverOrRefused = (clicker: TeamsClicker, teamsActivityId: TeamsActivityId): Result<TeamsApproverRef, UnauthorizedAttempt> => {
-  const approver = teamsApproverRefOf(clicker);
-  return approver.kind === "unknown" ? err({ kind: "unauthorized", channel: "teams", approver, teamsActivityId }) : ok(approver);
-};
+/** Whom `canAccessDag` can judge; `undefined` for a button pressed by somebody who approves for no team. */
+const callerOf = (request: ApprovalRequest): AuthIdentity | TeamsApprover | TelegramApprover | undefined =>
+  match(request)
+    .returnType<AuthIdentity | TeamsApprover | TelegramApprover | undefined>()
+    .with({ channel: "http" }, ({ identity }) => identity)
+    .with({ channel: "teams" }, ({ clicker }) => (clicker.kind === "teams-approver" ? clicker : undefined))
+    .with({ channel: "telegram" }, ({ presser }) => (presser.kind === "telegram-approver" ? presser : undefined))
+    .exhaustive();
 
 /** The approver a request names, whether or not it is authorized. */
-export const requestApproverOf = (request: ApprovalRequest): ApproverRef | UnknownApprover =>
-  request.channel === "http" ? httpApproverOf(request.identity) : teamsApproverRefOf(request.clicker);
+export const requestApproverOf = (request: ApprovalRequest): ApproverRef | UnknownApprover => {
+  const named = namedChannelOf(request);
+  return named.ok ? named.value.approver : named.error.approver;
+};
 
-/** A request at a known run, authorized against the team that owns it; an unmapped Teams object id is refused. */
+/** A request at a known run, authorized against the team that owns it. */
 export const approvalAttemptOf = (request: ApprovalRequest, ownerTeam: Team): DecideAttempt | UnauthorizedAttempt => {
-  const { gate } = request;
-  if (request.channel === "http") {
-    const approver = httpApproverOf(request.identity);
-    return authorizeApproval(request.identity, ownerTeam).ok
-      ? decideAttempt({ kind: "decide", gate, action: decidedActionOf(request.action), channel: "http", approver })
-      : { kind: "unauthorized", channel: "http", approver };
-  }
-  const { clicker, teamsActivityId } = request;
-  const named = teamsApproverOrRefused(clicker, teamsActivityId);
+  const named = namedChannelOf(request);
   if (!named.ok) return named.error;
-  const approver = named.value;
-  return clicker.kind === "teams-approver" && authorizeApproval(clicker, ownerTeam).ok
-    ? decideAttempt({ kind: "decide", gate, action: decidedActionOf(request.action), channel: "teams", approver, teamsActivityId })
-    : { kind: "unauthorized", channel: "teams", approver, teamsActivityId };
+  const caller = callerOf(request);
+  return caller !== undefined && authorizeApproval(caller, ownerTeam).ok
+    ? decideAttempt({ kind: "decide", gate: request.gate, action: decidedActionOf(request.action), ...named.value })
+    : { kind: "unauthorized", ...named.value };
 };
 
 /** A request at a run the store does not know: nothing to refuse it against, nothing pending to write. */
 export const unknownRunAttemptOf = (request: ApprovalRequest): UnknownRunAttempt | UnauthorizedAttempt => {
-  if (request.channel === "http") return { kind: "unknown-run", channel: "http", approver: httpApproverOf(request.identity) };
-  const { teamsActivityId } = request;
-  const named = teamsApproverOrRefused(request.clicker, teamsActivityId);
-  return named.ok ? { kind: "unknown-run", channel: "teams", approver: named.value, teamsActivityId } : named.error;
+  const named = namedChannelOf(request);
+  return named.ok ? { kind: "unknown-run", ...named.value } : named.error;
 };
 
 /** The one issuer of the `DecideAttempt` brand, reached only from `approvalAttemptOf`. */
@@ -98,14 +101,16 @@ const decidedActionOf = (action: HumanAction): DecidedAction => {
 
 /** `ApprovalChannel` or `RefusedChannel`, by the Teams approver `A`. */
 type ChannelNaming<A extends TeamsApproverRef | UnknownApprover> =
-  | { readonly channel: "http"; readonly approver: HttpApproverRef }
+  | Exclude<ApprovalChannel, { readonly channel: "teams" }>
   | { readonly channel: "teams"; readonly approver: A; readonly teamsActivityId: TeamsActivityId };
 
 /** The channel fields an attempt or decision carries, and nothing else. */
 const channelOf = <A extends TeamsApproverRef | UnknownApprover>(c: ChannelNaming<A>): ChannelNaming<A> =>
-  c.channel === "teams"
-    ? { channel: "teams", approver: c.approver, teamsActivityId: c.teamsActivityId }
-    : { channel: "http", approver: c.approver };
+  match<ChannelNaming<A>, ChannelNaming<A>>(c)
+    .with({ channel: "http" }, ({ channel, approver }) => ({ channel, approver }))
+    .with({ channel: "teams" }, ({ channel, approver, teamsActivityId }) => ({ channel, approver, teamsActivityId }))
+    .with({ channel: "telegram" }, ({ channel, approver, telegramPressId }) => ({ channel, approver, telegramPressId }))
+    .exhaustive();
 
 export const decisionOf = (attempt: DecideAttempt, decidedAtMs: EpochMs): HitlDecision => ({
   ...channelOf(attempt),
@@ -136,11 +141,14 @@ const sameValue = (a: unknown, b: unknown): boolean => {
   return keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k) && sameValue(a[k], b[k]));
 };
 
-/** A Teams click is identified by its activity id; an HTTP approval by its approver and action. */
+/** A button press is identified by the id its redelivery carries; an HTTP approval by its approver and action. */
 const isSameClick = (attempt: DecideAttempt, stored: HitlDecision): boolean =>
-  attempt.channel === "teams"
-    ? stored.channel === "teams" && stored.teamsActivityId === attempt.teamsActivityId
-    : stored.channel === "http" && sameValue(stored.approver, attempt.approver) && sameValue(stored.action, attempt.action);
+  match(attempt)
+    .with({ channel: "http" }, ({ approver, action }) =>
+      stored.channel === "http" && sameValue(stored.approver, approver) && sameValue(stored.action, action))
+    .with({ channel: "teams" }, ({ teamsActivityId }) => stored.channel === "teams" && stored.teamsActivityId === teamsActivityId)
+    .with({ channel: "telegram" }, ({ telegramPressId }) => stored.channel === "telegram" && stored.telegramPressId === telegramPressId)
+    .exhaustive();
 
 /** What an authorized attempt's one `resolvePending` write came to (IN-20). */
 export const classifyDecisionAttempt = (

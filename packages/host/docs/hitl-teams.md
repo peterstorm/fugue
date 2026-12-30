@@ -2,7 +2,8 @@
 
 Fugue can pause a DAG at a `humanReview` gate and resume it on a human decision
 delivered through Microsoft Teams. The mechanism is durable: a paused run holds
-no HTTP connection and survives host restarts (ADR-0060).
+no HTTP connection and survives host restarts (ADR-0060). For reviews in Telegram, see
+[`hitl-telegram.md`](./hitl-telegram.md).
 
 There are **two transports**. Both use the same durable engine; they differ only
 in how the review is delivered and how the decision comes back.

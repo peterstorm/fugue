@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "smoke": "bash run.sh",
-    "smoke:review-page": "bash run-review-page.sh"
+    "smoke:review-page": "bash run-review-page.sh",
+    "smoke:telegram": "bun verify-telegram.ts"
   },
   "dependencies": {
     "@fuguejs/framework": "workspace:*"

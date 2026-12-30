@@ -10,7 +10,7 @@ import type { Result } from "@fuguejs/framework";
 import type { HostConfig } from "../domain/config.js";
 import { internalInvariantViolated } from "../domain/host-error.js";
 import type { HostError } from "../domain/host-error.js";
-import type { ReviewPageLink } from "../hitl/adapters/notification-content.js";
+import type { ReviewPageLink } from "../hitl/adapters/notification-blocks.js";
 import type { RealmClient } from "../review-page/sign-in.js";
 
 export const REVIEW_PAGE_PATH = "/review";

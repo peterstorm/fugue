@@ -13,6 +13,7 @@ import { base64url } from "./base64url.js";
 import { match, P } from "ts-pattern";
 import { err, ok, type Result } from "@fuguejs/framework";
 import type { EntraObjectId, EntraPrincipal, RealmSubject } from "./run-authority-contract.js";
+import type { TelegramUserId } from "./telegram-id.js";
 
 // ── Branded Types ──────────────────────────────────────────────────────────
 
@@ -143,6 +144,16 @@ export type TeamsApprover = {
   readonly canRunDag: (dagTeam: Team) => boolean;
 };
 
+/**
+ * A listed Telegram user who pressed a review message's button (ADR-0138).
+ * Built only by `telegramPresserIn` (hitl/identity.ts), from `HITL_TELEGRAM_APPROVERS`.
+ */
+export type TelegramApprover = {
+  readonly kind: "telegram-approver";
+  readonly telegramUserId: TelegramUserId;
+  readonly canRunDag: (dagTeam: Team) => boolean;
+};
+
 // ── Realm JWT Claims (validated fugue-platform OIDC token) ─────────────────
 
 /** Keycloak emits `aud` as a single string or an array depending on how many audiences are mapped. */
@@ -215,15 +226,15 @@ export const markAuthenticatedUser = (user: {
 
 /**
  * Can the identity access a DAG owned by `dagTeam`? Admin: always. Team: own
- * team only. User and Teams approver: their carried `canRunDag` policy. Per-hop
+ * team only. User, Teams and Telegram approver: their carried `canRunDag` policy. Per-hop
  * downstream authorization is additionally enforced by the capability authority;
  * this predicate gates DAG execution and static capabilities.
  */
-export const canAccessDag = (identity: AuthIdentity | TeamsApprover, dagTeam: Team): boolean =>
+export const canAccessDag = (identity: AuthIdentity | TeamsApprover | TelegramApprover, dagTeam: Team): boolean =>
   match(identity)
     .with({ kind: "admin" }, () => true)
     .with({ kind: "team" }, (t) => t.team === dagTeam)
-    .with({ kind: P.union("user", "teams-approver") }, (member) => member.canRunDag(dagTeam))
+    .with({ kind: P.union("user", "teams-approver", "telegram-approver") }, (member) => member.canRunDag(dagTeam))
     .exhaustive();
 
 // ── Token Generation (pure computation, randomness injected) ───────────────

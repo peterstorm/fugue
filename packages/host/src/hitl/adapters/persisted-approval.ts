@@ -5,15 +5,16 @@
  */
 
 import { z } from "zod";
-import { tryNodeId } from "@fuguejs/framework";
-import type { NodeId, Result } from "@fuguejs/framework";
+import { tryNodeId, tryRunId } from "@fuguejs/framework";
+import type { NodeId, Result, RunId } from "@fuguejs/framework";
 import { markTeam } from "../../domain/auth.js";
 import { epochMsOf } from "../../domain/duration.js";
 import { parseEntraObjectId, parseEntraPrincipal } from "../../domain/entra-guid.js";
 import { parseRealmSubject } from "../../domain/jwt-validation.js";
 import type { EpochMs } from "../../domain/primitives.js";
-import { parseTeamsActivityId } from "../types.js";
-import type { HttpApproverRef, TeamsActivityId, TeamsApproverRef } from "../types.js";
+import { parseTelegramUserId } from "../../domain/telegram-id.js";
+import { parseTeamsActivityId, parseTelegramPressId } from "../types.js";
+import type { ApprovalChannel, HttpApproverRef, TeamsActivityId, TeamsApproverRef, TelegramApproverRef, TelegramPressId } from "../types.js";
 
 /** A persisted branded id, parsed through its smart constructor; never `as`-cast back in. */
 export const brandedId = <T>(parse: (s: string) => Result<T, string>): z.ZodType<T> =>
@@ -25,8 +26,10 @@ export const brandedId = <T>(parse: (s: string) => Result<T, string>): z.ZodType
   });
 
 export const NodeIdSchema: z.ZodType<NodeId> = brandedId(tryNodeId);
+export const RunIdSchema: z.ZodType<RunId> = brandedId(tryRunId);
 
-const parsedBy = <T>(parse: (raw: unknown) => Result<T, unknown>, what: string): z.ZodType<T> =>
+/** Wire data parsed by its smart constructor; `what` names it when it is refused. */
+export const parsedBy = <T>(parse: (raw: unknown) => Result<T, unknown>, what: string): z.ZodType<T> =>
   z.unknown().transform((raw, context) => {
     const parsed = parse(raw);
     if (parsed.ok) return parsed.value;
@@ -52,13 +55,29 @@ const TeamsApproverSchema: z.ZodType<TeamsApproverRef> = z.strictObject({
 
 const TeamsActivityIdSchema: z.ZodType<TeamsActivityId> = parsedBy(parseTeamsActivityId, "Teams activity id");
 
+const TelegramApproverSchema: z.ZodType<TelegramApproverRef> = z.strictObject({
+  kind: z.literal("telegram-user"),
+  telegramUserId: parsedBy(parseTelegramUserId, "Telegram user id"),
+});
+
+const TelegramPressIdSchema: z.ZodType<TelegramPressId> = parsedBy(parseTelegramPressId, "Telegram press id");
+
 export const DecidedAtMsSchema: z.ZodType<EpochMs> = z.number().int().nonnegative().transform(epochMsOf);
 
-/**
- * The fields of each `ApprovalChannel` variant, spread into a strict object so
- * no persisted value pairs a channel with another's approver.
- */
-export const approvalChannelShapes = {
+const approvalChannelShapes = {
   http: { channel: z.literal("http"), approver: HttpApproverSchema },
   teams: { channel: z.literal("teams"), approver: TeamsApproverSchema, teamsActivityId: TeamsActivityIdSchema },
-} as const;
+  telegram: { channel: z.literal("telegram"), approver: TelegramApproverSchema, telegramPressId: TelegramPressIdSchema },
+} as const satisfies Readonly<Record<ApprovalChannel["channel"], z.ZodRawShape>>;
+
+/**
+ * One strict object per `ApprovalChannel` variant, each with `fields` beside it,
+ * so no persisted value pairs a channel with another's approver. The one place
+ * that lists the channels: a store that left one out would refuse its own writes.
+ */
+export const persistedPerChannel = <F extends z.ZodRawShape>(fields: F) =>
+  z.discriminatedUnion("channel", [
+    z.strictObject({ ...approvalChannelShapes.http, ...fields }),
+    z.strictObject({ ...approvalChannelShapes.teams, ...fields }),
+    z.strictObject({ ...approvalChannelShapes.telegram, ...fields }),
+  ]);

@@ -236,11 +236,12 @@ oc create secret generic fugue-git-credentials \
 These are off by default. Add the relevant block to the host's env when a team's
 DAGs need them.
 
-**Human-in-the-loop (Teams approvals).** Required when any DAG declares a
+**Human-in-the-loop (approvals in Teams or Telegram).** Required when any DAG declares a
 `humanReview` gate — HITL runs on the durable BullMQ-over-Redis queue backend
-(no extra service; it reuses `REDIS_URL`). Setting either the webhook URL or
-`BOT_APP_ID` with its credential enables HITL; a `humanReview` DAG is refused
-with 501 when neither transport is configured. See [`hitl-teams.md`](./hitl-teams.md).
+(no extra service; it reuses `REDIS_URL`). Setting the webhook URL, `BOT_APP_ID`
+with its credential, or the three Telegram settings enables HITL; a `humanReview` DAG is refused
+with 501 when no transport is configured. See [`hitl-teams.md`](./hitl-teams.md) and
+[`hitl-telegram.md`](./hitl-telegram.md).
 
 | Env var | Required | Purpose |
 |---------|----------|---------|
@@ -253,6 +254,9 @@ with 501 when neither transport is configured. See [`hitl-teams.md`](./hitl-team
 | `BOT_TOKEN_URL` | optional | Override the BF token endpoint (single-tenant bots) — must be `https://` |
 | `HITL_APPROVER_GROUPS` | bot transport, or `HITL_APPROVER_TEAMS` | JSON map from Entra group id to team ids: its members approve in Teams for those teams (ADR-0128). Needs the tenant's `BOT_TOKEN_URL` and two Graph permissions; the host refuses to boot with both settings |
 | `HITL_APPROVER_TEAMS` | bot transport, or `HITL_APPROVER_GROUPS` | JSON map from user object id to team ids, kept by hand |
+| `HITL_TELEGRAM_BOT_TOKEN` | Telegram transport | The bot's token. Sensitive. Refused beside a Teams transport and on a multi-tenant host. The host calls `https://api.telegram.org`, and nothing calls the host (ADR-0138) |
+| `HITL_TELEGRAM_CHATS` | Telegram transport | JSON map from team id to chat id |
+| `HITL_TELEGRAM_APPROVERS` | Telegram transport | JSON map from Telegram user id to team ids |
 | `HITL_RUN_TTL_SEC` | optional | How long a review can be decided (default 604800 = 7 days). Runs and decisions are kept one day longer (ADR-0137) |
 | `HITL_LOCK_TTL_SEC` | optional | Single-flight lock TTL per run slice (default 300). Renewed while the slice runs, so it is not a time limit. It is how long a run stands still after its host was killed |
 | `HITL_WORKER_CONCURRENCY` | optional | Concurrent HITL run slices the worker processes (default 4) |
@@ -895,6 +899,9 @@ resumes. Let such maps finish first.
 A run that ended because nobody decided its review (`review-expired`, 0.23.0) cannot
 be read by an older host. After a rollback its status poll is an error until the
 record expires. Other runs are not affected.
+
+A run with a decision or an approval made in Telegram (ADR-0138, after 0.23.0) cannot be
+read by an older host either. Let such runs finish before a rollback.
 
 **Check before moving a host from 0.12 or older:**
 

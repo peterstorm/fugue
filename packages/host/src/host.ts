@@ -80,6 +80,17 @@ import { runRetentionSecOf } from "./hitl/review-window.js";
 import { createReviewCards } from "./hitl/adapters/bot/review-cards.js";
 import type { ReviewCards } from "./hitl/adapters/bot/review-cards.js";
 import { handleBotActivity } from "./hitl/adapters/bot/messages-handler.js";
+import { createTelegramApi } from "./hitl/adapters/telegram/api.js";
+import { createTelegramNotifier } from "./hitl/adapters/telegram/notifier.js";
+import { startTelegramPoller } from "./hitl/adapters/telegram/poller.js";
+import type { TelegramPoller } from "./hitl/adapters/telegram/poller.js";
+import type { PressStorePort, TelegramApi } from "./hitl/adapters/telegram/ports.js";
+import { createPressHandler } from "./hitl/adapters/telegram/press-handler.js";
+import { createTelegramReviewMessages } from "./hitl/adapters/telegram/review-messages.js";
+import type { TelegramReviewMessages } from "./hitl/adapters/telegram/review-messages.js";
+import { createRedisPollLease, createRedisPostedReviewStore, createRedisPressStore } from "./hitl/adapters/telegram/stores.js";
+import { telegramSettingsOf } from "./domain/telegram-settings.js";
+import type { TelegramFields, TelegramSettings } from "./domain/telegram-settings.js";
 import { createGroupApprovers } from "./hitl/adapters/bot/group-approvers.js";
 import { describeRejectedApproverKey, listedApprovers, parseApproverTeams } from "./hitl/identity.js";
 import type { BotResponse } from "./hitl/adapters/bot/messages-handler.js";
@@ -241,7 +252,8 @@ const warnIdentityTopology = (config: HostConfig, wiring: Pick<RunAuthorityWirin
 };
 
 /**
- * HITL notifier transport (ADR-0060). Precedence: a Bot Framework id with its
+ * HITL notifier transport (ADR-0060, ADR-0138). Telegram is never configured
+ * beside another. Of the Teams ones, precedence: a Bot Framework id with its
  * credential, then `TEAMS_WEBHOOK_URL` (so a webhook beats a bot with none),
  * then a lone `BOT_APP_ID` (disabled, warned once), then unconfigured.
  */
@@ -258,6 +270,7 @@ export type HitlNotifierSelection =
       /** `HITL_APPROVAL_BASE_URL`, else `http://localhost:<PORT>`. */
       readonly approvalBaseUrl: string;
     }
+  | { readonly kind: "telegram"; readonly settings: TelegramSettings }
   | {
       readonly kind: "disabled";
       readonly reason: "bot-credential-missing" | "unconfigured";
@@ -268,8 +281,10 @@ export const selectHitlNotifierTransport = (
     HostConfig,
     | "BOT_APP_ID" | "BOT_APP_CERTIFICATE_PATH" | "BOT_APP_PASSWORD" | "BOT_TOKEN_URL"
     | "TEAMS_WEBHOOK_URL" | "HITL_APPROVAL_BASE_URL" | "PORT"
-  >,
+  > & TelegramFields,
 ): HitlNotifierSelection => {
+  const telegram = telegramSettingsOf(config);
+  if (telegram.ok && telegram.value !== undefined) return { kind: "telegram", settings: telegram.value };
   const credential = botCredentialOf(config);
   if (config.BOT_APP_ID !== undefined && credential.ok) {
     return {
@@ -312,6 +327,8 @@ interface DurableRunEngine {
   readonly service: HitlRunService;
   readonly worker: RunWorker;
   readonly reconciliation: HitlReconciliationHandle;
+  /** Only the Telegram transport receives its button presses itself. */
+  readonly poller: TelegramPoller | undefined;
 }
 
 /** A run service exists only with its running worker and sweep. */
@@ -327,8 +344,26 @@ export type HitlWiring =
 interface NotifierWiring {
   readonly notifier: HumanReviewNotifierPort | undefined;
   /** What the bot's inbound handler shares with its notifier. */
-  readonly bot: { readonly conversations: ConversationStorePort; readonly cards: ReviewCards } | undefined;
+  readonly bot?: { readonly conversations: ConversationStorePort; readonly cards: ReviewCards };
+  /** What the Telegram poller shares with its notifier. */
+  readonly telegram?: TelegramWiring;
 }
+
+interface TelegramWiring {
+  readonly api: TelegramApi;
+  readonly presses: PressStorePort;
+  readonly messages: TelegramReviewMessages;
+  readonly settings: TelegramSettings;
+}
+
+const wireTelegram = (settings: TelegramSettings, args: Pick<HostHitlArgs, "config" | "sharedInfra" | "routedTenant">): TelegramWiring => {
+  const { redis, logger } = args.sharedInfra;
+  const kept = { ttlSec: runRetentionSecOf(args.config.HITL_RUN_TTL_SEC) };
+  const api = createTelegramApi({ token: settings.token });
+  const presses = createRedisPressStore(redis, args.routedTenant, kept);
+  const store = createRedisPostedReviewStore(redis, args.routedTenant, kept);
+  return { api, presses, messages: createTelegramReviewMessages({ api, presses, store, logger }), settings };
+};
 
 /** The composition requires a queue backend, so its absence is decided here, once. */
 type HostHitlArgs = HitlWiringArgs & {
@@ -367,17 +402,17 @@ export const buildHitlNotifier = (
         { webhookUrl: webhook.webhookUrl, approvalBaseUrl: webhook.approvalBaseUrl, reviewPage },
         fetchWebhookHttp(),
       ),
-      bot: undefined,
     }))
+    .with({ kind: "telegram" }, ({ settings }): NotifierWiring => {
+      const telegram = wireTelegram(settings, args);
+      return { notifier: createTelegramNotifier({ ...telegram, chats: settings.chats, reviewPage }), telegram };
+    })
     .with({ kind: "disabled", reason: "bot-credential-missing" }, (): NotifierWiring => {
       args.logger.warn("BOT_APP_ID is set without exactly one of BOT_APP_CERTIFICATE_PATH and BOT_APP_PASSWORD — Bot Framework transport disabled");
-      return { notifier: undefined, bot: undefined };
+      return { notifier: undefined };
     })
     // Silent: HITL is opt-in.
-    .with({ kind: "disabled", reason: "unconfigured" }, (): NotifierWiring => ({
-      notifier: undefined,
-      bot: undefined,
-    }))
+    .with({ kind: "disabled", reason: "unconfigured" }, (): NotifierWiring => ({ notifier: undefined }))
     .exhaustive();
 };
 
@@ -438,7 +473,7 @@ const startDurableRunEngine = async (
   args: HostHitlArgs,
   queueBackend: QueueBackend,
   notifier: HumanReviewNotifierPort,
-): Promise<DurableRunEngine> => {
+): Promise<Omit<DurableRunEngine, "poller">> => {
   const { config, logger } = args;
   const { service, runQueue } = composeHitlRunService(args, queueBackend, notifier);
   const worker = runQueue.startWorker(service.processRun, { concurrency: config.HITL_WORKER_CONCURRENCY });
@@ -496,6 +531,19 @@ const connectInboundTransport = (
   return undefined;
 };
 
+/** Started once the engine runs, so a press never finds it missing. */
+const startPolling = (telegram: TelegramWiring, args: HostHitlArgs, service: HitlRunService): TelegramPoller => {
+  const { redis, logger } = args.sharedInfra;
+  const { api, presses, messages, settings } = telegram;
+  args.logger.info("HITL durable run engine enabled (Telegram transport, long polling)");
+  return startTelegramPoller({
+    api,
+    lease: createRedisPollLease(redis, args.routedTenant),
+    handle: createPressHandler({ api, presses, messages, hitl: service, approvers: settings.approvers, logger }),
+    logger,
+  });
+};
+
 /**
  * The HITL durable run engine (ADR-0060): enabled with a notifier transport and
  * a queue backend. `humanReview` DAGs run on it and park; others stay inline.
@@ -503,7 +551,7 @@ const connectInboundTransport = (
 const wireHitlRunEngine = async (args: HostHitlArgs): Promise<HitlWiring> => {
   const { config, logger, queueBackend } = args;
   const selection = selectHitlNotifierTransport(config);
-  const { notifier, bot } = buildHitlNotifier(selection, args);
+  const { notifier, bot, telegram } = buildHitlNotifier(selection, args);
 
   if (notifier === undefined) return { kind: "disabled" };
   if (queueBackend === undefined) {
@@ -511,7 +559,8 @@ const wireHitlRunEngine = async (args: HostHitlArgs): Promise<HitlWiring> => {
     return { kind: "disabled" };
   }
 
-  const engine = await startDurableRunEngine(args, queueBackend, notifier);
+  const started = await startDurableRunEngine(args, queueBackend, notifier);
+  const engine = { ...started, poller: telegram === undefined ? undefined : startPolling(telegram, args, started.service) };
   const teamsBotHandle = connectInboundTransport(selection, args, engine.service, bot);
   return { kind: "enabled", engine, teamsBotHandle };
 };
@@ -745,7 +794,9 @@ const stopHitlEngine = async (
 ): Promise<void> => {
   const engine = hitl.take();
   if (engine === undefined) return;
-  const { reconciliation, worker } = engine;
+  const { reconciliation, worker, poller } = engine;
+  // First, so another host can take over the presses while this one drains.
+  await rec.attempt(`Failed to stop Telegram polling during ${context}`, () => poller?.stop());
   await rec.attempt(
     `Failed to stop HITL reconciliation during ${context}`,
     () => reconciliation.stop(),

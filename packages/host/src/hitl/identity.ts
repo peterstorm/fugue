@@ -7,7 +7,9 @@ import type { AuthIdentity, Team, TeamsApprover } from "../domain/auth.js";
 import { parseEntraObjectId } from "../domain/entra-guid.js";
 import type { EntraObjectId } from "../domain/run-authority-contract.js";
 import type { ApproverUnchecked, FindTeamsApprover } from "./ports.js";
-import type { HttpApproverRef } from "./types.js";
+import type { HttpApproverRef, TelegramPresser } from "./types.js";
+import type { TelegramUserId } from "../domain/telegram-id.js";
+import type { TelegramApprovers } from "../domain/telegram-settings.js";
 
 /**
  * The approver an HTTP decision names (AD-9): what the auth middleware
@@ -94,6 +96,14 @@ export const teamsApproverIn = (
 /** Approvers from the configured list, which always answers. */
 export const listedApprovers = (approvers: ApproverTeams): FindTeamsApprover =>
   async (aadObjectId) => ok(teamsApproverIn(approvers, aadObjectId));
+
+/** Who pressed a Telegram button (ADR-0138). Fail closed: whoever the list does not hold is unlisted, and refused at every run. */
+export const telegramPresserIn = (approvers: TelegramApprovers, telegramUserId: TelegramUserId): TelegramPresser => {
+  const teams = approvers.get(telegramUserId);
+  return teams === undefined
+    ? { kind: "unlisted", telegramUserId }
+    : { kind: "telegram-approver", telegramUserId, canRunDag: (dagTeam: Team) => teams.includes(dagTeam) };
+};
 
 /** For the operator's log: what to mend before anyone can approve. */
 export const describeApproverUnchecked = (unchecked: ApproverUnchecked): string =>

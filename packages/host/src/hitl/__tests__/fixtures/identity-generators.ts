@@ -25,8 +25,10 @@ import { parseRealmSubject } from "../../../domain/jwt-validation.js";
 import type { EntraObjectId } from "../../../domain/run-authority-contract.js";
 import type { EpochMs } from "../../../domain/primitives.js";
 import { approvalAttemptOf, unknownRunAttemptOf } from "../../decision.js";
-import { parseTeamsActivityId } from "../../types.js";
-import type { ApprovalAttempt, ApprovalRequest, DecideAttempt, TeamsActivityId } from "../../types.js";
+import { parseTelegramUserId } from "../../../domain/telegram-id.js";
+import type { TelegramUserId } from "../../../domain/telegram-id.js";
+import { parseTeamsActivityId, parseTelegramPressId } from "../../types.js";
+import type { ApprovalAttempt, ApprovalRequest, DecideAttempt, TeamsActivityId, TelegramPressId } from "../../types.js";
 
 /** The Ok value of a fixture or generator that must be valid; anything else is a broken fixture. */
 export const unwrap = <T, E>(r: Result<T, E>): T => {
@@ -52,6 +54,10 @@ export const nodeIdArb: fc.Arbitrary<NodeId> = fc.stringMatching(/^[a-z][a-z0-9_
 export const activityIdArb: fc.Arbitrary<TeamsActivityId> = fc
   .stringMatching(/^[A-Za-z0-9:-]{1,24}$/)
   .map((s) => unwrap(parseTeamsActivityId(s)));
+/** A Telegram user id, over the whole range Telegram uses (at most 52 bits). */
+export const telegramUserIdArb: fc.Arbitrary<TelegramUserId> = fc.integer({ min: 1, max: 2 ** 52 - 1 }).map((id) => unwrap(parseTelegramUserId(id)));
+/** Telegram's id of one button press. */
+export const telegramPressIdArb: fc.Arbitrary<TelegramPressId> = fc.stringMatching(/^[0-9]{1,24}$/).map((s) => unwrap(parseTelegramPressId(s)));
 /** A decision time. */
 export const atArb: fc.Arbitrary<EpochMs> = fc.nat({ max: 2 ** 40 }).map(epochMsOf);
 
