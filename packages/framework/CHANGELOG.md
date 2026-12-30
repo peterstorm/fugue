@@ -29,7 +29,10 @@ pre-1.0, so a minor bump may carry breaking changes.
   a transform, asked the model for the converted type, which Zod then refused. It now asks for what the schema
   takes in. So does `OpenAILlmClient`.
 - `OpenAILlmClient.sendStructured` keeps the token usage of an answer when the schema's own code throws, and
-  reads the last message of a response, as its tool loop does. A note before the answer failed the call.
+  reads the last message of a response, with or without a code fence, as its tool loop does. A note before the
+  answer failed the call.
+- A tool loop whose provider reports no usage no longer puts a usage of zero on a final answer that it cannot
+  read. A budget treats that call as unknown, not as free.
 - A response that Claude could not finish within its schema (`schema_enforcement_failed`) is a retriable
   failure, and none of its tool calls run. One that filled the context window is not retried.
 - An output schema whose own code throws, such as a transform, fails a tool-loop node with its token usage

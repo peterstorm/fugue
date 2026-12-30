@@ -248,12 +248,12 @@ const structuredAnswer = <O>(body: ResponsesBody, req: LlmRequest<O>): Result<Ll
       kind: "node-crash",
       retriability: truncated ? "non-retriable" : "retriable",
       nodeId: req.nodeId,
-      message: `Responses API returned no text output (response.status: ${response.status ?? "unknown"}): ${truncateErrorBody(JSON.stringify(body.json))}`,
+      message: `Responses API returned no text output (${truncated ? incompleteDetail(response) : `response.status: ${response.status ?? "unknown"}`}): ${truncateErrorBody(JSON.stringify(body.json))}`,
       ...reportedUsageField(response),
     });
   }
   const answer = parseFinalAnswer(text, req, reportedUsageField(response).usage, extractReasoning(output));
-  return !answer.ok && truncated && answer.error.kind === "node-crash"
+  return !answer.ok && truncated
     ? err({
         ...answer.error,
         retriability: "non-retriable",
@@ -367,7 +367,10 @@ export class OpenAILlmClient implements LlmClient {
       : err({ ...parsed.error, status: httpRes.status, bodyText: text });
   }
 
-  /** One request: its span, and every way it can fail as a typed error. */
+  /**
+   * One request and its span. A POST that yields no Responses document is a
+   * typed error; the caller still reads the document's `status`.
+   */
   private async request(
     model: string,
     fields: Record<string, unknown>,
