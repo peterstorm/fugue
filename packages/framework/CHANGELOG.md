@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.27.0] — 2026-12-30
+
 ### Added
 
 - `GET /reviews` answers the reviews that wait for a decision the caller may make, so an app can show them
