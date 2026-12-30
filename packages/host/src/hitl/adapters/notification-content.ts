@@ -8,6 +8,7 @@ import { safeErrorMessage } from "@fuguejs/framework";
 import type { RunId } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import type { DelegatedAudienceAnswer } from "../../domain/delegated-custody-contract.js";
+import type { DurationMs } from "../../domain/primitives.js";
 import { describeActingPrincipal } from "../approval-display.js";
 import { encodeReviewedOutput } from "../reviewed-output.js";
 import type { ReauthorizationNotice, ReviewNotification, RunFailedNotice, RunNotification } from "../types.js";
@@ -43,6 +44,20 @@ const renderedOutput = (output: unknown): string => {
 };
 
 const PREVIEW_CHARS = 4000;
+
+const UNITS = [
+  ["day", 86_400_000],
+  ["hour", 3_600_000],
+  ["minute", 60_000],
+  ["second", 1000],
+] as const;
+
+/** In the largest unit that says it exactly, so 90 minutes is never "1 hour"; whatever is under a second is dropped. */
+const spelledDuration = (duration: DurationMs): string => {
+  const [unit, ms] = UNITS.find(([, size]) => duration % size === 0) ?? ["second", 1000];
+  const count = Math.floor(duration / ms);
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+};
 
 /** Where a card sends a reviewer who signs in there (ADR-0124); absent when the host serves no review page. */
 export type ReviewPageLink = (runId: RunId) => string;
@@ -84,6 +99,7 @@ export const reviewCardBody = (n: ReviewNotification, page?: ReviewPageLink): re
   { type: "TextBlock", weight: "Bolder", text: "Output under review:" },
   ...outputBlocks(n, page),
   { type: "TextBlock", wrap: true, text: describeActingPrincipal(n.executesAs) },
+  { type: "TextBlock", isSubtle: true, wrap: true, text: `If nobody decides within ${spelledDuration(n.openFor)}, the run ends.` },
 ];
 
 const describeAudience = (answer: DelegatedAudienceAnswer): string =>
@@ -113,11 +129,17 @@ const reauthorizationNoticeBody = (n: ReauthorizationNotice): readonly unknown[]
   ];
 };
 
+/** What became of the run, for a reader who may or may not have approved it. */
+const failureSummaryOf = ({ kind }: RunFailedNotice["error"]): string =>
+  kind === "review-expired"
+    ? "Nobody decided this run's review while it was open, so the run has ended. Nothing after the review was done. Start it again if it is still wanted."
+    : "This run reached a review, but it has stopped and will not finish. If you approved it, the approval did not complete it.";
+
 /** The failed run's notice body (ADR-0131), true for every reader: not everyone in the channel approved the run, and its card may never have arrived. */
 const runFailedNoticeBody = (n: RunFailedNotice): readonly unknown[] => [
   { type: "TextBlock", size: "Large", weight: "Bolder", color: "Attention", text: "Run failed" },
   { type: "TextBlock", isSubtle: true, wrap: true, text: `DAG \`${n.dagId}\` · run \`${n.runId}\`` },
-  { type: "TextBlock", wrap: true, text: "This run reached a review, but it has stopped and will not finish. If you approved it, the approval did not complete it." },
+  { type: "TextBlock", wrap: true, text: failureSummaryOf(n.error) },
   { type: "TextBlock", wrap: true, text: `Reason: ${n.error.message} (\`${n.error.kind}\`)` },
   { type: "TextBlock", wrap: true, text: "Some of its steps may already have taken effect. Check that before you start it again." },
 ];

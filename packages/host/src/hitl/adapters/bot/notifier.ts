@@ -81,4 +81,5 @@ export const createBotFrameworkNotifier = (deps: {
     const shown = { runId, nodeId, action: decision.action, by: approverDisplayOf(decision.approver) };
     await (decision.channel === "teams" ? deps.cards.finishClick(shown) : deps.cards.showDecision(shown));
   },
+  showExpired: (gate) => deps.cards.showExpired(gate),
 });

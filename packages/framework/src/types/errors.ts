@@ -127,6 +127,8 @@ export type FrameworkError =
       readonly usage?: PartialTokenUsage | undefined;
     }
   | { readonly kind: "rejected"; readonly nodeId: NodeId; readonly reason: string }
+  /** Nobody decided the review at `nodeId` while it was open. The host settles a waiting run with it; no node raises it. */
+  | { readonly kind: "review-expired"; readonly nodeId: NodeId }
   | { readonly kind: "invalid-reroute"; readonly targetNodeId: NodeId; readonly message: string }
   | {
       readonly kind: "transient";
@@ -429,6 +431,7 @@ const FRAMEWORK_ERROR_KIND_TABLE: Record<FrameworkErrorKind, true> = {
   "cycle-detected": true,
   aborted: true,
   rejected: true,
+  "review-expired": true,
   "invalid-reroute": true,
   transient: true,
   "missing-default-edge": true,
@@ -478,6 +481,7 @@ const PersistedFrameworkErrorSchemaDefinition = z.discriminatedUnion("kind", [
   z.looseObject({ kind: z.literal("cycle-detected"), nodeIds: z.array(PersistedNodeIdSchema) }),
   z.looseObject({ kind: z.literal("aborted"), reason: z.string(), usage: persistedUsageSchema }),
   z.looseObject({ kind: z.literal("rejected"), nodeId: PersistedNodeIdSchema, reason: z.string() }),
+  z.looseObject({ kind: z.literal("review-expired"), nodeId: PersistedNodeIdSchema }),
   z.looseObject({ kind: z.literal("invalid-reroute"), targetNodeId: PersistedNodeIdSchema, message: z.string() }),
   z.looseObject({ kind: z.literal("transient"), nodeId: PersistedNodeIdSchema, message: z.string(), httpStatus: z.number().optional(), usage: persistedUsageSchema }),
   z.looseObject({ kind: z.literal("missing-default-edge"), nodeId: PersistedNodeIdSchema }),
@@ -665,6 +669,7 @@ export const usageOfError = (e: FrameworkError): PartialTokenUsage | undefined =
       { kind: "cache-error" },
       { kind: "cycle-detected" },
       { kind: "rejected" },
+      { kind: "review-expired" },
       { kind: "invalid-reroute" },
       { kind: "missing-default-edge" },
       { kind: "output-unreachable-under-routing" },
@@ -732,6 +737,7 @@ export const retriabilityOf = (e: FrameworkError): Retriability =>
       { kind: "request-rejected" },
       { kind: "checkpoint-write-failed" },
       { kind: "aborted" },
+      { kind: "review-expired" },
       { kind: "policy-refusal" },
       { kind: "downstream-denied" },
       // AD-8: a settled answer; transient identity failures are `infra-unreachable`.
@@ -784,6 +790,7 @@ export const messageOf = (e: unknown): string => {
         { kind: "request-rejected" },
         { kind: "checkpoint-write-failed" },
         { kind: "aborted" },
+        { kind: "review-expired" },
         { kind: "policy-refusal" },
         { kind: "downstream-denied" },
         { kind: "authority-unavailable" },
@@ -824,6 +831,7 @@ export const formatFrameworkError = (e: FrameworkError): string =>
     .with({ kind: "node-crash" }, (e) => `node '${e.nodeId}' crashed (${e.retriability}): ${e.message}`)
     .with({ kind: "aborted" }, (e) => `run aborted: ${e.reason}`)
     .with({ kind: "rejected" }, (e) => `node '${e.nodeId}' rejected: ${e.reason}`)
+    .with({ kind: "review-expired" }, (e) => `nobody decided the review at node '${e.nodeId}' in time`)
     .with({ kind: "transient" }, (e) => `node '${e.nodeId}' transient failure: ${e.message}`)
     .with({ kind: "prompt-not-found" }, (e) => `prompt '${e.promptName}' not found: ${e.reason}`)
     .with({ kind: "cache-error" }, (e) => `cache ${e.operation} failed: ${e.message}`)

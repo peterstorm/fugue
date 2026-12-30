@@ -430,6 +430,9 @@ const notPendingReply = ({ nodeId }: ReviewClick, view: RunView): BotResponse =>
         : "This review has moved on to a later step; use the current review card.",
     );
   }
+  if (status.kind === "failed" && status.error.kind === "review-expired") {
+    return messageInvokeResponse("Nobody decided this review in time, so the run has ended.");
+  }
   return messageInvokeResponse(`This review is already ${status.kind}.`);
 };
 

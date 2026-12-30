@@ -83,7 +83,7 @@ const pendingKey = (tenant: TenantId, runId: RunId, nodeId: NodeId): string => `
 const decisionKey = (tenant: TenantId, runId: RunId, nodeId: NodeId): string => `fugue:${tenant}:hitl:decision:${runId}${KEY_SEP}${nodeId}`;
 
 interface RedisDecisionStoreConfig {
-  /** TTL applied to pending/decision keys, in seconds. Should exceed the run TTL. */
+  /** TTL applied to pending/decision keys, in seconds: at least the run's own (`runRetentionSecOf`). */
   readonly ttlSec: number;
 }
 
@@ -219,6 +219,17 @@ const clearGate = async ({ redis, tenant }: GateKeyspace, runId: RunId, nodeId: 
   return cleared.ok ? ok(undefined) : err(cleared.error);
 };
 
+/**
+ * The marker goes first: `resolvePending` writes only while it stands, so once it
+ * is gone the decision read here is the gate's last word.
+ */
+const closeGate = async (keyspace: GateKeyspace, runId: RunId, nodeId: NodeId): Promise<Result<"decided" | "undecided", HostError>> => {
+  const closed = await keyspace.redis.del(pendingKey(keyspace.tenant, runId, nodeId));
+  if (!closed.ok) return err(closed.error);
+  const decision = await readDecision(keyspace, runId, nodeId);
+  return decision.ok ? ok(decision.value === null ? "undecided" : "decided") : decision;
+};
+
 export const createRedisDecisionStore = (
   redis: HitlRedisPort,
   tenant: TenantId,
@@ -232,5 +243,6 @@ export const createRedisDecisionStore = (
     resolvePending: (runId, nodeId, decision) => resolvePending(keyspace, runId, nodeId, decision),
     getDecision: (runId, nodeId) => readDecision(keyspace, runId, nodeId),
     clear: (runId, nodeId) => clearGate(keyspace, runId, nodeId),
+    close: (runId, nodeId) => closeGate(keyspace, runId, nodeId),
   };
 };

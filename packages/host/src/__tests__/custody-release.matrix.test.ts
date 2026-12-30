@@ -408,6 +408,7 @@ const hitlServiceOver = (world: World, behavior: SliceBehavior = "completed", op
       resolvePending: async () => ok({ kind: "not-pending" }),
       getDecision: async () => ok(null),
       clear: async () => ok(undefined),
+      close: async () => ok("undecided"),
     },
     notifier: { notify: async () => ok(undefined) },
     executor: {

@@ -1,0 +1,43 @@
+/** When a review closes, and that its run is kept past it (ADR-0137). */
+
+import { describe, expect, it } from "bun:test";
+import * as fc from "fast-check";
+import { nonEmptyString } from "@fuguejs/framework";
+import type { NodeId } from "@fuguejs/framework";
+import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
+import { reviewWindowClosed, runRetentionSecOf } from "../review-window.js";
+import type { RunStatus } from "../run-status.js";
+import { tryRunTimestampMs } from "../types.js";
+import { unwrap } from "./fixtures/identity-generators.js";
+
+const SUSPENDED: RunStatus = { kind: "suspended", nodeId: "review" as NodeId, prompt: nonEmptyString("ok?") };
+const parkedAt = fc.integer({ min: 0, max: 4_000_000_000_000 }).map((ms) => unwrap(tryRunTimestampMs(ms)));
+const windowSec = fc.integer({ min: 60, max: 31_536_000 });
+const HOUR_SEC = 3_600;
+
+describe("the review window (ADR-0137)", () => {
+  it("is open for exactly its length, and once closed never opens again", async () => {
+    await fc.assert(fc.property(parkedAt, windowSec, fc.nat(1e12), (updatedAtMs, sec, later) => {
+      const closed = (elapsedMs: number) => reviewWindowClosed({ status: SUSPENDED, updatedAtMs }, durationOfSeconds(sec), epochMsOf(updatedAtMs + elapsedMs));
+      expect(closed(later % (sec * 1000))).toBe(false);
+      expect(closed(sec * 1000 + later)).toBe(true);
+    }));
+  });
+
+  it("concerns only a run waiting for a review", async () => {
+    const others: readonly RunStatus[] = [
+      { kind: "queued" }, { kind: "running" }, { kind: "completed", output: null },
+      { kind: "reauthorized", nodeId: "review" as NodeId },
+      { kind: "awaiting-reauthorization", nodeId: "review" as NodeId, capability: "c", reason: "refused" },
+    ];
+    await fc.assert(fc.property(fc.constantFrom(...others), parkedAt, windowSec, (status, updatedAtMs, sec) => {
+      expect(reviewWindowClosed({ status, updatedAtMs }, durationOfSeconds(sec), epochMsOf(updatedAtMs + sec * 2_000))).toBe(false);
+    }));
+  });
+
+  it("the run outlives its review by hours, so a host that was down can still end it", async () => {
+    await fc.assert(fc.property(windowSec, (sec) => {
+      expect(runRetentionSecOf(sec) - sec).toBeGreaterThanOrEqual(12 * HOUR_SEC);
+    }));
+  });
+});

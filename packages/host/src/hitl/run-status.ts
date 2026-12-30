@@ -3,20 +3,21 @@
  * write; `queued` is create-only, and only the re-authorization commit writes
  * `reauthorized`.
  *
- *   | Update                   | From                                      |
- *   |--------------------------|-------------------------------------------|
- *   | running                  | queued, running, suspended, reauthorized  |
- *   | suspended                | running                                   |
- *   | awaiting-reauthorization | running                                   |
- *   | reauthorized             | awaiting-reauthorization                  |
- *   | completed                | running, completed                        |
- *   | failed                   | running, awaiting-reauthorization, failed |
+ *   | Update                   | From                                                 |
+ *   |--------------------------|------------------------------------------------------|
+ *   | running                  | queued, running, suspended, reauthorized             |
+ *   | suspended                | running                                              |
+ *   | awaiting-reauthorization | running                                              |
+ *   | reauthorized             | awaiting-reauthorization                             |
+ *   | completed                | running, completed                                   |
+ *   | failed                   | running, suspended, awaiting-reauthorization, failed |
  *
  * Terminal rows (`completed`, `failed`) accept only a byte-equal rewrite, so a
  * retried settle is idempotent and a terminal run is never resurrected or
  * rewritten. A parked run leaves `awaiting-reauthorization` by re-authorization,
  * by `failed` once its re-authorization window has closed, or by eviction (a
- * missing record, not a transition).
+ * missing record, not a transition). A suspended run fails without running again
+ * when nobody decided its review in time (ADR-0137).
  */
 
 import { isDeepStrictEqual } from "node:util";
@@ -74,7 +75,7 @@ const ENTERED_FROM: { readonly [K in RunStatusUpdate["kind"]]: readonly RunStatu
   "awaiting-reauthorization": ["running"],
   reauthorized: ["awaiting-reauthorization"],
   completed: ["running", "completed"],
-  failed: ["running", "awaiting-reauthorization", "failed"],
+  failed: ["running", "suspended", "awaiting-reauthorization", "failed"],
 };
 
 export const isTerminalRunStatus = (status: RunStatus): status is TerminalRunStatus =>

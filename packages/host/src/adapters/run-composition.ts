@@ -39,6 +39,7 @@ import { createRunQueue } from "../hitl/adapters/run-queue.js";
 import { createRedisRunStore } from "../hitl/adapters/run-store.js";
 import { createRunLeaseAuthority } from "../hitl/ports.js";
 import type { HumanReviewNotifierPort, RunExecutorPort } from "../hitl/ports.js";
+import { runRetentionSecOf } from "../hitl/review-window.js";
 import { createHitlRunService } from "../hitl/service.js";
 import type { HitlRunService } from "../hitl/service.js";
 import type { LogPort, SharedInfra } from "../ports.js";
@@ -122,7 +123,7 @@ const createHitlExecutor = (args: HitlWiringArgs): RunExecutorPort => {
     runAuthority: runAuthority.lifecycle,
     agentClientMap: config.AGENT_CLIENT_MAP,
     tenant: routedTenant,
-    runRetentionTtlSec: config.HITL_RUN_TTL_SEC,
+    runRetentionTtlSec: runRetentionSecOf(config.HITL_RUN_TTL_SEC),
     // FR-030
     fanConcurrencyCap: config.FAN_CHILD_CONCURRENCY_MAX,
     logger: sharedInfra.logger,
@@ -138,15 +139,16 @@ export const composeHitlRunService = (
   const { config, sharedInfra, routedTenant, runAuthority } = args;
   // Incomplete wiring fails here, before a queue worker can acquire any run.
   const hitlRedis = requireHitlRedisPort(sharedInfra.redis);
+  const retention = { ttlSec: runRetentionSecOf(config.HITL_RUN_TTL_SEC) };
   const leaseAuthority = createRunLeaseAuthority();
   const runStore = createRedisRunStore(
     hitlRedis,
     routedTenant,
-    { ttlSec: config.HITL_RUN_TTL_SEC },
+    retention,
     leaseAuthority.verifier,
     sharedInfra.logger,
   );
-  const decisions = createRedisDecisionStore(hitlRedis, routedTenant, { ttlSec: config.HITL_RUN_TTL_SEC }, sharedInfra.logger);
+  const decisions = createRedisDecisionStore(hitlRedis, routedTenant, retention, sharedInfra.logger);
   const executor = createHitlExecutor(args);
   const runQueue = createRunQueue({
     backend: queueBackend,

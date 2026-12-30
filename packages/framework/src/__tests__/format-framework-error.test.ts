@@ -60,6 +60,11 @@ describe("formatFrameworkError", () => {
       contains: ["review", "rejected", "policy"],
     },
     {
+      name: "review-expired",
+      error: { kind: "review-expired", nodeId: N("review") },
+      contains: ["review", "in time"],
+    },
+    {
       name: "transient",
       error: { kind: "transient", nodeId: N("api"), message: "rate limited" },
       contains: ["api", "transient", "rate limited"],

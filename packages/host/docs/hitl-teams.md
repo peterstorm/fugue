@@ -33,7 +33,7 @@ POST /runs/<runId>/approve     # webhook/manual path; body { decision, ... }
 POST /teams/messages           # Bot Framework inbound (button clicks); BF-JWT auth
 ```
 
-Two ways a reviewed run can end without completing:
+Three ways a reviewed run can end without completing:
 
 - **It fails** once it has reached a review, approved or not. The team's review channel gets a
   message saying so, with the error the status poll shows (ADR-0131). Some steps may already
@@ -44,6 +44,14 @@ Two ways a reviewed run can end without completing:
   about it. The status poll always tells.
 - **It is rejected.** The status is `failed` with kind `rejected` and the reviewer's reason in
   `message`, which anyone who may poll the run can read. No message is sent.
+- **Nobody decides.** A review is open for `HITL_RUN_TTL_SEC`, seven days by default, and its card
+  says so. Then the run ends: the status is `failed` with kind `review-expired`, the team's review
+  channel gets a message, and a bot's card loses its buttons (ADR-0137). Nothing after the review
+  has run. Start the run again if it is still wanted. The host ends it at its next sweep, so up to
+  `HITL_RECONCILE_INTERVAL_MS` late, and a decision made before that still counts.
+
+An approval can come days after the output was made. If a later step acts on something that may have
+changed since, let that step check it.
 
 A card shows the first 4,000 characters of the output. When it cuts the rest, it
 says so and tells the reviewer where to read the rest: on the
@@ -93,7 +101,7 @@ decision goes to the current gate.
 | `HITL_APPROVER_GROUPS` | bot transport, or the list | Entra group → team ids: a group's members approve for those teams ([who may approve](#who-may-approve), ADR-0128) |
 | `HITL_APPROVER_TEAMS` | bot transport, or the groups | User object id → team ids, kept by hand |
 | `HITL_TEAM_CHANNELS` | optional | Teams team id → team, for each team's own review channel |
-| `HITL_RUN_TTL_SEC` | optional | TTL for persisted runs/decisions (default 7 days) |
+| `HITL_RUN_TTL_SEC` | optional | How long a review can be decided (default 7 days). The run and its decision are kept one day longer |
 | `HITL_LOCK_TTL_SEC` | optional | Single-flight lock TTL per execution slice, renewed while it runs (default 300s). How long a run stands still after its host was killed |
 | `HITL_WORKER_CONCURRENCY` | optional | Concurrent run slices (default 4) |
 

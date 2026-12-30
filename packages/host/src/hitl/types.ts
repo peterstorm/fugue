@@ -16,7 +16,7 @@ import type {
   RecordedRunFields,
 } from "../domain/run-authority-contract.js";
 import type { FailedRunAnswer } from "../domain/framework-error-http.js";
-import type { EpochMs } from "../domain/primitives.js";
+import type { DurationMs, EpochMs } from "../domain/primitives.js";
 import type { NoticedReauthorizationStatus, ReauthorizationView } from "../domain/delegated-custody-contract.js";
 import type { RunStatus } from "./run-status.js";
 
@@ -178,6 +178,8 @@ export interface ReviewNotification {
   readonly output: unknown;
   /** What the approver is authorizing (AD-9). */
   readonly executesAs: ActingPrincipal;
+  /** How long from now the review can be decided; then its run ends (ADR-0137). */
+  readonly openFor: DurationMs;
 }
 
 /**

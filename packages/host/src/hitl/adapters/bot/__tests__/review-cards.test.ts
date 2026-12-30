@@ -130,7 +130,7 @@ const cardMessageOf = (decision: ShownDecision) => ({
   type: "message",
   attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content: buildDecidedCard(decision) }],
 });
-const STILL_OPEN = "hitl/bot: a decided review's card still looks open in Teams";
+const STILL_OPEN = "hitl/bot: a finished review's card still looks open in Teams";
 const NOT_KEPT = "hitl/bot: the review card was posted, but only a click on it will update it";
 
 describe("showing a decision on its review cards", () => {
@@ -193,7 +193,25 @@ describe("showing a decision on its review cards", () => {
   it("says so when it knows no card to change", async () => {
     const { logger, warnings } = warningLogger();
     await reviewCardsOver(undefined, { logger }).showDecision(DECISION);
-    expect(warnings).toEqual([{ message: "hitl/bot: no review card is known to show the decision on", data: GATE }]);
+    expect(warnings).toEqual([{ message: "hitl/bot: no review card is known to show the outcome on", data: GATE }]);
+  });
+
+  it("replaces every card of a review that closed undecided, without its buttons, and leaves none to be changed again", async () => {
+    const { edits, messages } = recordingEdits();
+    const { logger, warnings } = warningLogger();
+    const cards = reviewCardsOver(messages, { logger });
+    await cards.keep(GATE, FIRST);
+    await cards.keep(GATE, SECOND);
+    await cards.showExpired(GATE);
+    expect(edits.map((e) => e.message)).toEqual([FIRST, SECOND]);
+    for (const { activity } of edits) {
+      const shown = JSON.stringify(activity);
+      expect(shown).toContain("Nobody decided it in time");
+      expect(shown).not.toContain("Action.");
+    }
+    expect(warnings).toEqual([]);
+    await cards.showExpired(GATE);
+    expect(warnings.map((w) => w.message)).toEqual(["hitl/bot: no review card is known to show the outcome on"]);
   });
 
   it("finishes a click on the cards its handler left, once, and says nothing when it left none", async () => {

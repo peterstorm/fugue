@@ -431,7 +431,7 @@ const HostConfigFieldsSchema = z.object({
    * multi-tenant host refuses it.
    */
   REVIEW_PAGE_CLIENT_ID: z.string().min(1).optional(),
-  /** TTL of persisted HITL runs and decisions; also bounds the custody max. Default 7 days. */
+  /** How long a review stays open; its run is kept one day more (ADR-0137). Also bounds the custody max. Default 7 days. */
   HITL_RUN_TTL_SEC: z.coerce
     .number()
     .int()

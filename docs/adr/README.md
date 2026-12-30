@@ -213,3 +213,5 @@ ADR [0134](0134-a-stopping-host-hands-its-running-runs-over.md) (2026-12-29) mak
 ADR [0135](0135-a-tenants-worker-lives-as-long-as-its-runs-need-it.md) (2026-12-29) makes the supervisor keep a tenant's worker while a durable run has something to do, and start one for such a run, or for an eager pin, without a request. Amends [0070](0070-worker-lifecycle-lazy-spawn-idle-evict-eager-pin.md).
 
 ADR [0136](0136-one-gate-decides-what-text-a-trace-may-carry.md) (2026-12-29) puts one content gate in front of every trace exporter, so `TRACE_CONTENT` also covers tool calls, error messages, guardrail warnings and judge reasoning. Amends [0115](0115-the-host-composes-its-observability-backends-from-configuration.md).
+
+ADR [0137](0137-a-review-nobody-decides-ends-its-run.md) (2026-12-30) ends a run whose review nobody decided within `HITL_RUN_TTL_SEC` and tells its owner team, where the run used to disappear. Amends [0060](0060-hitl-suspend-resume-primitive.md) and [0131](0131-the-owner-team-hears-of-a-run-that-failed-after-review.md).

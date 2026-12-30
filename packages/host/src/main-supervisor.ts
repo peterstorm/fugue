@@ -196,7 +196,7 @@ const buildWorkerLifecycle = (
     registry: workerRegistry,
     probe: udsProbe,
     tenants: createSpawnConfigView(() => registry.snapshot()),
-    hasRunWork: createTenantRunWork(redis, { ttlSec: config.HITL_RUN_TTL_SEC, clock: () => Date.now(), logger }),
+    hasRunWork: createTenantRunWork(redis, { reviewWindowSec: config.HITL_RUN_TTL_SEC, clock: () => Date.now(), logger }),
     clock: () => Date.now(),
     // ADR-0067: a fresh scoped credential per spawn over the admin connection.
     ...(config.SUPERVISOR_REDIS_ACL_ENABLED

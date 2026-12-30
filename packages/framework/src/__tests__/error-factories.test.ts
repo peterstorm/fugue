@@ -187,6 +187,10 @@ describe("frameworkError factories", () => {
     });
   });
 
+  it("reviewExpired names the review nobody decided", () => {
+    expect(frameworkError.reviewExpired("review")).toEqual({ kind: "review-expired", nodeId: nodeId("review") });
+  });
+
   describe("rejected", () => {
     it("produces kind=rejected", () => {
       const e = frameworkError.rejected("n", "quality too low");

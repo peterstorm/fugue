@@ -147,6 +147,18 @@ describe("discloseFrameworkError (#59)", () => {
     }));
   });
 
+  it("a run whose review nobody decided answers 403 and says so, not its node, and never counts against the breaker (ADR-0137)", async () => {
+    await fc.assert(fc.property(internalNodeId, (node) => {
+      const expired: FrameworkError = { kind: "review-expired", nodeId: node };
+      expect<unknown>(discloseFrameworkError(expired)).toEqual({
+        kind: "client-safe",
+        status: 403,
+        message: "Nobody decided this run's review in time, so the run ended.",
+      });
+      expect(classifyFrameworkError(expired).countsAsCircuitFailure).toBe(false);
+    }));
+  });
+
   it("a run its reviewer rejected answers 403 with their reason, not its node, and never counts against the breaker (ADR-0131)", async () => {
     await fc.assert(fc.property(internalNodeId, callerText, (node, reason) => {
       const rejected: FrameworkError = { kind: "rejected", nodeId: node, reason };

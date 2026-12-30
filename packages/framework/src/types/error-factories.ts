@@ -91,6 +91,9 @@ export const frameworkError = {
   rejected: (nid: string | NodeId, reason: string): FrameworkError =>
     ({ kind: "rejected", nodeId: toNodeId(nid), reason }),
 
+  reviewExpired: (nid: string | NodeId): FrameworkError =>
+    ({ kind: "review-expired", nodeId: toNodeId(nid) }),
+
   invalidReroute: (targetNodeId: string | NodeId, message: string): FrameworkError =>
     ({ kind: "invalid-reroute", targetNodeId: toNodeId(targetNodeId), message }),
 

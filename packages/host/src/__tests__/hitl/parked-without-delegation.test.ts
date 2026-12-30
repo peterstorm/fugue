@@ -125,6 +125,7 @@ const worldOf = (authority: RunAuthority, executorOutcome?: RunExecOutcome) => {
       resolvePending: unreached("resolvePending"),
       getDecision: unreached("getDecision"),
       clear: unreached("clear"),
+      close: unreached("clear"),
     },
     notifier: { notify: unreached("notify") },
     executor: {

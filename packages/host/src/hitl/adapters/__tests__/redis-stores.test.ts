@@ -12,6 +12,7 @@ import {
   REAUTHORIZATION_REASONS,
   CLAIMS_CHALLENGE_MAX_LENGTH,
 } from "@fuguejs/framework";
+import { warningLogger } from "../bot/__tests__/fixtures/review-cards.js";
 import type { Result, RunId, NodeId, DagId } from "@fuguejs/framework";
 import type { HitlRedisPort, LogPort } from "../../../ports.js";
 import type { HostError } from "../../../domain/host-error.js";
@@ -1626,6 +1627,40 @@ describe("RedisDecisionStore", () => {
     expect(await store.resolvePending(runId, nodeId, approve)).toEqual(ok({ kind: "not-pending" }));
   });
 
+  it("close refuses every later decision and says whether one came first, again on a repeat, keeping it for the resume (ADR-0137)", async () => {
+    const store = createRedisDecisionStore(fakeRedis(), TENANT, cfg);
+    await store.preparePending(runId, nodeId);
+    expect(await store.close(runId, nodeId)).toEqual(ok("undecided"));
+    expect(await store.resolvePending(runId, nodeId, approve)).toEqual(ok({ kind: "not-pending" }));
+    expect(await store.close(runId, nodeId)).toEqual(ok("undecided"));
+
+    await store.preparePending(runId, nodeId);
+    await store.resolvePending(runId, nodeId, approve);
+    for (let repeat = 0; repeat < 2; repeat += 1) expect(await store.close(runId, nodeId)).toEqual(ok("decided"));
+    expect(await store.getDecision(runId, nodeId)).toEqual(ok(approve));
+  });
+
+  it("a decision landing while the gate closes is either accepted and found, or refused and absent", async () => {
+    // Between the marker's removal and the read of the decision, and just before the removal.
+    for (const when of ["before", "between"] as const) {
+      const redis = fakeRedis();
+      const store = createRedisDecisionStore(redis, TENANT, cfg);
+      await store.preparePending(runId, nodeId);
+      let attempt: Awaited<ReturnType<typeof store.resolvePending>> | undefined;
+      const racing = createRedisDecisionStore({
+        ...redis,
+        del: async (...keys) => {
+          if (when === "before") attempt = await store.resolvePending(runId, nodeId, approve);
+          const deleted = await redis.del(...keys);
+          if (when === "between") attempt = await store.resolvePending(runId, nodeId, approve);
+          return deleted;
+        },
+      }, TENANT, cfg);
+      expect(await racing.close(runId, nodeId)).toEqual(ok(when === "before" ? "decided" : "undecided"));
+      expect(attempt).toEqual(ok({ kind: when === "before" ? "accepted" : "not-pending" }));
+    }
+  });
+
   it("composite keys are injective — `:` in an id cannot alias a different gate", async () => {
     // With a `:` separator these two gates would collide (both → "...a:b:c");
     // the unit-separator key keeps them distinct.
@@ -2104,7 +2139,8 @@ describe("RedisRunStore — active-run index (ADR-0074)", () => {
 
   it("self-heals a leaked index member whose run record expired (TTL) — pruned and excluded", async () => {
     const { redis, expireRunKey, expireCheckpointKey, sets } = setBackedRedis();
-    const store = createRedisRunStore(redis, TENANT, cfg);
+    const { logger, warnings } = warningLogger();
+    const store = createRedisRunStore(redis, TENANT, cfg, logger);
     await store.create(record({ runId: "r1" as RunId }));
     await store.create(record({ runId: "r2" as RunId }));
     // r1's run record TTLs out but its id is still in the active SET (the leak).
@@ -2114,6 +2150,8 @@ describe("RedisRunStore — active-run index (ADR-0074)", () => {
     expect(c.ok && c.value).toBe(1); // only r2 is backed by a live record
     // The stale member was pruned from the SET (not merely skipped).
     expect([...(sets.get("fugue:tenant-a:hitl:active") ?? [])]).toEqual(["r2"]);
+    // Nothing else will ever say that r1 was lost.
+    expect(warnings).toEqual([{ message: expect.stringContaining("an unfinished run's record is gone"), data: { runId: "r1" as RunId } }]);
   });
 
   it("self-heals a TERMINAL-but-indexed member whose settle-time sRem failed — pruned and excluded", async () => {

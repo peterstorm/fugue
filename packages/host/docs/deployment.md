@@ -107,7 +107,7 @@ for another standalone team host.
 Stock host wiring is Redis-first and unchanged. Redis spend records survive
 process replacement. They have no expiry when checkpoints have no expiry;
 otherwise their TTL is at least the checkpoint TTL and, for resumable HITL
-slices, at least `HITL_RUN_TTL_SEC`. If the configured Redis adapter
+slices, at least `HITL_RUN_TTL_SEC` plus a day. If the configured Redis adapter
 cannot provide the increment/read/expiry primitives, the host logs an error and
 falls back to the process-local ledger; budgets then survive parks in that
 process but not restarts.
@@ -253,7 +253,7 @@ with 501 when neither transport is configured. See [`hitl-teams.md`](./hitl-team
 | `BOT_TOKEN_URL` | optional | Override the BF token endpoint (single-tenant bots) — must be `https://` |
 | `HITL_APPROVER_GROUPS` | bot transport, or `HITL_APPROVER_TEAMS` | JSON map from Entra group id to team ids: its members approve in Teams for those teams (ADR-0128). Needs the tenant's `BOT_TOKEN_URL` and two Graph permissions; the host refuses to boot with both settings |
 | `HITL_APPROVER_TEAMS` | bot transport, or `HITL_APPROVER_GROUPS` | JSON map from user object id to team ids, kept by hand |
-| `HITL_RUN_TTL_SEC` | optional | TTL for persisted runs/decisions (default 604800 = 7 days) |
+| `HITL_RUN_TTL_SEC` | optional | How long a review can be decided (default 604800 = 7 days). Runs and decisions are kept one day longer (ADR-0137) |
 | `HITL_LOCK_TTL_SEC` | optional | Single-flight lock TTL per run slice (default 300). Renewed while the slice runs, so it is not a time limit. It is how long a run stands still after its host was killed |
 | `HITL_WORKER_CONCURRENCY` | optional | Concurrent HITL run slices the worker processes (default 4) |
 
@@ -870,7 +870,7 @@ still until their tenant is busy again (ADR-0135).
 
 | The run is | What an upgrade or a rollback does to it |
 |---|---|
-| waiting for a review or for re-authorization | Nothing. It is approved or rejected on the new host |
+| waiting for a review or for re-authorization | Nothing. It is approved or rejected on the new host. A host that is down when a review closes has a day to come back and end the run (ADR-0137) |
 | running, and done within `DRAIN_TIMEOUT_MS` | Finishes on the old host |
 | running for longer | Continues on the new host, from its last checkpoint |
 | running when the host is killed outright | Continues on another host once its lease expires, up to `HITL_LOCK_TTL_SEC` later |

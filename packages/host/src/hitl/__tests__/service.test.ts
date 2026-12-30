@@ -168,6 +168,11 @@ const inMemoryDecisionStore = () => {
       decisions.delete(k);
       return ok(undefined);
     },
+    async close(runId, nodeId) {
+      const k = key(runId, nodeId);
+      pendingMarks.delete(k);
+      return ok(decisions.has(k) ? "decided" : "undecided");
+    },
   };
   return { port, pendingMarks, decisions, clears };
 };
@@ -348,7 +353,7 @@ const TENANT: TenantId = (() => {
   return t.value;
 })();
 
-const setup = (dag: DagDef, extra: { readonly logger?: LogPort; readonly audit?: LogPort; readonly executor?: RunExecutorPort } = {}) => {
+const setup = (dag: DagDef, extra: { readonly logger?: LogPort; readonly audit?: LogPort; readonly executor?: RunExecutorPort; readonly clock?: () => number } = {}) => {
   const store = inMemoryRunStore();
   const queue = inMemoryRunQueue(store.acquireLease);
   const dec = inMemoryDecisionStore();
@@ -1813,6 +1818,99 @@ describe("HITL run service — the owner team hears of a run that failed after r
         data: { runId: mkRunId("untold-run"), error: "redis-unavailable" },
       },
     ]);
+  });
+});
+
+describe("HITL run service — a review nobody decides in time (ADR-0137)", () => {
+  const REVIEW = "review" as NodeId;
+  const EXPIRED = { kind: "failed", error: { kind: "review-expired", nodeId: REVIEW } } as const;
+  /** The store stamps every status at 1 000 ms, so the review is open until this instant. */
+  const CLOSES_AT = 1_000 + RUN_TTL;
+
+  /** A run parked at its review by a service whose clock the test moves. */
+  const parked = async (extra: { readonly logger?: LogPort } = {}) => {
+    let now = 1_000;
+    let reviewed = 0;
+    const world = setup(twoWaveDag({ onReview: () => { reviewed += 1; } }), { ...extra, clock: () => now });
+    const runId = await startRunOrThrow(world.service);
+    await world.queue.drain();
+    const status = () => world.store.runs.get(runId)?.status;
+    expect(status()?.kind).toBe("suspended");
+    const sweepAt = async (at: number) => {
+      now = at;
+      const swept = await world.service.reconcileActiveRuns();
+      await world.queue.drain();
+      return swept;
+    };
+    const wake = () => world.service.processRun(world.store.acquireLease(runId));
+    return { ...world, runId, status, sweepAt, wake, reviewed: () => reviewed };
+  };
+
+  it("stays open until its window has passed; then the run fails, leaves the active runs, and its owner team is told once", async () => {
+    const { runId, status, sweepAt, wake, reviewed, store, notif, service } = await parked();
+    const reviewedAtPark = reviewed();
+
+    expect(await sweepAt(CLOSES_AT - 1)).toEqual(ok([]));
+    expect(status()?.kind).toBe("suspended");
+
+    expect(await sweepAt(CLOSES_AT)).toEqual(ok([{ kind: "woken", runId }]));
+    expect(status()).toEqual(EXPIRED);
+    expect(store.active.has(runId)).toBe(false);
+    expect(reviewed()).toBe(reviewedAtPark);
+
+    expect(await wake()).toEqual(ok(undefined));
+    expect(await sweepAt(CLOSES_AT + 1)).toEqual(ok([]));
+    expect(notif.failed).toEqual([{
+      kind: "run-failed", runId, dagId: "test-dag" as DagId, ownerTeam: OWNER_TEAM,
+      error: { kind: "review-expired", message: "Nobody decided this run's review in time, so the run ended." },
+    }]);
+    expect(await service.decide(runId, REVIEW, { kind: "approve" })).toMatchObject({ ok: true, value: { outcome: "not-pending" } });
+    expect(status()).toEqual(EXPIRED);
+  });
+
+  it("a decision made before the gate was closed still counts, however late the run gets to it", async () => {
+    const { runId, status, sweepAt, service, queue, notif } = await parked();
+    expect(await service.decide(runId, REVIEW, { kind: "approve" })).toMatchObject({ value: { outcome: "accepted" } });
+    queue.pending.length = 0; // its wakeup is lost
+    await sweepAt(CLOSES_AT * 2);
+    expect(status()?.kind).toBe("completed");
+    expect(notif.failed).toEqual([]);
+  });
+
+  it("a gate that cannot be closed, and a run that cannot be settled, are left for the next pass, which ends it", async () => {
+    const down: HostError = { kind: "redis-unavailable", operation: "test" };
+    const { runId, status, sweepAt, wake, dec, store, notif } = await parked();
+    await sweepAt(CLOSES_AT - 1);
+    const { close } = dec.port;
+    const { setStatus } = store.port;
+
+    dec.port.close = async () => err(down);
+    expect(await sweepAt(CLOSES_AT)).toEqual(ok([{ kind: "woken", runId }]));
+    expect(await wake()).toEqual(err(down));
+    dec.port.close = close;
+    store.port.setStatus = async () => err(down);
+    expect(await wake()).toEqual(err(down));
+    expect(status()?.kind).toBe("suspended");
+    expect(notif.failed).toEqual([]);
+
+    store.port.setStatus = setStatus;
+    await sweepAt(CLOSES_AT);
+    expect(status()).toEqual(EXPIRED);
+    expect(notif.failed).toHaveLength(1);
+  });
+
+  it.each<[string, HumanReviewNotifierPort["showExpired"], readonly string[]]>([
+    ["cannot change what it sent", undefined, []],
+    ["throws", async () => { throw new Error("boom"); }, ["hitl: a closed review could not be shown where it was delivered"]],
+  ])("a transport that %s does not keep the run from ending, or its team from hearing of it", async (_how, showExpired, alsoLogged) => {
+    const diagnostics = recordingAudit(() => 0);
+    const { runId, status, sweepAt, notif } = await parked({ logger: diagnostics.port });
+    Object.assign(notif.port, { showExpired });
+    await sweepAt(CLOSES_AT);
+    expect(status()).toEqual(EXPIRED);
+    expect(notif.failed).toHaveLength(1);
+    expect(diagnostics.records.map((r) => r.message)).toEqual(["hitl: nobody decided the review in time — the run ended", ...alsoLogged]);
+    expect(diagnostics.records[0]?.data).toEqual({ runId, dagId: "test-dag", nodeId: REVIEW });
   });
 });
 

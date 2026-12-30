@@ -43,7 +43,7 @@ const LC2: { readonly [K in UpdateKind]: readonly Kind[] } = {
   "awaiting-reauthorization": ["running"],
   reauthorized: ["awaiting-reauthorization"],
   completed: ["running", "completed"],
-  failed: ["running", "awaiting-reauthorization", "failed"],
+  failed: ["running", "suspended", "awaiting-reauthorization", "failed"],
 };
 
 const TERMINAL: readonly Kind[] = ["completed", "failed"];

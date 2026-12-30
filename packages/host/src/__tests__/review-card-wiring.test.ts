@@ -35,7 +35,7 @@ it.each(["the notifier", "the inbound handler"] as const)("the bot transport cha
 
   const review = reviewNotificationOf();
   expect(await notifier?.notify(review)).toEqual(ok(undefined));
-  expect(redis.ttlSecOf("fugue:acme:hitl:bot:cards:run-1\x1freview")).toBe(900);
+  expect(redis.ttlSecOf("fugue:acme:hitl:bot:cards:run-1\x1freview")).toBe(900 + 86_400);
   const gate = { runId: review.runId, nodeId: review.nodeId };
   await (shower === "the notifier"
     ? notifier?.showDecision?.({ ...gate, decision: { channel: "http", approver: { kind: "admin" }, action: { kind: "approve" }, decidedAtMs: epochMsOf(1) } })
