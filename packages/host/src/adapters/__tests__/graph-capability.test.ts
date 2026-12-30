@@ -10,7 +10,7 @@
  *   - FR-502 — a Graph 4xx is a settled `downstream-denied`; a transport
  *     rejection / 5xx is `infra-unreachable`, kept DISTINCT.
  *   - #59 — a denial's caller-facing reason carries the status and a bounded
- *     upstream code, never the upstream message (`readGraphError`).
+ *     upstream code, never the upstream message (`denialReason`).
  *
  * All HTTP egress goes through an injected fake transport — NO live network.
  */
@@ -22,6 +22,7 @@ import {
   buildMailSendHandle,
   buildSitesReadHandle,
   buildDynamicsReadHandle,
+  denialReason,
   readGraphError,
   type GraphHttp,
   type GraphRequest,
@@ -208,13 +209,13 @@ describe("graph-capability — error mapping (FR-502)", () => {
   ])("a Dataverse %p names Dataverse, not Graph", async (status, message) => {
     const { http } = recordingHttp({ status, json: {} });
     expect(await buildDynamicsReadHandle("tok", http, DYN_HOST).read({ entity: "accounts" }))
-      .toMatchObject({ ok: false, error: { kind: "infra-unreachable", message } });
+      .toMatchObject({ ok: false, error: { kind: "infra-unreachable", hop: "dataverse", message } });
   });
 
   it("a request that never reached Dataverse names Dataverse", async () => {
     const { http } = recordingHttp(() => { throw new Error("ECONNRESET"); });
     expect(await buildDynamicsReadHandle("tok", http, DYN_HOST).read({ entity: "accounts" }))
-      .toMatchObject({ ok: false, error: { kind: "infra-unreachable", message: "Dataverse transport failure: ECONNRESET" } });
+      .toMatchObject({ ok: false, error: { kind: "infra-unreachable", hop: "dataverse", message: "Dataverse transport failure: ECONNRESET" } });
   });
 
   it("a transport rejection's text stays operator detail: infra-unreachable, a 503 class, never a 4xx", async () => {
@@ -285,45 +286,45 @@ describe("graph-capability — error mapping (FR-502)", () => {
   });
 });
 
-// ── #59: readGraphError — the caller reads status + bounded code, the operator the rest ──
+// ── #59: the caller reads status + bounded code, the operator the rest ──
 
-describe("readGraphError — caller refusal vs operator record (#59)", () => {
-  const REFUSAL_SHAPE = /^denied \(HTTP \d{3}(, [A-Za-z0-9_.-]{1,64})?\)$/;
+describe("denialReason and readGraphError — caller reason vs operator record (#59)", () => {
+  const REASON_SHAPE = /^Dataverse denied \(HTTP \d{3}(, [A-Za-z0-9_.-]{1,64})?\)$/;
   const status = fc.integer({ min: 100, max: 599 });
   /** Strings drawn from the code charset: the messages most able to pass for a code. */
   const codeLike = (minLength: number) => fc.stringMatching(new RegExp(`^[A-Za-z0-9_.-]{${minLength},64}$`));
   const anyMessage = fc.oneof(fc.string(), codeLike(1));
   const bodyOf = (code: unknown, message?: unknown) => ({ error: message === undefined ? { code } : { code, message } });
 
-  it("property: the upstream message never changes the refusal, whatever it holds", async () => {
+  it("property: the upstream message never changes the reason, whatever it holds", async () => {
     await fc.assert(
       fc.property(status, fc.option(fc.oneof(fc.string(), codeLike(1))), anyMessage, anyMessage, (s, code, m1, m2) => {
-        const withM1 = readGraphError(s, bodyOf(code ?? undefined, m1)).refusal;
-        expect(readGraphError(s, bodyOf(code ?? undefined, m2)).refusal).toBe(withM1);
-        expect(readGraphError(s, bodyOf(code ?? undefined)).refusal).toBe(withM1);
+        const withM1 = denialReason("Dataverse", s, bodyOf(code ?? undefined, m1));
+        expect(denialReason("Dataverse", s, bodyOf(code ?? undefined, m2))).toBe(withM1);
+        expect(denialReason("Dataverse", s, bodyOf(code ?? undefined))).toBe(withM1);
       }),
     );
   });
 
-  it("property: a code-charset message appears in the refusal only as (part of) the code", async () => {
+  it("property: a code-charset message appears in the reason only as (part of) the code", async () => {
     // 7+ characters: longer than any code-charset run in the fixed text ("denied"
     // is 6), so the message can only be found inside the code.
     await fc.assert(
       fc.property(status, codeLike(1), codeLike(7), (s, code, message) => {
-        const { refusal } = readGraphError(s, bodyOf(code, message));
-        if (refusal.includes(message)) expect(code.includes(message)).toBe(true);
+        const reason = denialReason("Graph", s, bodyOf(code, message));
+        if (reason.includes(message)) expect(code.includes(message)).toBe(true);
       }),
     );
   });
 
   it("a message equal to a bounded code appears, because it IS the code", () => {
-    expect(readGraphError(403, bodyOf("ErrorAccessDenied", "ErrorAccessDenied")).refusal).toBe("denied (HTTP 403, ErrorAccessDenied)");
+    expect(denialReason("Dataverse", 403, bodyOf("ErrorAccessDenied", "ErrorAccessDenied"))).toBe("Dataverse denied (HTTP 403, ErrorAccessDenied)");
   });
 
-  it("property: total over any body, and the refusal is always status plus an optional bounded code", async () => {
+  it("property: total over any body, and the reason is always status plus an optional bounded code", async () => {
     await fc.assert(
       fc.property(status, fc.anything(), (s, body) => {
-        expect(readGraphError(s, body).refusal).toMatch(REFUSAL_SHAPE);
+        expect(denialReason("Dataverse", s, body)).toMatch(REASON_SHAPE);
       }),
     );
   });
@@ -331,7 +332,7 @@ describe("readGraphError — caller refusal vs operator record (#59)", () => {
   it("property: the operator record keeps the message, cut to its first 500 characters", async () => {
     await fc.assert(
       fc.property(status, fc.string({ maxLength: 1_200 }), (s, message) => {
-        const kept = readGraphError(s, bodyOf("code", message)).upstream.message ?? "";
+        const kept = readGraphError(s, bodyOf("code", message)).message ?? "";
         expect(kept.startsWith(message.slice(0, 500))).toBe(true);
         expect(kept).toBe(message.length <= 500 ? message : `${message.slice(0, 500)}…`);
       }),
@@ -345,15 +346,14 @@ describe("readGraphError — caller refusal vs operator record (#59)", () => {
     ["non-ASCII letters", "AdgangNægtet"],
     ["a colon and an address", "denied:leaddesk@contoso.com"],
     ["the empty string", ""],
-  ])("drops a code with %s from the refusal, and keeps it for the operator", (_label, code) => {
-    const reading = readGraphError(403, bodyOf(code, "msg"));
-    expect(reading.refusal).toBe("denied (HTTP 403)");
-    expect(reading.upstream).toEqual({ status: 403, code, message: "msg" });
+  ])("drops a code with %s from the reason, and keeps it for the operator", (_label, code) => {
+    expect(denialReason("Dataverse", 403, bodyOf(code, "msg"))).toBe("Dataverse denied (HTTP 403)");
+    expect(readGraphError(403, bodyOf(code, "msg"))).toEqual({ status: 403, code, message: "msg" });
   });
 
   it("keeps a 64-character code (the bound is inclusive)", () => {
     const code = "A".repeat(64);
-    expect(readGraphError(401, bodyOf(code)).refusal).toBe(`denied (HTTP 401, ${code})`);
+    expect(denialReason("Dataverse", 401, bodyOf(code))).toBe(`Dataverse denied (HTTP 401, ${code})`);
   });
 
   it.each([
@@ -361,7 +361,8 @@ describe("readGraphError — caller refusal vs operator record (#59)", () => {
     ["a non-string code and message", { error: { code: 42, message: { nested: true } } }],
     ["an error that is a string", { error: "denied" }],
   ])("falls back to the status alone for %s", (_label, body) => {
-    expect(readGraphError(404, body)).toEqual({ refusal: "denied (HTTP 404)", upstream: { status: 404 } });
+    expect(denialReason("Dataverse", 404, body)).toBe("Dataverse denied (HTTP 404)");
+    expect(readGraphError(404, body)).toEqual({ status: 404 });
   });
 });
 
@@ -390,7 +391,7 @@ describe("graph-capability — malformed 2xx bodies are infra-unreachable, never
     if (r.ok) throw new Error("expected err");
     expect(r.error.kind).toBe("infra-unreachable");
     if (r.error.kind === "infra-unreachable") {
-      expect(r.error.message).toContain("accounts");
+      expect(r.error.message).toBe("Dataverse returned 2xx for entity 'accounts' with no 'value' array");
     }
   });
 
@@ -406,8 +407,8 @@ describe("graph-capability — malformed 2xx bodies are infra-unreachable, never
     expect(r.error.kind).toBe("infra-unreachable");
     if (r.error.kind === "infra-unreachable") {
       expect(r.error.operation).toBe("downstream");
-      expect(r.error.hop).toBe("graph");
-      expect(r.error.message).toContain("2 non-object row(s)");
+      expect(r.error.hop).toBe("dataverse");
+      expect(r.error.message).toBe("Dataverse returned 2xx for entity 'accounts' with 2 non-object row(s) in 'value'");
     }
   });
 

@@ -128,7 +128,7 @@ describe("fetchIdentityTransports(logger).entraJwks (production JWKS transport)"
 
 describe("fetchIdentityTransports(logger).graph (production Graph transport, #59)", () => {
   // The wiring under test: the caller's 403 reason carries only the status and
-  // a bounded code (`readGraphError`), so the upstream message reaches the
+  // a bounded code (`denialReason`), so the upstream message reaches the
   // operator through THIS logger or not at all.
   it("an error answer's upstream code and message reach the logger the transports were built with", async () => {
     const upstream = { error: { code: "ErrorAccessDenied", message: "Access is denied. Check credentials and try again." } };

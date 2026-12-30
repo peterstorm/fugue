@@ -43,7 +43,7 @@ const logUpstreamError = (logger: DiagnosticLogger, req: GraphRequest, res: Grap
   logWithoutThrowing(logger, "warn", "Downstream answered with an error status; the caller reads only the status and a bounded code", {
     method: req.method,
     path: URL.parse(req.url)?.pathname,
-    ...readGraphError(res.status, res.json).upstream,
+    ...readGraphError(res.status, res.json),
   });
 
 export const createFetchGraphHttp = (

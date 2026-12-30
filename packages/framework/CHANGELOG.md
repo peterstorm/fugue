@@ -33,7 +33,7 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 - **Host:** a `dynamics:read` call that Dataverse refused, throttled or did not answer said "Graph denied",
   "Graph throttled" or "Graph unreachable", so people looked for the problem in the wrong service. It now
-  names Dataverse. The `kind`, status and code are unchanged.
+  names Dataverse, and `hop` is `dataverse`. The `kind`, status and code are unchanged.
 
 ## [0.24.0] — 2026-12-30
 
