@@ -21,6 +21,8 @@ import type { RunMetadata } from "../types.js";
 import { suspendedRecord } from "./fixtures/approval-service.js";
 import { teamArb, unwrap } from "./fixtures/identity-generators.js";
 
+type Ctx = Parameters<typeof listOpenReviews>[0];
+
 const REVIEW = "review" as NodeId;
 const WINDOW = durationOfSeconds(3_600);
 const ADMIN: AuthIdentity = { kind: "admin" };
@@ -40,8 +42,9 @@ const worldOf = async (stored: readonly (RunMetadata | { readonly runId: RunId; 
     if (found === undefined) return ok(null);
     return "unreadable" in found ? err(found.unreadable) : ok(found);
   };
-  const list = (identity: AuthIdentity = ADMIN, nowMs = 1) =>
-    listOpenReviews({ runStore: { listActiveRunIds: async () => ok(["gone" as RunId, ...stored.map(({ runId }) => runId)]), getMetadata }, decisions, clock: () => nowMs, runTtl: WINDOW, logger }, identity);
+  const runStore: Ctx["runStore"] = { listActiveRunIds: async () => ok(["gone" as RunId, ...stored.map(({ runId }) => runId)]), getMetadata };
+  const list = (identity: AuthIdentity = ADMIN, nowMs = 1, ports: { readonly runStore?: Partial<Ctx["runStore"]>; readonly decisions?: Partial<Ctx["decisions"]> } = {}) =>
+    listOpenReviews({ runStore: { ...runStore, ...ports.runStore }, decisions: { ...decisions, ...ports.decisions }, clock: () => nowMs, runTtl: WINDOW, logger }, identity);
   return { decisions, openings, logs, list };
 };
 
@@ -70,20 +73,34 @@ describe("the open reviews", () => {
     expect(idsOf(await list()).toSorted()).toEqual(["ops-run", "sales-run"]);
   });
 
-  it("leaves out a damaged record and says so, but answers no list when the store cannot be reached", async () => {
+  it("leaves out a run that was sent back to its gate while it was read: its new opening belongs to another prompt", async () => {
+    const { list } = await worldOf([], ["run-1"]);
+    const reads = [suspended("run-1"), suspended("run-1", { updatedAtMs: at(2) })];
+    const getMetadata = async (runId: RunId) => ok(runId === "run-1" ? (reads.shift() ?? null) : null);
+    expect(idsOf(await list(ADMIN, 3, { runStore: { listActiveRunIds: async () => ok(["run-1" as RunId]), getMetadata } }))).toEqual([]);
+  });
+
+  it("leaves out a damaged record and says so", async () => {
     const damaged = await worldOf([{ runId: "torn" as RunId, unreadable: internalInvariantViolated("corrupt run meta", {}) }, suspended("open")], ["open"]);
     expect(idsOf(await damaged.list())).toEqual(["open"]);
     expect(damaged.logs).toMatchObject([{ level: "error", data: { runId: "torn" } }]);
+  });
 
-    const down: HostError = { kind: "redis-unavailable", operation: "GET" };
-    const unreachable = await worldOf([suspended("open"), { runId: "x" as RunId, unreadable: down }], ["open"]);
-    expect(await unreachable.list()).toEqual(err(down));
-    expect(unreachable.logs).toMatchObject([{ level: "error", msg: "hitl: listing the open reviews failed" }]);
+  it("answers no list when a read fails, whichever it is", async () => {
+    const down = err({ kind: "redis-unavailable", operation: "GET" } as const satisfies HostError);
+    const { list, logs } = await worldOf([suspended("open")], ["open"]);
+    const failing = async () => down;
+    const cases = [{ runStore: { listActiveRunIds: failing } }, { runStore: { getMetadata: failing } }, { decisions: { getDecision: failing } }, { decisions: { getOpening: failing } }];
+    for (const ports of cases) expect(await list(ADMIN, 1, ports)).toEqual(down);
+    const answers = [ok(suspended("open")), down];
+    const failingAgain = { listActiveRunIds: async () => ok(["open" as RunId]), getMetadata: async () => answers.shift() ?? ok(null) };
+    expect(await list(ADMIN, 1, { runStore: failingAgain })).toEqual(down);
+    expect(logs.map(({ msg }) => msg)).toEqual([...cases, failingAgain].map(() => "hitl: listing the open reviews failed"));
   });
 });
 
 describe("awaitedReviewOf", () => {
-  const elapsed = fc.nat(10_000_000);
+  const elapsed = fc.oneof(fc.nat(10_000_000), fc.constantFrom(WINDOW - 1, WINDOW, WINDOW + 1));
 
   it("a review is shown exactly until the sweep would end its run", async () => {
     await fc.assert(fc.property(elapsed, elapsed, (sinceMs, passedMs) => {

@@ -8,9 +8,10 @@ import type { TelegramSettings } from "../domain/telegram-settings.js";
 
 /**
  * HITL notifier transport (ADR-0060, ADR-0138, ADR-0142). Telegram, and an app
- * that asks for the reviews, are never configured beside another. Of the Teams ones, precedence: a Bot Framework id with its
- * credential, then `TEAMS_WEBHOOK_URL` (so a webhook beats a bot with none),
- * then a lone `BOT_APP_ID` (disabled, warned once), then unconfigured.
+ * that asks for the reviews, are never configured beside another. Of the Teams
+ * ones, precedence: a Bot Framework id with its credential, then
+ * `TEAMS_WEBHOOK_URL` (so a webhook beats a bot with none), then a lone
+ * `BOT_APP_ID` (disabled, warned once), then unconfigured.
  */
 export type HitlNotifierSelection =
   | {

@@ -12,17 +12,17 @@ The host has the calls to read one review and to decide it. Two things were miss
 ## Decision
 
 - **`GET /reviews` answers the open reviews the caller may decide**: the run, the DAG, the gate, its opening, the prompt, and until when it can be decided. A team's token sees that team's runs, the admin all. It works with every transport.
-- **The output is not in the list.** `GET /runs/:runId/review` answers it and audits who read it, as before. The list is not audited: it says no more than the run's status does.
+- **The output is not in the list.** `GET /runs/:runId/review` answers it and audits who read it, as before. The list is not audited: it carries no output. Beyond the prompt, which the run's status has too, it tells only which runs wait, their openings and when they close.
 - **`HITL_REVIEWS_VIA_API=true` is a transport that sends nothing.** A run parks, and the app finds its review in the list. The host refuses to start when Teams or Telegram is set up as well, so nobody waits for a message in the wrong place.
 - **The app asks; the host does not call it.** A webhook to the app would need an address the host can reach, a shared secret, retries, and a second way to learn what was missed. Asking again answers all of that, and an app that was down catches up by itself.
 - **What a team is otherwise told goes to the log**: that a run which had reached a review has failed, or that it waits for its initiator to authorize it again. The app reads the same from the run's status.
 
 ## Consequences
 
-- A review shows up as late as the app asks. A few seconds is enough, and cheap: the list reads each unfinished run once.
+- A review shows up as late as the app asks. A few seconds is enough. Each request costs two small reads for every unfinished run of the host, and three more for one that waits for the caller, so it suits a host with up to some hundreds of them.
 - A decision is recorded with the token's team, not with the person who pressed. The app has to check who that is. An app for several people should send each one's own realm token.
 - A review that leaves the list was decided, has expired, or its run was sent back. The app asks for the run's status to know which.
-- A record that cannot be read is left out of the list and logged. One damaged run does not hide the others.
+- A record that cannot be read is left out of the list and logged. One damaged run does not hide the others. The app sees that the run's status cannot be read either.
 - The host does not notice when no app asks. The reviews then wait until they expire.
 
 ## Verified by

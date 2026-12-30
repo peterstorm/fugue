@@ -3,7 +3,7 @@
 import { z } from "zod";
 
 export const ADMIN_TOKEN = "smoke-admin-token-0123456789";
-export const REDIS_URL = process.env["REDIS_URL"] ?? "redis://127.0.0.1:6379/15";
+const REDIS_URL = process.env["REDIS_URL"] ?? "redis://127.0.0.1:6379/15";
 const ROOT = `${import.meta.dir}/../..`;
 
 const RunSchema = z.object({ data: z.object({ runId: z.string(), status: z.string(), error: z.object({ kind: z.string(), message: z.string().optional() }).optional() }) });
@@ -21,6 +21,14 @@ export const check = (what: string, holds: boolean): void => {
   if (!holds) throw new Error(`✖ ${what}`);
   console.log(`✔ ${what}`);
 };
+
+/** A call to the host at `base` as `token`'s holder: a POST when there is a body. */
+export const request = (base: string, token: string, path: string, body?: unknown): Promise<Response> =>
+  fetch(base + path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
 
 export const startHost = async (port: number, settings: Readonly<Record<string, string>>, preload: readonly string[]) => {
   const log = `${process.env["TMPDIR"] ?? "/tmp"}/fugue-smoke-host-${port}.log`;
@@ -49,11 +57,7 @@ export const startHost = async (port: number, settings: Readonly<Record<string, 
     throw e;
   }
   const call = async (path: string, body?: unknown): Promise<Run> => {
-    const response = await fetch(base + path, {
-      method: body === undefined ? "GET" : "POST",
-      headers: { authorization: `Bearer ${ADMIN_TOKEN}`, "content-type": "application/json" },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+    const response = await request(base, ADMIN_TOKEN, path, body);
     const text = await response.text();
     const run = RunSchema.safeParse(JSON.parse(text));
     if (!response.ok || !run.success) throw new Error(`${path} answered ${response.status}: ${text}`);

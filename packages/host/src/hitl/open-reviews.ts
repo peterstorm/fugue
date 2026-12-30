@@ -13,7 +13,7 @@ import type { DurationMs, EpochMs } from "../domain/primitives.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 import { authorizeApproval } from "./decision.js";
 import type { DecisionStorePort } from "./ports.js";
-import { reviewClosesAt } from "./review-window.js";
+import { reviewClosesAt, sameSuspension } from "./review-window.js";
 import { readEpochMs } from "./run-service-context.js";
 import type { HitlRunContext } from "./run-service-context.js";
 import type { OpenReview } from "./run-service-contract.js";
@@ -40,26 +40,38 @@ export const awaitedReviewOf = (
   return nowMs < openUntil ? { runId, dagId, nodeId: status.nodeId, prompt: status.prompt, openUntil } : undefined;
 };
 
-/** The review once its gate is known to be open and undecided. */
-const undecided = async (decisions: OpenReviewsCtx["decisions"], review: AwaitedReview): Promise<Result<OpenReview | undefined, HostError>> => {
+/**
+ * `review` once its gate is known to be open and undecided. `record` is read
+ * again last: a run sent back into its gate between the reads would otherwise be
+ * listed with its new opening beside its old prompt. The next request lists it.
+ */
+const undecided = async (
+  { runStore, decisions }: OpenReviewsCtx,
+  record: RunMetadata,
+  review: AwaitedReview,
+): Promise<Result<OpenReview | undefined, HostError>> => {
   const decision = await decisions.getDecision(review.runId, review.nodeId);
   if (!decision.ok) return decision;
   if (decision.value !== null) return ok(undefined);
   const opening = await decisions.getOpening(review.runId, review.nodeId);
   if (!opening.ok) return opening;
-  return ok(opening.value === null ? undefined : { ...review, opening: opening.value });
+  if (opening.value === null) return ok(undefined);
+  const now = await runStore.getMetadata(review.runId);
+  if (!now.ok) return now;
+  return ok(now.value !== null && sameSuspension(record, now.value) ? { ...review, opening: opening.value } : undefined);
 };
 
 const openReviewOf = async (
-  { runStore, decisions, runTtl }: OpenReviewsCtx,
+  ctx: OpenReviewsCtx,
   runId: RunId,
   identity: AuthIdentity,
   nowMs: EpochMs,
 ): Promise<Result<OpenReview | undefined, HostError>> => {
-  const record = await runStore.getMetadata(runId);
+  const record = await ctx.runStore.getMetadata(runId);
   if (!record.ok) return record;
-  const review = record.value === null ? undefined : awaitedReviewOf(record.value, identity, runTtl, nowMs);
-  return review === undefined ? ok(undefined) : undecided(decisions, review);
+  if (record.value === null) return ok(undefined);
+  const review = awaitedReviewOf(record.value, identity, ctx.runTtl, nowMs);
+  return review === undefined ? ok(undefined) : undecided(ctx, record.value, review);
 };
 
 const collect = async (ctx: OpenReviewsCtx, identity: AuthIdentity): Promise<Result<readonly OpenReview[], HostError>> => {

@@ -10,7 +10,7 @@
  */
 
 import { z } from "zod";
-import { ADMIN_TOKEN, check, onEmptyRedis, settled, startHost, until } from "./smoke-host.js";
+import { ADMIN_TOKEN, check, onEmptyRedis, request, settled, startHost, until } from "./smoke-host.js";
 
 const ReviewsSchema = z.object({ data: z.object({ reviews: z.array(z.object({ runId: z.string(), nodeId: z.string(), opening: z.string(), prompt: z.string(), openUntil: z.number() })) }) });
 const ReviewSchema = z.object({ data: z.object({ nodeId: z.string(), opening: z.string(), output: z.unknown() }) });
@@ -18,12 +18,7 @@ const TokenSchema = z.object({ token: z.string() });
 
 /** The host as `token`'s holder reaches it. */
 const appOf = (base: string, token: string) => {
-  const call = (path: string, body?: unknown): Promise<Response> =>
-    fetch(base + path, {
-      method: body === undefined ? "GET" : "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+  const call = (path: string, body?: unknown): Promise<Response> => request(base, token, path, body);
   const open = async () => ReviewsSchema.parse(await (await call("/reviews")).json()).data.reviews;
   const read = async (runId: string) => ReviewSchema.parse(await (await call(`/runs/${runId}/review`)).json()).data;
   return { call, open, read };

@@ -35,13 +35,19 @@ The log then says `HITL durable run engine enabled (no transport: …)`.
    { "decision": "approve", "nodeId": "review", "opening": "…" }
    ```
 
-   A 409 means that this review is over, and nothing was decided. Sending the same decision again is
-   safe: a run takes one decision for each opening.
+   A run takes one decision for each opening, so sending the same one again is safe. A 409 means that
+   this review is over and that *this request* decided nothing. An earlier attempt of yours, whose
+   answer was lost, or somebody else may have decided it: ask `GET /runs/:runId` before you tell
+   anyone how it went.
 4. **When a review leaves the list**, ask `GET /runs/:runId`. It was decided somewhere else, it
    expired, or its run was sent back. Ask until the run has ended if you want to tell somebody that
-   it failed after the approval: the host only logs that.
+   it failed after the approval: the host only logs that. It also only logs that a run waits for its
+   initiator to authorize it again. The status is then `awaiting-reauthorization`, and names
+   [what to send](./auth.md#re-authorization-hitl-runs) and until when.
 
-A failed request says nothing about the reviews. Keep what you show and ask again.
+A failed request says nothing about the reviews. Keep what you show and ask again. The same goes for
+a run whose status cannot be read: when what is stored of it is damaged, its review leaves the list
+too, and the host logs an error.
 
 ## Who decided
 

@@ -19,6 +19,7 @@ import type { LogPort } from "../ports.js";
 import { authorizeApproval } from "./decision.js";
 import { httpApproverOf } from "./identity.js";
 import type { DecisionStorePort, RunStorePort } from "./ports.js";
+import { sameSuspension } from "./review-window.js";
 import { parseStoredCheckpoint } from "./stored-checkpoint.js";
 import type { HttpApproverRef, RunRecord, RunView } from "./types.js";
 import type { ReviewAnswer } from "./run-service-contract.js";
@@ -57,10 +58,6 @@ export interface ReviewReader {
 const suspendedAt = (view: RunView): { readonly nodeId: NodeId; readonly prompt: NonEmptyString } | undefined =>
   view.record.status.kind === "suspended" ? view.record.status : undefined;
 
-/** Whether two views read one status write: a run rerouted back into its gate is suspended there anew. */
-const sameSuspension = (a: RunView, b: RunView): boolean =>
-  suspendedAt(a)?.nodeId === suspendedAt(b)?.nodeId && a.record.updatedAtMs === b.record.updatedAtMs;
-
 /**
  * The status, the opening and the checkpoint are three reads, so the run can
  * leave the gate between them. It is then read again from the start: each new
@@ -88,7 +85,7 @@ const answerReview = async (
   const gate = suspendedAt(view);
   if (gate === undefined) return ok({ outcome: "not-pending", view });
   const { nodeId, prompt } = gate;
-  const unchanged = earlier !== undefined && sameSuspension(earlier, view);
+  const unchanged = earlier !== undefined && sameSuspension(earlier.record, view.record);
 
   const opening = await reader.decisions.getOpening(runId, nodeId);
   if (!opening.ok) return opening;
