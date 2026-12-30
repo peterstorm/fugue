@@ -54,7 +54,8 @@ bash examples/hitl-smoke/run-review-page.sh
 Checks the page where a reviewer signs in, reads and decides (ADR-0124). It starts a
 throwaway Keycloak in docker or podman and runs the same host and card receiver as
 above. Then it drives Chrome: sign in, read an output longer than a card, approve
-after the token was renewed, reject, be refused as an outsider, switch account. Set
+after the token was renewed, reject, be refused as an outsider, switch account, and press
+Approve on a review whose run was sent back meanwhile (ADR-0139). Set
 `CHROME` to the browser's path if `google-chrome-stable` is not on yours, and
 `SCREENSHOTS` to a directory to keep a picture of each screen. It takes about half a
 minute once the Keycloak image is downloaded.

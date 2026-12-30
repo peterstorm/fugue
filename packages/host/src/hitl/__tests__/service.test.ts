@@ -53,6 +53,7 @@ import type {
   RunRecord,
   RunNotification,
   ReviewNotification,
+  ReviewOpening,
   RunFailedNotice,
 } from "../types.js";
 import { tenantId } from "../../domain/tenant.js";
@@ -73,6 +74,9 @@ import { createHitlRunService } from "../service.js";
 import type { HitlRunService } from "../service.js";
 import { readReview } from "../review.js";
 import type { ReviewReader } from "../review.js";
+import type { GateReview } from "../run-service-contract.js";
+import { createRedisDecisionStore } from "../adapters/decision-store.js";
+import { createInMemoryHitlRedis } from "../adapters/__tests__/fixtures/in-memory-hitl-redis.js";
 import { openDelegationWindow } from "../../domain/delegated-custody.js";
 import { parseCustodySeconds } from "../../domain/__tests__/fixtures/custody-seconds.js";
 import type { DurationMs } from "../../domain/primitives.js";
@@ -127,54 +131,28 @@ const inMemoryRunQueue = (acquireLease: (runId: RunId) => RunLease) => {
   return { port, setProcessor, drain, pending };
 };
 
+/** The production store over in-memory Redis, with the decisions it holds and the gates it cleared, by `runId:nodeId`. */
 const inMemoryDecisionStore = () => {
-  const pendingMarks = new Set<string>();
-  const notified = new Set<string>();
+  const store = createRedisDecisionStore(createInMemoryHitlRedis().redis, TENANT, { ttlSec: 3_600 });
   const decisions = new Map<string, HitlDecision>();
   // `clears` counts gate resolutions (decision consumed): the hook's
   // `onDecisionConsumed` clears the gate once the post-gate checkpoint is durable.
   const clears: string[] = [];
   const key = (runId: RunId, nodeId: NodeId) => `${runId}:${nodeId}`;
   const port: DecisionStorePort = {
-    async preparePending(runId, nodeId) {
-      const k = key(runId, nodeId);
-      if (!pendingMarks.has(k)) pendingMarks.add(k);
-      return ok(notified.has(k)
-        ? { kind: "notified" }
-        : { kind: "notification-required", opening: unwrap(parseReviewOpening(k)) });
-    },
-    async markNotified(runId, nodeId, opening) {
-      const k = key(runId, nodeId);
-      if (!pendingMarks.has(k) || opening !== k) return ok(false);
-      notified.add(k);
-      return ok(true);
-    },
-    async resolvePending(runId, nodeId, decision) {
-      const k = key(runId, nodeId);
-      if (!pendingMarks.has(k)) return ok({ kind: "not-pending" });
-      const stored = decisions.get(k);
-      if (stored !== undefined) return ok({ kind: "already-resolved", stored });
-      decisions.set(k, decision);
-      return ok({ kind: "accepted" });
-    },
-    async getDecision(runId, nodeId) {
-      return ok(decisions.get(key(runId, nodeId)) ?? null);
+    ...store,
+    async resolvePending(runId, nodeId, decision, opening) {
+      const resolved = await store.resolvePending(runId, nodeId, decision, opening);
+      if (resolved.ok && resolved.value.kind === "accepted") decisions.set(key(runId, nodeId), decision);
+      return resolved;
     },
     async clear(runId, nodeId) {
-      const k = key(runId, nodeId);
-      clears.push(k);
-      pendingMarks.delete(k);
-      notified.delete(k);
-      decisions.delete(k);
-      return ok(undefined);
-    },
-    async close(runId, nodeId) {
-      const k = key(runId, nodeId);
-      pendingMarks.delete(k);
-      return ok(decisions.has(k) ? "decided" : "undecided");
+      clears.push(key(runId, nodeId));
+      decisions.delete(key(runId, nodeId));
+      return store.clear(runId, nodeId);
     },
   };
-  return { port, pendingMarks, decisions, clears };
+  return { port, decisions, clears };
 };
 
 /** A review request, for a test whose run neither parks for re-authorization nor fails after review. */
@@ -2106,12 +2084,14 @@ describe("HITL run service — reading the output under review (ADR-0123)", () =
   };
 
   it("shows a member of the owning team the whole output, the prompt and who the step acts as, and audits the read without the output", async () => {
-    const { service, audit, runId } = await parked();
+    const { service, audit, runId, dec } = await parked();
+    const opening = unwrap(await dec.port.getOpening(runId, "review" as NodeId))!;
     const read = await service.readReview(runId, BOB_IDENTITY);
     expect(read).toEqual(ok({
       outcome: "shown",
       review: {
-        runId, dagId: "test-dag" as DagId, nodeId: "review" as NodeId, prompt: nonEmptyString("Approve the draft?"),
+        runId, dagId: "test-dag" as DagId, nodeId: "review" as NodeId, opening,
+        prompt: nonEmptyString("Approve the draft?"),
         executesAs: { kind: "unbrokered" }, output: LONG_OUTPUT,
       },
     }));
@@ -2151,6 +2131,40 @@ describe("HITL run service — reading the output under review (ADR-0123)", () =
     expect(audit.records).toEqual([]);
   });
 
+  it("ADR-0139: a decision naming the review that was read does not count for the output of a run sent back to the same gate", async () => {
+    let drafts = 0;
+    const dag = defineDag({
+      id: "test-dag",
+      nodes: {
+        draft: makeNode("draft", { run: async () => ok(`draft ${++drafts}`) }),
+        review: makeNode("review", { humanReview: { prompt: nonEmptyString("Send it?") }, run: async (draft) => ok(draft) }),
+      },
+      edges: [{ from: DAG_INPUT, to: "draft" }, { from: "draft", to: "review" }],
+      outputNodeId: "review",
+    });
+    const { service, queue } = setup(dag);
+    const runId = await startRunOrThrow(service);
+    const reviewed = async () => {
+      await queue.drain();
+      const answer = unwrap(await service.readReview(runId, ALICE_IDENTITY));
+      if (answer.outcome !== "shown") throw new Error(`the review is ${answer.outcome}`);
+      return answer.review;
+    };
+    const decide = async ({ nodeId, opening }: GateReview, action: HumanAction) =>
+      unwrap(await service.recordApproval(runId, { channel: "http", identity: ALICE_IDENTITY, gate: { kind: "opening", nodeId, opening }, action })).outcome;
+
+    const first = await reviewed();
+    expect(first.output).toBe("draft 1");
+    expect(await decide(first, { kind: "reroute", targetNodeId: "draft" as NodeId })).toBe("accepted");
+    const second = await reviewed();
+    expect(second.output).toBe("draft 2");
+    expect(await decide(first, { kind: "approve" })).toBe("not-pending");
+    expect(await reviewed()).toEqual(second);
+    expect(await decide(second, { kind: "approve" })).toBe("accepted");
+    await queue.drain();
+    expect(unwrap(await service.getRun(runId))?.record.status).toEqual({ kind: "completed", output: "draft 2" });
+  });
+
   describe("over a store that answers something else than the status said", () => {
     const twoGates = (): DagDef =>
       defineDag({
@@ -2180,17 +2194,30 @@ describe("HITL run service — reading the output under review (ADR-0123)", () =
 
     type Stage = Awaited<ReturnType<typeof stages>>["first"];
 
+    const opened = (opening: string) => ok(unwrap(parseReviewOpening(opening)));
+
     /** Reads with the given answers, in order; the last one repeats. */
-    const read = async (runId: RunId, views: readonly (Stage["view"] | null)[], stored: readonly Result<RunRecord | null, HostError>[]) => {
+    const read = async (
+      runId: RunId,
+      views: readonly (Stage["view"] | null)[],
+      stored: readonly Result<RunRecord | null, HostError>[],
+      openings: readonly Result<ReviewOpening | null, HostError>[] = [opened("opening-1")],
+    ) => {
       const inOrder = <T,>(answers: readonly T[]) => { let i = 0; return () => answers[Math.min(i++, answers.length - 1)]!; };
       const nextView = inOrder(views.map((view) => ok(view)));
       const nextStored = inOrder(stored);
+      const nextOpening = inOrder(openings);
+      const reads: string[] = [];
       const [logger, audit] = [recordingAudit(() => 0), recordingAudit(() => 0)];
       const reader: ReviewReader = {
-        runStore: { get: async () => nextStored() }, viewRun: async () => nextView(), logger: logger.port, audit: audit.port,
+        runStore: { get: async () => { reads.push("output"); return nextStored(); } },
+        decisions: {
+          getOpening: async () => { reads.push("opening"); return nextOpening(); },
+        },
+        viewRun: async () => nextView(), logger: logger.port, audit: audit.port,
       };
       const answer = await readReview(reader, runId, ALICE_IDENTITY, ok(epochMsOf(1_000)));
-      return { answer, logged: logger.records.length, audited: audit.records.length };
+      return { answer, reads, logged: logger.records.length, audited: audit.records.length };
     };
 
     it("a run that moved to its next gate shows that gate's output under that gate's prompt", async () => {
@@ -2207,10 +2234,37 @@ describe("HITL run service — reading the output under review (ADR-0123)", () =
       expect(answer).toMatchObject({ ok: true, value: { outcome: "shown", review: { nodeId: "first", output: "first-out" } } });
     });
 
+    it("ADR-0139: names the opening read before the output, and each time it reads again", async () => {
+      const { runId, first, second } = await stages();
+      const { answer, reads } = await read(runId, [first.view, second.view], [ok(second.record)], [opened("opening-1"), opened("opening-2")]);
+      expect(answer).toMatchObject({ ok: true, value: { outcome: "shown", review: { nodeId: "second", opening: "opening-2" } } });
+      expect(reads).toEqual(["opening", "output", "opening", "output"]);
+    });
+
+    it("a gate that closed under an unchanged status has nothing pending, and its output is not read", async () => {
+      const { runId, first } = await stages();
+      expect(await read(runId, [first.view], [ok(first.record)], [ok(null)])).toEqual({
+        answer: ok({ outcome: "not-pending", view: first.view }), reads: ["opening", "opening"], logged: 0, audited: 0,
+      });
+    });
+
+    it("a gate that was consumed since the status was read shows the review open now", async () => {
+      const { runId, first, second } = await stages();
+      const { answer, audited } = await read(runId, [first.view, second.view], [ok(second.record)], [ok(null), opened("opening-2")]);
+      expect(answer).toMatchObject({ ok: true, value: { outcome: "shown", review: { nodeId: "second", opening: "opening-2", output: "second-out" } } });
+      expect(audited).toBe(1);
+    });
+
+    it("an opening that cannot be read is an error, logged and not audited", async () => {
+      const { runId, first } = await stages();
+      const down = err<HostError>({ kind: "redis-unavailable", operation: "GET pending" });
+      expect(await read(runId, [first.view], [ok(first.record)], [down])).toEqual({ answer: down, reads: ["opening"], logged: 1, audited: 0 });
+    });
+
     it("a run that completed, or is gone, has nothing pending", async () => {
       const { runId, first, done } = await stages();
       expect((await read(runId, [first.view, done.view], [ok(done.record)])).answer).toEqual(ok({ outcome: "not-pending", view: done.view }));
-      expect(await read(runId, [first.view], [ok(null)])).toEqual({ answer: ok({ outcome: "run-unknown" }), logged: 0, audited: 0 });
+      expect(await read(runId, [first.view], [ok(null)])).toMatchObject({ answer: ok({ outcome: "run-unknown" }), logged: 0, audited: 0 });
     });
 
     it("an unchanged status over a checkpoint elsewhere is a torn record, never an empty review", async () => {
@@ -2223,7 +2277,7 @@ describe("HITL run service — reading the output under review (ADR-0123)", () =
     it("a store that fails is that failure, logged once and not audited, never 'nothing pending'", async () => {
       const { runId, first } = await stages();
       const outage: HostError = { kind: "redis-unavailable", operation: "GET" };
-      expect(await read(runId, [first.view], [err(outage)])).toEqual({ answer: err(outage), logged: 1, audited: 0 });
+      expect(await read(runId, [first.view], [err(outage)])).toEqual({ answer: err(outage), reads: ["opening", "output"], logged: 1, audited: 0 });
     });
   });
 });

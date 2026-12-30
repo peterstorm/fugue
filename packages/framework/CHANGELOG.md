@@ -17,8 +17,16 @@ pre-1.0, so a minor bump may carry breaking changes.
   ([guide](../host/docs/hitl-telegram.md), [ADR-0138](../../docs/adr/0138-reviews-in-telegram-by-long-polling.md)).
   An older host cannot read a decision made in Telegram: let such runs finish before a rollback.
 
+- **`opening` in the review routes:** `GET /runs/:runId/review` answers which review it shows, and
+  `POST /runs/:runId/approve` takes it with `nodeId`, so a script can decide exactly what it read.
+
 ### Fixed
 
+- A reviewer could approve an output they had not read. When a run was sent back and came to the same gate
+  again, an old Teams card or an open review page still decided it. Both now name the review they show, and
+  an old one decides nothing
+  ([ADR-0139](../../docs/adr/0139-every-decision-names-the-review-it-was-made-on.md)). A card posted before
+  the upgrade keeps the old behaviour until its review is over.
 - A run waiting for a review could refuse an approval that named no gate with a 409, about a second after it
   parked. A late wakeup, for example after a host was stopped, ran the gate again for a moment. A wakeup that
   brings no decision now leaves the run alone, and no longer restarts the time its review is open.

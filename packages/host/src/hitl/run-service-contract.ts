@@ -4,7 +4,7 @@
  * reshaped without touching them.
  */
 
-import type { DecisionAttemptOutcome, RunView, ActingPrincipal } from "./types.js";
+import type { DecisionAttemptOutcome, ReviewOpening, RunView, ActingPrincipal } from "./types.js";
 import type { DelegatedHeader, RunAuthorityIdentity } from "../domain/run-authority-contract.js";
 import type { RunId, DagId, NodeId, NonEmptyString } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
@@ -38,6 +38,8 @@ export type GateReview = {
   readonly runId: RunId;
   readonly dagId: DagId;
   readonly nodeId: NodeId;
+  /** For the decision to name, so it cannot land on a later output at the same gate (ADR-0139). */
+  readonly opening: ReviewOpening;
   readonly prompt: NonEmptyString;
   readonly executesAs: ActingPrincipal;
   readonly output: unknown;

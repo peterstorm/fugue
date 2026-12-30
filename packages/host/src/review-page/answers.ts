@@ -8,6 +8,7 @@ export interface ShownReview {
   readonly runId: string;
   readonly dagId: string;
   readonly nodeId: string;
+  readonly opening: string;
   readonly prompt: string;
   readonly actsAs: string;
   readonly output: unknown;
@@ -71,9 +72,9 @@ const refusedOrUnreadable = (answer: HostAnswer): Refusal =>
 export const reviewOf = (answer: HostAnswer): { readonly kind: "shown"; readonly review: ShownReview } | Refusal => {
   const data = dataOf(answer);
   if (data === undefined || !("output" in data)) return refusedOrUnreadable(answer);
-  const { runId, dagId, nodeId, prompt, actsAs, output } = data;
-  return typeof runId === "string" && typeof dagId === "string" && typeof nodeId === "string" && typeof prompt === "string" && typeof actsAs === "string"
-    ? { kind: "shown", review: { runId, dagId, nodeId, prompt, actsAs, output } }
+  const { runId, dagId, nodeId, opening, prompt, actsAs, output } = data;
+  return typeof runId === "string" && typeof dagId === "string" && typeof nodeId === "string" && typeof opening === "string" && typeof prompt === "string" && typeof actsAs === "string"
+    ? { kind: "shown", review: { runId, dagId, nodeId, opening, prompt, actsAs, output } }
     : UNREADABLE;
 };
 
@@ -82,9 +83,10 @@ export const decisionAnswerOf = (answer: HostAnswer): { readonly kind: "recorded
   return outcome === "accepted" || outcome === "duplicate" ? { kind: "recorded" } : refusedOrUnreadable(answer);
 };
 
-/** Names the gate the reviewer read, so the decision cannot land on another one. A reroute back to the same gate is not told apart (ADR-0124). */
-export const decisionBodyOf = ({ nodeId }: ShownReview, decision: Decision): Readonly<Record<string, unknown>> => ({
+/** Names the review that was read, so the decision cannot land on another gate or a later output (ADR-0139). */
+export const decisionBodyOf = ({ nodeId, opening }: ShownReview, decision: Decision): Readonly<Record<string, unknown>> => ({
   nodeId,
+  opening,
   decision: decision.kind,
   ...(decision.kind === "reject" ? { reason: decision.reason } : {}),
 });

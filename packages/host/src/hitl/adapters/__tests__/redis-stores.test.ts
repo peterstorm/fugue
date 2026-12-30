@@ -1447,12 +1447,38 @@ describe("RedisDecisionStore", () => {
     const store = createRedisDecisionStore(fakeRedis(), TENANT, cfg);
     const first = await store.preparePending(runId, nodeId);
     expect(first.ok && first.value.kind).toBe("notification-required");
-    if (!first.ok || first.value.kind !== "notification-required") return;
+    if (!first.ok) return;
     // A delivery failure leaves the same durable state retriable.
     expect(await store.preparePending(runId, nodeId)).toEqual(first);
     expect(await store.markNotified(runId, nodeId, first.value.opening)).toEqual(ok(true));
     const second = await store.preparePending(runId, nodeId);
-    expect(second).toEqual(ok({ kind: "notified" }));
+    expect(second).toEqual(ok({ kind: "notified", opening: first.value.opening }));
+  });
+
+  it("answers the opening a gate is in, delivered or not, and none before it opens or once it is closed", async () => {
+    const store = createRedisDecisionStore(fakeRedis(), TENANT, cfg);
+    expect(await store.getOpening(runId, nodeId)).toEqual(ok(null));
+    const opened = await store.preparePending(runId, nodeId);
+    if (!opened.ok) throw new Error("the gate opens");
+    const { opening } = opened.value;
+    expect(await store.getOpening(runId, nodeId)).toEqual(ok(opening));
+    await store.markNotified(runId, nodeId, opening);
+    expect(await store.getOpening(runId, nodeId)).toEqual(ok(opening));
+    await store.close(runId, nodeId);
+    expect(await store.getOpening(runId, nodeId)).toEqual(ok(null));
+  });
+
+  it.each(["", "opening-1", "notified:", "notification-required:"])("a pending marker that names no opening (%j) is an error to every reader", async (marker) => {
+    const { redis, seed } = seedableRedis();
+    seed(`fugue:tenant-a:hitl:pending:${runId}\x1f${nodeId}`, marker);
+    const store = createRedisDecisionStore(redis, TENANT, cfg);
+    expect(await store.getOpening(runId, nodeId)).toMatchObject({ ok: false, error: { kind: "internal-invariant-violated" } });
+    expect(await store.preparePending(runId, nodeId)).toMatchObject({ ok: false, error: { kind: "internal-invariant-violated" } });
+  });
+
+  it("an opening that Redis cannot answer is an error, not a closed gate", async () => {
+    const redis: HitlRedisPort = { ...fakeRedis(), get: async () => err({ kind: "redis-unavailable", operation: "GET" }) };
+    expect(await createRedisDecisionStore(redis, TENANT, cfg).getOpening(runId, nodeId)).toEqual(err({ kind: "redis-unavailable", operation: "GET" }));
   });
 
   it("a decision that names an opening is written at that one alone, whether or not its review was marked delivered", async () => {
@@ -1782,9 +1808,9 @@ describe("HITL stores — cross-tenant isolation (SECURITY: AD-4 / FR-013 / SC-0
     // cannot be deduplicated against A's matching ids.
     const aFirst = await a.preparePending(runId, nodeId);
     expect(aFirst.ok && aFirst.value.kind).toBe("notification-required");
-    if (!aFirst.ok || aFirst.value.kind !== "notification-required") return;
+    if (!aFirst.ok) return;
     expect(await a.markNotified(runId, nodeId, aFirst.value.opening)).toEqual(ok(true));
-    expect(await a.preparePending(runId, nodeId)).toEqual(ok({ kind: "notified" }));
+    expect(await a.preparePending(runId, nodeId)).toEqual(ok({ kind: "notified", opening: aFirst.value.opening }));
     const bMark = await b.preparePending(runId, nodeId);
     expect(bMark.ok && bMark.value.kind).toBe("notification-required");
 

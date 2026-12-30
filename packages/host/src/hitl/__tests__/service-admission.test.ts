@@ -144,6 +144,7 @@ describe("createHitlRunService — admission I/O", () => {
       preparePending: unused,
       markNotified: unused,
       resolvePending: unused,
+      getOpening: unused,
       getDecision: unused,
       clear: unused,
       close: unused,

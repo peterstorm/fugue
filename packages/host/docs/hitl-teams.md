@@ -62,7 +62,7 @@ the gate (ADR-0123):
 
 ```jsonc
 { "ok": true, "runId": "…", "data": { "runId": "…", "dagId": "…", "nodeId": "review",
-  "prompt": "…", "executesAs": { /* … */ }, "output": { /* whole */ } } }
+  "opening": "…", "prompt": "…", "executesAs": { /* … */ }, "output": { /* whole */ } } }
 ```
 
 `data` also has `actsAs`, the acting principal in words. The route needs the same
@@ -84,9 +84,18 @@ The Teams card and the review page offer approve and reject only. To approve an 
 output or to send the run back to another node, use this endpoint: both need more than a
 button can carry, and an edited output is checked against the node's schema.
 
-Add `"nodeId": "review"` to say which gate the decision is meant for. If the run now
-waits at another gate, the answer is 409 and nothing is decided. Without it, the
-decision goes to the current gate.
+Add the `nodeId` and `opening` that `GET /runs/:runId/review` answered, to say which review
+the decision was made on:
+
+```jsonc
+{ "decision": "approve", "nodeId": "review", "opening": "…" }
+```
+
+If that review is over, the answer is 409 and nothing is decided. This matters after a
+reroute: the run can come back to the same gate with a new output, and a decision made on the
+old one must not count for it. The Teams card and the review page always say which review they
+show (ADR-0139). With `nodeId` alone the decision goes to whichever review is open at that
+gate, and with neither to the current gate.
 
 ## Configuration
 
@@ -151,6 +160,7 @@ To try all of it against a throwaway Keycloak and a real browser, run
 | "The host did not accept your sign-in" | The token lacks the audience or an Entra claim (the host's log says which), or the sign-in has ended at the realm (the host logs nothing; signing in again is enough) |
 | "The sign-in could not be completed" | The text after it says why: `invalid_grant` and the like come from the realm; "does not allow this page" usually means that the client's web origins do not list the host |
 | "nothing waiting for review now" | The run was decided, or has moved on |
+| "This review is no longer open" | Somebody decided it, or the run was sent back while the page was open. Read it again: a new review may be waiting |
 
 ## Provisioning the Bot Framework transport (in-Teams buttons)
 

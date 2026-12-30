@@ -5,7 +5,7 @@ import { rejectionOf } from "../answers.js";
 import { createReviewPage, decisionFormOf, type PageState } from "../page.js";
 
 const PAGE = "https://fugue.example/base/review";
-const REVIEW = { runId: "run-1", dagId: "call-list", nodeId: "review", prompt: "Send it?", actsAs: "Acts as agent x.", output: { calls: ["Carelink"] } };
+const REVIEW = { runId: "run-1", dagId: "call-list", nodeId: "review", opening: "opening-1", prompt: "Send it?", actsAs: "Acts as agent x.", output: { calls: ["Carelink"] } };
 const SHOWN: Reply = [200, { ok: true, data: REVIEW }];
 const RECORDED: Reply = [200, { ok: true, data: { outcome: "accepted" } }];
 
@@ -157,15 +157,15 @@ describe("reading", () => {
 describe("deciding", () => {
   const bodyOf = ({ init }: Sent): unknown => JSON.parse(String(init.body));
 
-  it("a decision names the gate that was read", async () => {
+  it("a decision names the review that was read", async () => {
     const t = await signedIn({ host: [SHOWN, RECORDED] });
     await t.page.decide(REVIEW, { kind: "approve" });
     expect(t.shown()).toEqual({ kind: "decided", decision: "approve" });
     expect(t.sent.at(-1)?.url).toBe("https://fugue.example/base/runs/run-1/approve");
-    expect(bodyOf(t.sent.at(-1)!)).toEqual({ nodeId: "review", decision: "approve" });
+    expect(bodyOf(t.sent.at(-1)!)).toEqual({ nodeId: "review", opening: "opening-1", decision: "approve" });
 
     await t.page.decide(REVIEW, REJECTION);
-    expect(bodyOf(t.sent.at(-1)!)).toEqual({ nodeId: "review", decision: "reject", reason: "Wrong list" });
+    expect(bodyOf(t.sent.at(-1)!)).toEqual({ nodeId: "review", opening: "opening-1", decision: "reject", reason: "Wrong list" });
   });
 
   it("a token spent while reading is renewed first, once; a renewal the realm refuses asks for a sign-in", async () => {
@@ -218,10 +218,10 @@ describe("deciding", () => {
     expect(t.shown()).toEqual({ kind: "decided", decision: "approve" });
   });
 
-  it("a gate decided by someone else is not reported as recorded", async () => {
+  it("a decision refused because its review is over is not reported as recorded, nor as if nothing were waiting", async () => {
     const t = await signedIn({ host: [SHOWN, [409, {}]] });
     await t.page.decide(REVIEW, { kind: "approve" });
-    expect(t.shown()).toMatchObject({ kind: "stopped", next: "read-again" });
+    expect(t.shown()).toMatchObject({ kind: "stopped", text: expect.stringContaining("no longer open"), next: "read-again" });
   });
 });
 

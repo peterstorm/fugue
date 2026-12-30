@@ -90,11 +90,8 @@ export const approvalServiceOver = (record: RunMetadata | null, options: Approva
   const decisions = createRedisDecisionStore(createInMemoryHitlRedis().redis, TENANT, { ttlSec: 3_600 });
   const silent = () => {};
   const openGates = options.openGates ?? gatesOf(record);
-  const openingAt = async (nodeId: string): Promise<ReviewOpening> => {
-    const pending = unwrap(await decisions.preparePending(record?.runId ?? ("run-1" as RunId), nodeId as NodeId));
-    if (pending.kind !== "notification-required") throw new Error("this fixture marks no review delivered");
-    return pending.opening;
-  };
+  const openingAt = async (nodeId: string): Promise<ReviewOpening> =>
+    unwrap(await decisions.preparePending(record?.runId ?? ("run-1" as RunId), nodeId as NodeId)).opening;
   const service = createHitlRunService({
     runStore: storeOf(record),
     runQueue: { enqueue: async () => ok(undefined), isHeld: async () => ok(false) },

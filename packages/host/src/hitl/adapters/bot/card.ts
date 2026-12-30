@@ -1,7 +1,7 @@
 /**
  * Bot Framework Adaptive Card builders (ADR-0060): the in-Teams review UX.
  * `Action.Execute` buttons POST back to the bot endpoint with our `verb` and
- * the `(runId, nodeId)` they resolve. The card text is the shared notification
+ * the gate and the opening of it they resolve. The card text is the shared notification
  * content; this module adds only the bot's controls.
  */
 
@@ -18,6 +18,7 @@ interface ReviewActionData {
   readonly verb: typeof REVIEW_VERB;
   readonly runId: string;
   readonly nodeId: string;
+  readonly opening: string;
   readonly decision: "approve" | "reject";
 }
 
@@ -33,14 +34,14 @@ export const buildReviewCard = (n: ReviewNotification, page?: ReviewPageLink): u
         title: "Approve",
         style: "positive",
         verb: REVIEW_VERB,
-        data: { verb: REVIEW_VERB, runId: n.runId, nodeId: n.nodeId, decision: "approve" } satisfies ReviewActionData,
+        data: { verb: REVIEW_VERB, runId: n.runId, nodeId: n.nodeId, opening: n.opening, decision: "approve" } satisfies ReviewActionData,
       },
       {
         type: "Action.Execute",
         title: "Reject",
         style: "destructive",
         verb: REVIEW_VERB,
-        data: { verb: REVIEW_VERB, runId: n.runId, nodeId: n.nodeId, decision: "reject" } satisfies ReviewActionData,
+        data: { verb: REVIEW_VERB, runId: n.runId, nodeId: n.nodeId, opening: n.opening, decision: "reject" } satisfies ReviewActionData,
       },
       ...(page === undefined ? [] : [openReviewAction(page(n.runId))]),
     ],

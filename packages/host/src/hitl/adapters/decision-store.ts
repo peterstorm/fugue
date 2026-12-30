@@ -85,25 +85,16 @@ interface RedisDecisionStoreConfig {
   readonly ttlSec: number;
 }
 
-const NOTIFICATION_REQUIRED_PREFIX = "notification-required:";
-const NOTIFIED_PREFIX = "notified:";
+const PENDING_KINDS = ["notification-required", "notified"] as const satisfies readonly PendingReview["kind"][];
 
-const notificationRequired = (opening: ReviewOpening): string => `${NOTIFICATION_REQUIRED_PREFIX}${opening}`;
-const notified = (opening: ReviewOpening): string => `${NOTIFIED_PREFIX}${opening}`;
+const markerOf = (kind: PendingReview["kind"], opening: ReviewOpening): string => `${kind}:${opening}`;
 
-const parsePendingReview = (raw: string): Result<PendingReview, HostError> => {
-  if (raw.startsWith(NOTIFICATION_REQUIRED_PREFIX)) {
-    const opening = parseReviewOpening(raw.slice(NOTIFICATION_REQUIRED_PREFIX.length));
-    if (opening.ok) return ok({ kind: "notification-required", opening: opening.value }); // unread-failure: refused below as a corrupt marker
-  }
-  if (raw.startsWith(NOTIFIED_PREFIX) && raw.length > NOTIFIED_PREFIX.length) {
-    return ok({ kind: "notified" });
-  }
-  return err({
-    kind: "internal-invariant-violated",
-    message: "corrupt pending-review notification state",
-    context: {},
-  });
+const parsePendingReview = (raw: string, runId: RunId, nodeId: NodeId): Result<PendingReview, HostError> => {
+  const kind = PENDING_KINDS.find((candidate) => raw.startsWith(`${candidate}:`));
+  const opening = parseReviewOpening(kind === undefined ? undefined : raw.slice(kind.length + 1));
+  return kind !== undefined && opening.ok
+    ? ok({ kind, opening: opening.value })
+    : err({ kind: "internal-invariant-violated", message: `corrupt pending-review marker for '${runId}/${nodeId}'`, context: { runId, nodeId } });
 };
 
 interface GateKeyspace {
@@ -153,7 +144,7 @@ const preparePending = async (
   const key = pendingKey(tenant, runId, nodeId);
   for (;;) {
     const opening = crypto.randomUUID() as string as ReviewOpening;
-    const created = await redis.setNx(key, notificationRequired(opening), expiry);
+    const created = await redis.setNx(key, markerOf("notification-required", opening), expiry);
     if (!created.ok) return err(created.error);
     if (created.value) return ok({ kind: "notification-required", opening });
 
@@ -162,8 +153,16 @@ const preparePending = async (
     // A concurrent post-commit clear can remove the marker between SET NX
     // and GET. Retry creation rather than returning an impossible state.
     if (existing.value === null) continue;
-    return parsePendingReview(existing.value);
+    return parsePendingReview(existing.value, runId, nodeId);
   }
+};
+
+const getOpening = async ({ redis, tenant }: GateKeyspace, runId: RunId, nodeId: NodeId): Promise<Result<ReviewOpening | null, HostError>> => {
+  const marker = await redis.get(pendingKey(tenant, runId, nodeId));
+  if (!marker.ok) return err(marker.error);
+  if (marker.value === null) return ok(null);
+  const pending = parsePendingReview(marker.value, runId, nodeId);
+  return pending.ok ? ok(pending.value.opening) : pending;
 };
 
 /** Mark the gate notified, only while it is still in `opening` (compare-and-set). */
@@ -174,7 +173,7 @@ const markNotified = (
   opening: ReviewOpening,
 ): Promise<Result<boolean, HostError>> => {
   const key = pendingKey(tenant, runId, nodeId);
-  return redis.setIfValue(key, notificationRequired(opening), key, notified(opening), expiry);
+  return redis.setIfValue(key, markerOf("notification-required", opening), key, markerOf("notified", opening), expiry);
 };
 
 /** Publish the whole decision, first writer wins, at a gate still pending (AD-9), in `opening` when one is named. */
@@ -194,7 +193,7 @@ const resolvePending = async (
     pendingKey(keyspace.tenant, runId, nodeId),
     decisionKey(keyspace.tenant, runId, nodeId),
     encoded.value,
-    { ...keyspace.expiry, ...(opening === undefined ? {} : { guardIn: [notificationRequired(opening), notified(opening)] }) },
+    { ...keyspace.expiry, ...(opening === undefined ? {} : { guardIn: PENDING_KINDS.map((kind) => markerOf(kind, opening)) }) },
   );
   if (!resolved.ok) return err(resolved.error);
   // Another writer won: answer with its decision as stored. A gate consumed
@@ -241,6 +240,7 @@ export const createRedisDecisionStore = (
     preparePending: (runId, nodeId) => preparePending(keyspace, runId, nodeId),
     markNotified: (runId, nodeId, opening) => markNotified(keyspace, runId, nodeId, opening),
     resolvePending: (runId, nodeId, decision, opening) => resolvePending(keyspace, runId, nodeId, decision, opening),
+    getOpening: (runId, nodeId) => getOpening(keyspace, runId, nodeId),
     getDecision: (runId, nodeId) => readDecision(keyspace, runId, nodeId),
     clear: (runId, nodeId) => clearGate(keyspace, runId, nodeId),
     close: (runId, nodeId) => closeGate(keyspace, runId, nodeId),

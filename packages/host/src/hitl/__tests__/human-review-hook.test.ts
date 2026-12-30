@@ -68,6 +68,7 @@ const decisionStore = (overrides: Partial<DecisionStorePort> = {}): DecisionStor
   async preparePending() { return ok({ kind: "notification-required", opening: OPENING }); },
   async markNotified() { return ok(true); },
   async resolvePending() { return ok({ kind: "not-pending" }); },
+  async getOpening() { return ok(OPENING); },
   async getDecision() { return ok(null); },
   async clear() { return ok(undefined); },
   async close() { return ok("undecided"); },
@@ -169,7 +170,7 @@ describe("makeOnHumanReview", () => {
     const decisions = decisionStore({
       async preparePending() {
         return ok(delivered
-          ? { kind: "notified" }
+          ? { kind: "notified", opening: OPENING }
           : { kind: "notification-required", opening: OPENING });
       },
       async markNotified() { delivered = true; return ok(true); },
@@ -188,7 +189,7 @@ describe("makeOnHumanReview", () => {
     const decisions = decisionStore({
       async preparePending() {
         return ok(delivered
-          ? { kind: "notified" }
+          ? { kind: "notified", opening: OPENING }
           : { kind: "notification-required", opening: OPENING });
       },
       async markNotified() { delivered = true; return ok(true); },

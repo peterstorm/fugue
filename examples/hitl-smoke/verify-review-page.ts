@@ -11,7 +11,9 @@
  *      the run fails;
  *   4. the decided run says that nothing is waiting;
  *   5. an outsider is refused, then signs in as the reviewer and reads it;
- *   6. a sign-in answer this tab did not ask for is refused.
+ *   6. a run is sent back while its review is open: the open page decides nothing,
+ *      and the new review does (ADR-0139);
+ *   7. a sign-in answer this tab did not ask for is refused.
  *
  * Any script error or blocked request on the page fails the check.
  *
@@ -58,6 +60,19 @@ const runReaches = async (runId: string, wanted: string): Promise<void> => {
     await Bun.sleep(200);
   }
   throw new Error(`run ${runId} is '${String(last)}', not '${wanted}'`);
+};
+
+/** The opening of the review a run waits at, once it is another than `before`. */
+const openingAfter = async (runId: string, before?: string): Promise<string> => {
+  for (let i = 0; i < 100; i++) {
+    const response = await fetch(`${BASE}/runs/${runId}/review`, { headers: ADMIN });
+    const body: unknown = await response.json();
+    const opening = isRecord(body) && isRecord(body.data) ? body.data.opening : undefined;
+    if (response.ok && typeof opening === "string" && opening !== before) return opening;
+    if (!response.ok && response.status !== 409) throw new Error(`reading the review of ${runId} → HTTP ${response.status}`);
+    await Bun.sleep(200);
+  }
+  throw new Error(`run ${runId} opened no new review`);
 };
 
 const parkedRun = async (): Promise<string> => {
@@ -148,6 +163,20 @@ try {
   await heading(narrow, /^Approve this refund\?/);
   check((await narrow.evaluate("document.documentElement.scrollWidth <= innerWidth")) === true, "the review fits a phone");
   await shot(narrow, "phone-dark");
+
+  const read = await openingAfter(third);
+  await hostData(`/runs/${third}/approve`, { method: "POST", body: JSON.stringify({ decision: "reroute", targetNodeId: "draft" }) });
+  const reopened = await openingAfter(third, read);
+  await narrow.getByRole("button", { name: "Approve" }).click();
+  await narrow.getByText("This review is no longer open").waitFor();
+  check((await openingAfter(third)) === reopened, "a review left open while its run was sent back decides nothing");
+  await narrow.goto("about:blank");
+  await narrow.goto(reviewUrl(third));
+  await heading(narrow, /^Approve this refund\?/);
+  await narrow.getByRole("button", { name: "Approve" }).click();
+  await heading(narrow, "Approved");
+  await runReaches(third, "completed");
+  check(true, "the new review is decided on its own page");
 
   await narrow.goto("about:blank");
   await narrow.goto(`${BASE}/review#state=forged&code=forged`);
