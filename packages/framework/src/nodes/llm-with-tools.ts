@@ -7,11 +7,13 @@ import type {
   ConversationCachePolicy,
   LlmClient,
   SendWithToolsRequest,
-  ToolDef,
+  AnyToolDef,
 } from "../types/llm.js";
 import { type Result, ok } from "../types/result.js";
 import { resourceName } from "../types/freshness.js";
 import { stableHash } from "../shared/hash.js";
+import { hasEffect } from "../shared/repeat-declaration.js";
+import { ensureToolEffects } from "../llm/tools.js";
 import { nodeId } from "../types/ids.js";
 import { computePromptHash } from "../prompts/hash.js";
 import { runLlmCallPipeline } from "./llm-pipeline.js";
@@ -29,7 +31,7 @@ interface LlmWithToolsNodeConfigBase<I, O> {
   readonly inputSchema: z.ZodType<I>;
   readonly outputSchema: z.ZodType<O>;
   readonly model: string;
-  readonly tools: readonly ToolDef<unknown, unknown>[];
+  readonly tools: readonly AnyToolDef[];
   readonly toolChoice?: SendWithToolsRequest<O>["toolChoice"];
   /** Cap on tool-use turns. Default 10. */
   readonly maxIterations?: number;
@@ -43,6 +45,7 @@ interface LlmWithToolsNodeConfigBase<I, O> {
    * Override the cache key (default hashes the user message and input). The
    * model, system prompt, thinking, output schema and tool settings are always
    * added; the user message is not, so a custom key must cover `buildUser`.
+   * Refused when a tool has an effect: such a node's answers are not cached.
    */
   readonly computeCacheKey?: (input: I) => string;
   /** Disable the FR-021 validation retry. Default `false` (one retry). */
@@ -92,11 +95,21 @@ export type LlmWithToolsNodeDef<I, O> =
     readonly promptName?: string;
   };
 
-/** Like `createLlmNode`, but via `sendWithTools` so the model can call tools before answering. */
+/**
+ * Like `createLlmNode`, but via `sendWithTools` so the model can call tools
+ * before answering. When a tool writes or makes an external call, the node does
+ * not use the Response Cache: a cached answer would say that something was done
+ * without doing it (ADR-0140).
+ */
 export const createLlmWithToolsNode = <I, O>(
   config: LlmWithToolsNodeConfig<I, O>,
 ): LlmWithToolsNodeDef<I, O> => {
   const id = nodeId(config.id);
+  ensureToolEffects(config.tools);
+  const acts = config.tools.some(({ sideEffects }) => hasEffect(sideEffects));
+  if (acts && config.computeCacheKey !== undefined) {
+    throw new Error(`Node '${id}' has a tool with an effect, so its answers are not cached; remove computeCacheKey`);
+  }
   // `prompts` is opt-in (not in `requires`); the registry entry wins when present.
   const systemPromptFrom = (prompts: PromptAccess | null): string =>
     (config.promptName ? prompts?.get(`${config.promptName}-system`) : undefined) ||
@@ -135,12 +148,13 @@ export const createLlmWithToolsNode = <I, O>(
 
       const userMessage = config.buildUser(input);
 
-      const cacheKey =
-        config.computeCacheKey?.(input) ??
-        `${config.id}:${stableHash({
-          user: userMessage,
-          input,
-        })}`;
+      const cacheKey = acts
+        ? null
+        : config.computeCacheKey?.(input) ??
+          `${config.id}:${stableHash({
+            user: userMessage,
+            input,
+          })}`;
 
       return runLlmCallPipeline(
         {

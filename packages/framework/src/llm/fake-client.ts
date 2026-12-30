@@ -14,7 +14,7 @@ import type {
 import type { TokenUsage } from "../types/token-usage.js";
 import { NO_TOKENS, addUsage, tokensOnly } from "../types/token-usage.js";
 import type { NodeContext } from "../types/node.js";
-import { ensureToolNames } from "./tools.js";
+import { ensureToolEffects, ensureToolNames } from "./tools.js";
 import {
   dispatchToolCallsWithSpans,
   type ToolCall,
@@ -259,6 +259,7 @@ export class FakeLlmClient implements LlmClient {
 
     try {
       ensureToolNames(req.tools);
+      ensureToolEffects(req.tools);
     } catch (e) {
       return err({ kind: "validation", nodeId, message: safeErrorMessage(e) });
     }
@@ -362,7 +363,7 @@ export class FakeLlmClient implements LlmClient {
           (spec as FakeToolUseTurn).calls,
           req.tools,
           ctx,
-          { model: req.model },
+          { nodeId, model: req.model },
         );
       } catch (error) {
         // Tool execution failures are already per-call is_error results;

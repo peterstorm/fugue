@@ -137,6 +137,9 @@ export type {
   KeyedSideEffects,
   UnkeyedSideEffects,
   ModelCallSideEffects,
+  ToolSideEffects,
+  KeyedToolSideEffects,
+  UnkeyedToolSideEffects,
 } from "./side-effects.js";
 
 // ── Confidence types ──────────────────────────────────────────────────────

@@ -30,13 +30,13 @@ interface ExternalCall {
   readonly resource: ResourceName;
 }
 
-// A node can run again after its effect happened: a retry, or a resume after a
-// crash. So an effect declares one of these two; `defineDag` refuses an effect with neither or both.
+// A node or a tool can run again after its effect happened: a retry, or a resume
+// after a crash. So an effect declares one of these two; neither or both is refused.
 
 interface Keyed<I> {
   /**
    * Names the command, from the input alone, so that a repeat has the same key.
-   * The node reads it, scoped by the framework, as `ctx.idempotencyKey` and
+   * The node or tool reads it, scoped by the framework, as `ctx.idempotencyKey` and
    * passes it to the system that deduplicates (ADR-0118).
    */
   readonly idempotencyKey: (input: I) => string;
@@ -78,3 +78,20 @@ export type SideEffectProfile<I = unknown, O = unknown> =
   | KeyedSideEffects<I, O>
   | UnkeyedSideEffects<I, O>
   | ModelCallSideEffects;
+
+type ToolEffect = { readonly kind: "writes"; readonly resource: ResourceName } | ExternalCall;
+
+/** An effect of a tool that a model calls; the tool receives `ctx.idempotencyKey`. */
+export type KeyedToolSideEffects<I = unknown> = ToolEffect & Keyed<I>;
+
+/** A tool's profile without a key: no effect, or one that is harmless to repeat. */
+export type UnkeyedToolSideEffects =
+  | { readonly kind: "none"; readonly resource?: never; readonly idempotencyKey?: never; readonly safeToRepeat?: never }
+  | { readonly kind: "reads"; readonly resource: ResourceName; readonly idempotencyKey?: never; readonly safeToRepeat?: never }
+  | (ToolEffect & SafeToRepeat);
+
+/**
+ * What a tool that a model calls does outside. A node's profile (ADR-0118)
+ * without the freshness extractors: a tool has no place in the run's event log.
+ */
+export type ToolSideEffects<I = unknown> = KeyedToolSideEffects<I> | UnkeyedToolSideEffects;

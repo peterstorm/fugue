@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { tool } from "../llm/tools.js";
 import type { LlmClient } from "../types/llm.js";
 import type { NodeId } from "../types/ids.js";
 import { err } from "../types/result.js";
@@ -30,3 +32,14 @@ export const stubLlmClient: LlmClient = {
     }),
   sendWithTools: stubSendWithTools,
 };
+
+/** A tool without effects that says whether an id was found. */
+export const lookupTool = (name: string, run: (input: { id: string }) => Promise<{ found: boolean }>) =>
+  tool({
+    name,
+    description: "test tool",
+    inputSchema: z.object({ id: z.string() }),
+    outputSchema: z.object({ found: z.boolean() }),
+    sideEffects: { kind: "none" },
+    run,
+  });

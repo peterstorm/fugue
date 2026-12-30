@@ -19,8 +19,11 @@ export interface LlmPipelineConfig<O> {
   readonly behaviour: ResolvedLlmBehaviour;
   readonly outputSchema: z.ZodType<O>;
   readonly prompts: { readonly system: string; readonly user: string };
-  /** The caller's key; the pipeline adds the behaviour (`responseCacheKey`). */
-  readonly cacheKey: string;
+  /**
+   * The caller's key; the pipeline adds the behaviour (`responseCacheKey`).
+   * `null` leaves the Response Cache out: a stored answer would skip an effect.
+   */
+  readonly cacheKey: string | null;
   readonly disableValidationRetry?: boolean | undefined;
   readonly promptName?: string | undefined;
   /** The declared prompt-cache policy, stamped on the span and checked for inertness. */
@@ -33,7 +36,7 @@ export interface LlmPipelineConfig<O> {
  * `computeCacheKey`. It forms one fixed-length suffix, so no choice of caller
  * key and model name can spell another pair's key.
  */
-const responseCacheKey = <O>({ cacheKey, behaviour }: LlmPipelineConfig<O>): string =>
+const responseCacheKey = (cacheKey: string, behaviour: ResolvedLlmBehaviour): string =>
   `${cacheKey}:${stableHash(behaviour)}`;
 
 /** The call-strategy seam (`sendStructured` or `sendWithTools`); the caller closes over client, prompts and ctx. */
@@ -48,11 +51,13 @@ export const runLlmCallPipeline = async <O>(
   callFn: LlmCallFn<O>,
   ctx: NodeContext,
 ): Promise<Result<O, FrameworkError>> => {
-  const cacheKey = responseCacheKey(config);
+  const cached = ctx.cache && config.cacheKey !== null
+    ? { store: ctx.cache, key: responseCacheKey(config.cacheKey, config.behaviour) }
+    : null;
 
-  if (ctx.cache) {
+  if (cached) {
     try {
-      const lookup = await ctx.cache.get(cacheKey);
+      const lookup = await cached.store.get(cached.key);
       if (lookup.hit) {
         const parsed = config.outputSchema.safeParse(lookup.value);
         if (parsed.success) return ok(parsed.data);
@@ -62,7 +67,7 @@ export const runLlmCallPipeline = async <O>(
       }
     } catch (e) {
       ctx.logger.warn(
-        `[${config.nodeId}] Cache read failed (cacheKey=${cacheKey}): ${e instanceof Error ? e.message : e}`,
+        `[${config.nodeId}] Cache read failed (cacheKey=${cached.key}): ${e instanceof Error ? e.message : e}`,
       );
     }
   }
@@ -138,9 +143,9 @@ export const runLlmCallPipeline = async <O>(
   const output = llmResponse.output as O;
 
   // No per-call TTL: expiry belongs to the adapter (per-DAG cacheTtlMs).
-  if (ctx.cache) {
+  if (cached) {
     try {
-      const setResult = await ctx.cache.set(cacheKey, output);
+      const setResult = await cached.store.set(cached.key, output);
       if (!setResult.ok) {
         ctx.logger.warn(
           `[${config.nodeId}] Cache write failed: ${setResult.error.kind === "cache-error" ? setResult.error.message : String(setResult.error)}`,

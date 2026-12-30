@@ -1,23 +1,28 @@
 import type { NodeContext } from "../types/node.js";
-import type { ToolDef, ToolContext } from "../types/llm.js";
-import { nodeId } from "../types/ids.js";
-import { withToolSpan, setToolIoAttributes } from "./spans.js";
+import type { AnyToolDef, ToolContext } from "../types/llm.js";
+import type { ToolSideEffects } from "../types/side-effects.js";
+import { nodeId, type NodeId } from "../types/ids.js";
+import { formatFrameworkError } from "../types/errors.js";
+import { toolIdempotencyKeyFor } from "../shared/idempotency-key.js";
+import { withToolSpan, setToolEffectAttributes, setToolIoAttributes } from "./spans.js";
 import { dispatchEvent } from "../observer/dispatch.js";
 
 /**
- * Tools are typed against `ToolContext` (`TypedNodeContext<["llm"]>`) but the
- * client hands over a wide `NodeContext`; the cast is sound only when the node
- * declares `requires: ["llm"]`, so a null `ctx.llm` fails here with a clear
- * message instead of as a `null.method()` crash deep inside a tool.
+ * Tools are typed against `ToolContext` but the client hands over a wide
+ * `NodeContext`; the cast is sound only when the node declares
+ * `requires: ["llm"]`, so a null `ctx.llm` fails here with a clear message
+ * instead of as a `null.method()` crash deep inside a tool. The key replaces the
+ * one a hand-written node may hold for its own effect: two effects with one key
+ * would be taken for the same command.
  */
-const asToolContext = (ctx: NodeContext): ToolContext => {
+const asToolContext = (ctx: NodeContext, idempotencyKey: string | undefined): ToolContext<ToolSideEffects<never>> => {
   if (!ctx.llm) {
     throw new Error(
       `dispatchToolCallsWithSpans: ctx.llm is null for run '${ctx.runId}'. ` +
         `The LLM-with-tools node must declare requires: ["llm"].`,
     );
   }
-  return ctx as ToolContext;
+  return { ...ctx, idempotencyKey } as ToolContext<ToolSideEffects<never>>;
 };
 
 export interface ToolCall {
@@ -44,14 +49,17 @@ const errResult = (
 });
 
 /**
- * Run a single tool call through Zod input validation, execution, and Zod
- * output validation. Failures at any stage become an `is_error` result rather
- * than aborting the run, so the model can recover or apologize.
+ * Run a single tool call through Zod input validation, its idempotency key,
+ * execution, and Zod output validation. Failures at any stage become an
+ * `is_error` result rather than aborting the run, so the model can recover or
+ * apologize. That includes an unusable key: the model chose the input it is
+ * made from, and the effect is not performed.
  */
 export async function dispatchToolCall(
   call: ToolCall,
-  tools: readonly ToolDef<any, any>[],
+  tools: readonly AnyToolDef[],
   ctx: NodeContext,
+  caller: NodeId,
 ): Promise<ToolDispatchResult> {
   const tool = tools.find((t) => t.name === call.name);
   if (!tool) return errResult(call, `unknown_tool: ${call.name}`);
@@ -61,12 +69,23 @@ export async function dispatchToolCall(
     return errResult(call, `invalid_input: ${inputParse.error.message}`);
   }
 
+  // The tool's own schema parsed it, so it is the input its functions take.
+  const input = inputParse.data as never;
+
+  const keyed = toolIdempotencyKeyFor(ctx, caller, tool, input);
+  if (!keyed.ok) {
+    const message = formatFrameworkError(keyed.error);
+    ctx.logger.warn(`[tool-dispatch] Tool '${call.name}' was not run: ${message}`);
+    return errResult(call, `invalid_idempotency_key: ${message}`);
+  }
+  setToolEffectAttributes(tool.sideEffects, keyed.value);
+
   // Outside the try: a null `ctx.llm` is an authoring error that must
   // propagate, not an is_error result the model would try to recover from.
-  const toolCtx = asToolContext(ctx);
+  const toolCtx = asToolContext(ctx, keyed.value);
 
   try {
-    const output = await tool.run(inputParse.data, toolCtx);
+    const output = await tool.run(input, toolCtx as never);
     const outputParse = tool.outputSchema.safeParse(output);
     if (!outputParse.success) {
       return errResult(call, `invalid_output: ${outputParse.error.message}`);
@@ -100,20 +119,20 @@ export async function dispatchToolCall(
   }
 }
 
-/** Dispatch a batch of tool calls in parallel, each under a TOOL span carrying its I/O. */
+/** Dispatch a batch of `opts.nodeId`'s tool calls in parallel, each under a TOOL span carrying its I/O. */
 export async function dispatchToolCallsWithSpans(
   calls: readonly ToolCall[],
-  tools: readonly ToolDef<any, any>[],
+  tools: readonly AnyToolDef[],
   ctx: NodeContext,
-  opts?: { readonly model?: string },
+  opts: { readonly nodeId: NodeId; readonly model?: string },
 ): Promise<ToolDispatchResult[]> {
   return Promise.all(
     calls.map((call) =>
       withToolSpan(
         ctx.tracer ?? null,
-        { toolName: call.name, toolCallId: call.id, model: opts?.model },
+        { toolName: call.name, toolCallId: call.id, model: opts.model },
         async () => {
-          const result = await dispatchToolCall(call, tools, ctx);
+          const result = await dispatchToolCall(call, tools, ctx, opts.nodeId);
           setToolIoAttributes(call.input, result.content, result.isError);
           return result;
         },

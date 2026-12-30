@@ -8,7 +8,7 @@ import * as fc from "fast-check";
 import { z } from "zod";
 import { InMemoryCheckpointer } from "../checkpoint/checkpointer.js";
 import { compileDagToMachine } from "../dag-runtime/machine.js";
-import { idempotencyKeyFor, mappedChildNamespace, type KeyScope } from "../dag-runtime/idempotency-key.js";
+import { idempotencyKeyFor, mappedChildNamespace, type KeyScope } from "../shared/idempotency-key.js";
 import { runDagStateful } from "../dag-runtime/run-dag-stateful.js";
 import type { DagMachineContext, DagPhase } from "../dag-runtime/types.js";
 import { defineDag, runDag } from "../executor/index.js";

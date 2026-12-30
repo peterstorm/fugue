@@ -141,7 +141,7 @@ describe("the Response Cache key covers the prompt under a custom computeCacheKe
 describe("the Response Cache key covers the rest of the call under a custom computeCacheKey", () => {
   const described = z.object({ answeredBy: z.string().describe("The model's own name.") });
   const search = (description: string, inputSchema: z.ZodType = z.unknown(), outputSchema: z.ZodType = z.unknown()) => tool({
-    name: toolName("search"), description, inputSchema, outputSchema, run: async () => "",
+    name: toolName("search"), description, inputSchema, outputSchema, sideEffects: { kind: "none" }, run: async () => "",
   });
   const custom = keyConfigs["custom computeCacheKey"];
   const plain = (over: Partial<Parameters<typeof createLlmNode<Input, z.infer<typeof OutputSchema>>>[0]> = {}) =>

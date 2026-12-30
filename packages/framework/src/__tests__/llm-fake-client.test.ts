@@ -287,6 +287,7 @@ describe("FakeLlmClient — FR-040 total guards (never a raw rejection)", () => 
         description: "d",
         inputSchema: z.object({}),
         outputSchema: z.object({}),
+        sideEffects: { kind: "none" },
         run: async () => ({}),
       }) as unknown as ToolDef<unknown, unknown>;
     const client = new FakeLlmClient(new Map(), {
@@ -365,6 +366,7 @@ describe("FakeLlmClient — FR-040 total guards (never a raw rejection)", () => 
       description: "always fails",
       inputSchema: z.object({}),
       outputSchema: z.object({ ok: z.number() }),
+      sideEffects: { kind: "none" },
       run: async () => {
         throw new Error("tool exploded");
       },
@@ -629,6 +631,7 @@ describe("FakeLlmClient — sendWithTools loop-exit branches", () => {
       description: "never finishes",
       inputSchema: z.object({}),
       outputSchema: z.object({ ok: z.number() }),
+      sideEffects: { kind: "none" },
       run: async () => ({ ok: 1 }),
     } as unknown as ToolDef<{}, { ok: number }>;
     const client = new FakeLlmClient(new Map(), {
@@ -741,6 +744,7 @@ describe("FakeLlmClient: scripted prompt-cache figures", () => {
       description: "d",
       inputSchema: z.object({}),
       outputSchema: z.object({}),
+      sideEffects: { kind: "none" },
       run: async () => ({}),
     };
 

@@ -10,11 +10,11 @@ import { usageOfError } from "../types/errors.js";
 import { logFrameworkWithoutThrowing } from "../logger.js";
 import type { NodeId, RunId, DagId } from "../types/ids.js";
 import { safeErrorMessage } from "../types/safe-error.js";
-import type { LlmResponse, ToolDef } from "../types/llm.js";
+import type { LlmResponse, AnyToolDef } from "../types/llm.js";
 import type { TokenUsage } from "../types/token-usage.js";
 import { NO_TOKENS, addUsage, totalTokens } from "../types/token-usage.js";
 import type { NodeContext } from "../types/node.js";
-import { ensureToolNames } from "./tools.js";
+import { ensureToolEffects, ensureToolNames } from "./tools.js";
 import {
   dispatchToolCallsWithSpans,
   type ToolCall,
@@ -45,7 +45,7 @@ interface ToolUseLoopConfig<O> {
   readonly nodeId: NodeId;
   readonly model: string;
   readonly schema: z.ZodType<O>;
-  readonly tools: readonly ToolDef<any, any>[];
+  readonly tools: readonly AnyToolDef[];
   readonly maxIterations: number;
   readonly deadlineMs?: number | undefined;
   readonly signal?: AbortSignal | undefined;
@@ -102,6 +102,7 @@ export const toolUseLoop = async <O>(
 ): Promise<Result<LlmResponse<O>, FrameworkError>> => {
   try {
     ensureToolNames(config.tools);
+    ensureToolEffects(config.tools);
   } catch (e) {
     return err({
       kind: "validation",
@@ -157,7 +158,7 @@ export const toolUseLoop = async <O>(
     // burned so far must still ride the typed error (FR-001).
     let results: Awaited<ReturnType<typeof dispatchToolCallsWithSpans>>;
     try {
-      results = await dispatchToolCallsWithSpans(t.toolCalls, config.tools, ctx, { model: config.model });
+      results = await dispatchToolCallsWithSpans(t.toolCalls, config.tools, ctx, { nodeId: config.nodeId, model: config.model });
     } catch (e) {
       return fail({
         kind: "node-crash",

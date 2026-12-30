@@ -8,6 +8,7 @@ export type {
   LlmResponse,
   SendWithToolsRequest,
   SingleShotCachePolicy,
+  AnyToolDef,
   ToolDef,
   ToolContext,
   ToolName,
@@ -25,7 +26,7 @@ export {
   plannedBreakpointCount,
 } from "./prompt-cache.js";
 export type { ToolDefInput } from "./tools.js";
-export { assertValidToolName, ensureToolNames, tool, toolName } from "./tools.js";
+export { assertValidToolName, ensureToolEffects, ensureToolNames, tool, toolName } from "./tools.js";
 export {
   withLlmSpan,
   withToolSpan,

@@ -19,6 +19,7 @@ const makeTool = (): ToolDef<unknown, unknown> => tool({
   description: "test tool",
   inputSchema: z.object({ id: z.string() }),
   outputSchema: z.object({ found: z.boolean() }),
+  sideEffects: { kind: "none" },
   run: async () => ({ found: true }),
 }) as ToolDef<unknown, unknown>;
 

@@ -36,7 +36,7 @@ import { emit } from "./emit.js";
 import { beginRunTelemetry, closeRootSpan, startRunSpan } from "./run-telemetry.js";
 import { type FreshnessIndex, InMemoryFreshnessIndex } from "./freshness-check.js";
 import type { ExecutionScope, ExecuteMappedChild, FanRuntime } from "./execution-scope.js";
-import { mappedChildNamespace } from "./idempotency-key.js";
+import { mappedChildNamespace } from "../shared/idempotency-key.js";
 import { fwLogger } from "../logger.js";
 import { bestEffort, bestEffortLog } from "./best-effort.js";
 import type { CompiledDagMachine } from "./machine.js";

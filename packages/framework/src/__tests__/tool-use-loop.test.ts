@@ -72,6 +72,12 @@ const errorOnTurn = (errorTurn: number): ToolLoopProvider => {
   };
 };
 
+const someTool = {
+  name: toolName("tool"), description: "t", inputSchema: z.object({}), outputSchema: z.string(), sideEffects: { kind: "none" as const }, run: async () => ok("r"),
+};
+
+const fiveTurns = { nodeId: N("n1"), model: "m", schema, tools: [someTool], maxIterations: 5 };
+
 describe("toolUseLoop", () => {
   test("hostile tool-name validation failures remain typed", async () => {
     const hostile = {
@@ -122,7 +128,7 @@ describe("toolUseLoop", () => {
   test("iteration limit exhausted → non-retriable error, carrying accumulated usage", async () => {
     const result = await toolUseLoop(
       infiniteToolProvider(), // 5 in / 5 out per turn
-      { nodeId: N("n1"), model: "m", schema, tools: [{ name: toolName("tool"), description: "t", inputSchema: z.object({}), outputSchema: z.string(), run: async () => ok("") }], maxIterations: 3 },
+      { nodeId: N("n1"), model: "m", schema, tools: [{ name: toolName("tool"), description: "t", inputSchema: z.object({}), outputSchema: z.string(), sideEffects: { kind: "none" }, run: async () => ok("") }], maxIterations: 3 },
       makeCtx(),
     );
     expect(result.ok).toBe(false);
@@ -160,7 +166,7 @@ describe("toolUseLoop", () => {
         nodeId: N("n1"),
         model: "m",
         schema,
-        tools: [{ name: toolName("tool"), description: "t", inputSchema: z.object({}), outputSchema: z.string(), run: async () => ok("") }],
+        tools: [{ name: toolName("tool"), description: "t", inputSchema: z.object({}), outputSchema: z.string(), sideEffects: { kind: "none" }, run: async () => ok("") }],
         maxIterations: 100,
         deadlineMs: 1200, // deadline at time 2200
         now: nowFn,
@@ -197,7 +203,7 @@ describe("toolUseLoop", () => {
         nodeId: N("n1"),
         model: "m",
         schema,
-        tools: [{ name: toolName("test_tool"), description: "t", inputSchema: z.object({}), outputSchema: z.string(), run: async () => ok("result") }],
+        tools: [{ name: toolName("test_tool"), description: "t", inputSchema: z.object({}), outputSchema: z.string(), sideEffects: { kind: "none" }, run: async () => ok("result") }],
         maxIterations: 10,
       },
       makeCtx(),
@@ -286,13 +292,7 @@ describe("toolUseLoop", () => {
     };
     const result = await toolUseLoop(
       provider,
-      {
-        nodeId: N("n1"),
-        model: "m",
-        schema,
-        tools: [{ name: toolName("tool"), description: "t", inputSchema: z.object({}), outputSchema: z.string(), run: async () => ok("r") }],
-        maxIterations: 5,
-      },
+      fiveTurns,
       makeCtx(),
     );
     expect(result.ok).toBe(false);
@@ -322,7 +322,7 @@ describe("toolUseLoop", () => {
         nodeId: N("n1"),
         model: "m",
         schema,
-        tools: [{ name: toolName("tool"), description: "t", inputSchema: z.object({}), outputSchema: z.string(), run: async () => ok("r") }],
+        tools: [someTool],
         maxIterations: 10,
         deadlineMs: 700,
         now: nowFn,
@@ -387,13 +387,7 @@ describe("toolUseLoop", () => {
       };
       const result = await toolUseLoop(
         provider,
-        {
-          nodeId: N("n1"),
-          model: "m",
-          schema,
-          tools: [{ name: toolName("tool"), description: "t", inputSchema: z.object({}), outputSchema: z.string(), run: async () => ok("r") }],
-          maxIterations: 5,
-        },
+        fiveTurns,
         makeCtx(),
       );
       expect(result.ok).toBe(false);
@@ -442,7 +436,7 @@ describe("toolUseLoop", () => {
           nodeId: N("n1"),
           model: "m",
           schema,
-          tools: [{ name: toolName("tool"), description: "t", inputSchema: z.object({}), outputSchema: z.string(), run: async () => ok("r") }],
+          tools: [someTool],
           maxIterations: 3,
         },
         makeCtx(),
@@ -480,7 +474,7 @@ describe("toolUseLoop", () => {
         nodeId: N("n1"),
         model: "m",
         schema,
-        tools: [{ name: toolName("tool"), description: "t", inputSchema: z.object({}), outputSchema: z.string(), run: async () => ok("r") }],
+        tools: [someTool],
         maxIterations: 2,
       },
       hostileCtx,
@@ -520,6 +514,7 @@ describe("toolUseLoop", () => {
           description: "t",
           inputSchema: z.object({}),
           outputSchema: z.string(),
+          sideEffects: { kind: "none" },
           run: async () => { toolCalls += 1; return ok("r"); },
         }],
         maxIterations: 3,
@@ -558,13 +553,7 @@ describe("toolUseLoop", () => {
 
     const result = await toolUseLoop(
       provider,
-      {
-        nodeId: N("n1"),
-        model: "m",
-        schema,
-        tools: [{ name: toolName("tool"), description: "t", inputSchema: z.object({}), outputSchema: z.string(), run: async () => ok("r") }],
-        maxIterations: 5,
-      },
+      fiveTurns,
       ctxWithoutLlm,
     );
 
@@ -595,7 +584,7 @@ describe("toolUseLoop", () => {
     };
     const result = await toolUseLoop(
       provider,
-      { nodeId: N("n1"), model: "m", schema, tools: [{ name: toolName("tool"), description: "t", inputSchema: z.object({}), outputSchema: z.string(), run: async () => ok("r") }], maxIterations: 5 },
+      fiveTurns,
       makeCtx(),
     );
     expect(result.ok).toBe(true);

@@ -13,6 +13,8 @@ import { z } from "zod";
 import {
   ok,
   err,
+  FakeLlmClient,
+  makeNodeContext,
   dagId as makeDagId,
   runId as makeRunId,
   nodeId as makeNodeId,
@@ -21,6 +23,7 @@ import {
   observedOf,
   NO_SPEND,
   pricedCall,
+  resourceName,
   tool,
   usdToMicros,
   llmModelId,
@@ -353,6 +356,7 @@ describe("metered-llm: request boundary snapshots", () => {
       description: "Echo input",
       inputSchema: z.object({ text: z.string() }),
       outputSchema: z.object({ text: z.string() }),
+      sideEffects: { kind: "none" },
       run: async ({ text }) => ({ text }),
     });
     const source = { ...toolsReq(nodeA), tools: [echo] };
@@ -365,6 +369,34 @@ describe("metered-llm: request boundary snapshots", () => {
     expect(received?.tools[0]).not.toBe(echo);
     expect(received?.tools[0]?.name).toBe(echo.name);
     expect(received?.tools[0]?.run).toBe(echo.run);
+    expect(received?.tools[0]?.sideEffects).toEqual({ kind: "none" });
+    expect(received?.tools[0]?.sideEffects).not.toBe(echo.sideEffects);
+    expect(Object.isFrozen(received?.tools[0]?.sideEffects)).toBe(true);
+  });
+
+  it("lets a tool with an effect act with its idempotency key, and refuses one without sideEffects", async () => {
+    const sent: string[] = [];
+    const refund = tool({
+      name: "refund", description: "", inputSchema: z.object({ order: z.string() }), outputSchema: z.object({}),
+      sideEffects: { kind: "writes", resource: resourceName("psp"), idempotencyKey: ({ order }) => order },
+      run: async (_input, ctx) => { sent.push(ctx.idempotencyKey); return {}; },
+    });
+    const inner = new FakeLlmClient(new Map(), {
+      withToolsScript: [
+        { type: "tool_use", calls: [{ id: "c", name: "refund", input: { order: "o-1" } }] },
+        { type: "final", content: {} },
+      ],
+    });
+    const metered = createMeteredLlm(inner, { logger: collectLogs().logger });
+    const ctx = makeNodeContext({ runId: makeRunId("run-1"), dagId: makeDagId("support"), llm: metered });
+
+    expect((await metered.sendWithTools({ ...toolsReq(nodeA), tools: [refund] }, ctx)).ok).toBe(true);
+    expect(sent).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/)]);
+
+    const { sideEffects: _undeclared, ...rest } = refund;
+    const refused = await metered.sendWithTools({ ...toolsReq(nodeA), tools: [rest as typeof refund] }, ctx);
+    expect(refused).toMatchObject({ ok: false, error: { kind: "validation" } });
+    expect(sent).toHaveLength(1);
   });
 
   it("passes one frozen own-data snapshot to pricing and the provider", async () => {

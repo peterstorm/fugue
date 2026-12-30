@@ -7,6 +7,7 @@
 
 import { match } from "ts-pattern";
 import {
+  type AnyToolDef,
   EXECUTOR_NODE_ID,
   err,
   ok,
@@ -125,16 +126,19 @@ const parseCache = (
     : err(requestBoundaryError("request.cache is not a valid cache policy"));
 };
 
+/** Typed over the tool's own fields: one that is added there fails to compile until it is parsed here. */
+const TOOL_FIELDS: Readonly<Record<keyof AnyToolDef, true>> = {
+  name: true, description: true, inputSchema: true, outputSchema: true, sideEffects: true, run: true,
+};
+
 const parseTool = (value: unknown, index: number): Result<unknown, FrameworkError> => {
   const label = `request.tools[${index}]`;
   const parsed = snapshotDataObject(value, label);
   if (!parsed.ok) return parsed;
   const tool = parsed.value;
-  const expected = ["name", "description", "inputSchema", "outputSchema", "run"] as const;
+  const expected = Object.keys(TOOL_FIELDS);
   const keys = Reflect.ownKeys(tool);
-  if (keys.length !== expected.length || keys.some(
-    (key) => typeof key !== "string" || !expected.includes(key as typeof expected[number]),
-  )) {
+  if (keys.length !== expected.length || keys.some((key) => !Object.hasOwn(TOOL_FIELDS, key))) {
     return err(requestBoundaryError(`${label} must contain exactly ${expected.join(", ")}`));
   }
   if (typeof tool.name !== "string" || tool.name.length === 0) {
@@ -147,7 +151,9 @@ const parseTool = (value: unknown, index: number): Result<unknown, FrameworkErro
   if (!inputSchema.ok) return inputSchema;
   const outputSchema = parseSchema(tool.outputSchema, `${label}.outputSchema`);
   if (!outputSchema.ok) return outputSchema;
-  return parsed;
+  // What they declare is the tool loop's to check; here they only become a snapshot.
+  const sideEffects = snapshotDataObject(tool.sideEffects, `${label}.sideEffects`);
+  return sideEffects.ok ? ok(Object.freeze({ ...tool, sideEffects: sideEffects.value })) : sideEffects;
 };
 
 type RequestKind = "structured" | "tools";

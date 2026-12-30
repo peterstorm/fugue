@@ -84,7 +84,7 @@ const letters = (world: Outside, { model: name = "m1", clean = (text) => text.tr
 /** A model that can give refunds. */
 const refunder = (world: Outside, name: string) => createLlmWithToolsNode({
   id: "agent", inputSchema: Text, outputSchema: Text, model: name, system: "Help.", buildUser: ({ text }) => text,
-  tools: [{ name: "refund", description: "Refund", inputSchema: Text, outputSchema: Text, run: async (input: { text: string }) => world.call("refund", input) }] as never,
+  tools: [{ name: "refund", description: "Refund", inputSchema: Text, outputSchema: Text, sideEffects: { kind: "none" }, run: async (input: { text: string }) => world.call("refund", input) }] as never,
 });
 
 /** A map that runs `steps` in turn for each item. */

@@ -1,6 +1,6 @@
 # ADR 0012: Tool-call surface for `LlmClient` + automatic GenAI tracing
 
-**Status:** Accepted
+**Status:** Accepted. Amended by [0140](0140-a-tool-says-what-happens-when-it-runs-twice.md).
 **Date:** 2026-05-10
 **Plan ref:** `docs/plans/2026-05-10-tool-call-surface-and-tracing.md`
 **Related:** ADR 0001 (single-package layering).

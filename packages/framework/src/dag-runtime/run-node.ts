@@ -34,7 +34,7 @@ import { readOwnDataProperty } from "../types/own-data.js";
 import { bestEffort } from "./best-effort.js";
 import { validateInput, validateOutput } from "../shared/validate.js";
 import { buildNodeInput } from "../shared/build-input.js";
-import { idempotencyKeyFor } from "./idempotency-key.js";
+import { idempotencyKeyFor } from "../shared/idempotency-key.js";
 import { withTracedNodeSpan, EMPTY_OUTCOME, type NodeSpanOutcome } from "./node-span.js";
 import { resolveContentFilter } from "../tracing/content-filter.js";
 import type { IncomingSources } from "../shared/incoming.js";
@@ -488,6 +488,8 @@ export const runNodeShared = async (
     // the node-visible ClockCapability (a separate domain-time seam).
     const runCtx: NodeContext = {
       ...resolved.value,
+      // A DAG can run with another DAG's context; its tools' keys are scoped by this id.
+      dagId,
       eventTimestamp: stamp,
       ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     };

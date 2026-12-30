@@ -5,7 +5,8 @@
 import type { z } from "zod";
 import { err, ok, type Result } from "./result.js";
 import type { FrameworkError } from "./errors.js";
-import type { NodeContext, TypedNodeContext } from "./node.js";
+import type { EffectNodeContext, NodeContext } from "./node.js";
+import type { ToolSideEffects, UnkeyedToolSideEffects } from "./side-effects.js";
 import type { NodeId } from "./ids.js";
 import type { TokenUsage } from "./token-usage.js";
 import type { Tracer } from "./tracer.js";
@@ -108,14 +109,18 @@ export interface LlmResponse<O> extends TokenUsage {
   readonly rawText: string;
 }
 
-/** The context passed to a tool body; tools run inside an LLM node, so `ctx.llm` is non-null. */
-export type ToolContext = TypedNodeContext<readonly ["llm"]>;
+/**
+ * The context passed to a tool body. Tools run inside an LLM node, so `ctx.llm`
+ * is non-null; `ctx.idempotencyKey` is there when the tool declares a key.
+ */
+export type ToolContext<S extends ToolSideEffects<never> = UnkeyedToolSideEffects> =
+  EffectNodeContext<readonly ["llm"], S>;
 
 /**
  * Provider-agnostic tool definition for `LlmClient.sendWithTools`. Input is
  * validated before the body runs and output before it returns to the model.
  */
-export interface ToolDef<I, O> {
+export interface ToolDef<I, O, S extends ToolSideEffects<I> = ToolSideEffects<I>> {
   /** Identifier sent to the model; construct via `tool({ name })` or `toolName(...)`. */
   readonly name: ToolName;
   /** Natural-language description shown to the model — drives selection. */
@@ -124,8 +129,23 @@ export interface ToolDef<I, O> {
   readonly inputSchema: z.ZodType<I>;
   /** Zod schema for the output. Validated post-dispatch. */
   readonly outputSchema: z.ZodType<O>;
+  /**
+   * What a call does outside. The model can call a tool again, and a retry or a
+   * resume runs the whole loop again, so an effect says what a repeat does (ADR-0140).
+   */
+  readonly sideEffects: S;
   /** Thrown errors and invalid outputs go back to the model as `is_error: true` results. */
-  readonly run: (input: I, ctx: ToolContext) => Promise<O>;
+  readonly run: (input: I, ctx: ToolContext<S>) => Promise<O>;
+}
+
+/**
+ * Any tool in a list of different ones. `run` takes `never`, so every tool fits
+ * and none can be called without the cast that `dispatchToolCall` makes, after
+ * it parsed the input with the tool's own schema.
+ */
+export interface AnyToolDef extends Omit<ToolDef<never, unknown>, "inputSchema" | "run"> {
+  readonly inputSchema: z.ZodType;
+  readonly run: (input: never, ctx: never) => Promise<unknown>;
 }
 
 /** Request for `LlmClient.sendWithTools`; the loop ends when the model emits an answer matching `schema`. */
@@ -133,10 +153,7 @@ export interface SendWithToolsRequest<O> {
   readonly system: string;
   readonly user: string;
   readonly model: string;
-  // `any`, not `unknown`: `ToolDef.run` is contravariant in its input, so a
-  // heterogeneous array widens only via `any`. `dispatchToolCall` parses each call.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly tools: readonly ToolDef<any, any>[];
+  readonly tools: readonly AnyToolDef[];
   /** Final structured-output schema. */
   readonly schema: z.ZodType<O>;
   /** Cap on tool-use turns. Default 10. Exceed → Err({ kind: "node-crash", retriability: "non-retriable" }). */

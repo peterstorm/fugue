@@ -5,8 +5,6 @@ import { z } from "zod";
 import { APIUserAbortError } from "@anthropic-ai/sdk";
 import type Anthropic from "@anthropic-ai/sdk";
 import { AnthropicLlmClient } from "../llm/anthropic-client.js";
-import type { ToolDef } from "../types/llm.js";
-import { tool } from "../llm/tools.js";
 import { N } from "./_id-helpers.js";
 
 // ---------------------------------------------------------------------------
@@ -348,23 +346,12 @@ describe("AnthropicLlmClient.sendStructured", () => {
 // framework's sanctioned constructor so tests can't accidentally pass a
 // stub that no longer satisfies the contract.
 import { makeNodeContext } from "../shared/index.js";
-import { stubLlmClient } from "./_llm-mocks.js";
+import { lookupTool, stubLlmClient } from "./_llm-mocks.js";
 const RUNTIME = makeNodeContext({
   runId: "anthropic-test-run" as RunId,
   dagId: "anthropic-test-dag" as DagId,
   llm: stubLlmClient,
 });
-
-const makeTool = (
-  name: string,
-  run: (input: { id: string }) => Promise<{ found: boolean }>,
-): ToolDef<unknown, unknown> => tool({
-  name,
-  description: "test tool",
-  inputSchema: z.object({ id: z.string() }),
-  outputSchema: z.object({ found: z.boolean() }),
-  run: run as unknown as ToolDef<unknown, unknown>["run"],
-}) as ToolDef<unknown, unknown>;
 
 describe("AnthropicLlmClient.sendWithTools", () => {
   it("a throwing schema construction stays inside the Result boundary as a typed validation error", async () => {
@@ -449,7 +436,7 @@ describe("AnthropicLlmClient.sendWithTools", () => {
     const client = new AnthropicLlmClient(
       makeStub(async () => makeToolUseInWithToolsResponse("looper", { id: "x" })),
     );
-    const tool = makeTool("looper", async () => ({ found: true }));
+    const tool = lookupTool("looper", async () => ({ found: true }));
 
     const result = await client.sendWithTools<SchemaType>(
       {
@@ -486,7 +473,7 @@ describe("AnthropicLlmClient.sendWithTools", () => {
     );
 
     let toolRan = 0;
-    const tool = makeTool("lookup", async () => {
+    const tool = lookupTool("lookup", async () => {
       toolRan++;
       return { found: true };
     });
@@ -540,7 +527,7 @@ describe("AnthropicLlmClient.sendWithTools", () => {
     const client = new AnthropicLlmClient(
       makeStub(async () => { throw rateLimitError; }),
     );
-    const tool = makeTool("lookup", async () => ({ found: true }));
+    const tool = lookupTool("lookup", async () => ({ found: true }));
 
     const result = await client.sendWithTools<SchemaType>(
       {
@@ -651,7 +638,7 @@ describe("AnthropicLlmClient.sendWithTools", () => {
     const client = new AnthropicLlmClient(
       makeStub(async () => { throw new Error("connection refused"); }),
     );
-    const tool = makeTool("lookup", async () => ({ found: true }));
+    const tool = lookupTool("lookup", async () => ({ found: true }));
 
     const result = await client.sendWithTools<SchemaType>(
       {

@@ -52,7 +52,7 @@ const llm = (over: Partial<typeof llmConfig> = {}): AnyNode =>
   createLlmNode({ ...llmConfig, ...over } as typeof llmConfig) as unknown as AnyNode;
 
 const tool = (over: Partial<ToolDef<unknown, unknown>> = {}): ToolDef<unknown, unknown> => ({
-  name: toolName("search"), description: "Search", inputSchema: z.unknown(), outputSchema: z.unknown(), run: async () => null, ...over,
+  name: toolName("search"), description: "Search", inputSchema: z.unknown(), outputSchema: z.unknown(), sideEffects: { kind: "none" }, run: async () => null, ...over,
 });
 const toolConfig: LlmWithToolsNodeConfig<z.infer<typeof text>, z.infer<typeof text>> = {
   id: "n", inputSchema: text, outputSchema: text, model: "m1", tools: [tool()], buildUser: (v) => v.text,

@@ -3,8 +3,6 @@ import { tokensOnly } from "../types/token-usage.js";
 import type { RunId, NodeId, DagId } from "../types/ids.js";
 import { z } from "zod";
 import { OpenAILlmClient } from "../llm/openai-client.js";
-import type { ToolDef } from "../types/llm.js";
-import { tool } from "../llm/tools.js";
 import { N } from "./_id-helpers.js";
 
 // ---------------------------------------------------------------------------
@@ -57,7 +55,7 @@ const jsonResponse = (
 
 // `sendWithTools` now takes the full `NodeContext` (ADR 0024).
 import { makeNodeContext } from "../shared/index.js";
-import { stubLlmClient } from "./_llm-mocks.js";
+import { lookupTool, stubLlmClient } from "./_llm-mocks.js";
 const RUNTIME = makeNodeContext({
   runId: "openai-test-run" as RunId,
   dagId: "openai-test-dag" as DagId,
@@ -775,17 +773,6 @@ describe("OpenAILlmClient.sendStructured", () => {
 // sendWithTools
 // ---------------------------------------------------------------------------
 
-const makeTool = (
-  name: string,
-  run: (input: { id: string }) => Promise<{ found: boolean }>,
-): ToolDef<unknown, unknown> => tool({
-  name,
-  description: "test tool",
-  inputSchema: z.object({ id: z.string() }),
-  outputSchema: z.object({ found: z.boolean() }),
-  run: run as unknown as ToolDef<unknown, unknown>["run"],
-}) as ToolDef<unknown, unknown>;
-
 describe("OpenAILlmClient.sendWithTools", () => {
   it("a throwing schema construction stays inside the Result boundary as a typed validation error", async () => {
     // zodToJsonSchema over a non-schema throws — the pre-flight wrap must
@@ -1144,7 +1131,7 @@ describe("OpenAILlmClient.sendWithTools", () => {
         system: "s",
         user: "u",
         model: "gpt-test",
-        tools: [makeTool("lookup", async () => ({ found: true }))],
+        tools: [lookupTool("lookup", async () => ({ found: true }))],
         schema: Schema,
         nodeId: "echo" as NodeId,
       },
@@ -1172,7 +1159,7 @@ describe("OpenAILlmClient.sendWithTools", () => {
     };
 
     let toolRan = 0;
-    const tool = makeTool("lookup", async () => {
+    const tool = lookupTool("lookup", async () => {
       toolRan++;
       return { found: true };
     });
@@ -1206,7 +1193,7 @@ describe("OpenAILlmClient.sendWithTools", () => {
         output: [makeFunctionCallOutput("c", "looper", JSON.stringify({ id: "x" }))],
         usage: { input_tokens: 1, output_tokens: 1 },
       });
-    const tool = makeTool("looper", async () => ({ found: true }));
+    const tool = lookupTool("looper", async () => ({ found: true }));
 
     const result = await makeClient().sendWithTools<SchemaType>(
       {
