@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.24.0] — 2026-12-30
+
 ### Added
 
 - **Reviews in Telegram:** a host can ask for its human reviews in a Telegram chat, with Approve and Reject
@@ -16,7 +18,6 @@ pre-1.0, so a minor bump may carry breaking changes.
   `HITL_TELEGRAM_CHATS` and `HITL_TELEGRAM_APPROVERS`; single-tenant hosts only
   ([guide](../host/docs/hitl-telegram.md), [ADR-0138](../../docs/adr/0138-reviews-in-telegram-by-long-polling.md)).
   An older host cannot read a decision made in Telegram: let such runs finish before a rollback.
-
 - **`opening` in the review routes:** `GET /runs/:runId/review` answers which review it shows, and
   `POST /runs/:runId/approve` takes it with `nodeId`, so a script can decide exactly what it read.
 
