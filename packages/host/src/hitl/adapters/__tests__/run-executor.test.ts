@@ -41,6 +41,7 @@ import {
   federationRejectedCause,
   REAUTHORIZATION_REASONS,
   runId,
+  asReviewWindowMs,
 } from "@fuguejs/framework";
 import { compileDagToMachine, persistDagContext } from "@fuguejs/framework/advanced";
 import type {
@@ -165,6 +166,9 @@ const singleNodeDag = (run: TestNodeDef["run"]): DagDef =>
     edges: [{ from: DAG_INPUT, to: "only" }],
     outputNodeId: "only",
   });
+
+/** A DAG whose node gives no review a deadline. */
+const UNGATED = singleNodeDag(async () => ok("x"));
 
 /**
  * `dag` as the registry holds it, its cache and checkpoint TTLs the host
@@ -711,7 +715,7 @@ describe("createRunExecutor — the park seam: a node needing re-authorization p
   }
 
   it("toSettledOutcome maps a parked outcome to awaiting-reauthorization at its node, for its capability and reason", () => {
-    expect(toSettledOutcome({ kind: "parked", nodeId: nodeId("only"), error: REAUTHORIZATION })).toEqual({
+    expect(toSettledOutcome({ kind: "parked", nodeId: nodeId("only"), error: REAUTHORIZATION }, UNGATED)).toEqual({
       kind: "awaiting-reauthorization",
       nodeId: nodeId("only"),
       capability: "dynamics:accounts.read",
@@ -773,7 +777,7 @@ describe("createRunExecutor — the park seam: a node needing re-authorization p
     });
     if (!isReauthorizationRequired(summary)) throw new Error("expected an all-reauthorization summary");
 
-    expect(toSettledOutcome({ kind: "parked", nodeId: nodeId("fan"), error: summary })).toEqual({
+    expect(toSettledOutcome({ kind: "parked", nodeId: nodeId("fan"), error: summary }, UNGATED)).toEqual({
       kind: "awaiting-reauthorization",
       nodeId: nodeId("fan"),
       capability: "dynamics:accounts.read",
@@ -865,7 +869,7 @@ describe("createRunExecutor — the park seam: a node needing re-authorization p
 
   it("ADR-0111: a refused cause naming a claims challenge parks with that challenge; one naming none parks with no claims key", () => {
     const refused: ReauthorizationRequiredError = { ...REAUTHORIZATION, cause: { kind: "reauthorization-required", reason: "refused", claims: CA_CLAIMS } };
-    expect(toSettledOutcome({ kind: "parked", nodeId: nodeId("only"), error: refused })).toEqual({
+    expect(toSettledOutcome({ kind: "parked", nodeId: nodeId("only"), error: refused }, UNGATED)).toEqual({
       kind: "awaiting-reauthorization",
       nodeId: nodeId("only"),
       capability: "dynamics:accounts.read",
@@ -876,7 +880,7 @@ describe("createRunExecutor — the park seam: a node needing re-authorization p
       kind: "parked",
       nodeId: nodeId("only"),
       error: { ...REAUTHORIZATION, cause: { kind: "reauthorization-required", reason: "refused" } },
-    });
+    }, UNGATED);
     expect(Object.keys(plain).sort()).toEqual(["capability", "kind", "nodeId", "reason"]);
   });
 
@@ -886,19 +890,38 @@ describe("createRunExecutor — the park seam: a node needing re-authorization p
         kind: "parked",
         nodeId: nodeId("only"),
         error: { ...REAUTHORIZATION, cause: { kind: "reauthorization-required", reason } },
-      });
+      }, UNGATED);
       expect(Object.keys(parked)).not.toContain("claims");
     }
   });
 
   it("toSettledOutcome keeps completed and suspended as they were", () => {
-    expect(toSettledOutcome({ kind: "completed", output: "x" })).toEqual({ kind: "completed", output: "x" });
+    expect(toSettledOutcome({ kind: "completed", output: "x" }, UNGATED)).toEqual({ kind: "completed", output: "x" });
     const prompt = nonEmptyString("Approve?");
-    expect(toSettledOutcome({ kind: "suspended", nodeId: nodeId("only"), prompt })).toEqual({
+    expect(toSettledOutcome({ kind: "suspended", nodeId: nodeId("only"), prompt }, UNGATED)).toEqual({
       kind: "suspended",
       nodeId: nodeId("only"),
       prompt,
     });
+  });
+
+  it("ADR-0144: a deadline the DAG gives its review reaches the reviewer's notification and the parked run", async () => {
+    const decideWithinMs = asReviewWindowMs(60_000)!;
+    const dag = defineDag({
+      id: "exec-dag",
+      nodes: { only: makeNode("only", { run: async () => ok("x"), humanReview: { prompt: nonEmptyString("Approve?"), decideWithinMs } }) },
+      edges: [{ from: DAG_INPUT, to: "only" }],
+      outputNodeId: "only",
+    });
+    const reg = registered(dag);
+    const exec = makeExecutor({ sharedInfra: sharedInfra(), getRegisteredDag: () => reg, agentClientMap: { "exec-dag": "fugue-agent-exec" } });
+    const asked: unknown[] = [];
+    const parked = await exec.run({
+      ...runReq(dag, await seedJobLike(dag, null), null),
+      onHumanReview: async (review) => { asked.push(review.decideWithinMs); return { kind: "pending" }; },
+    });
+    expect(parked).toEqual(ok({ kind: "suspended", nodeId: nodeId("only"), prompt: nonEmptyString("Approve?"), decideWithinMs }));
+    expect(asked).toEqual([decideWithinMs]);
   });
 
   it("a node needing re-authorization parks the slice: awaiting-reauthorization, the checkpoint parked at that node", async () => {

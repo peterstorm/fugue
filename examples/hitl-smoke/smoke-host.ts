@@ -67,6 +67,8 @@ export const startHost = async (port: number, settings: Readonly<Record<string, 
     log,
     base,
     startRun: () => call("/dags/approval-demo/run", { orderId: `order-${port}`, amount: 42 }),
+    /** A run whose review closes after three seconds. */
+    startHurriedRun: () => call("/dags/hurried-demo/run", { offer: `offer-${port}` }),
     run: (id: string) => call(`/runs/${id}`),
     stop,
   };

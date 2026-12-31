@@ -1166,6 +1166,30 @@ wrap it with `withHumanReview`, which preserves the node's input/output types:
 ),
 ```
 
+#### A deadline for the review
+
+A review is open for as long as the host allows, seven days by default. When the
+answer is worth less time than that, give the gate its own deadline:
+
+```ts
+"review": createHumanReviewNode({
+  id: "review",
+  schema: OfferSchema,
+  prompt: "Send this offer?",
+  decideWithinMs: 4 * 60 * 60 * 1000,   // four hours, from when the run starts to wait
+}),
+```
+
+When nobody decides in time, the run fails with `review-expired` and nothing after
+the review runs (ADR-0137, ADR-0144). It is a whole number of milliseconds, at least
+1000; anything else throws when the DAG is defined. The host ends the run at its next
+sweep, up to 30 seconds late by default, and a decision made before that still counts.
+So it is a deadline for people, not a guard for a later step.
+
+It can only shorten the wait. The host's `HITL_RUN_TTL_SEC` still applies when it is
+shorter, and the host then logs a warning. `runResumableDagJob` on its own does not
+enforce the deadline; the host does.
+
 Per-node `NodeDef` fields that have *no* factory option (e.g. `retry`) are still
 applied by spreading the factory result: `{ ...node, retry: { /* … */ } }`.
 
@@ -1272,7 +1296,7 @@ with the deployed DAG (ADR-0116):
 | A map's `widthFrom` or `childOutputSchema`, or any of the above in its child | is refused |
 | Model, prompt, thinking budget, tools, tool choice, iteration limit | continues, and records the change |
 | The reviewer's prompt, an external call's resource, a map's `maxWidth` | continues, and records the change |
-| `retry`, `childConcurrency`, provider `cache`, judges | continues |
+| `retry`, `childConcurrency`, provider `cache`, judges, a review's `decideWithinMs` | continues; a waiting review keeps its deadline |
 | The code of `run`, `buildInput`, `buildUser`, `reduce`, a refinement or a transform; the value of a schema's `.default()` or `.catch()`; the class of a `z.instanceof` | continues, **undetected** |
 
 A refusal is `checkpoint-version-mismatch`, whose `changes` name each node and

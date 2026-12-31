@@ -18,7 +18,7 @@ import { markTeam } from "../../domain/auth.js";
 import type { AuthIdentity } from "../../domain/auth.js";
 import { GENERIC_SERVER_FAULT_MESSAGE, internalInvariantViolated } from "../../domain/host-error.js";
 import { runViewOf } from "../../hitl/run-view.js";
-import type { ReauthorizationPresenter } from "../../hitl/run-view.js";
+import type { RunPresenter } from "../../hitl/run-view.js";
 import { describeActingPrincipal } from "../../hitl/approval-display.js";
 import { decisionAnswerOf, decisionBodyOf, rejectionOf, reviewOf } from "../../review-page/answers.js";
 import type { HostAnswer } from "../../review-page/answers.js";
@@ -132,13 +132,14 @@ const ENTRA_TENANT = entraTenantOf("7c7c7c7c-0000-4000-8000-00000000007c");
 const DELEGATED_SCOPE = required(parseDelegatedScope("access_agent"), "delegated scope");
 
 /** The service's view clock: 1 ms, the instant every record here was last updated. */
-const PRESENTER: ReauthorizationPresenter = {
+const PRESENTER: RunPresenter = {
   audienceOf: () => ({ kind: "audience", audience: AUDIENCE, tenant: ENTRA_TENANT, scope: DELEGATED_SCOPE }),
   nowMs: epochMsOf(1),
+  hostWindow: durationOfSeconds(3_600),
 };
 
 /** The service's view of a run, through its one issuer: its record, the principal its gated step acts as and, parked, what to present. */
-const viewOf = (r: RunMetadata, presenter: ReauthorizationPresenter = PRESENTER): RunView => {
+const viewOf = (r: RunMetadata, presenter: RunPresenter = PRESENTER): RunView => {
   const view = runViewOf(r, presenter);
   if (!view.ok) throw new Error(`fixture has no view: ${view.error.kind}`);
   return view.value;
@@ -236,7 +237,7 @@ describe("GET /runs/:runId", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.data.status).toBe("suspended");
-    expect(body.data.review).toEqual({ nodeId: "review", prompt: "ok?", executesAs: EXECUTES_AS });
+    expect(body.data.review).toEqual({ nodeId: "review", prompt: "ok?", executesAs: EXECUTES_AS, openUntil: 3_600_001 });
   });
 
   it("LC-2: a run awaiting re-authorization prints its state, the node it parked at, the capability and the reason", async () => {
@@ -484,13 +485,13 @@ describe("GET /runs/:runId/review (ADR-0123)", () => {
     const res = await read(ok({
       outcome: "shown",
       review: {
-        runId: mkRunId("run-1"), dagId: dagId("hitl-dag"), nodeId: "review" as NodeId, opening: OPENING, prompt: nonEmptyString("ok?"), executesAs: EXECUTES_AS,
+        runId: mkRunId("run-1"), dagId: dagId("hitl-dag"), nodeId: "review" as NodeId, opening: OPENING, prompt: nonEmptyString("ok?"), openUntil: epochMsOf(9), executesAs: EXECUTES_AS,
         output: { long, counts: new Map([["a", 1]]), at: new Date(0) },
       },
     }));
     expect(res.status).toBe(200);
     const { data } = await res.json();
-    expect(data).toEqual({ runId: "run-1", dagId: "hitl-dag", nodeId: "review", opening: OPENING, prompt: "ok?", executesAs: EXECUTES_AS, actsAs: describeActingPrincipal(EXECUTES_AS), output: { long, counts: expect.anything(), at: expect.anything() } });
+    expect(data).toEqual({ runId: "run-1", dagId: "hitl-dag", nodeId: "review", opening: OPENING, prompt: "ok?", openUntil: 9, executesAs: EXECUTES_AS, actsAs: describeActingPrincipal(EXECUTES_AS), output: { long, counts: expect.anything(), at: expect.anything() } });
     expect(tryFromJson(JSON.stringify(data.output))).toEqual(ok({ long, counts: new Map([["a", 1]]), at: new Date(0) }));
   });
 
@@ -545,12 +546,12 @@ describe("the review page against the real routes (ADR-0124)", () => {
       const opening = await hitl.openingAt("review");
       const routes = app(baseRunDagDeps({ hitl: { ...hitl, readReview: async () => ok({
         outcome: "shown",
-        review: { runId: mkRunId("run-1"), dagId: dagId("hitl-dag"), nodeId: "review" as NodeId, opening, prompt: nonEmptyString("ok?"), executesAs: EXECUTES_AS, output: { a: 1 } },
+        review: { runId: mkRunId("run-1"), dagId: dagId("hitl-dag"), nodeId: "review" as NodeId, opening, prompt: nonEmptyString("ok?"), openUntil: epochMsOf(9), executesAs: EXECUTES_AS, output: { a: 1 } },
       }) } }), state);
 
       const read = reviewOf(await answered(await routes.request("/runs/run-1/review")));
       if (read.kind !== "shown") throw new Error(`the page read ${read.kind}`);
-      expect(read.review).toEqual({ runId: "run-1", dagId: "hitl-dag", nodeId: "review", opening, prompt: "ok?", actsAs: describeActingPrincipal(EXECUTES_AS), output: { a: 1 } });
+      expect(read.review).toEqual({ runId: "run-1", dagId: "hitl-dag", nodeId: "review", opening, prompt: "ok?", openUntil: 9, actsAs: describeActingPrincipal(EXECUTES_AS), output: { a: 1 } });
 
       const res = await postJson(routes, "/runs/run-1/approve", decisionBodyOf(read.review, decision));
       expect(decisionAnswerOf(await answered(res))).toEqual({ kind: "recorded" });

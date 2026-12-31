@@ -42,7 +42,9 @@ import type {
   AuthorityChangedCapability,
   AuthorityUnavailableCause,
   ParkOn,
+  NodeId,
 } from "@fuguejs/framework";
+import type { SuspendedStatus } from "../run-status.js";
 import { compileDagToMachine, persistDagContext } from "@fuguejs/framework/advanced";
 import type { WorkerJobOutcome } from "@fuguejs/framework/advanced";
 import type { HostError } from "../../domain/host-error.js";
@@ -362,6 +364,12 @@ const notingRemainingDecision = (
     }
   };
 
+/** The deadline the DAG gives the review at `nodeId` (ADR-0144); nothing when it gives none. */
+const deadlineAt = (dag: RegisteredDag["dag"], nodeId: NodeId): Pick<SuspendedStatus, "decideWithinMs"> => {
+  const decideWithinMs = dag.nodes.find(({ id }) => id === nodeId)?.humanReview?.decideWithinMs;
+  return decideWithinMs === undefined ? {} : { decideWithinMs };
+};
+
 const executeSlice = async (
   deps: RunExecutorDeps,
   registered: RegisteredDag,
@@ -379,12 +387,16 @@ const executeSlice = async (
     const retaining = spendRetainingJob(job, retainSpend, (failure) => {
       progress.spendFailure = failure;
     });
-    const noting = { ...req, onDecisionConsumed: notingRemainingDecision(req.onDecisionConsumed, progress) };
+    const observed: RunExecutionRequest = {
+      ...req,
+      onDecisionConsumed: notingRemainingDecision(req.onDecisionConsumed, progress),
+      onHumanReview: (review) => req.onHumanReview({ ...review, ...deadlineAt(registered.dag, review.nodeId) }),
+    };
     return runResumableDagJob<unknown, unknown, ParkableReauthorizationFailure>(
       registered.dag,
       req.input,
       ctx,
-      sliceRunOptions(deps.fanConcurrencyCap, noting, retaining, fence, mintingAuthorityOf(run, meterMintedLlm)),
+      sliceRunOptions(deps.fanConcurrencyCap, observed, retaining, fence, mintingAuthorityOf(run, meterMintedLlm)),
     );
   });
   return settled.ok ? { kind: "ran", outcome: settled.value } : { kind: "authority-changed", changed: settled.error };
@@ -435,7 +447,7 @@ const sliceTimedOut = (
  * primary's capability and reason, every other cause staying in the persisted
  * summary (ADR-0096 amendment, #77).
  */
-export const toSettledOutcome = (outcome: WorkerJobOutcome<unknown, ParkableReauthorizationFailure>): RunExecOutcome =>
+export const toSettledOutcome = (outcome: WorkerJobOutcome<unknown, ParkableReauthorizationFailure>, dag: RegisteredDag["dag"]): RunExecOutcome =>
   match(outcome)
     .returnType<RunExecOutcome>()
     .with({ kind: "completed" }, ({ output }) => ({ kind: "completed", output }))
@@ -444,7 +456,7 @@ export const toSettledOutcome = (outcome: WorkerJobOutcome<unknown, ParkableReau
       if (prompt === undefined) {
         throw new Error(`run suspended at '${nodeId}' with an empty review prompt`);
       }
-      return { kind: "suspended", nodeId, prompt };
+      return { kind: "suspended", nodeId, prompt, ...deadlineAt(dag, nodeId) };
     })
     .with({ kind: "parked" }, ({ nodeId, error }) => {
       const cause = error.kind === "authority-unavailable" ? error : error.primary.error;
@@ -560,7 +572,7 @@ const runSlice = async (
     if (completion.kind === "timed-out") return ok(sliceTimedOut(timeoutMs, logger, attribution));
     const settlement = completion.value;
     return ok(
-      settlement.kind === "ran" ? toSettledOutcome(settlement.outcome) : authorityChangedOutcome(deps, req, settlement.changed),
+      settlement.kind === "ran" ? toSettledOutcome(settlement.outcome, registered.dag) : authorityChangedOutcome(deps, req, settlement.changed),
     );
   } catch (e) {
     return ok(settleSliceFailure(e, req, progress, logger));

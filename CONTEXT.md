@@ -89,6 +89,7 @@ gates, freshness-aware state management, and production observability.
 | Term | Definition |
 |------|-----------|
 | **Human Review Gate** | A node declares `humanReview: { prompt }`. The prompt is parsed once as a `NonEmptyString` and remains non-blank through compiled context, durable gate phases, resume parsing, and worker outcomes. After execution, the run pauses in `awaiting-human`. |
+| **Review Window** | How long a waiting review can be decided, from when its run parks: the gate's own `decideWithinMs` or the host's `HITL_RUN_TTL_SEC`, whichever is shorter. Then the run ends as `review-expired` (ADR-0137, ADR-0144; `packages/host/src/hitl/review-window.ts`). |
 | **Review Page** | The page a single-tenant host serves at `/review` when `REVIEW_PAGE_CLIENT_ID` is set: a reviewer signs in at the realm, reads the whole output a run has under review, and approves or rejects it. It runs in the browser with the reviewer's own token and holds no authority of its own (ADR-0124; `packages/host/src/review-page/`, served by `packages/host/src/http/review-page.ts`). |
 | **HumanAction** | The reviewer's response: `"approve"`, `"approve-with-edit"`, `"reject"`, `"reroute"`. |
 | **HumanInterventionEvent** | Phase 4 capstone: first-class telemetry capturing the full decision context (confidence, side-effects, prior witnesses). |
@@ -347,7 +348,7 @@ The host is the **imperative shell** that wires the framework into a production 
 | `packages/host/src/hitl/decision.ts` | Pure approval decisions (AD-9): authorization, the one whole decision value (approver included) written by one conditional create, the attempt's outcome and its `hitl-decision` audit |
 | `packages/host/src/hitl/approval-display.ts` | Pure presentation of an approval's principals (FR-028): `approverDisplayOf` (an approver as the framework's `actor` shows it) and `describeActingPrincipal` (the principal a gated step acts as, on the review card). Kept apart from `decision.ts`, so wording and authorization policy change independently |
 | `packages/host/src/hitl/run-notices.ts` | What a run's owner team is told beside its review requests: parked for re-authorization, or failed after review (ADR-0131), decided from the settled record |
-| `packages/host/src/hitl/review-window.ts` | Pure: when a review closes undecided, and how much longer its run is kept so that a host can end it (ADR-0137) |
+| `packages/host/src/hitl/review-window.ts` | Pure: when a review closes undecided, and how much longer its run is kept so that a host can end it (ADR-0137, ADR-0144) |
 | `packages/host/src/hitl/run-status.ts` | LC-2 run-status reducer: `queued`, `running`, `suspended`, `awaiting-reauthorization`, `reauthorized`, `completed`, `failed`; terminal states accept only a byte-equal rewrite |
 | `packages/host/src/hitl/adapters/webhook-notifier.ts` / `packages/host/src/hitl/adapters/bot/` | Teams approval transports — deep-link webhook and in-Teams Bot Framework cards |
 | `packages/host/src/hitl/open-reviews.ts` / `packages/host/src/hitl/adapters/api-notifier.ts` | The open reviews an app of your own asks for, and the transport that sends nothing (ADR-0142) |

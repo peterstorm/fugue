@@ -17,6 +17,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import {
   asNonEmptyString,
+  asReviewWindowMs,
   claimsChallengeSchema,
   CUSTODY_REAUTHORIZATION_REASONS,
   err,
@@ -27,7 +28,7 @@ import {
   tryDagId,
   tryRunId,
 } from "@fuguejs/framework";
-import type { NonEmptyString, Result } from "@fuguejs/framework";
+import type { NonEmptyString, Result, ReviewWindowMs } from "@fuguejs/framework";
 import { markTeam } from "../../domain/auth.js";
 import { parseDelegationWindow } from "../../domain/delegated-custody.js";
 import type { HostError } from "../../domain/host-error.js";
@@ -69,6 +70,13 @@ const NonEmptyStringSchema: z.ZodType<NonEmptyString> = z.string().transform((va
   return z.NEVER;
 });
 
+const ReviewWindowMsSchema: z.ZodType<ReviewWindowMs> = z.number().transform((value, context) => {
+  const parsed = asReviewWindowMs(value);
+  if (parsed !== undefined) return parsed;
+  context.addIssue({ code: "custom", message: "a review's deadline must be whole milliseconds, at least a second" });
+  return z.NEVER;
+});
+
 const parkedAt = { kind: z.literal("awaiting-reauthorization"), nodeId: NodeIdSchema, capability: z.string() } as const;
 
 /**
@@ -89,6 +97,7 @@ const RunStatusSchema = z.discriminatedUnion("kind", [
     kind: z.literal("suspended"),
     nodeId: NodeIdSchema,
     prompt: NonEmptyStringSchema,
+    decideWithinMs: ReviewWindowMsSchema.exactOptional(),
   }),
   AwaitingReauthorizationSchema,
   z.object({ kind: z.literal("reauthorized"), nodeId: NodeIdSchema }),

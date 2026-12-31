@@ -92,8 +92,7 @@ const settleRunOutcome = (
     .with({ kind: "completed" }, (o) =>
       runStore.setStatus(lease, { kind: "completed", output: o.output }))
     // The job handle already persisted the checkpoint on suspend.
-    .with({ kind: "suspended" }, (o) =>
-      runStore.setStatus(lease, { kind: "suspended", nodeId: o.nodeId, prompt: o.prompt }))
+    .with({ kind: "suspended" }, (o) => runStore.setStatus(lease, o))
     // Parked for its initiator's re-authorization (AD-13): the custody stays.
     .with({ kind: "awaiting-reauthorization" }, (o) => runStore.setStatus(lease, o))
     .with({ kind: "failed" }, (o) =>
@@ -139,7 +138,7 @@ const executeRun = async (
     dagId: record.dagId,
     ownerTeam: record.ownerTeam,
     executesAs: actingPrincipalOf(record),
-    openFor: ctx.runTtl,
+    hostWindow: ctx.runTtl,
     job,
     logger,
   });

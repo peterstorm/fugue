@@ -77,7 +77,9 @@ const presentedView = (view: ReauthorizationView, claims: ClaimsChallenge | unde
 
 type AwaitingRunView = Extract<RunView, { readonly reauthorization: ReauthorizationView }>;
 
-type UnparkedRunView = Exclude<RunView, AwaitingRunView>;
+type SuspendedRunView = Extract<RunView, { readonly openUntil: number }>;
+
+type MovingRunView = Exclude<RunView, AwaitingRunView | SuspendedRunView>;
 
 const awaitingStatusView = ({ record: { status }, reauthorization }: AwaitingRunView): Readonly<Record<string, unknown>> => ({
   status: "awaiting-reauthorization",
@@ -89,14 +91,16 @@ const awaitingStatusView = ({ record: { status }, reauthorization }: AwaitingRun
   },
 });
 
-const unparkedStatusView = ({ record, executesAs }: UnparkedRunView): Readonly<Record<string, unknown>> =>
+/** `openUntil` (epoch ms) is when the review closes undecided and the run ends. */
+const suspendedStatusView = ({ record: { status: { nodeId, prompt } }, executesAs, openUntil }: SuspendedRunView): Readonly<Record<string, unknown>> => ({
+  status: "suspended",
+  review: { nodeId, prompt, executesAs, openUntil },
+});
+
+const movingStatusView = ({ record }: MovingRunView): Readonly<Record<string, unknown>> =>
   match(record.status)
     .with({ kind: "queued" }, () => ({ status: "queued" }))
     .with({ kind: "running" }, () => ({ status: "running" }))
-    .with({ kind: "suspended" }, (s) => ({
-      status: "suspended",
-      review: { nodeId: s.nodeId, prompt: s.prompt, executesAs },
-    }))
     .with({ kind: "reauthorized" }, (s) => ({
       status: "reauthorized",
       reauthorization: { nodeId: s.nodeId },
@@ -109,9 +113,10 @@ const unparkedStatusView = ({ record, executesAs }: UnparkedRunView): Readonly<R
 const statusBlockOf = (view: RunView): Readonly<Record<string, unknown>> =>
   match(view)
     .with({ record: { status: { kind: "awaiting-reauthorization" } } }, awaitingStatusView)
+    .with({ record: { status: { kind: "suspended" } } }, suspendedStatusView)
     .with(
-      { record: { status: { kind: P.union("queued", "running", "suspended", "reauthorized", "completed", "failed") } } },
-      unparkedStatusView,
+      { record: { status: { kind: P.union("queued", "running", "reauthorized", "completed", "failed") } } },
+      movingStatusView,
     )
     .exhaustive();
 

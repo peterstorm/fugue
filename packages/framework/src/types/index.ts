@@ -243,6 +243,8 @@ export { systemClock, fixedClock, isRepresentableTimestampMs } from "./clock.js"
 
 export type { NonEmptyString } from "./non-empty-string.js";
 export { asNonEmptyString, nonEmptyString } from "./non-empty-string.js";
+export type { ReviewWindowMs } from "./review-window.js";
+export { asReviewWindowMs } from "./review-window.js";
 export type { MappedChildScope } from "./mapped-child-scope.js";
 export type { WidthFrom, MaxWidth, MapIndex, MappedItems } from "./map-width.js";
 export {

@@ -31,12 +31,12 @@ export type AwaitedReview = Omit<OpenReview, "opening">;
 export const awaitedReviewOf = (
   record: RunMetadata,
   identity: AuthIdentity,
-  reviewWindow: DurationMs,
+  hostWindow: DurationMs,
   nowMs: EpochMs,
 ): AwaitedReview | undefined => {
   const { runId, dagId, ownerTeam, status, updatedAtMs } = record;
   if (status.kind !== "suspended" || !authorizeApproval(identity, ownerTeam).ok) return undefined;
-  const openUntil = reviewClosesAt(updatedAtMs, reviewWindow);
+  const openUntil = reviewClosesAt({ status, updatedAtMs }, hostWindow);
   return nowMs < openUntil ? { runId, dagId, nodeId: status.nodeId, prompt: status.prompt, openUntil } : undefined;
 };
 

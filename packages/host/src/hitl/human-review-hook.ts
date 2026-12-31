@@ -18,6 +18,7 @@ import type {
   DagId,
   NodeId,
   HumanReviewOutcome,
+  ReviewWindowMs,
 } from "@fuguejs/framework";
 import type { DecidedGate, DecisionStorePort, HumanReviewNotifierPort } from "./ports.js";
 import type { Team } from "../domain/auth.js";
@@ -25,6 +26,7 @@ import type { DurationMs } from "../domain/primitives.js";
 import type { LogPort } from "../ports.js";
 import type { ActingPrincipal, ReviewOpening } from "./types.js";
 import type { RunStoreJob } from "./run-store-job.js";
+import { reviewWindowOf } from "./review-window.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 
 interface OnHumanReviewDeps {
@@ -35,8 +37,8 @@ interface OnHumanReviewDeps {
   readonly ownerTeam: Team;
   /** Stated on every review notification (FR-028). */
   readonly executesAs: ActingPrincipal;
-  /** Stated on every review notification (ADR-0137). */
-  readonly openFor: DurationMs;
+  /** The longest the host keeps a review open (ADR-0137); a gate can ask for less. */
+  readonly hostWindow: DurationMs;
   /** Takes delivery of a decision, to record it as the run's `ApprovalRecord`, and answers the gate's outcome. */
   readonly job: Pick<RunStoreJob, "deliver">;
   readonly logger?: LogPort | undefined;
@@ -60,7 +62,20 @@ interface HumanReviewRequest {
   readonly nodeId: NodeId;
   readonly output: unknown;
   readonly prompt: string;
+  readonly decideWithinMs?: ReviewWindowMs;
 }
+
+/** A gate cannot outlast the host's window, since the host keeps no run longer. Whoever wrote the DAG asked for more, so it is said. */
+const warnOfShorterWindow = ({ logger, hostWindow, runId, dagId }: OnHumanReviewDeps, { nodeId, decideWithinMs }: HumanReviewRequest): void => {
+  if (decideWithinMs === undefined || decideWithinMs <= hostWindow) return;
+  logWithoutThrowing(logger, "warn", "hitl: a review closes before its DAG's deadline: HITL_RUN_TTL_SEC is shorter", {
+    runId,
+    dagId,
+    nodeId,
+    decideWithinMs,
+    hostWindowMs: hostWindow,
+  });
+};
 
 /** Deliver the review notification, then atomically commit the delivery state. */
 const deliverAndCommitNotification = async (
@@ -68,7 +83,7 @@ const deliverAndCommitNotification = async (
   req: HumanReviewRequest,
   opening: ReviewOpening,
 ): Promise<void> => {
-  const { decisions, notifier, runId, dagId, ownerTeam, executesAs, openFor, logger } = deps;
+  const { decisions, notifier, runId, dagId, ownerTeam, executesAs, hostWindow, logger } = deps;
   const prompt = asNonEmptyString(req.prompt);
   if (prompt === undefined) {
     logAndThrow(
@@ -89,7 +104,7 @@ const deliverAndCommitNotification = async (
     prompt,
     output: req.output,
     executesAs,
-    openFor,
+    openFor: reviewWindowOf(hostWindow, req.decideWithinMs),
   });
   if (!delivered.ok) {
     const operation = delivered.error.kind === "notification-failed" ? delivered.error.operation : undefined;
@@ -113,6 +128,7 @@ const deliverAndCommitNotification = async (
       { runId, nodeId: req.nodeId, error: detail },
     );
   }
+  warnOfShorterWindow(deps, req);
 };
 
 /**

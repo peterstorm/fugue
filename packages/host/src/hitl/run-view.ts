@@ -15,16 +15,24 @@ import type {
 } from "../domain/delegated-custody-contract.js";
 import { reauthorizationOpen } from "../domain/delegated-custody.js";
 import type { DelegatedAuthorizationHeaderName, UserDelegatedAuthority } from "../domain/run-authority-contract.js";
-import type { EpochMs } from "../domain/primitives.js";
+import type { DurationMs, EpochMs } from "../domain/primitives.js";
 import { executesAsOf } from "../domain/run-authority-views.js";
-import type { RunStatus } from "./run-status.js";
+import type { RunStatus, SuspendedStatus } from "./run-status.js";
 import type { ActingPrincipal, RunMetadata } from "./types.js";
+import { reviewClosesAt } from "./review-window.js";
 
 declare const runViewBrand: unique symbol;
 
-type NotAwaitingRunViewFields = Readonly<{
+type MovingRunViewFields = Readonly<{
   executesAs: ActingPrincipal;
-  record: RunMetadata & { readonly status: Exclude<RunStatus, AwaitingReauthorizationStatus> };
+  record: RunMetadata & { readonly status: Exclude<RunStatus, AwaitingReauthorizationStatus | SuspendedStatus> };
+}>;
+
+type SuspendedRunViewFields = Readonly<{
+  executesAs: ActingPrincipal;
+  record: RunMetadata & { readonly status: SuspendedStatus };
+  /** When the review closes undecided and the run ends (ADR-0137, ADR-0144). */
+  openUntil: EpochMs;
 }>;
 
 type AwaitingRunViewFields = Readonly<{
@@ -34,19 +42,24 @@ type AwaitingRunViewFields = Readonly<{
 }>;
 
 /**
- * A run as the service shows it (AD-9), and, parked awaiting re-authorization,
- * what to present and until when (AD-13, AS-034). Branded: only `runViewOf`
+ * A run as the service shows it (AD-9); at a review, until when it can be
+ * decided; and, parked awaiting re-authorization, what to present and until
+ * when (AD-13, AS-034). Branded: only `runViewOf`
  * issues one, so `executesAs` is always `executesAsOf(record.authority)`.
  */
-export type RunView = (NotAwaitingRunViewFields | AwaitingRunViewFields) & { readonly [runViewBrand]: "RunView" };
+export type RunView = (MovingRunViewFields | SuspendedRunViewFields | AwaitingRunViewFields) & { readonly [runViewBrand]: "RunView" };
 
-const notAwaitingRunView = (fields: NotAwaitingRunViewFields): RunView => fields as NotAwaitingRunViewFields & { readonly [runViewBrand]: "RunView" };
+const movingRunView = (fields: MovingRunViewFields): RunView => fields as MovingRunViewFields & { readonly [runViewBrand]: "RunView" };
+
+const suspendedRunView = (fields: SuspendedRunViewFields): RunView => fields as SuspendedRunViewFields & { readonly [runViewBrand]: "RunView" };
 
 const awaitingRunView = (fields: AwaitingRunViewFields): RunView => fields as AwaitingRunViewFields & { readonly [runViewBrand]: "RunView" };
 
-export type ReauthorizationPresenter = {
+/** What the host adds to a record to show it: whom to authorize for, the instant, and how long it keeps a review open. */
+export type RunPresenter = {
   readonly audienceOf: (agent: AgentClientId) => DelegatedAudienceAnswer;
   readonly nowMs: EpochMs;
+  readonly hostWindow: DurationMs;
 };
 
 const DELEGATED_HEADER = "X-Fugue-Delegated-Authorization" satisfies DelegatedAuthorizationHeaderName;
@@ -55,7 +68,7 @@ const DELEGATED_HEADER = "X-Fugue-Delegated-Authorization" satisfies DelegatedAu
 export type DelegatedRun = { readonly runId: RunId; readonly authority: UserDelegatedAuthority };
 
 /** Open while ≥ 1 s of the run deadline is left (AD-13, AS-034); `until` is the run deadline either way. */
-export const reauthorizationViewOf = ({ runId, authority }: DelegatedRun, presenter: ReauthorizationPresenter): ReauthorizationView => {
+export const reauthorizationViewOf = ({ runId, authority }: DelegatedRun, presenter: Pick<RunPresenter, "audienceOf" | "nowMs">): ReauthorizationView => {
   const until = authority.delegation.runDeadlineMs;
   return reauthorizationOpen(authority.delegation, presenter.nowMs)
     ? {
@@ -87,10 +100,13 @@ export type RunViewRefusal = { readonly kind: "awaiting-without-delegation"; rea
 export const actingPrincipalOf = (record: Pick<RunMetadata, "authority">): ActingPrincipal => executesAsOf(record.authority);
 
 /** The only issuer of a `RunView`. A parked record holding no delegated authority is refused, never given a stand-in deadline. */
-export const runViewOf = (record: RunMetadata, presenter: ReauthorizationPresenter): Result<RunView, RunViewRefusal> => {
+export const runViewOf = (record: RunMetadata, presenter: RunPresenter): Result<RunView, RunViewRefusal> => {
   const executesAs = actingPrincipalOf(record);
   const { status } = record;
-  if (status.kind !== "awaiting-reauthorization") return ok(notAwaitingRunView({ executesAs, record: { ...record, status } }));
+  if (status.kind === "suspended") {
+    return ok(suspendedRunView({ executesAs, record: { ...record, status }, openUntil: reviewClosesAt({ ...record, status }, presenter.hostWindow) }));
+  }
+  if (status.kind !== "awaiting-reauthorization") return ok(movingRunView({ executesAs, record: { ...record, status } }));
   const delegated = delegatedRunOf(record);
   if (delegated === undefined) return err({ kind: "awaiting-without-delegation", runId: record.runId });
   return ok(awaitingRunView({ executesAs, record: { ...record, status }, reauthorization: reauthorizationViewOf(delegated, presenter) }));

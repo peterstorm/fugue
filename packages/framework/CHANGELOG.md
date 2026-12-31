@@ -9,6 +9,15 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- A human-review gate can have its own deadline: `decideWithinMs` on `createHumanReviewNode` and `withHumanReview`.
+  When nobody decides in time the run ends as `review-expired`. The host's `HITL_RUN_TTL_SEC` stays the longest a
+  review can be open ([guide](docs/llm-dag-authoring.md#a-deadline-for-the-review),
+  [ADR-0144](../../docs/adr/0144-a-review-gate-can-have-its-own-deadline.md)).
+- `GET /runs/:runId` and `GET /runs/:runId/review` say until when a waiting review can be decided (`openUntil`),
+  and the review page shows it.
+
 ## [0.29.0] — 2026-12-31
 
 ### Changed

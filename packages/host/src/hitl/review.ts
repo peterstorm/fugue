@@ -9,7 +9,7 @@
  */
 
 import { err, ok } from "@fuguejs/framework";
-import type { NodeId, NonEmptyString, Result, RunId } from "@fuguejs/framework";
+import type { NodeId, Result, RunId } from "@fuguejs/framework";
 import type { AuthIdentity } from "../domain/auth.js";
 import { formatHostError, internalInvariantViolated } from "../domain/host-error.js";
 import type { HostError } from "../domain/host-error.js";
@@ -22,7 +22,7 @@ import type { DecisionStorePort, RunStorePort } from "./ports.js";
 import { sameSuspension } from "./review-window.js";
 import { parseStoredCheckpoint } from "./stored-checkpoint.js";
 import type { HttpApproverRef, RunRecord, RunView } from "./types.js";
-import type { ReviewAnswer } from "./run-service-contract.js";
+import type { GateReview, ReviewAnswer } from "./run-service-contract.js";
 
 /** One `hitl-review-read` audit payload. It never carries the output. */
 export type ReviewReadAuditRecord = {
@@ -55,8 +55,11 @@ export interface ReviewReader {
   readonly audit: LogPort;
 }
 
-const suspendedAt = (view: RunView): { readonly nodeId: NodeId; readonly prompt: NonEmptyString } | undefined =>
-  view.record.status.kind === "suspended" ? view.record.status : undefined;
+const suspendedAt = (view: RunView): Pick<GateReview, "nodeId" | "prompt" | "openUntil"> | undefined => {
+  if (!("openUntil" in view)) return undefined;
+  const { record: { status: { nodeId, prompt } }, openUntil } = view;
+  return { nodeId, prompt, openUntil };
+};
 
 /**
  * The status, the opening and the checkpoint are three reads, so the run can
@@ -84,7 +87,7 @@ const answerReview = async (
   if (!authorizeApproval(identity, view.record.ownerTeam).ok) return ok({ outcome: "unauthorized", view });
   const gate = suspendedAt(view);
   if (gate === undefined) return ok({ outcome: "not-pending", view });
-  const { nodeId, prompt } = gate;
+  const { nodeId } = gate;
   const unchanged = earlier !== undefined && sameSuspension(earlier.record, view.record);
 
   const opening = await reader.decisions.getOpening(runId, nodeId);
@@ -105,7 +108,7 @@ const answerReview = async (
   }
   return ok({
     outcome: "shown",
-    review: { runId, dagId: view.record.dagId, nodeId, opening: opening.value, prompt, executesAs: view.executesAs, output: under.value.output },
+    review: { runId, dagId: view.record.dagId, ...gate, opening: opening.value, executesAs: view.executesAs, output: under.value.output },
   });
 };
 

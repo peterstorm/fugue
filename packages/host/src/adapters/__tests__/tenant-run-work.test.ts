@@ -1,7 +1,7 @@
 /** Which runs make a tenant need a worker (ADR-0135), over the real stores on an in-memory Redis. */
 
 import { describe, expect, test } from "bun:test";
-import { dagId, err, nodeId, nonEmptyString, ok, runId } from "@fuguejs/framework";
+import { asReviewWindowMs, dagId, err, nodeId, nonEmptyString, ok, runId } from "@fuguejs/framework";
 import type { RunId } from "@fuguejs/framework";
 import { markTeam } from "../../domain/auth.js";
 import { UNBROKERED_AUTHORITY } from "../../domain/__tests__/fixtures/admitted-run.js";
@@ -10,7 +10,7 @@ import { createRedisDecisionStore } from "../../hitl/adapters/decision-store.js"
 import { runLeaseKey } from "../../hitl/adapters/run-lease-key.js";
 import { createRedisRunStore } from "../../hitl/adapters/run-store.js";
 import { createRunLeaseAuthority } from "../../hitl/ports.js";
-import type { WorkerStatusUpdate } from "../../hitl/run-status.js";
+import type { SuspendedStatus, WorkerStatusUpdate } from "../../hitl/run-status.js";
 import { tryRunTimestampMs } from "../../hitl/types.js";
 import { tenantId } from "../../domain/tenant.js";
 import type { RedisPort } from "../../ports.js";
@@ -22,7 +22,7 @@ const TENANT = unwrap(tenantId("acme"));
 const AT = unwrap(tryRunTimestampMs(1));
 const GATE = nodeId("review");
 const RUNNING: WorkerStatusUpdate = { kind: "running" };
-const SUSPENDED: WorkerStatusUpdate = { kind: "suspended", nodeId: GATE, prompt: nonEmptyString("ok?") };
+const SUSPENDED: SuspendedStatus = { kind: "suspended", nodeId: GATE, prompt: nonEmptyString("ok?") };
 const TTL = { ttlSec: 60 };
 
 const world = (now = 1) => {
@@ -83,6 +83,14 @@ describe("createTenantRunWork (ADR-0135)", () => {
     for (const [now, expected] of [[60_000, false], [60_001, true]] as const) {
       const { run, decisions, hasWork } = world(now);
       unwrap(await decisions.preparePending(await run("r", RUNNING, SUSPENDED), GATE));
+      expect(await hasWork()).toEqual(ok(expected));
+    }
+  });
+
+  test("a review's own deadline is work from its instant on, though the supervisor has no DAG to read it from (ADR-0144)", async () => {
+    for (const [now, expected] of [[5_000, false], [5_001, true]] as const) {
+      const { run, decisions, hasWork } = world(now);
+      unwrap(await decisions.preparePending(await run("r", RUNNING, { ...SUSPENDED, decideWithinMs: asReviewWindowMs(5_000)! }), GATE));
       expect(await hasWork()).toEqual(ok(expected));
     }
   });

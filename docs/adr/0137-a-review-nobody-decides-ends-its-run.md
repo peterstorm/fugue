@@ -1,7 +1,7 @@
 # ADR 0137: A review nobody decides ends its run, and says so
 
 ## Status
-Accepted (2026-12-30). Amends [0060](0060-hitl-suspend-resume-primitive.md) and [0131](0131-the-owner-team-hears-of-a-run-that-failed-after-review.md).
+Accepted (2026-12-30). Amends [0060](0060-hitl-suspend-resume-primitive.md) and [0131](0131-the-owner-team-hears-of-a-run-that-failed-after-review.md). Amended by [0144](0144-a-review-gate-can-have-its-own-deadline.md): a gate can ask for a shorter window.
 
 ## Context
 

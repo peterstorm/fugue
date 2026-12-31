@@ -11,6 +11,7 @@ import type { Confidence } from "./confidence.js";
 import type { HttpCapability } from "./http-capability.js";
 import type { ClockCapability } from "./clock.js";
 import type { NonEmptyString } from "./non-empty-string.js";
+import type { ReviewWindowMs } from "./review-window.js";
 import type { BudgetCapability } from "./budget-capability.js";
 import type { MappedChildScope } from "./mapped-child-scope.js";
 import type { LlmSettings } from "./llm-behaviour.js";
@@ -55,6 +56,12 @@ export interface NodeRetryConfig {
 export interface NodeHumanReviewConfig {
   /** Prompt shown to the reviewer; build it with `withHumanReview`, `nonEmptyString` or `asNonEmptyString`. */
   readonly prompt: NonEmptyString;
+  /**
+   * How long the review can be decided; then the run ends as `review-expired`
+   * (ADR-0144). The host enforces it and has a limit of its own: the shorter one
+   * counts. Unset: the host's.
+   */
+  readonly decideWithinMs?: ReviewWindowMs;
 }
 
 export interface PromptAccess {

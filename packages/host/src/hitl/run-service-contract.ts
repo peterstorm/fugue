@@ -42,12 +42,14 @@ export type GateReview = {
   /** For the decision to name, so it cannot land on a later output at the same gate (ADR-0139). */
   readonly opening: ReviewOpening;
   readonly prompt: NonEmptyString;
+  /** When it closes undecided and the run ends. */
+  readonly openUntil: EpochMs;
   readonly executesAs: ActingPrincipal;
   readonly output: unknown;
 };
 
 /** A review that waits for a decision, as a decision names it; its output is not here. */
-export type OpenReview = Pick<GateReview, "runId" | "dagId" | "nodeId" | "opening" | "prompt"> & { readonly openUntil: EpochMs };
+export type OpenReview = Pick<GateReview, "runId" | "dagId" | "nodeId" | "opening" | "prompt" | "openUntil">;
 
 export type ReviewAnswer =
   | { readonly outcome: "shown"; readonly review: GateReview }

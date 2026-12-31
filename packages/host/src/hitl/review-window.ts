@@ -3,9 +3,10 @@
  * host can still end it and say so (ADR-0137). Pure.
  */
 
-import type { NodeId } from "@fuguejs/framework";
-import { addDuration, epochMsOf } from "../domain/duration.js";
+import type { NodeId, ReviewWindowMs } from "@fuguejs/framework";
+import { addDuration, durationOfMs, epochMsOf } from "../domain/duration.js";
 import type { DurationMs, EpochMs } from "../domain/primitives.js";
+import type { SuspendedStatus } from "./run-status.js";
 import type { RunMetadata } from "./types.js";
 
 /**
@@ -22,8 +23,19 @@ const SETTLE_WINDOW_SEC = 86_400;
  */
 export const runRetentionSecOf = (reviewWindowSec: number): number => reviewWindowSec + SETTLE_WINDOW_SEC;
 
-/** When a review that opened at `sinceMs` closes. */
-export const reviewClosesAt = (sinceMs: RunMetadata["updatedAtMs"], reviewWindow: DurationMs): EpochMs => addDuration(epochMsOf(sinceMs), reviewWindow);
+/** How long a review is open: as long as its gate asks (ADR-0144), but never longer than the host keeps one open. */
+export const reviewWindowOf = (hostWindow: DurationMs, decideWithinMs: ReviewWindowMs | undefined): DurationMs =>
+  decideWithinMs === undefined ? hostWindow : durationOfMs(Math.min(decideWithinMs, hostWindow));
+
+/**
+ * When a waiting review closes. Its window starts when the run parks. The gate's
+ * deadline was stored then; the host's is the one configured now, so a changed
+ * setting applies to runs already waiting.
+ */
+export const reviewClosesAt = (
+  { status, updatedAtMs }: { readonly status: SuspendedStatus; readonly updatedAtMs: RunMetadata["updatedAtMs"] },
+  hostWindow: DurationMs,
+): EpochMs => addDuration(epochMsOf(updatedAtMs), reviewWindowOf(hostWindow, status.decideWithinMs));
 
 type Suspension = Pick<RunMetadata, "status" | "updatedAtMs">;
 
@@ -32,9 +44,6 @@ const gateOf = ({ status }: Suspension): NodeId | undefined => (status.kind === 
 /** Whether two records read one status write: a run sent back into its gate is suspended there anew. */
 export const sameSuspension = (a: Suspension, b: Suspension): boolean => gateOf(a) === gateOf(b) && a.updatedAtMs === b.updatedAtMs;
 
-/** Whether the run waits at a review whose window has passed. It starts when the run parks, and is the one configured now: a changed setting applies to runs already waiting. */
-export const reviewWindowClosed = (
-  { status, updatedAtMs }: Suspension,
-  reviewWindow: DurationMs,
-  nowMs: EpochMs,
-): boolean => status.kind === "suspended" && nowMs >= reviewClosesAt(updatedAtMs, reviewWindow);
+/** Whether the run waits at a review whose window has passed. */
+export const reviewWindowClosed = ({ status, updatedAtMs }: Suspension, hostWindow: DurationMs, nowMs: EpochMs): boolean =>
+  status.kind === "suspended" && nowMs >= reviewClosesAt({ status, updatedAtMs }, hostWindow);

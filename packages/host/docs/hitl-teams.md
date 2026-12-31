@@ -46,8 +46,8 @@ Three ways a reviewed run can end without completing:
   about it. The status poll always tells.
 - **It is rejected.** The status is `failed` with kind `rejected` and the reviewer's reason in
   `message`, which anyone who may poll the run can read. No message is sent.
-- **Nobody decides.** A review is open for `HITL_RUN_TTL_SEC`, seven days by default, and its card
-  says so. Then the run ends: the status is `failed` with kind `review-expired`, the team's review
+- **Nobody decides.** A review is open for `HITL_RUN_TTL_SEC`, seven days by default, or for the
+  shorter time its gate asks for (`decideWithinMs`, ADR-0144). Its card says how long. Then the run ends: the status is `failed` with kind `review-expired`, the team's review
   channel gets a message, and a bot's card loses its buttons (ADR-0137). Nothing after the review
   has run. Start the run again if it is still wanted. The host ends it at its next sweep, so up to
   `HITL_RECONCILE_INTERVAL_MS` late, and a decision made before that still counts.
@@ -63,10 +63,11 @@ the gate (ADR-0123):
 
 ```jsonc
 { "ok": true, "runId": "…", "data": { "runId": "…", "dagId": "…", "nodeId": "review",
-  "opening": "…", "prompt": "…", "executesAs": { /* … */ }, "output": { /* whole */ } } }
+  "opening": "…", "prompt": "…", "openUntil": 1798700000000, "executesAs": { /* … */ }, "output": { /* whole */ } } }
 ```
 
-`data` also has `actsAs`, the acting principal in words. The route needs the same
+`openUntil` is when the review closes undecided, in milliseconds since 1970. `GET /runs/:runId`
+has it too, in `review`. `data` also has `actsAs`, the acting principal in words. The route needs the same
 bearer credential as the other `/runs` routes, so a browser that follows the card's
 link without one gets 401. Reviewers who only use Teams need the
 [review page](#the-review-page). Without it, keep the gated output within 4,000
@@ -112,7 +113,7 @@ gate, and with neither to the current gate.
 | `HITL_APPROVER_GROUPS` | bot transport, or the list | Entra group → team ids: a group's members approve for those teams ([who may approve](#who-may-approve), ADR-0128) |
 | `HITL_APPROVER_TEAMS` | bot transport, or the groups | User object id → team ids, kept by hand |
 | `HITL_TEAM_CHANNELS` | optional | Teams team id → team, for each team's own review channel |
-| `HITL_RUN_TTL_SEC` | optional | How long a review can be decided (default 7 days). The run and its decision are kept one day longer |
+| `HITL_RUN_TTL_SEC` | optional | How long a review can be decided (default 7 days); a gate can ask for less. The run and its decision are kept one day longer |
 | `HITL_LOCK_TTL_SEC` | optional | Single-flight lock TTL per execution slice, renewed while it runs (default 300s). How long a run stands still after its host was killed |
 | `HITL_WORKER_CONCURRENCY` | optional | Concurrent run slices (default 4) |
 

@@ -22,7 +22,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { ok, err } from "@fuguejs/framework";
-import type { FrameworkError, NodeId, NonEmptyString, Result } from "@fuguejs/framework";
+import type { FrameworkError, NodeId, NonEmptyString, Result, ReviewWindowMs } from "@fuguejs/framework";
 import type { AwaitingReauthorizationStatus } from "../domain/delegated-custody-contract.js";
 
 /**
@@ -40,11 +40,20 @@ import type { AwaitingReauthorizationStatus } from "../domain/delegated-custody-
 export type RunStatus =
   | { readonly kind: "queued" }
   | { readonly kind: "running" }
-  | { readonly kind: "suspended"; readonly nodeId: NodeId; readonly prompt: NonEmptyString }
+  | {
+      readonly kind: "suspended";
+      readonly nodeId: NodeId;
+      readonly prompt: NonEmptyString;
+      /** The gate's own deadline (ADR-0144), stored because whoever closes the review may not have the DAG. Absent: the host's window. */
+      readonly decideWithinMs?: ReviewWindowMs;
+    }
   | AwaitingReauthorizationStatus
   | { readonly kind: "reauthorized"; readonly nodeId: NodeId }
   | { readonly kind: "completed"; readonly output: unknown }
   | { readonly kind: "failed"; readonly error: FrameworkError };
+
+/** A run that waits at a human gate. */
+export type SuspendedStatus = Extract<RunStatus, { readonly kind: "suspended" }>;
 
 /** A requested lifecycle update after durable creation; `queued` is create-only. */
 export type RunStatusUpdate = Exclude<RunStatus, { readonly kind: "queued" }>;

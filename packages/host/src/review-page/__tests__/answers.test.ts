@@ -30,14 +30,17 @@ describe("rejectionOf", () => {
 });
 
 describe("reviewOf", () => {
-  const REVIEW = { runId: "run-1", dagId: "d", nodeId: "n", opening: "o", prompt: "ok?", actsAs: "Acts as x.", output: null };
+  const REVIEW = { runId: "run-1", dagId: "d", nodeId: "n", opening: "o", prompt: "ok?", openUntil: 9, actsAs: "Acts as x.", output: null };
   const read = (data: unknown) => reviewOf({ kind: "answered", status: 200, body: { ok: true, data } });
 
   it("a whole answer is shown, an output of null included", () => {
     expect(read(REVIEW)).toEqual({ kind: "shown", review: REVIEW });
   });
 
-  it.each(["runId", "dagId", "nodeId", "opening", "prompt", "actsAs"])("an answer whose %s is no text is not shown", (field) => {
-    expect(read({ ...REVIEW, [field]: 7 })).toEqual({ kind: "failed", detail: "The host's answer could not be read." });
+  it.each([
+    ...["runId", "dagId", "nodeId", "opening", "prompt", "actsAs"].map((field) => [field, 7] as const),
+    ["openUntil", "soon"] as const,
+  ])("an answer whose %s is of another type is not shown", (field, value) => {
+    expect(read({ ...REVIEW, [field]: value })).toEqual({ kind: "failed", detail: "The host's answer could not be read." });
   });
 });

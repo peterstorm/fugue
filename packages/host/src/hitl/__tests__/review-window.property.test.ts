@@ -2,18 +2,19 @@
 
 import { describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
-import { nonEmptyString } from "@fuguejs/framework";
+import { asReviewWindowMs, nonEmptyString } from "@fuguejs/framework";
 import type { NodeId } from "@fuguejs/framework";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
-import { reviewWindowClosed, runRetentionSecOf, sameSuspension } from "../review-window.js";
-import type { RunStatus } from "../run-status.js";
+import { reviewClosesAt, reviewWindowClosed, reviewWindowOf, runRetentionSecOf, sameSuspension } from "../review-window.js";
+import type { RunStatus, SuspendedStatus } from "../run-status.js";
 import { tryRunTimestampMs } from "../types.js";
 import { unwrap } from "./fixtures/identity-generators.js";
 
-const SUSPENDED: RunStatus = { kind: "suspended", nodeId: "review" as NodeId, prompt: nonEmptyString("ok?") };
+const SUSPENDED: SuspendedStatus = { kind: "suspended", nodeId: "review" as NodeId, prompt: nonEmptyString("ok?") };
 const parkedAt = fc.integer({ min: 0, max: 4_000_000_000_000 }).map((ms) => unwrap(tryRunTimestampMs(ms)));
 const windowSec = fc.integer({ min: 60, max: 31_536_000 });
 const HOUR_SEC = 3_600;
+const gateWindow = fc.integer({ min: 1_000, max: 100_000_000_000 }).map((ms) => asReviewWindowMs(ms)!);
 
 describe("the review window (ADR-0137)", () => {
   it("is open for exactly its length, and once closed never opens again", async () => {
@@ -21,6 +22,18 @@ describe("the review window (ADR-0137)", () => {
       const closed = (elapsedMs: number) => reviewWindowClosed({ status: SUSPENDED, updatedAtMs }, durationOfSeconds(sec), epochMsOf(updatedAtMs + elapsedMs));
       expect(closed(later % (sec * 1000))).toBe(false);
       expect(closed(sec * 1000 + later)).toBe(true);
+    }));
+  });
+
+  it("a gate's own deadline can only bring the end forward, never past the host's, and one of the two is always the end (ADR-0144)", async () => {
+    await fc.assert(fc.property(parkedAt, windowSec, gateWindow, (updatedAtMs, sec, decideWithinMs) => {
+      const host = durationOfSeconds(sec);
+      const own = reviewClosesAt({ status: { ...SUSPENDED, decideWithinMs }, updatedAtMs }, host) - updatedAtMs;
+      expect(own).toBeLessThanOrEqual(host);
+      expect(own).toBeLessThanOrEqual(decideWithinMs);
+      expect([host, decideWithinMs] as readonly number[]).toContain(own);
+      // What the reviewer is told is what is enforced.
+      expect(reviewWindowOf(host, decideWithinMs) as number).toBe(own);
     }));
   });
 

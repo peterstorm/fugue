@@ -42,6 +42,23 @@ describe("createHumanReviewNode", () => {
   });
 });
 
+describe("a review's own deadline (ADR-0144)", () => {
+  const schema = z.object({ proposal: z.string() });
+  const gateWith = (decideWithinMs?: number) =>
+    createHumanReviewNode({ id: N("review"), schema, prompt: "Approve?", ...(decideWithinMs === undefined ? {} : { decideWithinMs }) });
+
+  it("is stored with the gate, by either helper, and is absent when none is given", () => {
+    expect(gateWith(3_600_000).humanReview as unknown).toEqual({ prompt: "Approve?", decideWithinMs: 3_600_000 });
+    expect(gateWith().humanReview as unknown).toEqual({ prompt: "Approve?" });
+    const work = createTransformNode({ id: N("draft"), inputSchema: schema, outputSchema: schema, transform: (input) => ok(input) });
+    expect(withHumanReview(work, { prompt: "Approve?", decideWithinMs: 1_000 }).humanReview as unknown).toEqual({ prompt: "Approve?", decideWithinMs: 1_000 });
+  });
+
+  it.each([0, -1, 999, 1_000.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53])("refuses %p at construction, naming the node", (decideWithinMs) => {
+    expect(() => gateWith(decideWithinMs)).toThrow(/decideWithinMs must be a whole number of milliseconds, at least 1000 \(node 'review'\)/);
+  });
+});
+
 describe("withHumanReview", () => {
   it("gates an existing node while preserving kind, id, and behaviour", async () => {
     const base = createTransformNode({
