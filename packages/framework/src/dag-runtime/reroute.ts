@@ -2,6 +2,7 @@
 // the transition layer never evaluates predicates. Fail-closed: an invalid
 // target or a malformed predicate is an error, never a fallback to the current set.
 
+import { match } from "ts-pattern";
 import type { DagMachineContext, DagEvent, HumanAction } from "./types.js";
 import type { NodeId } from "../types/ids.js";
 import type { FrameworkError } from "../types/errors.js";
@@ -13,11 +14,21 @@ import { waveIndexByNodeId } from "./wave-resolution.js";
 type RerouteResult =
   | { readonly kind: "ok"; readonly activeSet: ReadonlySet<NodeId> }
   | { readonly kind: "invalid-target"; readonly targetNodeId: NodeId }
+  | { readonly kind: "outdated-output"; readonly nodeId: NodeId; readonly targetNodeId: NodeId }
   | {
       readonly kind: "predicate-malformed";
       readonly nodeId: NodeId;
       readonly message: string;
     };
+
+/** A kept output of another shape that the reroute would have read again: by a node that runs again, or by a predicate. */
+const outdatedInputOf = (
+  { outdatedOutputNodeIds = new Set(), outgoingByNode }: DagMachineContext,
+  beforeTargetWave: (nodeId: NodeId) => boolean,
+): NodeId | undefined =>
+  [...outdatedOutputNodeIds].find((nodeId) =>
+    beforeTargetWave(nodeId) &&
+    (outgoingByNode.get(nodeId) ?? []).some((edge) => isConditionalEdge(edge) || !beforeTargetWave(edge.to)));
 
 const computeRerouteActiveSet = (
   targetNodeId: NodeId,
@@ -31,6 +42,9 @@ const computeRerouteActiveSet = (
   const waveByNodeId = waveIndexByNodeId(machineCtx);
   const beforeTargetWave = (nodeId: NodeId): boolean =>
     (waveByNodeId.get(nodeId) ?? -1) < targetWave;
+
+  const outdated = outdatedInputOf(machineCtx, beforeTargetWave);
+  if (outdated !== undefined) return { kind: "outdated-output", nodeId: outdated, targetNodeId };
 
   const survivingOutputs = new Map(
     [...machineCtx.outputs].filter(([nodeId]) => beforeTargetWave(nodeId)),
@@ -81,13 +95,18 @@ export const enrichHumanRespondedEvent = (
       event: { type: "human-responded", nodeId: event.nodeId, action: rerouteAction, rerouteActiveSet: result.activeSet },
     };
   }
-  // An unknown target is the reviewed node's fault; a throwing predicate is the upstream node's.
-  const blame: { readonly nodeId: NodeId; readonly message: string } = result.kind === "invalid-target"
-    ? { nodeId: event.nodeId, message: `reroute target '${result.targetNodeId}' not found in DAG waves` }
-    : {
-        nodeId: result.nodeId,
-        message: `reroute active-set computation hit malformed predicate on node '${result.nodeId}': ${result.message}`,
-      };
+  // An unknown target is the reviewed node's fault; the others are the upstream node's.
+  const blame = match(result)
+    .returnType<{ readonly nodeId: NodeId; readonly message: string }>()
+    .with({ kind: "invalid-target" }, ({ targetNodeId }) =>
+      ({ nodeId: event.nodeId, message: `reroute target '${targetNodeId}' not found in DAG waves` }))
+    .with({ kind: "outdated-output" }, ({ nodeId, targetNodeId }) => ({
+      nodeId,
+      message: `cannot reroute to '${targetNodeId}': it would read what '${nodeId}' returned before its output schema changed. Reroute to '${nodeId}' or an earlier node`,
+    }))
+    .with({ kind: "predicate-malformed" }, ({ nodeId, message }) =>
+      ({ nodeId, message: `reroute active-set computation hit malformed predicate on node '${nodeId}': ${message}` }))
+    .exhaustive();
   return {
     kind: "err",
     nodeId: event.nodeId,

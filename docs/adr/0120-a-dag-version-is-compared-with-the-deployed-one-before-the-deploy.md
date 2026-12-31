@@ -1,7 +1,7 @@
 # ADR-0120: A DAG version is compared with the deployed one before the deploy
 
 ## Status
-Accepted (2026-12-22).
+Accepted (2026-12-22). Amended by [0143](0143-a-run-may-continue-past-a-schema-it-no-longer-reads.md).
 
 ## Context
 

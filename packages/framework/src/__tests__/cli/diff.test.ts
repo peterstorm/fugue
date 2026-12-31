@@ -231,6 +231,20 @@ describe("runDiff", () => {
     ]);
   });
 
+  it("lets a run continue that is past the changed schema, as its resume does", async () => {
+    const runs = tempDir();
+    const [before, after]: Version[] = [{ gate: "polish" }, { gate: "polish", minLength: 1 }];
+    const job = await park(runs, "past", before);
+    const diff = await report({ before: dagFile(before), after: dagFile(after), runs });
+    // A run that waits before `draft` was read would be refused, and none of these does.
+    expect(diff).toMatchObject({ parkedRun: "refused", safe: true });
+    const verdict = diff.runs!.checked[0]!;
+    expect([verdict.verdict, named(verdict.changes)]).toEqual(["continues", ["draft.output"]]);
+
+    expect((await run(letters(after), after!, job, approve)).ok).toBe(true);
+    expect((job.data.context as { __behaviourChanges?: unknown }).__behaviourChanges).toEqual(verdict.changes);
+  });
+
   it("counts a finished run, and does not judge it", async () => {
     const runs = tempDir();
     const job = await park(runs, "r1");

@@ -29,6 +29,7 @@ import { isDagFingerprint } from "../checkpoint/fingerprint.js";
 import { checkResume, dagStampOf, storedStampOf, type DagStamp, type ResumeCheck, type ResumeRefusal } from "../checkpoint/dag-stamp.js";
 import { type BehaviourChange, BehaviourChangeSchema } from "../types/behaviour-change.js";
 import type { PromptAccess } from "../types/node.js";
+import { settledNodesOf } from "./settled-nodes.js";
 import { computeIncomingByNode, computeOutgoingByNode, computeUnconditionalAdj, reviewPromptsOf } from "../shared/topology.js";
 import { asNonEmptyString } from "../types/non-empty-string.js";
 import type { NonEmptyString } from "../types/non-empty-string.js";
@@ -318,7 +319,7 @@ const parseRetryFields = (
 const parseProgressFields = (
   value: UnknownRecord,
 ): PersistedFields<
-  "humanReviewNodeIds" | "humanReviewPrompts" | "activeNodeIds" | "confidenceByNode" | "outputs"
+  "humanReviewNodeIds" | "humanReviewPrompts" | "activeNodeIds" | "confidenceByNode" | "outputs" | "outdatedOutputNodeIds"
 > => {
   const humanReviewNodeIds = parseNodeIdSet(value.humanReviewNodeIds, "context.humanReviewNodeIds");
   if (!humanReviewNodeIds.ok) return humanReviewNodeIds;
@@ -334,12 +335,17 @@ const parseProgressFields = (
   if (!confidenceByNode.ok) return confidenceByNode;
   const outputs = parseNodeIdMap(value.outputs, "context.outputs", (raw) => ok(raw), true);
   if (!outputs.ok) return outputs;
+  const outdated = value.outdatedOutputNodeIds === undefined
+    ? ok(undefined)
+    : parseNodeIdSet(value.outdatedOutputNodeIds, "context.outdatedOutputNodeIds");
+  if (!outdated.ok) return outdated;
   return ok({
     humanReviewNodeIds: humanReviewNodeIds.value,
     humanReviewPrompts: humanReviewPrompts.value,
     activeNodeIds: activeNodeIds.value,
     confidenceByNode: confidenceByNode.value,
     outputs: outputs.value,
+    ...(outdated.value !== undefined && { outdatedOutputNodeIds: outdated.value }),
   });
 };
 
@@ -443,6 +449,7 @@ export const stripNonPersistable = (
   priorWitnesses: ctx.priorWitnesses,
   freshnessCompletedNodeIds: ctx.freshnessCompletedNodeIds,
   freshnessExecutionEpoch: ctx.freshnessExecutionEpoch,
+  ...(ctx.outdatedOutputNodeIds !== undefined && { outdatedOutputNodeIds: ctx.outdatedOutputNodeIds }),
 });
 
 const stampContext = (ctx: DagMachineContext, stamp: DagStamp): PersistedDagContext =>
@@ -502,10 +509,13 @@ export const wrapDagJobLike = (
   const stored = parseStampFields({ ...inner.data.context });
   if (!stored.ok) return err({ kind: "checkpoint-corrupt", runId, message: stored.error });
   const live = dagStampOf(dag, prompts);
-  const checked = checkResume(storedStampOf(stored.value), live);
+  const checked = checkResume(storedStampOf(stored.value), live, settledNodesOf(inner.data.state, inner.data.context));
   if (!checked.ok) return err(versionMismatch(runId, checked.error));
   const stamp = stampOver(stored.value.__behaviourManifest, live);
-  const changes = [...(stored.value.__behaviourChanges ?? []), ...(checked.value.against === "manifest" ? checked.value.changes : [])];
+  const accepted = checked.value.against === "manifest" ? checked.value.changes : [];
+  const changes = [...(stored.value.__behaviourChanges ?? []), ...accepted];
+  // Until the first write, which stores them: a node that a reroute runs again is no longer outdated.
+  let newlyOutdated: readonly NodeId[] = accepted.filter(({ field }) => field === "output").map(({ nodeId }) => nodeId);
 
   const liveFields = liveFieldsOf(dag);
   const reviewPrompts = reviewPromptsOf(dag);
@@ -527,6 +537,9 @@ export const wrapDagJobLike = (
           // The stored entry stays for a gate the live DAG no longer has, which
           // a checkpoint held to its topology only may still reach.
           humanReviewPrompts: new Map([...raw.context.humanReviewPrompts, ...reviewPrompts]),
+          ...(newlyOutdated.length > 0 && {
+            outdatedOutputNodeIds: new Set([...(raw.context.outdatedOutputNodeIds ?? []), ...newlyOutdated]),
+          }),
         },
       };
       return cachedData;
@@ -541,6 +554,7 @@ export const wrapDagJobLike = (
         },
         transitions: d.transitions,
       });
+      newlyOutdated = [];
     },
     updateProgress: (pct: number) => inner.updateProgress(pct),
     appendEvent: (event: DagEvent, dedupKey?: string) => inner.appendEvent(event, dedupKey),

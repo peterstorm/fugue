@@ -84,6 +84,9 @@ const handleReroute = (
       freshnessCompletedNodeIds: new Set([...ctx.freshnessCompletedNodeIds].filter(beforeTargetWave)),
       // A reroute is a new logical execution; bookkeeping retries keep this epoch.
       freshnessExecutionEpoch: freshnessExecutionEpoch(ctx.freshnessExecutionEpoch + 1),
+      ...(ctx.outdatedOutputNodeIds !== undefined && {
+        outdatedOutputNodeIds: new Set([...ctx.outdatedOutputNodeIds].filter(beforeTargetWave)),
+      }),
       // Fallback when the executor supplied no set: safe but imprecise.
       activeNodeIds: rerouteActiveSet ?? ctx.activeNodeIds,
     },

@@ -92,7 +92,8 @@ export type BehaviourManifest = z.infer<typeof manifestSchema>;
 /**
  * What a changed field means for a run stored before the change: `refuse` when
  * stored outputs or gates may no longer hold, `record` when they still do but
- * later nodes will answer differently.
+ * later nodes will answer differently. A schema that `SettledNodes` covers is
+ * recorded instead of refused.
  */
 type ResumeEffect = "refuse" | "record";
 
@@ -385,13 +386,34 @@ const diffMap = (stored: MapManifest, live: MapManifest): readonly ClassifiedCha
     .map(({ nodeId, field, ...change }) => ({ ...change, field: `map.${nodeId}.${field}` })),
 ];
 
+/** The nodes of a stored run that a changed schema can no longer reach (ADR-0143). */
+export interface SettledNodes {
+  /** They ran, and only a reroute runs them again: what they accept does not matter. */
+  readonly ran: ReadonlySet<NodeId>;
+  /** Of those, the ones whose every reader ran too: what they return does not matter either. */
+  readonly read: ReadonlySet<NodeId>;
+}
+
+/** For a run of which it is not known how far it came. */
+export const NOTHING_SETTLED: SettledNodes = { ran: new Set(), read: new Set() };
+
+/** Only a node's own schemas: a map's saved children can still be read when a reroute runs it again. */
+const settle = (change: LocatedChange, { ran, read }: SettledNodes): LocatedChange =>
+  (change.field === "input" && ran.has(change.nodeId)) || (change.field === "output" && read.has(change.nodeId))
+    ? { ...change, effect: "record" }
+    : change;
+
 /** Compare what a checkpoint was written under with what is about to run. */
-export const diffBehaviour = (stored: BehaviourManifest, live: BehaviourManifest): BehaviourDiff => {
+export const diffBehaviour = (
+  stored: BehaviourManifest,
+  live: BehaviourManifest,
+  settled: SettledNodes = NOTHING_SETTLED,
+): BehaviourDiff => {
   const changes = diffTopology(stored, live, (before, after) => [
     ...diffLeaf(before, after),
     // A map that became an ordinary node, or the reverse, already changed `kind`.
     ...(before.map !== null && after.map !== null ? diffMap(before.map, after.map) : []),
-  ]);
+  ]).map((change) => settle(change, settled));
   const withEffect = (wanted: ResumeEffect): readonly BehaviourChange[] =>
     changes
       .filter(({ effect }) => effect === wanted)
@@ -411,7 +433,7 @@ const refusableTopology = <N extends { readonly id: string }>(topology: Topology
   outputNode: topology.outputNode,
 });
 
-/** Hash of exactly the fields whose change refuses a resume. */
+/** Hash of exactly the fields whose change refuses a resume of a run in which nothing is settled. */
 export const manifestContractHash = (manifest: BehaviourManifest): string =>
   stableHash(refusableTopology(manifest, (node) => ({
     ...refusable(node, NODE_FIELD_EFFECTS),

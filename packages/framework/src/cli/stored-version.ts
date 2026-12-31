@@ -5,6 +5,7 @@ import { z } from "zod";
 import { BEHAVIOUR_MANIFEST_VERSION, parseBehaviourManifest } from "../checkpoint/behaviour-manifest.js";
 import { storedStampOf } from "../checkpoint/dag-stamp.js";
 import { isDagFingerprint } from "../checkpoint/fingerprint.js";
+import { settledNodesOf } from "../dag-runtime/settled-nodes.js";
 import { readStoredCheckpoint } from "../file/stored-checkpoint.js";
 import { tryFromJson } from "../state-machine/serialize.js";
 import { type Result, ok, err, map } from "../types/result.js";
@@ -42,6 +43,6 @@ export const parseSnapshot = (text: string): Result<DagVersion, string> => {
   return ok({ dagId, stamp: { __dagFingerprint: fingerprint, __behaviourManifest: manifest.value } });
 };
 
-/** Only the phase and the stamp are kept, so the run's data does not stay in memory. */
+/** Only the phase, the stamp and the node ids are kept, so the run's data does not stay in memory. */
 export const parseStoredCheckpoint = (text: string): Result<StoredCheckpoint, string> =>
-  map(readStoredCheckpoint(text), ({ state, context }) => ({ phase: state.kind, stamp: storedStampOf(context) }));
+  map(readStoredCheckpoint(text), ({ state, context }) => ({ phase: state.kind, stamp: storedStampOf(context), settled: settledNodesOf(state, context) }));

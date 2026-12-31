@@ -242,6 +242,12 @@ export interface DagMachineContextPersisted extends DagTopology, DagRetryState, 
    * bookkeeping retries; incremented before replacement work after a reroute.
    */
   readonly freshnessExecutionEpoch: FreshnessExecutionEpoch;
+  /**
+   * Nodes whose stored output has another shape than their schema has now: the
+   * DAG changed once nothing was left to read it (ADR-0143). A reroute must not
+   * have it read again. Absent for none, as in every checkpoint from before.
+   */
+  readonly outdatedOutputNodeIds?: ReadonlySet<NodeId>;
 }
 
 /**
