@@ -420,6 +420,23 @@ spec:
 oc apply -f fugue-host-deployment.yaml
 ```
 
+### Outside a container
+
+A host opens its port on every interface of the machine. A container needs that. On a machine without a firewall it
+also puts the whole API on the local network, `POST /admin/teams` included, with only the tokens in front of it.
+Set the one address it should answer on:
+
+```bash
+BIND_ADDRESS=127.0.0.1
+```
+
+It must be an IP address of the machine. The boot log names it: `HTTP server listening on address 127.0.0.1, port 3000`.
+
+- Links in review messages start with `http://localhost:<PORT>` unless `HITL_APPROVAL_BASE_URL` is set. Set it when the
+  address is not a loopback one.
+- The image's health check asks `localhost`, so leave `BIND_ADDRESS` out in a container.
+- A supervisor uses it for its own port. Its workers listen on Unix sockets.
+
 ---
 
 ## Expose via Route
@@ -1111,4 +1128,5 @@ the tokens it strands.
 - [ ] DAGs repo has branch protection (no force-push to main)
 - [ ] Container runs as non-root (built into Dockerfile)
 - [ ] Resource limits set
-- [ ] Network policy restricts who can reach the host
+- [ ] Network policy restricts who can reach the host; without a container,
+      `BIND_ADDRESS` does ([details](#outside-a-container))

@@ -58,6 +58,7 @@ import { unbrokeredIdentityWarning, undelegatedOverridesWarning, unwiredLegsWarn
 import { createRouter } from "./http/router.js";
 import { configuredReviewPage, reviewPageSettingsOf } from "./http/review-page.js";
 import type { RouterDeps } from "./http/router.js";
+import { tcpListenerOf } from "./http/tcp-listener.js";
 import type { QueueBackend } from "@fuguejs/framework";
 import { createAuditChannel } from "./audit-channel.js";
 import type { AuditChannel } from "./audit-channel.js";
@@ -872,7 +873,7 @@ const listen = (
   const maxRequestBodySize = 10 * 1024 * 1024; // 10MB — prevents request body DoS
   return unixPath !== undefined
     ? Bun.serve({ fetch: fetchHandler, unix: unixPath, maxRequestBodySize })
-    : Bun.serve({ fetch: fetchHandler, port: config.PORT, maxRequestBodySize });
+    : Bun.serve({ fetch: fetchHandler, ...tcpListenerOf(config).options, maxRequestBodySize });
 };
 
 /**
@@ -957,7 +958,7 @@ const bindHttpServer = async (
 ): Promise<Result<BoundServer, HostError>> => {
   const { config, logger } = deps;
   const unixPath = deps.bind?.unix;
-  const bindDesc = unixPath !== undefined ? `unix socket ${unixPath}` : `port ${config.PORT}`;
+  const bindDesc = unixPath !== undefined ? `unix socket ${unixPath}` : tcpListenerOf(config).describe();
   const fetchHandler = createFetchHandler(app, deps, routedTenant);
 
   // `Bun.serve` may throw before assigning; the catch must ask "did we bind?".

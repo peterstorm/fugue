@@ -40,6 +40,7 @@ import { proxyToWorker, makeBunUdsTransport, UDS_PROXY_OVERHEAD_MS } from "./uds
 import type { UdsTransport } from "./uds-proxy.js";
 import { handleAdminTenants } from "../http/handlers/admin/tenants.js";
 import type { AdminTenantsDeps } from "../http/handlers/admin/tenants.js";
+import { tcpListenerOf } from "../http/tcp-listener.js";
 import { TEAMS_MESSAGES_PATH } from "../hitl/adapters/bot/ports.js";
 import type { AuthenticateTeamsBot } from "./teams-tenant.js";
 
@@ -82,6 +83,7 @@ export interface SupervisorDeps {
   readonly config: Pick<
     HostConfig,
     | "PORT"
+    | "BIND_ADDRESS"
     | "WORKER_UDS_DIR"
     | "FUGUE_SUPERVISOR_HMAC_KEY"
     | "REDIS_PROBE_INTERVAL_MS"
@@ -352,11 +354,12 @@ const bindSupervisorServer = async (
   fetch: (request: Request) => Promise<Response>,
 ): Promise<Result<SupervisorServer, HostError>> => {
   const { config, logger } = deps;
+  const listener = tcpListenerOf(config);
   let bunServer;
   try {
     bunServer = Bun.serve({
       fetch,
-      port: config.PORT,
+      ...listener.options,
       maxRequestBodySize: 10 * 1024 * 1024,
     });
   } catch (e) {
@@ -369,11 +372,11 @@ const bindSupervisorServer = async (
     }
     return err({
       kind: "internal-invariant-violated",
-      message: `supervisor failed to bind HTTP server on port ${config.PORT}: ${e instanceof Error ? e.message : String(e)}`,
+      message: `supervisor failed to bind HTTP server on ${listener.describe()}: ${e instanceof Error ? e.message : String(e)}`,
       context: { port: config.PORT },
     });
   }
-  logger.info(`[supervisor] HTTP listener on port ${bunServer.port}`);
+  logger.info(`[supervisor] HTTP listener on ${listener.describe(bunServer.port)}`);
   return ok({
     port: bunServer.port ?? config.PORT,
     stop: () => bunServer.stop(),

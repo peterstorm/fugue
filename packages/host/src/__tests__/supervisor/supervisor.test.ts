@@ -423,6 +423,25 @@ describe("createSupervisor — injected clock stamps lifecycle transitions", () 
   });
 });
 
+describe("createSupervisor — where it listens", () => {
+  it("opens its port on the address it is given, and names it", async () => {
+    const lines: string[] = [];
+    const sup = await createSupervisor(buildDeps({
+      config: { ...baseConfig, BIND_ADDRESS: "127.0.0.1" },
+      logger: { ...silentLog, info: (msg) => { lines.push(msg); } },
+    }));
+    if (!sup.ok) throw new Error("supervisor boot failed");
+    const port = sup.value.server?.port;
+    try {
+      expect((await fetch(`http://127.0.0.1:${port}/health`)).status).toBe(200);
+      await expect(fetch(`http://127.0.0.2:${port}/health`)).rejects.toThrow();
+      expect(lines).toContain(`[supervisor] HTTP listener on address 127.0.0.1, port ${port}`);
+    } finally {
+      await sup.value.shutdown();
+    }
+  });
+});
+
 describe("createSupervisor — shutdown answers the open requests first", () => {
   const TOKEN = teamToken("acmeopenrequests");
 

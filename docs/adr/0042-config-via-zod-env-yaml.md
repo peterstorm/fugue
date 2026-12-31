@@ -45,6 +45,7 @@ Parsed from `process.env` at startup. Key fields:
 - `DAGS_REPO_URL` / `DAGS_REPO_BRANCH` / `DAGS_POLL_INTERVAL_MS` — git sync
 - `REDIS_URL` — required, hard dependency
 - `PORT` — HTTP listen port (default: 3000)
+- `BIND_ADDRESS` — the one address the port is opened on (default: every interface)
 - `MAX_GLOBAL_CONCURRENCY` / `DEFAULT_DAG_CONCURRENCY` — capacity limits
 - `LLM_PROVIDER` + API keys — LLM client configuration
 - OTEL_EXPORTER_OTLP_ENDPOINT — observability (removed 2026-12-17 by [ADR-0115](0115-the-host-composes-its-observability-backends-from-configuration.md): the OpenTelemetry SDK ignored it once span processors were given explicitly; trace backends are now selected by `OBSERVABILITY_TRACE_BACKENDS`)

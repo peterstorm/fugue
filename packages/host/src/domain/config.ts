@@ -237,6 +237,10 @@ const HostConfigFieldsSchema = z.object({
   /** Required (FR-006). */
   REDIS_URL: z.string(),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  /** The one address the HTTP port is opened on. Unset: every interface. A worker listens on a socket and ignores it. */
+  BIND_ADDRESS: z
+    .union([z.ipv4(), z.ipv6()], { error: "Must be an IP address of this machine, such as 127.0.0.1" })
+    .optional(),
   /** Concurrent DAG runs host-wide — a run-level limit (FR-035), not fan parallelism. */
   MAX_GLOBAL_CONCURRENCY: z.coerce.number().int().min(1).default(50),
   /** Concurrent runs of one DAG, overridable by fugue.yaml `maxConcurrent` (FR-035). */
