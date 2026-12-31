@@ -924,6 +924,25 @@ describe("createRunExecutor — the park seam: a node needing re-authorization p
     expect(asked).toEqual([decideWithinMs]);
   });
 
+  it("ADR-0144: of several gates, each keeps its own deadline, and one without has none", () => {
+    const [hour, day] = [asReviewWindowMs(3_600_000)!, asReviewWindowMs(86_400_000)!];
+    const prompt = nonEmptyString("Approve?");
+    const dag = defineDag({
+      id: "exec-dag",
+      nodes: {
+        first: makeNode("first", { humanReview: { prompt, decideWithinMs: hour } }),
+        second: makeNode("second", { humanReview: { prompt, decideWithinMs: day } }),
+        open: makeNode("open", { humanReview: { prompt } }),
+      },
+      edges: [{ from: DAG_INPUT, to: "first" }, { from: "first", to: "second" }, { from: "second", to: "open" }],
+      outputNodeId: "open",
+    });
+    const parkedAt = (id: string) => toSettledOutcome({ kind: "suspended", nodeId: nodeId(id), prompt }, dag);
+    expect(parkedAt("first")).toEqual({ kind: "suspended", nodeId: nodeId("first"), prompt, decideWithinMs: hour });
+    expect(parkedAt("second")).toEqual({ kind: "suspended", nodeId: nodeId("second"), prompt, decideWithinMs: day });
+    expect(Object.keys(parkedAt("open"))).not.toContain("decideWithinMs");
+  });
+
   it("a node needing re-authorization parks the slice: awaiting-reauthorization, the checkpoint parked at that node", async () => {
     const dag = singleNodeDag((async () => err(REAUTHORIZATION)) as never);
     const reg = registered(dag);

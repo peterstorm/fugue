@@ -11,17 +11,18 @@ import type { RunMetadata } from "./types.js";
 
 /**
  * One day. Redis forgets a record without telling anyone, so a run that expired
- * with its review would vanish. It outlives the review by this long: enough for
- * a host that was down when the review closed to come back and settle it.
+ * with its review would vanish. It outlives the longest review the host allows
+ * by this long: enough for a host that was down when the review closed to come
+ * back and settle it. A gate's own, shorter deadline does not shorten it.
  */
 const SETTLE_WINDOW_SEC = 86_400;
 
 /**
- * The TTL of what a durable run keeps in Redis, from its review window
+ * The TTL of what a durable run keeps in Redis, from the host's review window
  * (`HITL_RUN_TTL_SEC`): its record, checkpoint, gates, card positions and spend.
  * A delegated credential in custody keeps its own, shorter expiry.
  */
-export const runRetentionSecOf = (reviewWindowSec: number): number => reviewWindowSec + SETTLE_WINDOW_SEC;
+export const runRetentionSecOf = (hostWindowSec: number): number => hostWindowSec + SETTLE_WINDOW_SEC;
 
 /** How long a review is open: as long as its gate asks (ADR-0144), but never longer than the host keeps one open. */
 export const reviewWindowOf = (hostWindow: DurationMs, decideWithinMs: ReviewWindowMs | undefined): DurationMs =>

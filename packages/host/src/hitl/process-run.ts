@@ -268,11 +268,11 @@ type Slice =
   | { readonly kind: "resume-review" }
   | { readonly kind: "close-review"; readonly nodeId: NodeId };
 
-const sliceOf = (record: RunMetadata, reviewWindow: DurationMs, nowMs: EpochMs): Slice =>
+const sliceOf = (record: RunMetadata, hostWindow: DurationMs, nowMs: EpochMs): Slice =>
   match(record.status)
     .with({ kind: "queued" }, { kind: "running" }, { kind: "reauthorized" }, (): Slice => ({ kind: "execute" }))
     .with({ kind: "suspended" }, ({ nodeId }): Slice =>
-      reviewWindowClosed(record, reviewWindow, nowMs) ? { kind: "close-review", nodeId } : { kind: "resume-review" },
+      reviewWindowClosed(record, hostWindow, nowMs) ? { kind: "close-review", nodeId } : { kind: "resume-review" },
     )
     .with({ kind: "completed" }, { kind: "failed" }, (): Slice => ({
       kind: "ignore",
@@ -322,7 +322,7 @@ const resumeReview = async (
   record: RunRecord,
   nowMs: EpochMs,
 ): Promise<Result<ProcessRunOutcome, HostError>> => {
-  const work = await runHasWork(ctx.decisions, record, { nowMs, reviewWindow: ctx.runTtl });
+  const work = await runHasWork(ctx.decisions, record, { nowMs, hostWindow: ctx.runTtl });
   if (!work.ok && work.error.kind !== "internal-invariant-violated") return work;
   return work.ok && !work.value ? ok(CONTINUING) : startSlice(ctx, lease, record);
 };

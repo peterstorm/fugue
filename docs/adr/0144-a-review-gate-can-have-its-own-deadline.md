@@ -9,7 +9,7 @@ A review that nobody decides ends its run (ADR-0137), after `HITL_RUN_TTL_SEC`. 
 
 ## Decision
 
-- **A gate can say how long it can be decided:** `decideWithinMs` on `createHumanReviewNode` and `withHumanReview`. It is parsed when the node is made: whole milliseconds, at least 1000. Anything else throws there.
+- **A gate can say how long it can be decided:** `decideWithinMs` on `createHumanReviewNode` and `withHumanReview`. It is parsed when the node is made: whole milliseconds, at least 1000. Anything else throws there, and a gate written without the helpers is refused with its DAG.
 - **The shorter one counts.** `HITL_RUN_TTL_SEC` stays the operator's limit on how long a run may wait and its data is kept, so a DAG cannot raise it. When a gate asks for more, the host logs a warning once its review is asked for.
 - **What happens at the deadline is ADR-0137's:** the run fails with `review-expired`, the owner team is told, a bot's card loses its buttons, and a decision made before the host closed the gate still counts.
 - **The duration is stored with the parked run.** The multi-tenant supervisor decides whether a tenant needs a worker, and it has no DAGs. The host's own limit is not stored: a changed setting applies to runs already waiting, as before.
@@ -28,7 +28,7 @@ A gate cannot say what happens at its deadline other than that the run ends. App
 
 ## Verified by
 
-- `packages/framework/src/__tests__/human-review.test.ts`: what is accepted and what throws.
+- `packages/framework/src/__tests__/human-review.test.ts` and `validate-dag.test.ts`: what is accepted, what throws, and what is refused with the DAG. `behaviour-manifest.test.ts`: a changed deadline is no change to a resume.
 - `packages/host/src/hitl/__tests__/review-window.property.test.ts`: the end is never later than either limit, and is one of the two.
 - `packages/host/src/hitl/__tests__/service.test.ts`: the run ends at its gate's deadline and not before, and the status, the list and the read name that moment.
 - `packages/host/src/hitl/adapters/__tests__/run-executor.test.ts`: the deadline reaches the notification and the parked run from the DAG.

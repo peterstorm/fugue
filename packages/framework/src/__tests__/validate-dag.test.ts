@@ -338,6 +338,21 @@ describe("validateDagShape", () => {
     }
   });
 
+  it("rejects a review deadline that skipped the helpers' parse, and keeps a valid one (ADR-0144)", () => {
+    const gatedWith = (decideWithinMs: unknown) => validateDagShape({
+      id: "bad-deadline",
+      nodes: { A: { ...mkNode("A"), humanReview: { prompt: "Approve?", decideWithinMs } as never } },
+      edges: [{ from: DAG_INPUT, to: "A" }],
+    });
+    for (const bad of [0, 500, 1_500.5, Number.NaN, "4h", null]) {
+      expect(gatedWith(bad)).toMatchObject({
+        ok: false,
+        error: { kind: "validation", nodeId: "A", message: "node 'A' humanReview.decideWithinMs must be a whole number of milliseconds, at least 1000" },
+      });
+    }
+    expect(gatedWith(1_000).ok).toBe(true);
+  });
+
   it("contains hostile retry-limit accessors and proxy traps before re-parsing", () => {
     const parsed = validateDagShape({
       id: "retry-override-totality",

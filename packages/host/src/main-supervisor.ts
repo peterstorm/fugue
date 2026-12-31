@@ -117,6 +117,7 @@ const noopRelease = (): void => {};
 const createAdmissionPort = (registry: TenantRegistryHandle, cell: AdmissionCell, logger: LogPort): AdmissionPort => ({
   admit: (tenant: Tenant): AdmissionOutcome => {
     const resolved = registry.resolveForNewRun(tenant.id);
+    // unread-failure: whatever the refusal, the caller is answered 404 and told no reason
     if (!resolved.ok) return { decision: { kind: "unknown" }, release: noopRelease };
 
     const ceiling = resolved.value.admission.maxConcurrentRuns;
@@ -196,7 +197,7 @@ const buildWorkerLifecycle = (
     registry: workerRegistry,
     probe: udsProbe,
     tenants: createSpawnConfigView(() => registry.snapshot()),
-    hasRunWork: createTenantRunWork(redis, { reviewWindowSec: config.HITL_RUN_TTL_SEC, clock: () => Date.now(), logger }),
+    hasRunWork: createTenantRunWork(redis, { hostWindowSec: config.HITL_RUN_TTL_SEC, clock: () => Date.now(), logger }),
     clock: () => Date.now(),
     // ADR-0067: a fresh scoped credential per spawn over the admin connection.
     ...(config.SUPERVISOR_REDIS_ACL_ENABLED
@@ -216,7 +217,7 @@ const runContained = (logger: LogPort, label: string, sweep: () => Promise<unkno
   void sweep().catch((error) => {
     try {
       logger.error(`[supervisor] ${label} threw`, { error: safeErrorMessage(error) });
-    } catch {
+    } catch { // unread-failure: the logger itself failed, so there is nowhere left to report it
       // The sweep rejection remains contained when diagnostics fail.
     }
   });

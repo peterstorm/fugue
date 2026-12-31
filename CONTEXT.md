@@ -88,7 +88,7 @@ gates, freshness-aware state management, and production observability.
 
 | Term | Definition |
 |------|-----------|
-| **Human Review Gate** | A node declares `humanReview: { prompt }`. The prompt is parsed once as a `NonEmptyString` and remains non-blank through compiled context, durable gate phases, resume parsing, and worker outcomes. After execution, the run pauses in `awaiting-human`. |
+| **Human Review Gate** | A node declares `humanReview: { prompt, decideWithinMs? }`; the deadline is its **Review Window**. The prompt is parsed once as a `NonEmptyString` and remains non-blank through compiled context, durable gate phases, resume parsing, and worker outcomes. After execution, the run pauses in `awaiting-human`. |
 | **Review Window** | How long a waiting review can be decided, from when its run parks: the gate's own `decideWithinMs` or the host's `HITL_RUN_TTL_SEC`, whichever is shorter. Then the run ends as `review-expired` (ADR-0137, ADR-0144; `packages/host/src/hitl/review-window.ts`). |
 | **Review Page** | The page a single-tenant host serves at `/review` when `REVIEW_PAGE_CLIENT_ID` is set: a reviewer signs in at the realm, reads the whole output a run has under review, and approves or rejects it. It runs in the browser with the reviewer's own token and holds no authority of its own (ADR-0124; `packages/host/src/review-page/`, served by `packages/host/src/http/review-page.ts`). |
 | **HumanAction** | The reviewer's response: `"approve"`, `"approve-with-edit"`, `"reject"`, `"reroute"`. |

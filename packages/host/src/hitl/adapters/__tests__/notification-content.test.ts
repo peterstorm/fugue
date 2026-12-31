@@ -4,7 +4,7 @@
 
 import { describe, it, expect } from "bun:test";
 import type { RunNotification } from "../../types.js";
-import { durationOfSeconds } from "../../../domain/duration.js";
+import { durationOfMs } from "../../../domain/duration.js";
 import { describeActingPrincipal } from "../../approval-display.js";
 import { notificationSummaryOf } from "../notification-blocks.js";
 import { notificationContentOf } from "../notification-content.js";
@@ -179,8 +179,11 @@ describe("notificationContentOf — a review nobody decides in time (ADR-0137)",
     [5_400, "90 minutes"],
     [60, "1 minute"],
     [61, "61 seconds"],
-  ])("a review open for %d s says it is %s", (seconds, spelled) => {
-    const { body } = notificationContentOf(reviewNotificationOf({ openFor: durationOfSeconds(seconds) }));
+    [1, "1 second"],
+    [1.5, "1.5 seconds"],
+    [119.999, "119.999 seconds"],
+  ])("a review open for %p s says it is %s", (seconds, spelled) => {
+    const { body } = notificationContentOf(reviewNotificationOf({ openFor: durationOfMs(seconds * 1_000) }));
     expect(body.at(-1)).toMatchObject({ wrap: true, text: `If nobody decides within ${spelled}, the run ends.` });
   });
 

@@ -1899,6 +1899,21 @@ describe("HITL run service — a review nobody decides in time (ADR-0137)", () =
     expect(status()).toEqual(EXPIRED);
   });
 
+  it("a wake before the deadline its gate asked for leaves the review open to a decision; the same wake at the deadline ends the run", async () => {
+    const executor = realExecutor(twoWaveDag(), { decideWithinMs: asReviewWindowMs(60_000)! });
+    const [inTime, late] = [await parked({ executor }), await parked({ executor })];
+
+    inTime.setNow(60_999);
+    expect(await inTime.wake()).toEqual(ok(undefined));
+    expect(inTime.status()?.kind).toBe("suspended");
+    expect(await inTime.service.decide(inTime.runId, REVIEW, { kind: "approve" })).toMatchObject({ value: { outcome: "accepted" } });
+
+    late.setNow(61_000);
+    expect(await late.wake()).toEqual(ok(undefined));
+    expect(late.status()).toEqual(EXPIRED);
+    expect(await late.service.decide(late.runId, REVIEW, { kind: "approve" })).toMatchObject({ value: { outcome: "not-pending" } });
+  });
+
   it.each([
     ["while the review was open", 1_000],
     ["after its window passed, but before the host closed it", CLOSES_AT + 1],

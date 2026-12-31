@@ -25,14 +25,14 @@ const namingTenant = (logger: LogPort, tenant: TenantId): LogPort => ({
 
 export const createTenantRunWork = (
   redis: RedisPort,
-  config: { readonly reviewWindowSec: number; readonly clock: () => number; readonly logger: LogPort },
+  config: { readonly hostWindowSec: number; readonly clock: () => number; readonly logger: LogPort },
 ): ((tenant: TenantId) => Promise<Result<boolean, HostError>>) => {
   const hitlRedis = requireHitlRedisPort(redis);
   // The run store wants one for its writes; `tenantHasWork` sees only its reads.
   const { verifier } = createRunLeaseAuthority();
   // Only a write needs the TTL, and nothing here writes a run.
-  const ttlSec = runRetentionSecOf(config.reviewWindowSec);
-  const reviewWindow = durationOfSeconds(config.reviewWindowSec);
+  const ttlSec = runRetentionSecOf(config.hostWindowSec);
+  const hostWindow = durationOfSeconds(config.hostWindowSec);
   return (tenant) => {
     // Nobody else reports a run that cannot be read while its tenant has no worker.
     const logger = namingTenant(config.logger, tenant);
@@ -41,7 +41,7 @@ export const createTenantRunWork = (
         runStore: createRedisRunStore(hitlRedis, tenant, { ttlSec }, verifier, logger),
         decisions: createRedisDecisionStore(hitlRedis, tenant, { ttlSec }, logger),
       },
-      { nowMs: epochMsOf(config.clock()), reviewWindow },
+      { nowMs: epochMsOf(config.clock()), hostWindow },
     );
   };
 };

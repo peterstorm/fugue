@@ -55,7 +55,7 @@ export const reconcileActiveRuns = async (
 
   const attempts: ReconciliationAttempt[] = [];
   for (const runId of active.value) {
-    const inspection = await inspectActiveRun(ctx, runId, { nowMs: now.value, reviewWindow: ctx.runTtl });
+    const inspection = await inspectActiveRun(ctx, runId, { nowMs: now.value, hostWindow: ctx.runTtl });
     if (inspection.kind === "skip") continue;
     if (inspection.kind === "inspection-failed") {
       attempts.push({ kind: "inspection-failed", runId, error: inspection.error });

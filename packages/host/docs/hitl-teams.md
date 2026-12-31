@@ -113,7 +113,7 @@ gate, and with neither to the current gate.
 | `HITL_APPROVER_GROUPS` | bot transport, or the list | Entra group → team ids: a group's members approve for those teams ([who may approve](#who-may-approve), ADR-0128) |
 | `HITL_APPROVER_TEAMS` | bot transport, or the groups | User object id → team ids, kept by hand |
 | `HITL_TEAM_CHANNELS` | optional | Teams team id → team, for each team's own review channel |
-| `HITL_RUN_TTL_SEC` | optional | How long a review can be decided (default 7 days); a gate can ask for less. The run and its decision are kept one day longer |
+| `HITL_RUN_TTL_SEC` | optional | How long a review can be decided (default 7 days); a gate can ask for less. The run and its decision are kept for this long plus one day, whatever the gate asks |
 | `HITL_LOCK_TTL_SEC` | optional | Single-flight lock TTL per execution slice, renewed while it runs (default 300s). How long a run stands still after its host was killed |
 | `HITL_WORKER_CONCURRENCY` | optional | Concurrent run slices (default 4) |
 

@@ -259,7 +259,7 @@ with its credential, the three Telegram settings or `HITL_REVIEWS_VIA_API` enabl
 | `HITL_TELEGRAM_CHATS` | Telegram transport | JSON map from team id to chat id |
 | `HITL_TELEGRAM_APPROVERS` | Telegram transport | JSON map from Telegram user id to team ids |
 | `HITL_REVIEWS_VIA_API` | your own app | `true`: the host sends no reviews; an app reads them at `GET /reviews` (ADR-0142). Refused beside a Teams or Telegram transport |
-| `HITL_RUN_TTL_SEC` | optional | How long a review can be decided (default 604800 = 7 days). A gate's own `decideWithinMs` can shorten it, never lengthen it (ADR-0144). Runs and decisions are kept one day longer (ADR-0137) |
+| `HITL_RUN_TTL_SEC` | optional | How long a review can be decided (default 604800 = 7 days). A gate's own `decideWithinMs` can shorten it, never lengthen it (ADR-0144). Runs and decisions are kept for this setting plus one day, whatever a gate asks (ADR-0137) |
 | `HITL_LOCK_TTL_SEC` | optional | Single-flight lock TTL per run slice (default 300). Renewed while the slice runs, so it is not a time limit. It is how long a run stands still after its host was killed |
 | `HITL_WORKER_CONCURRENCY` | optional | Concurrent HITL run slices the worker processes (default 4) |
 

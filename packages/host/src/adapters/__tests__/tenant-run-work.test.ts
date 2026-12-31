@@ -45,7 +45,7 @@ const world = (now = 1) => {
     for (const status of statuses) unwrap(await store.setStatus(leases.issuer.issue(id, "worker", never, never), status));
     return id;
   };
-  const workOver = (redis: RedisPort) => createTenantRunWork(redis, { reviewWindowSec: 60, clock: () => now, logger });
+  const workOver = (redis: RedisPort) => createTenantRunWork(redis, { hostWindowSec: 60, clock: () => now, logger });
   return { memory, decisions, logged, run, workOver, hasWork: () => workOver(memory.port)(TENANT) };
 };
 
