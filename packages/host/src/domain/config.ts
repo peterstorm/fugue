@@ -237,6 +237,10 @@ const HostConfigFieldsSchema = z.object({
   /** Required (FR-006). */
   REDIS_URL: z.string(),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  /** The one address the HTTP port is opened on. Unset: every interface. A worker listens on a socket and ignores it. */
+  BIND_ADDRESS: z
+    .union([z.ipv4(), z.ipv6()], { error: "Must be an IP address of this machine, such as 127.0.0.1" })
+    .optional(),
   /** Concurrent DAG runs host-wide — a run-level limit (FR-035), not fan parallelism. */
   MAX_GLOBAL_CONCURRENCY: z.coerce.number().int().min(1).default(50),
   /** Concurrent runs of one DAG, overridable by fugue.yaml `maxConcurrent` (FR-035). */
@@ -424,7 +428,7 @@ const HostConfigFieldsSchema = z.object({
    * (`wireHitlRunEngine`); without both, a `humanReview` DAG is refused with 501.
    */
   TEAMS_WEBHOOK_URL: z.string().url().optional(),
-  /** Base of the card's link (a review's is `<base>/review?run=<runId>` with the review page, else `<base>/runs/<runId>/review`); falls back to `http://localhost:<PORT>`. */
+  /** Base of the card's link (a review's is `<base>/review?run=<runId>` with the review page, else `<base>/runs/<runId>/review`); falls back to `http://localhost:<PORT>`, or to BIND_ADDRESS when that is one address. */
   HITL_APPROVAL_BASE_URL: z.string().url().optional(),
   /**
    * The realm's public client for the review page (ADR-0124). Set, the host serves

@@ -5,6 +5,7 @@ import { botCredentialOf } from "../domain/bot-credential.js";
 import type { BotCredential } from "../domain/bot-credential.js";
 import type { HostConfig } from "../domain/config.js";
 import type { TelegramSettings } from "../domain/telegram-settings.js";
+import { tcpListenerOf } from "../domain/tcp-listener.js";
 
 /**
  * HITL notifier transport (ADR-0060, ADR-0138, ADR-0142). Telegram, and an app
@@ -23,7 +24,7 @@ export type HitlNotifierSelection =
   | {
       readonly kind: "webhook";
       readonly webhookUrl: string;
-      /** `HITL_APPROVAL_BASE_URL`, else `http://localhost:<PORT>`. */
+      /** `HITL_APPROVAL_BASE_URL`, else the host's own port: `http://localhost:<PORT>`, or at BIND_ADDRESS. */
       readonly approvalBaseUrl: string;
     }
   | { readonly kind: "telegram"; readonly settings: TelegramSettings }
@@ -37,7 +38,7 @@ export type HitlNotifierSelection =
 export type HitlTransportConfig = Pick<
   HostConfig,
   | "BOT_APP_ID" | "BOT_APP_CERTIFICATE_PATH" | "BOT_APP_PASSWORD" | "BOT_TOKEN_URL"
-  | "TEAMS_WEBHOOK_URL" | "HITL_APPROVAL_BASE_URL" | "PORT" | "telegram" | "HITL_REVIEWS_VIA_API"
+  | "TEAMS_WEBHOOK_URL" | "HITL_APPROVAL_BASE_URL" | "PORT" | "BIND_ADDRESS" | "telegram" | "HITL_REVIEWS_VIA_API"
 >;
 
 export const selectHitlNotifierTransport = (config: HitlTransportConfig): HitlNotifierSelection => {
@@ -56,7 +57,7 @@ export const selectHitlNotifierTransport = (config: HitlTransportConfig): HitlNo
     return {
       kind: "webhook",
       webhookUrl: config.TEAMS_WEBHOOK_URL,
-      approvalBaseUrl: config.HITL_APPROVAL_BASE_URL ?? `http://localhost:${config.PORT}`,
+      approvalBaseUrl: config.HITL_APPROVAL_BASE_URL ?? tcpListenerOf(config).selfUrl,
     };
   }
   if (config.BOT_APP_ID !== undefined) {

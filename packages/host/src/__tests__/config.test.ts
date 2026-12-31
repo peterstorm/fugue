@@ -1155,6 +1155,9 @@ describe("HostConfigSchema", () => {
     ["PORT", "70000", "above its max of 65535"],
     ["PORT", "", "empty (coerces to 0, below min)"],
     ["PORT", "3.5", "fractional"],
+    ["BIND_ADDRESS", "localhost", "a name"],
+    ["BIND_ADDRESS", "127.0.0.1:3000", "an address with a port"],
+    ["BIND_ADDRESS", "", "empty (which could be read as every interface)"],
     ["MAX_GLOBAL_CONCURRENCY", "0", "zero"],
     ["MAX_GLOBAL_CONCURRENCY", "-5", "negative"],
     ["DAGS_POLL_INTERVAL_MS", "500", "below its min of 1000"],
@@ -1165,6 +1168,10 @@ describe("HostConfigSchema", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.kind).toBe("config-invalid");
+  });
+
+  it.each(["127.0.0.1", "::1", "::"])("takes %p for BIND_ADDRESS", (address) => {
+    expect(parseHostConfig({ ...validEnv, BIND_ADDRESS: address })).toMatchObject({ ok: true, value: { BIND_ADDRESS: address } });
   });
 
   it("rejects DEFAULT_DAG_TIMEOUT_MS exceeding MAX_DAG_TIMEOUT_MS", () => {

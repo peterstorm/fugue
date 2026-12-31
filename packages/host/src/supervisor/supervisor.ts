@@ -40,6 +40,7 @@ import { proxyToWorker, makeBunUdsTransport, UDS_PROXY_OVERHEAD_MS } from "./uds
 import type { UdsTransport } from "./uds-proxy.js";
 import { handleAdminTenants } from "../http/handlers/admin/tenants.js";
 import type { AdminTenantsDeps } from "../http/handlers/admin/tenants.js";
+import { tcpListenerOf } from "../domain/tcp-listener.js";
 import { TEAMS_MESSAGES_PATH } from "../hitl/adapters/bot/ports.js";
 import type { AuthenticateTeamsBot } from "./teams-tenant.js";
 
@@ -49,6 +50,7 @@ import type { WorkerLifecyclePort, EnsuredWorker } from "./lifecycle/spawn-port.
 export const presenceFromEnsure = (
   result: Result<EnsuredWorker, HostError>,
 ): WorkerPresence =>
+  // unread-failure: the lifecycle logs why at the place it refused; the caller learns only that there is no worker
   result.ok ? { kind: "live", socketPath: result.value.udsPath } : { kind: "unavailable" };
 
 /**
@@ -82,6 +84,7 @@ export interface SupervisorDeps {
   readonly config: Pick<
     HostConfig,
     | "PORT"
+    | "BIND_ADDRESS"
     | "WORKER_UDS_DIR"
     | "FUGUE_SUPERVISOR_HMAC_KEY"
     | "REDIS_PROBE_INTERVAL_MS"
@@ -352,11 +355,12 @@ const bindSupervisorServer = async (
   fetch: (request: Request) => Promise<Response>,
 ): Promise<Result<SupervisorServer, HostError>> => {
   const { config, logger } = deps;
+  const listener = tcpListenerOf(config);
   let bunServer;
   try {
     bunServer = Bun.serve({
       fetch,
-      port: config.PORT,
+      ...listener.options,
       maxRequestBodySize: 10 * 1024 * 1024,
     });
   } catch (e) {
@@ -369,11 +373,11 @@ const bindSupervisorServer = async (
     }
     return err({
       kind: "internal-invariant-violated",
-      message: `supervisor failed to bind HTTP server on port ${config.PORT}: ${e instanceof Error ? e.message : String(e)}`,
+      message: `supervisor failed to bind HTTP server on ${listener.describe()}: ${e instanceof Error ? e.message : String(e)}`,
       context: { port: config.PORT },
     });
   }
-  logger.info(`[supervisor] HTTP listener on port ${bunServer.port}`);
+  logger.info(`[supervisor] HTTP listener on ${listener.describe(bunServer.port)}`);
   return ok({
     port: bunServer.port ?? config.PORT,
     stop: () => bunServer.stop(),
@@ -396,6 +400,7 @@ const startSupervisorRedisProbe = (
         // Close the new-run gate first, on every tick (multi-tenant spec FR-022).
         deps.onRedisProbeEdge?.(true);
         const r = redisDied(shell.state, clock());
+        // unread-failure: the error only repeats the phase, which the branch below logs
         if (r.ok) {
           shell.state = r.value;
           logger.warn("[supervisor] Redis probe failed — degraded (redis-disconnected)");
@@ -407,6 +412,7 @@ const startSupervisorRedisProbe = (
         deps.onRedisProbeEdge?.(false);
         if (shell.state.phase === "degraded" && shell.state.reason === "redis-disconnected") {
           const r = redisRecovered(shell.state);
+          // unread-failure: the condition above is the one it checks
           if (r.ok) {
             shell.state = r.value;
             logger.info("[supervisor] Redis recovered — ready");
@@ -444,6 +450,7 @@ const shutdownSupervisor = async (
   deps.lifecycle.stopSpawning();
   if (shell.redisProbe) { shell.redisProbe.stop(); shell.redisProbe = null; }
   const drainResult = beginDrain(shell.state, 0, clock());
+  // unread-failure: only a state that is draining or stopped refuses, and the shutdown runs once
   if (drainResult.ok) shell.state = drainResult.value;
   if (shell.server) {
     await answerOpenRequests(shell.server, deps.config.DRAIN_TIMEOUT_MS, logger);
@@ -454,6 +461,7 @@ const shutdownSupervisor = async (
     catch (e) { logger.error("[supervisor] infrastructure cleanup failed", { error: e instanceof Error ? e.message : String(e) }); }
   }
   const stoppedResult = drainComplete(shell.state);
+  // unread-failure: the drain began above
   if (stoppedResult.ok) shell.state = stoppedResult.value;
   logger.info("[supervisor] stopped");
 };

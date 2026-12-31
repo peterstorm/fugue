@@ -243,6 +243,7 @@ All configuration is via environment variables, validated at startup with Zod. T
 | `DAGS_POLL_INTERVAL_MS` | `30000` | Git polling interval (ms) |
 | `DAGS_LOCAL_PATH` | — | Skip git clone, read from this path (dev mode) |
 | `PORT` | `3000` | HTTP listen port |
+| `BIND_ADDRESS` | — | The one IP address the port is opened on, such as `127.0.0.1`. Unset: every interface, as a container needs ([details](docs/deployment.md#outside-a-container)) |
 | `FUGUE_TOKEN_STORE_KEYS` | — | Team-token store keyring `{active, keys: {kid: base64 32 bytes}}` (sensitive). Keys each token's digest under an HMAC, per tenant; unset keeps unkeyed SHA-256 and every boot says so. Set it in production ([deployment guide](docs/deployment.md#token-store-keyring), ADR-0113) |
 | `FUGUE_TOKEN_STORE_LEGACY_READ` | `true` | Read SHA-256 records and move each to the active digest on use. `false` needs the keyring |
 | `REDIS_PROBE_INTERVAL_MS` | `10000` | Redis liveness probe interval (ms) |

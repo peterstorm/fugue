@@ -222,6 +222,21 @@ describe.skipIf(redisUrl === undefined)("the host binaries as processes", () => 
     expect(said).toContain("Graceful shutdown complete");
   }, 60_000);
 
+  it("main.ts answers on BIND_ADDRESS alone, and on every address without it", async () => {
+    // All of 127.0.0.0/8 is this machine on Linux, so the second address needs no network.
+    const answerOnSecondAddress = async (env: Record<string, string>) => {
+      const child = spawnBinary("main.ts", env, "pipe");
+      const { lines } = linesOf(child, [child.stdout]);
+      await answered(child, () => fetch(`http://127.0.0.1:${env.PORT}/health`));
+      const other = await fetch(`http://127.0.0.2:${env.PORT}/health`).then(({ status }) => status, () => "refused");
+      child.kill("SIGTERM");
+      await child.exited;
+      return { other, named: lines.some((line) => line.includes(`HTTP server listening on address 127.0.0.1, port ${env.PORT}`)) };
+    };
+    expect(await answerOnSecondAddress({ ...mainOnAPort().env, BIND_ADDRESS: "127.0.0.1" })).toEqual({ other: "refused", named: true });
+    if (process.platform === "linux") expect(await answerOnSecondAddress(mainOnAPort().env)).toEqual({ other: 200, named: false });
+  }, 60_000);
+
   it("worker-main.ts starts again on the socket of a worker that was killed (ADR-0066)", async () => {
     const { env, request } = workerOnASocket();
     const killed = spawnBinary("worker-main.ts", env, "pipe");
