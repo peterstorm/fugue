@@ -9,10 +9,13 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.28.0] — 2026-12-31
+
 ### Added
 
 - `BIND_ADDRESS` opens the port of a host or a supervisor on one IP address instead of every interface, for a
-  host that runs without a container or a firewall ([guide](../host/docs/deployment.md#outside-a-container)).
+  host that runs without a container or a firewall ([guide](../host/docs/deployment.md#outside-a-container)). Without
+  `HITL_APPROVAL_BASE_URL`, the links in review messages point at that address too.
 
 ## [0.27.0] — 2026-12-30
 
