@@ -40,7 +40,7 @@ import { proxyToWorker, makeBunUdsTransport, UDS_PROXY_OVERHEAD_MS } from "./uds
 import type { UdsTransport } from "./uds-proxy.js";
 import { handleAdminTenants } from "../http/handlers/admin/tenants.js";
 import type { AdminTenantsDeps } from "../http/handlers/admin/tenants.js";
-import { tcpListenerOf } from "../http/tcp-listener.js";
+import { tcpListenerOf } from "../domain/tcp-listener.js";
 import { TEAMS_MESSAGES_PATH } from "../hitl/adapters/bot/ports.js";
 import type { AuthenticateTeamsBot } from "./teams-tenant.js";
 
@@ -50,6 +50,7 @@ import type { WorkerLifecyclePort, EnsuredWorker } from "./lifecycle/spawn-port.
 export const presenceFromEnsure = (
   result: Result<EnsuredWorker, HostError>,
 ): WorkerPresence =>
+  // unread-failure: the lifecycle logs why at the place it refused; the caller learns only that there is no worker
   result.ok ? { kind: "live", socketPath: result.value.udsPath } : { kind: "unavailable" };
 
 /**
@@ -399,6 +400,7 @@ const startSupervisorRedisProbe = (
         // Close the new-run gate first, on every tick (multi-tenant spec FR-022).
         deps.onRedisProbeEdge?.(true);
         const r = redisDied(shell.state, clock());
+        // unread-failure: the error only repeats the phase, which the branch below logs
         if (r.ok) {
           shell.state = r.value;
           logger.warn("[supervisor] Redis probe failed — degraded (redis-disconnected)");
@@ -410,6 +412,7 @@ const startSupervisorRedisProbe = (
         deps.onRedisProbeEdge?.(false);
         if (shell.state.phase === "degraded" && shell.state.reason === "redis-disconnected") {
           const r = redisRecovered(shell.state);
+          // unread-failure: the condition above is the one it checks
           if (r.ok) {
             shell.state = r.value;
             logger.info("[supervisor] Redis recovered — ready");
@@ -447,6 +450,7 @@ const shutdownSupervisor = async (
   deps.lifecycle.stopSpawning();
   if (shell.redisProbe) { shell.redisProbe.stop(); shell.redisProbe = null; }
   const drainResult = beginDrain(shell.state, 0, clock());
+  // unread-failure: only a state that is draining or stopped refuses, and the shutdown runs once
   if (drainResult.ok) shell.state = drainResult.value;
   if (shell.server) {
     await answerOpenRequests(shell.server, deps.config.DRAIN_TIMEOUT_MS, logger);
@@ -457,6 +461,7 @@ const shutdownSupervisor = async (
     catch (e) { logger.error("[supervisor] infrastructure cleanup failed", { error: e instanceof Error ? e.message : String(e) }); }
   }
   const stoppedResult = drainComplete(shell.state);
+  // unread-failure: the drain began above
   if (stoppedResult.ok) shell.state = stoppedResult.value;
   logger.info("[supervisor] stopped");
 };

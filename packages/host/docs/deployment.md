@@ -432,8 +432,9 @@ BIND_ADDRESS=127.0.0.1
 
 It must be an IP address of the machine. The boot log names it: `HTTP server listening on address 127.0.0.1, port 3000`.
 
-- Links in review messages start with `http://localhost:<PORT>` unless `HITL_APPROVAL_BASE_URL` is set. Set it when the
-  address is not a loopback one.
+- It decides where the port is open, not who may use it: on an address of the local network, everybody there can reach
+  the API. Use a loopback address, or one on a network you trust.
+- Links in review messages start with `http://<BIND_ADDRESS>:<PORT>` unless `HITL_APPROVAL_BASE_URL` is set.
 - The image's health check asks `localhost`, so leave `BIND_ADDRESS` out in a container.
 - A supervisor uses it for its own port. Its workers listen on Unix sockets.
 
@@ -1128,5 +1129,6 @@ the tokens it strands.
 - [ ] DAGs repo has branch protection (no force-push to main)
 - [ ] Container runs as non-root (built into Dockerfile)
 - [ ] Resource limits set
-- [ ] Network policy restricts who can reach the host; without a container,
-      `BIND_ADDRESS` does ([details](#outside-a-container))
+- [ ] Network policy or a firewall restricts who can reach the host; on a machine
+      with neither, `BIND_ADDRESS` is a loopback address or one on a trusted
+      network ([details](#outside-a-container))

@@ -119,6 +119,11 @@ describe("selectHitlNotifierTransport (boot wiring, ADR-0060)", () => {
     });
   });
 
+  it("the derived default follows BIND_ADDRESS, where localhost need not answer", () => {
+    expect(selectHitlNotifierTransport(base({ PORT: 9999, BIND_ADDRESS: "192.0.2.1", TEAMS_WEBHOOK_URL: "https://hook.example.com/hook" })))
+      .toMatchObject({ kind: "webhook", approvalBaseUrl: "http://192.0.2.1:9999" });
+  });
+
   it("an explicit HITL_APPROVAL_BASE_URL overrides the derived default", () => {
     const selection = selectHitlNotifierTransport(
       base({

@@ -58,7 +58,7 @@ import { unbrokeredIdentityWarning, undelegatedOverridesWarning, unwiredLegsWarn
 import { createRouter } from "./http/router.js";
 import { configuredReviewPage, reviewPageSettingsOf } from "./http/review-page.js";
 import type { RouterDeps } from "./http/router.js";
-import { tcpListenerOf } from "./http/tcp-listener.js";
+import { tcpListenerOf } from "./domain/tcp-listener.js";
 import type { QueueBackend } from "@fuguejs/framework";
 import { createAuditChannel } from "./audit-channel.js";
 import type { AuditChannel } from "./audit-channel.js";
@@ -179,7 +179,7 @@ export interface HostDeps {
   readonly onShutdown?: () => Promise<void>;
   /** The worker's tenant (FR-007), scoping `fugue:<tenant>:*`. Unset → `default` (FR-035). */
   readonly tenant?: TenantId;
-  /** Unset → TCP `config.PORT`. `{ unix }` → the worker's 0600 socket (FR-001/FR-007). */
+  /** Unset → TCP `config.PORT`, on `config.BIND_ADDRESS` when set and on every interface when not. `{ unix }` → the worker's 0600 socket (FR-001/FR-007). */
   readonly bind?: { readonly unix: string };
 }
 
@@ -482,7 +482,7 @@ const announceWebhook = (approvalBaseUrl: string, { config, logger }: HostHitlAr
   logger.info(
     `HITL durable run engine enabled (Teams webhook transport) — approval base ${approvalBaseUrl}` +
       (config.HITL_APPROVAL_BASE_URL === undefined
-        ? " (derived localhost default: HITL_APPROVAL_BASE_URL is unset — Review deep-links are unreachable outside the host machine)"
+        ? " (this host's own port: HITL_APPROVAL_BASE_URL is unset — Review deep-links work only for people who can reach that address)"
         : ""),
   );
 

@@ -1170,6 +1170,10 @@ describe("HostConfigSchema", () => {
     expect(result.error.kind).toBe("config-invalid");
   });
 
+  it.each(["127.0.0.1", "::1", "::"])("takes %p for BIND_ADDRESS", (address) => {
+    expect(parseHostConfig({ ...validEnv, BIND_ADDRESS: address })).toMatchObject({ ok: true, value: { BIND_ADDRESS: address } });
+  });
+
   it("rejects DEFAULT_DAG_TIMEOUT_MS exceeding MAX_DAG_TIMEOUT_MS", () => {
     const result = parseHostConfig({
       ...validEnv,

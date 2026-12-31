@@ -442,6 +442,14 @@ describe("createSupervisor — where it listens", () => {
   });
 });
 
+describe("createSupervisor — an address that is not this machine's", () => {
+  it("does not start, and names the address", async () => {
+    // 192.0.2.0/24 is reserved for documentation, so no machine has it.
+    const sup = await createSupervisor(buildDeps({ config: { ...baseConfig, BIND_ADDRESS: "192.0.2.1" } }));
+    expect(sup).toMatchObject({ ok: false, error: { message: expect.stringContaining("address 192.0.2.1, port") } });
+  });
+});
+
 describe("createSupervisor — shutdown answers the open requests first", () => {
   const TOKEN = teamToken("acmeopenrequests");
 

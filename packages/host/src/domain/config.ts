@@ -428,7 +428,7 @@ const HostConfigFieldsSchema = z.object({
    * (`wireHitlRunEngine`); without both, a `humanReview` DAG is refused with 501.
    */
   TEAMS_WEBHOOK_URL: z.string().url().optional(),
-  /** Base of the card's link (a review's is `<base>/review?run=<runId>` with the review page, else `<base>/runs/<runId>/review`); falls back to `http://localhost:<PORT>`. */
+  /** Base of the card's link (a review's is `<base>/review?run=<runId>` with the review page, else `<base>/runs/<runId>/review`); falls back to `http://localhost:<PORT>`, or to BIND_ADDRESS when that is one address. */
   HITL_APPROVAL_BASE_URL: z.string().url().optional(),
   /**
    * The realm's public client for the review page (ADR-0124). Set, the host serves
