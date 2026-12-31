@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.30.0] — 2026-12-31
+
 ### Added
 
 - A human-review gate can have its own deadline: `decideWithinMs` on `createHumanReviewNode` and `withHumanReview`.
