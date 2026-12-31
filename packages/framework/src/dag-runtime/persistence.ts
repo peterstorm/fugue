@@ -29,7 +29,7 @@ import { isDagFingerprint } from "../checkpoint/fingerprint.js";
 import { checkResume, dagStampOf, storedStampOf, type DagStamp, type ResumeCheck, type ResumeRefusal } from "../checkpoint/dag-stamp.js";
 import { type BehaviourChange, BehaviourChangeSchema } from "../types/behaviour-change.js";
 import type { PromptAccess } from "../types/node.js";
-import { settledNodesOf } from "./settled-nodes.js";
+import { outdatedOutputsAfter, settledNodesOf } from "./settled-nodes.js";
 import { computeIncomingByNode, computeOutgoingByNode, computeUnconditionalAdj, reviewPromptsOf } from "../shared/topology.js";
 import { asNonEmptyString } from "../types/non-empty-string.js";
 import type { NonEmptyString } from "../types/non-empty-string.js";
@@ -319,7 +319,7 @@ const parseRetryFields = (
 const parseProgressFields = (
   value: UnknownRecord,
 ): PersistedFields<
-  "humanReviewNodeIds" | "humanReviewPrompts" | "activeNodeIds" | "confidenceByNode" | "outputs" | "outdatedOutputNodeIds"
+  "humanReviewNodeIds" | "humanReviewPrompts" | "activeNodeIds" | "confidenceByNode" | "outputs" | "outdatedOutputs"
 > => {
   const humanReviewNodeIds = parseNodeIdSet(value.humanReviewNodeIds, "context.humanReviewNodeIds");
   if (!humanReviewNodeIds.ok) return humanReviewNodeIds;
@@ -335,9 +335,9 @@ const parseProgressFields = (
   if (!confidenceByNode.ok) return confidenceByNode;
   const outputs = parseNodeIdMap(value.outputs, "context.outputs", (raw) => ok(raw), true);
   if (!outputs.ok) return outputs;
-  const outdated = value.outdatedOutputNodeIds === undefined
+  const outdated = value.outdatedOutputs === undefined
     ? ok(undefined)
-    : parseNodeIdSet(value.outdatedOutputNodeIds, "context.outdatedOutputNodeIds");
+    : parseNodeIdMap(value.outdatedOutputs, "context.outdatedOutputs", parseNonEmptyString);
   if (!outdated.ok) return outdated;
   return ok({
     humanReviewNodeIds: humanReviewNodeIds.value,
@@ -345,7 +345,7 @@ const parseProgressFields = (
     activeNodeIds: activeNodeIds.value,
     confidenceByNode: confidenceByNode.value,
     outputs: outputs.value,
-    ...(outdated.value !== undefined && { outdatedOutputNodeIds: outdated.value }),
+    ...(outdated.value !== undefined && { outdatedOutputs: outdated.value }),
   });
 };
 
@@ -449,7 +449,7 @@ export const stripNonPersistable = (
   priorWitnesses: ctx.priorWitnesses,
   freshnessCompletedNodeIds: ctx.freshnessCompletedNodeIds,
   freshnessExecutionEpoch: ctx.freshnessExecutionEpoch,
-  ...(ctx.outdatedOutputNodeIds !== undefined && { outdatedOutputNodeIds: ctx.outdatedOutputNodeIds }),
+  ...(ctx.outdatedOutputs !== undefined && { outdatedOutputs: ctx.outdatedOutputs }),
 });
 
 const stampContext = (ctx: DagMachineContext, stamp: DagStamp): PersistedDagContext =>
@@ -482,6 +482,36 @@ const versionMismatch = (
 const stampOver = (known: DagStamp["__behaviourManifest"] | undefined, live: DagStamp): DagStamp =>
   known === undefined ? live : { ...live, __behaviourManifest: keepKnownPrompts(known, live.__behaviourManifest) };
 
+interface AcceptedResume {
+  readonly checked: ResumeCheck;
+  readonly stamp: DagStamp;
+  /** Every change the run resumed across, this resume's included. */
+  readonly changes: readonly BehaviourChange[];
+  /** What this resume changes in the stored context, until a write has stored it. */
+  readonly unsaved: Pick<DagMachineContextPersisted, "outdatedOutputs">;
+}
+
+/** Decide whether a stored checkpoint may resume under the live DAG, and what the resume brings with it. */
+const acceptResume = (
+  { state, context }: KernelCheckpoint<DagPhase, DagMachineContextPersisted>,
+  live: DagStamp,
+  runId: RunId,
+): Result<AcceptedResume, FrameworkError> => {
+  const stored = parseStampFields({ ...context });
+  if (!stored.ok) return err({ kind: "checkpoint-corrupt", runId, message: stored.error });
+  const checked = checkResume(storedStampOf(stored.value), live, settledNodesOf(state, context));
+  if (!checked.ok) return err(versionMismatch(runId, checked.error));
+  const accepted = checked.value.against === "manifest" ? checked.value.changes : [];
+  return ok({
+    checked: checked.value,
+    stamp: stampOver(stored.value.__behaviourManifest, live),
+    changes: [...(stored.value.__behaviourChanges ?? []), ...accepted],
+    unsaved: accepted.length === 0
+      ? {}
+      : { outdatedOutputs: outdatedOutputsAfter(context.outdatedOutputs ?? new Map(), accepted, context.outputs) },
+  });
+};
+
 /** The context fields a checkpoint leaves out, derived again from the live DAG. */
 const liveFieldsOf = (dag: DagDef) => ({
   dag,
@@ -506,16 +536,12 @@ export const wrapDagJobLike = (
   runId: RunId,
   prompts: PromptAccess | null,
 ): Result<WrappedDagJobLike, FrameworkError> => {
-  const stored = parseStampFields({ ...inner.data.context });
-  if (!stored.ok) return err({ kind: "checkpoint-corrupt", runId, message: stored.error });
-  const live = dagStampOf(dag, prompts);
-  const checked = checkResume(storedStampOf(stored.value), live, settledNodesOf(inner.data.state, inner.data.context));
-  if (!checked.ok) return err(versionMismatch(runId, checked.error));
-  const stamp = stampOver(stored.value.__behaviourManifest, live);
-  const accepted = checked.value.against === "manifest" ? checked.value.changes : [];
-  const changes = [...(stored.value.__behaviourChanges ?? []), ...accepted];
-  // Until the first write, which stores them: a node that a reroute runs again is no longer outdated.
-  let newlyOutdated: readonly NodeId[] = accepted.filter(({ field }) => field === "output").map(({ nodeId }) => nodeId);
+  const resume = acceptResume(inner.data, dagStampOf(dag, prompts), runId);
+  if (!resume.ok) return resume;
+  const { checked, stamp, changes } = resume.value;
+  // Emptied by the first write: after that only what is stored counts, so an
+  // output that a reroute made anew does not become outdated a second time.
+  let unsaved = resume.value.unsaved;
 
   const liveFields = liveFieldsOf(dag);
   const reviewPrompts = reviewPromptsOf(dag);
@@ -537,9 +563,7 @@ export const wrapDagJobLike = (
           // The stored entry stays for a gate the live DAG no longer has, which
           // a checkpoint held to its topology only may still reach.
           humanReviewPrompts: new Map([...raw.context.humanReviewPrompts, ...reviewPrompts]),
-          ...(newlyOutdated.length > 0 && {
-            outdatedOutputNodeIds: new Set([...(raw.context.outdatedOutputNodeIds ?? []), ...newlyOutdated]),
-          }),
+          ...unsaved,
         },
       };
       return cachedData;
@@ -554,11 +578,11 @@ export const wrapDagJobLike = (
         },
         transitions: d.transitions,
       });
-      newlyOutdated = [];
+      unsaved = {};
     },
     updateProgress: (pct: number) => inner.updateProgress(pct),
     appendEvent: (event: DagEvent, dedupKey?: string) => inner.appendEvent(event, dedupKey),
   };
 
-  return ok({ job, checked: checked.value });
+  return ok({ job, checked });
 };

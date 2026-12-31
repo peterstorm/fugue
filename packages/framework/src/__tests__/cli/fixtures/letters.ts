@@ -1,4 +1,4 @@
-// Fixture: one DAG in many versions, for `fugue diff`. draft (gated) -> polish (LLM), or the gate on polish.
+// Fixture: one DAG in many versions, for `fugue diff`. draft -> polish (LLM), with a gate on either or none.
 
 import { z } from "zod";
 import { DAG_INPUT, createLlmNode, createTransformNode, defineDagFromArray, ok, withHumanReview } from "../../../index.js";
@@ -10,8 +10,7 @@ export interface LettersVersion {
   readonly id?: string;
   readonly model?: string;
   readonly question?: string;
-  readonly gated?: boolean;
-  readonly gate?: "draft" | "polish";
+  readonly gate?: "draft" | "polish" | "none";
   readonly minLength?: number;
   readonly description?: string;
   readonly audited?: boolean;
@@ -19,7 +18,7 @@ export interface LettersVersion {
 }
 
 export const letters = (version: LettersVersion = {}): DagDef => {
-  const { id = "letters", model = "m1", question = "Send it?", gated = true, gate = "draft", minLength = 0, description = "The text", audited = false, retries } = version;
+  const { id = "letters", model = "m1", question = "Send it?", gate = "draft", minLength = 0, description = "The text", audited = false, retries } = version;
   const draft = createTransformNode({
     id: "draft", inputSchema: text, outputSchema: z.object({ text: z.string().min(minLength) }), transform: (v) => ok(v),
   });
@@ -31,8 +30,8 @@ export const letters = (version: LettersVersion = {}): DagDef => {
   return defineDagFromArray({
     id,
     nodes: [
-      gated && gate === "draft" ? reviewed(draft) : draft,
-      gated && gate === "polish" ? reviewed(polish) : polish,
+      gate === "draft" ? reviewed(draft) : draft,
+      gate === "polish" ? reviewed(polish) : polish,
       ...(audited ? [createTransformNode({ id: "audit", inputSchema: text, outputSchema: text, transform: (v) => ok(v) })] : []),
     ] as never,
     edges: [{ from: DAG_INPUT, to: "draft" }, { from: "draft", to: "polish" }, ...(audited ? [{ from: "polish", to: "audit" }] : [])],

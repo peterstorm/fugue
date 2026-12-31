@@ -11,11 +11,11 @@ It turned out to be too strict where runs wait longest. A run reads a pull reque
 
 ## Decision
 
-- **A schema counts for as long as something can still read what it describes.** A changed `input` is recorded instead of refused once its node ran. A changed `output` is recorded once every node that reads it ran.
+- **A schema counts for as long as something can still read what it describes.** A changed `input` is recorded instead of refused once its node's wave is over. A changed `output` is recorded once the waves of all its readers are over.
 - **How far a run came is read from its checkpoint, in whole waves.** The wave of a waiting review is over: its nodes ran, and only the decision is missing. A wave that is running, retrying or parked is open, also for the nodes in it that finished.
 - **The output node never counts as read, nor does a node without readers.** The run returns those outputs, so the caller still reads them.
 - **Everything else refuses as before**: topology, node kind, gates, side effects, confidence, and all of a map's own fields. A map saves its children's outputs apart from its own, and a reroute can bring those back.
-- **The checkpoint remembers which stored outputs are outdated, and a reroute may not have one read.** A reroute keeps the outputs from before the wave it goes to. When a node that runs again, or a predicate that is decided again, would read an outdated one, the run fails and the message says where to reroute instead. A node that runs again is no longer outdated.
+- **The checkpoint remembers which stored outputs are outdated, and a reroute may not have one read.** A reroute keeps the outputs from before the wave it goes to. When a node that runs again, or a predicate that is decided again, would read an outdated one, the run fails and the message names the node that returned it. An output stops being outdated when its node runs again, or when the schema is back at the one it was written under, as after a rollback. A branch that was not taken stored nothing, so it has nothing outdated.
 - **A resume and `fugue diff --runs` use the same function**, so they cannot disagree. Without `--runs`, `fugue diff` answers for a run that may still read everything.
 
 ## Consequences
@@ -23,6 +23,7 @@ It turned out to be too strict where runs wait longest. A run reads a pull reque
 - A review stays open across most changes to the steps before it. A change to what the reviewed node itself returns still refuses, because the next node reads that.
 - The run's record has the changed schemas, as it has a changed model or prompt.
 - A reroute can fail a run where it could not before. Before, that run was refused as soon as it resumed.
+- A reroute runs nodes again on what was stored: the request, and outputs whose schemas did not change. A node checks its input as always, so after a changed `input` the run can fail there with a validation error.
 - An eval judge gets all outputs of the run without a schema. It can see an outdated one.
 - `resumeContractHash` is unchanged. Somebody who drives a `Checkpointer` compares one hash, and a hash does not know how far a run came.
 - An older framework version does not read which outputs are outdated. When only the framework is rolled back, not the DAG, a run that already continued has no guard on a reroute.

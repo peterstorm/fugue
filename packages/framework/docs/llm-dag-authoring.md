@@ -1296,11 +1296,13 @@ Only whole waves count. A node with a waiting review has run, but the nodes that
 read it have not, so its own output still refuses. A map's `widthFrom`,
 `childOutputSchema` and child refuse as before.
 
-A reviewer can still **reroute** the run. When that would have a node or a
-predicate read an output from before the change, the run fails and the message
-names the node. Rerouting to that node or an earlier one works, because it runs
-again. An eval judge gets every output of the run as it was stored, old ones
-included.
+A reviewer can still **reroute** the run. A reroute keeps the outputs from before
+the wave it goes to. When a node or a predicate would then read one from before
+the change, the run fails for good, and the message names the node that returned
+it. A reroute far enough back is fine, because that node runs again. A node that
+runs again checks its input as always, so after a changed `inputSchema` the run's
+stored request may no longer fit. An eval judge gets every output of the run as it
+was stored, old ones included.
 
 ### Prompt versioning
 

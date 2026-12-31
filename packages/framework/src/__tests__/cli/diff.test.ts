@@ -113,7 +113,7 @@ const VERSIONS: Readonly<Record<string, Version>> = {
   "another reviewer question": { question: "Really send it?" },
   "another retry limit": { retries: 4 },
   "a stricter draft schema": { minLength: 1 },
-  "no gate": { gated: false },
+  "no gate": { gate: "none" },
   "one more node": { audited: true },
   "another DAG id": { id: "mail" },
 };
@@ -160,7 +160,7 @@ describe("the report is what then happens", () => {
 
 describe("runDiff", () => {
   it("names what refuses, what is recorded, and the settings a cache entry depended on", async () => {
-    const diff = await report({ before: dagFile(), after: dagFile({ gated: false, model: "m2", prompt: "Better.", description: "The letter" }) });
+    const diff = await report({ before: dagFile(), after: dagFile({ gate: "none", model: "m2", prompt: "Better.", description: "The letter" }) });
     expect(named(diff.changes.refused)).toEqual(["draft.gate"]);
     expect(named(diff.changes.recorded)).toEqual(["polish.llm.model", "polish.llm.prompt", "polish.llm.outputContract"]);
     expect(diff.cache).toEqual({ missed: [{ node: "polish", fields: ["model", "outputContract", "prompt"] }], unknown: [] });
@@ -221,7 +221,7 @@ describe("runDiff", () => {
     expect(await report(args)).toMatchObject({ parkedRun: "refused", safe: true });
 
     await park(runs, "old");
-    await park(runs, "older", { gated: true, minLength: 1, id: "letters-0" });
+    await park(runs, "older", { minLength: 1, id: "letters-0" });
     const diff = await report(args);
     expect(diff.safe).toBe(false);
     expect(diff.runs!.checked.map(({ run: name, recognised, verdict }) => [name, recognised, verdict])).toEqual([

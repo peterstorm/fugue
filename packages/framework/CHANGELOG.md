@@ -16,7 +16,7 @@ pre-1.0, so a minor bump may carry breaking changes.
   `fugue diff --runs` tells which runs that holds for
   ([guide](docs/llm-dag-authoring.md#schemas-a-run-is-past),
   [ADR-0143](../../docs/adr/0143-a-run-may-continue-past-a-schema-it-no-longer-reads.md)).
-- After such a change, a reroute that would read the old output fails the run and names the node to reroute to.
+- After such a change, a reroute that would have the old output read again fails the run and names the node.
 
 ## [0.28.0] — 2026-12-31
 

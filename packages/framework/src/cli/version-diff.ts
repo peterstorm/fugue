@@ -63,7 +63,7 @@ export interface VersionDiff {
   readonly after: VersionSummary;
   /** No stored run is refused or unreadable, and the directory did not hold only other things; without stored runs, a run parked under `before` continues. */
   readonly safe: boolean;
-  /** What happens to a run parked under `before` before the steps that changed; one that is past them can continue (`runs`). */
+  /** What happens to a run parked under `before` that may still read everything. One that is past a changed schema can continue: see `runs`. */
   readonly parkedRun: "refused" | "continues";
   readonly changes: BehaviourDiff;
   readonly cache: CacheReport;

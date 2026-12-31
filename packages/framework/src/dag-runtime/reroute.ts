@@ -21,12 +21,12 @@ type RerouteResult =
       readonly message: string;
     };
 
-/** A kept output of another shape that the reroute would have read again: by a node that runs again, or by a predicate. */
+/** An outdated output that the reroute would have read again: by a node that runs again, or by a predicate. */
 const outdatedInputOf = (
-  { outdatedOutputNodeIds = new Set(), outgoingByNode }: DagMachineContext,
+  { outdatedOutputs = new Map(), outgoingByNode }: DagMachineContext,
   beforeTargetWave: (nodeId: NodeId) => boolean,
 ): NodeId | undefined =>
-  [...outdatedOutputNodeIds].find((nodeId) =>
+  [...outdatedOutputs.keys()].find((nodeId) =>
     beforeTargetWave(nodeId) &&
     (outgoingByNode.get(nodeId) ?? []).some((edge) => isConditionalEdge(edge) || !beforeTargetWave(edge.to)));
 
@@ -102,7 +102,7 @@ export const enrichHumanRespondedEvent = (
       ({ nodeId: event.nodeId, message: `reroute target '${targetNodeId}' not found in DAG waves` }))
     .with({ kind: "outdated-output" }, ({ nodeId, targetNodeId }) => ({
       nodeId,
-      message: `cannot reroute to '${targetNodeId}': it would read what '${nodeId}' returned before its output schema changed. Reroute to '${nodeId}' or an earlier node`,
+      message: `cannot reroute to '${targetNodeId}': it would read what '${nodeId}' returned before its output schema changed. Start a new run instead`,
     }))
     .with({ kind: "predicate-malformed" }, ({ nodeId, message }) =>
       ({ nodeId, message: `reroute active-set computation hit malformed predicate on node '${nodeId}': ${message}` }))

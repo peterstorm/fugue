@@ -187,6 +187,7 @@ export const DAG_FIELD_COVERAGE = {
 const promptHashOf = (declared: LlmDeclaration, prompts: PromptAccess | null): string | null => {
   try {
     return declared.promptHash(prompts);
+    // unread-failure: the node reports it when it reads its prompt
   } catch {
     return null;
   }
@@ -386,22 +387,23 @@ const diffMap = (stored: MapManifest, live: MapManifest): readonly ClassifiedCha
     .map(({ nodeId, field, ...change }) => ({ ...change, field: `map.${nodeId}.${field}` })),
 ];
 
-/** The nodes of a stored run that a changed schema can no longer reach (ADR-0143). */
-export interface SettledNodes {
-  /** They ran, and only a reroute runs them again: what they accept does not matter. */
-  readonly ran: ReadonlySet<NodeId>;
-  /** Of those, the ones whose every reader ran too: what they return does not matter either. */
-  readonly read: ReadonlySet<NodeId>;
-}
+/**
+ * The nodes that a stored run is past (ADR-0143). A node is `over` when its wave
+ * is: it ran, or its branch was not taken. It is `read` when the waves of all
+ * its readers are over too, which is never so for a node that nothing reads or
+ * that holds the run's result. Only a reroute runs either again.
+ */
+export type SettledNodes = ReadonlyMap<NodeId, "over" | "read">;
 
 /** For a run of which it is not known how far it came. */
-export const NOTHING_SETTLED: SettledNodes = { ran: new Set(), read: new Set() };
+export const NOTHING_SETTLED: SettledNodes = new Map();
 
 /** Only a node's own schemas: a map's saved children can still be read when a reroute runs it again. */
-const settle = (change: LocatedChange, { ran, read }: SettledNodes): LocatedChange =>
-  (change.field === "input" && ran.has(change.nodeId)) || (change.field === "output" && read.has(change.nodeId))
-    ? { ...change, effect: "record" }
-    : change;
+const settle = (change: LocatedChange, settled: SettledNodes): LocatedChange => {
+  const past = settled.get(change.nodeId);
+  const isPast = (change.field === "input" && past !== undefined) || (change.field === "output" && past === "read");
+  return isPast ? { ...change, effect: "record" } : change;
+};
 
 /** Compare what a checkpoint was written under with what is about to run. */
 export const diffBehaviour = (

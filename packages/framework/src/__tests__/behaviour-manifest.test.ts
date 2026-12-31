@@ -22,7 +22,7 @@ import { createLlmWithToolsNode, type LlmWithToolsNodeConfig } from "../nodes/ll
 import { createMapNode } from "../nodes/map.js";
 import { createTransformNode } from "../nodes/transform.js";
 import type { DagDef } from "../types/dag.js";
-import { DAG_INPUT } from "../types/ids.js";
+import { DAG_INPUT, nodeId } from "../types/ids.js";
 import type { ToolDef } from "../types/llm.js";
 import { toolName } from "../llm/tools.js";
 import type { LlmBehaviour } from "../types/llm-behaviour.js";
@@ -420,6 +420,18 @@ describe("schema identity", () => {
     const described = z.object({ a: z.string().describe("The answer.") });
     expect(schemaShapeHash(described)).toBe(schemaShapeHash(plain));
     expect(schemaContractHash(described)).not.toBe(schemaContractHash(plain));
+  });
+});
+
+describe("settled nodes", () => {
+  const settled = new Map([[nodeId("fan"), "read" as const]]);
+  const changesOf = (before: AnyNode, after: AnyNode) => diffBehaviour(behaviourManifest(one(before), prompts), behaviourManifest(one(after), prompts), settled);
+
+  it("records a map's own schema, and refuses what its children saved", () => {
+    const own = { ...fan(), outputSchema: z.array(z.string()) } as unknown as AnyNode;
+    expect(fieldsOf(changesOf(fan(), own).recorded)).toEqual(["output"]);
+    const child = changesOf(fan(), fan({ child: transform({ inputSchema: other, outputSchema: other }, "child"), childOutputSchema: z.number() }));
+    expect([fieldsOf(child.refused), child.recorded]).toEqual([["map.childOutput", "map.child.input", "map.child.output"], []]);
   });
 });
 

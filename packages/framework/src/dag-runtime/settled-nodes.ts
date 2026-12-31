@@ -3,9 +3,9 @@
 
 import { match, P } from "ts-pattern";
 import type { SettledNodes } from "../checkpoint/behaviour-manifest.js";
+import type { BehaviourChange } from "../types/behaviour-change.js";
 import type { NodeId } from "../types/ids.js";
-import type { DagMachineContextPersisted, DagPhase } from "./types.js";
-import { waveIndexByNodeId } from "./wave-resolution.js";
+import type { DagMachineContextPersisted, DagPhase, OutdatedOutputs } from "./types.js";
 
 /**
  * The first wave that may still run a node. The wave of a gate is over: its
@@ -20,20 +20,33 @@ const firstOpenWave = (state: DagPhase): number =>
     .with({ kind: "succeeded" }, () => Number.POSITIVE_INFINITY)
     .exhaustive();
 
-/**
- * Whole waves only: a node that finished in a wave that failed or parked still
- * counts as open. A node that nothing reads may hold the run's result, so its
- * output never counts as read.
- */
+/** Whole waves only: a node that finished in a wave that failed or parked is not over. */
 export const settledNodesOf = (
   state: DagPhase,
   context: Pick<DagMachineContextPersisted, "waves" | "edges" | "outputNodeId">,
 ): SettledNodes => {
-  const open = firstOpenWave(state);
-  const ran = new Set<NodeId>([...waveIndexByNodeId(context)].filter(([, wave]) => wave < open).map(([nodeId]) => nodeId));
+  const over = new Set(context.waves.slice(0, firstOpenWave(state)).flat());
   const isRead = (nodeId: NodeId): boolean => {
     const readers = context.edges.filter(({ from }) => from === nodeId);
-    return nodeId !== context.outputNodeId && readers.length > 0 && readers.every(({ to }) => ran.has(to));
+    return nodeId !== context.outputNodeId && readers.length > 0 && readers.every(({ to }) => over.has(to));
   };
-  return { ran, read: new Set([...ran].filter(isRead)) };
+  return new Map([...over].map((nodeId) => [nodeId, isRead(nodeId) ? "read" : "over"]));
 };
+
+/**
+ * The outdated outputs once a resume has accepted `changes`. A branch that was
+ * not taken stored no output, so there is none to be outdated. A schema that is
+ * back at the one its output was written under, as after a rollback, is current.
+ */
+export const outdatedOutputsAfter = (
+  known: OutdatedOutputs,
+  changes: readonly BehaviourChange[],
+  outputs: DagMachineContextPersisted["outputs"],
+): OutdatedOutputs =>
+  changes
+    .filter(({ field, nodeId }) => field === "output" && outputs.has(nodeId))
+    .reduce<OutdatedOutputs>((outdated, { nodeId, from, to }) => {
+      const writtenUnder = outdated.get(nodeId) ?? from;
+      const others = [...outdated].filter(([other]) => other !== nodeId);
+      return new Map(writtenUnder === to ? others : [...others, [nodeId, writtenUnder]]);
+    }, known);

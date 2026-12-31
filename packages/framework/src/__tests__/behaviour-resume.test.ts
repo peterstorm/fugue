@@ -259,7 +259,7 @@ describe("a parked run under a changed DAG", () => {
     await restamp(job, { version: BEHAVIOUR_MANIFEST_VERSION });
     const resumed = await resume(dagOf(), h, job);
     if (resumed.ok) throw new Error("expected a refusal");
-    expect(resumed.error.kind).toBe("checkpoint-corrupt");
+    expect(resumed.error).toMatchObject({ kind: "checkpoint-corrupt", runId: "run-1", message: expect.stringContaining("context.__behaviourManifest is not a version") });
     expect(h.models).toEqual([]);
   });
 
