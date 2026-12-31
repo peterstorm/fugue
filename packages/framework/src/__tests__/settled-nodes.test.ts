@@ -27,8 +27,9 @@ import { D, N, R } from "./_id-helpers.js";
 type AnyNode = DagDef["nodes"][number];
 type Edge = readonly [from: string, to: string];
 
-/** A node returns the version it was written under; one that reads another version than its own fails. */
+/** What a node returns names the version it was written under. */
 const versioned = (version: number) => z.object({ version: z.literal(version), by: z.string() });
+const anyVersion = z.object({ version: z.number(), by: z.string() });
 
 interface Shape {
   readonly ids: readonly string[];
@@ -38,17 +39,20 @@ interface Shape {
   readonly changed?: readonly string[];
   /** Without a declared output node, the run returns what the last step returned. */
   readonly declaresOutput?: boolean;
+  /** A tolerant reader accepts any version, so its own schema does not change with what it reads. */
+  readonly tolerant?: boolean;
 }
 
 interface Read { readonly node: string; readonly from: string; readonly version: unknown }
 
 /** `reads` collects what each node was given of each source, as it ran. */
-const dagOf = ({ ids, edges, gates, changed = [], declaresOutput = true }: Shape, reads: Read[] = []): DagDef => {
+const dagOf = ({ ids, edges, gates, changed = [], declaresOutput = true, tolerant = false }: Shape, reads: Read[] = []): DagDef => {
   const versionOf = (id: string): number => (changed.includes(id) ? 2 : 1);
   const nodeOf = (id: string): AnyNode => {
     const sources = edges.filter(([, to]) => to === id).map(([from]) => from);
     const single = sources.length === 1 ? sources[0] : undefined;
-    const outputs = sources.map((from) => [from, from === DAG_INPUT ? z.object({}) : versioned(versionOf(from))] as const);
+    const schemaOf = (from: string) => (tolerant ? anyVersion : versioned(versionOf(from)));
+    const outputs = sources.map((from) => [from, from === DAG_INPUT ? z.object({}) : schemaOf(from)] as const);
     const node = createTransformNode({
       id,
       inputSchema: single === undefined ? z.object(Object.fromEntries(outputs)) : outputs[0]?.[1] ?? z.object({}),
@@ -266,6 +270,7 @@ describe("over any DAG, gate, change and reroute", () => {
       gates: fc.subarray(ids.slice(Math.floor(count / 2)), { minLength: 1, maxLength: 2 }),
       changed: fc.subarray(ids, { minLength: 1, maxLength: 2 }),
       declaresOutput: fc.boolean(),
+      tolerant: fc.boolean(),
       targets: fc.array(fc.constantFrom(...ids), { maxLength: 2 }),
     }).map(({ sources, ...rest }) => ({
       ...rest,
@@ -290,7 +295,7 @@ describe("over any DAG, gate, change and reroute", () => {
         const { by, version } = outcome.value.output as { by: string; version: number };
         expect(`${by}: ${version}`).toBe(`${by}: ${changed.includes(by) ? 2 : 1}`);
       }
-      // A node checks its input, so an old one that slipped through would end the run as this.
+      // A node that is not tolerant checks its input, so an old one that slipped through would end the run as this.
       if (!outcome.ok) expect(JSON.stringify(outcome.error)).not.toMatch(/"(kind|rootErrorKind)":"validation"/);
     }), { numRuns: 400 });
     // Each way it can end was reached, so none of the above held for want of cases.
