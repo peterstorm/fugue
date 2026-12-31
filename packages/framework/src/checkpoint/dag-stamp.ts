@@ -12,6 +12,7 @@ import {
   manifestContractHash,
   unresolvedPrompts,
   type BehaviourManifest,
+  type SettledNodes,
 } from "./behaviour-manifest.js";
 import { dagFingerprint } from "./fingerprint.js";
 
@@ -63,15 +64,16 @@ export interface ResumeRefusal {
   readonly changes: readonly BehaviourChange[];
 }
 
-/** Decide whether a stored checkpoint may resume under the live DAG. */
+/** Decide whether a stored checkpoint may resume under the live DAG. `settled` is how far its run came. */
 export const checkResume = (
   { __dagFingerprint: actual, __behaviourManifest: manifest }: StoredStamp,
   live: DagStamp,
+  settled: SettledNodes,
 ): Result<ResumeCheck, ResumeRefusal> => {
   if (actual === undefined) return ok({ against: "nothing" });
   const { refused, recorded } = manifest === undefined
     ? { refused: [], recorded: [] }
-    : diffBehaviour(manifest, live.__behaviourManifest);
+    : diffBehaviour(manifest, live.__behaviourManifest, settled);
   if (actual !== live.__dagFingerprint) return err({ expected: live.__dagFingerprint, actual, changes: refused });
   if (manifest === undefined) return ok({ against: "topology" });
   return refused.length > 0

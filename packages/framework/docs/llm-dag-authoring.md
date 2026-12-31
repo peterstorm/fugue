@@ -1266,7 +1266,8 @@ with the deployed DAG (ADR-0116):
 | Changed | A parked run |
 |---|---|
 | Nodes, edges, output node, a predicate's `label`, `version` or `minConfidence` | is refused |
-| Node kind, `inputSchema`, `outputSchema`, confidence mode, side-effect kind, read or written resource | is refused |
+| `inputSchema` or `outputSchema` | is refused, unless the run is [past them](#schemas-a-run-is-past) |
+| Node kind, confidence mode, side-effect kind, read or written resource | is refused |
 | `humanReview` added or removed | is refused |
 | A map's `widthFrom` or `childOutputSchema`, or any of the above in its child | is refused |
 | Model, prompt, thinking budget, tools, tool choice, iteration limit | continues, and records the change |
@@ -1281,6 +1282,27 @@ resume. Rewording a schema's `.describe()` never
 refuses a run. A changed reviewer prompt is shown at gates the run has not
 reached; a gate already waiting keeps the question it asked. To ship a refused change, let the parked runs finish or start
 them again. [`fugue diff`](#fugue-diff) says which of these happens before you deploy.
+
+#### Schemas a run is past
+
+A run that waits at a review has often finished with the step you changed. It
+then continues and records the change (ADR-0143):
+
+- a changed `inputSchema`, once the node ran;
+- a changed `outputSchema`, once every node that reads the output ran too. The
+  output node, and a node that nothing reads, never count: they are the result.
+
+Only whole waves count. A node with a waiting review has run, but the nodes that
+read it have not, so its own output still refuses. A map's `widthFrom`,
+`childOutputSchema` and child refuse as before.
+
+A reviewer can still **reroute** the run. A reroute keeps the outputs from before
+the wave it goes to. When a node or a predicate would then read one from before
+the change, the run fails for good, and the message names the node that returned
+it. A reroute far enough back is fine, because that node runs again. A node that
+runs again checks its input as always, so after a changed `inputSchema` the run's
+stored request may no longer fit. An eval judge gets every output of the run as it
+was stored, old ones included.
 
 ### Prompt versioning
 
@@ -1760,7 +1782,7 @@ bunx fugue diff letters.deployed.json dags/cx/letters/dag.ts         # before th
 
 | Field | Meaning |
 |---|---|
-| `parkedRun` | What happens to a run parked under `<before>`: `refused` or `continues`. A changed DAG id refuses too, and shows only in `dagId`. |
+| `parkedRun` | What happens to a run parked under `<before>`: `refused` or `continues`. It assumes a run that may still read everything; one that is [past a changed schema](#schemas-a-run-is-past) can continue, and `--runs` tells. A changed DAG id refuses too, and shows only in `dagId`. |
 | `changes` | What refuses a resume, and what the run continues across and records. See [the table](#changing-a-dag-while-runs-are-parked). |
 | `cache.missed` | LLM nodes that will not find their stored answers, so each call is paid again. On the host a changed DAG id misses them all, and is not listed here. |
 | `cache.unknown` | LLM nodes for which this cannot be told, usually because a prompt is unresolved. |

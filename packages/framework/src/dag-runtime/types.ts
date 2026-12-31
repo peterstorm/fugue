@@ -242,7 +242,16 @@ export interface DagMachineContextPersisted extends DagTopology, DagRetryState, 
    * bookkeeping retries; incremented before replacement work after a reroute.
    */
   readonly freshnessExecutionEpoch: FreshnessExecutionEpoch;
+  /** Absent or empty when there are none; absent in every checkpoint from before ADR-0143. */
+  readonly outdatedOutputs?: OutdatedOutputs;
 }
+
+/**
+ * The stored outputs whose node has another output schema now, with the hash of
+ * the one each was written under. The DAG changed once nothing was left to read
+ * them (ADR-0143), and a reroute must not have them read again.
+ */
+export type OutdatedOutputs = ReadonlyMap<NodeId, string>;
 
 /**
  * The executor's context: the persisted base plus live fields (closures, schemas,

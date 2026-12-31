@@ -1,7 +1,7 @@
 # ADR-0116: One behaviour manifest decides what a changed DAG may resume
 
 ## Status
-Accepted (2026-12-21).
+Accepted (2026-12-21). Amended by [0143](0143-a-run-may-continue-past-a-schema-it-no-longer-reads.md).
 
 ## Context
 

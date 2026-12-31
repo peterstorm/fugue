@@ -1,7 +1,7 @@
 // The report behind `fugue diff`: what a new version of a DAG means for the runs
 // and the Response Cache entries of the old one. Pure: `diff.ts` reads the files.
 
-import { diffBehaviour, llmByNode, unresolvedPrompts, type BehaviourDiff, type BehaviourManifest } from "../checkpoint/behaviour-manifest.js";
+import { diffBehaviour, llmByNode, NOTHING_SETTLED, unresolvedPrompts, type BehaviourDiff, type BehaviourManifest, type SettledNodes } from "../checkpoint/behaviour-manifest.js";
 import { checkResume, type DagStamp, type ResumeCheck, type StoredStamp } from "../checkpoint/dag-stamp.js";
 import type { DagPhase } from "../dag-runtime/types.js";
 import type { BehaviourChange } from "../types/behaviour-change.js";
@@ -17,6 +17,7 @@ export interface DagVersion {
 export interface StoredCheckpoint {
   readonly phase: DagPhase["kind"];
   readonly stamp: StoredStamp;
+  readonly settled: SettledNodes;
 }
 
 export interface StoredRuns {
@@ -62,7 +63,7 @@ export interface VersionDiff {
   readonly after: VersionSummary;
   /** No stored run is refused or unreadable, and the directory did not hold only other things; without stored runs, a run parked under `before` continues. */
   readonly safe: boolean;
-  /** What happens to a run parked under `before`. */
+  /** What happens to a run parked under `before` that may still read everything. One that is past a changed schema can continue: see `runs`. */
   readonly parkedRun: "refused" | "continues";
   readonly changes: BehaviourDiff;
   readonly cache: CacheReport;
@@ -99,9 +100,9 @@ const runsReport = ({ runs, unreadable, ignored }: StoredRuns, before: DagStamp,
   const known: readonly (string | undefined)[] = [before.__dagFingerprint, after.__dagFingerprint];
   const unfinished = runs.filter((run) => !isFinished(run));
   return {
-    checked: unfinished.map(({ run, phase, stamp }): RunVerdict => {
+    checked: unfinished.map(({ run, phase, stamp, settled }): RunVerdict => {
       const seen = { run, phase, recognised: known.includes(stamp.__dagFingerprint) };
-      const resumed = checkResume(stamp, after);
+      const resumed = checkResume(stamp, after, settled);
       if (!resumed.ok) return { ...seen, verdict: "refused", changes: resumed.error.changes };
       const check = resumed.value;
       return check.against === "manifest"
@@ -125,7 +126,7 @@ const summaryOf = ({ dagId, stamp }: DagVersion): VersionSummary =>
 
 /** Compare two versions, and hold every stored run to the new one as its resume would. */
 export const diffVersions = (before: DagVersion, after: DagVersion, stored: StoredRuns | null): VersionDiff => {
-  const continues = checkResume(before.stamp, after.stamp).ok;
+  const continues = checkResume(before.stamp, after.stamp, NOTHING_SETTLED).ok;
   const runs = stored === null ? null : runsReport(stored, before.stamp, after.stamp);
   const manifests = [before.stamp.__behaviourManifest, after.stamp.__behaviourManifest] as const;
   return {

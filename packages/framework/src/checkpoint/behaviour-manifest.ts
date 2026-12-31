@@ -92,7 +92,8 @@ export type BehaviourManifest = z.infer<typeof manifestSchema>;
 /**
  * What a changed field means for a run stored before the change: `refuse` when
  * stored outputs or gates may no longer hold, `record` when they still do but
- * later nodes will answer differently.
+ * later nodes will answer differently. A schema that `SettledNodes` covers is
+ * recorded instead of refused.
  */
 type ResumeEffect = "refuse" | "record";
 
@@ -186,6 +187,7 @@ export const DAG_FIELD_COVERAGE = {
 const promptHashOf = (declared: LlmDeclaration, prompts: PromptAccess | null): string | null => {
   try {
     return declared.promptHash(prompts);
+    // unread-failure: the node reports it when it reads its prompt
   } catch {
     return null;
   }
@@ -385,13 +387,35 @@ const diffMap = (stored: MapManifest, live: MapManifest): readonly ClassifiedCha
     .map(({ nodeId, field, ...change }) => ({ ...change, field: `map.${nodeId}.${field}` })),
 ];
 
+/**
+ * The nodes that a stored run is past (ADR-0143). A node is `over` when its wave
+ * is: it ran, or its branch was not taken. It is `read` when the waves of all
+ * its readers are over too, which is never so for a node that nothing reads or
+ * that holds the run's result. Only a reroute runs either again.
+ */
+export type SettledNodes = ReadonlyMap<NodeId, "over" | "read">;
+
+/** For a run of which it is not known how far it came. */
+export const NOTHING_SETTLED: SettledNodes = new Map();
+
+/** Only a node's own schemas: a map's saved children can still be read when a reroute runs it again. */
+const settle = (change: LocatedChange, settled: SettledNodes): LocatedChange => {
+  const past = settled.get(change.nodeId);
+  const isPast = (change.field === "input" && past !== undefined) || (change.field === "output" && past === "read");
+  return isPast ? { ...change, effect: "record" } : change;
+};
+
 /** Compare what a checkpoint was written under with what is about to run. */
-export const diffBehaviour = (stored: BehaviourManifest, live: BehaviourManifest): BehaviourDiff => {
+export const diffBehaviour = (
+  stored: BehaviourManifest,
+  live: BehaviourManifest,
+  settled: SettledNodes = NOTHING_SETTLED,
+): BehaviourDiff => {
   const changes = diffTopology(stored, live, (before, after) => [
     ...diffLeaf(before, after),
     // A map that became an ordinary node, or the reverse, already changed `kind`.
     ...(before.map !== null && after.map !== null ? diffMap(before.map, after.map) : []),
-  ]);
+  ]).map((change) => settle(change, settled));
   const withEffect = (wanted: ResumeEffect): readonly BehaviourChange[] =>
     changes
       .filter(({ effect }) => effect === wanted)
@@ -411,7 +435,7 @@ const refusableTopology = <N extends { readonly id: string }>(topology: Topology
   outputNode: topology.outputNode,
 });
 
-/** Hash of exactly the fields whose change refuses a resume. */
+/** Hash of exactly the fields whose change refuses a resume of a run in which nothing is settled. */
 export const manifestContractHash = (manifest: BehaviourManifest): string =>
   stableHash(refusableTopology(manifest, (node) => ({
     ...refusable(node, NODE_FIELD_EFFECTS),
