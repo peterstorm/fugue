@@ -25,7 +25,8 @@ The log then says `HITL durable run engine enabled (no transport: …)`.
    ] } }
    ```
 
-   The one that closes first comes first. `openUntil` is in milliseconds since 1970. A review is new
+   The one that closes first comes first. `openUntil` is in milliseconds since 1970, and some gates
+   close much sooner than others. A review is new
    when its `opening` is: a run that was sent back has another one at the same gate.
 2. **Read it** at `GET /runs/:runId/review`, which answers the whole output and what the next step
    acts as, and is audited. Use the `opening` of this answer from here on.

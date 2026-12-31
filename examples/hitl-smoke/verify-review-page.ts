@@ -114,6 +114,7 @@ try {
   await signInAs(page, "reviewer");
   await heading(page, /^Approve this refund\?/);
   check((await page.locator("pre").innerText()).includes(LAST_WORDS), "the reviewer reads the output to its end");
+  check(await page.getByText(/^Open until \S/).isVisible(), "the reviewer sees until when it can be decided");
   check(page.url() === reviewUrl(first), "the address names the run and holds no code");
   check((await page.evaluate("JSON.stringify([sessionStorage.length, localStorage.length, document.cookie])")) === '[0,0,""]', "the page stores no token and sets no cookie");
   await shot(page, "review");

@@ -99,8 +99,8 @@ REDIS_URL=redis://127.0.0.1:6379/15 bun examples/hitl-smoke/verify-own-app.ts
 ```
 
 Checks a host whose reviews another app shows (ADR-0142): the app asks for the open reviews with
-its team's token, reads one, approves it and learns how the run ended. The database must be empty.
-It takes a few seconds.
+its team's token, reads one, approves it and learns how the run ended. A second review has a deadline
+of three seconds and ends its run (ADR-0144). The database must be empty. It takes about ten seconds.
 
 ## Reviews in Telegram
 

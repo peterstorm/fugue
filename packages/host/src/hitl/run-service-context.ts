@@ -20,7 +20,7 @@ import type {
 } from "./ports.js";
 import { tryRunTimestampMs } from "./types.js";
 import type { RunTimestampMs } from "./types.js";
-import type { ReauthorizationPresenter } from "./run-view.js";
+import type { RunPresenter } from "./run-view.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 import type { QueuedRunAdmission } from "./queued-run-admission.js";
 import type { HitlRunAuthority } from "./run-service-contract.js";
@@ -44,9 +44,10 @@ export interface HitlRunContext {
 
 type WakeupCtx = Pick<HitlRunContext, "runQueue" | "logger">;
 
-export const presenterAt = (ctx: Pick<HitlRunContext, "delegatedAudience">, nowMs: EpochMs): ReauthorizationPresenter => ({
+export const presenterAt = (ctx: Pick<HitlRunContext, "delegatedAudience" | "runTtl">, nowMs: EpochMs): RunPresenter => ({
   audienceOf: ctx.delegatedAudience,
   nowMs,
+  hostWindow: ctx.runTtl,
 });
 
 export const AWAITING_WITHOUT_DELEGATION = "a run awaiting re-authorization holds no delegated authority";

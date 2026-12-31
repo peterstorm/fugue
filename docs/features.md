@@ -375,6 +375,7 @@ Any node can declare `humanReview: { prompt: "Review this summary for accuracy" 
 - Generates a JSON Patch diff for forensic analysis
 - Emits a `HumanInterventionEvent` capturing full context (confidence, side-effects, prior witnesses)
 - Retries the hook if it crashes (separate retry budget from the node)
+- Ends the run when nobody decides in time: `decideWithinMs` on the gate, enforced by the host (ADR-0144)
 
 ### What It Catches
 

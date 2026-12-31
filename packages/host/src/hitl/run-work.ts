@@ -17,20 +17,20 @@ import type { RunMetadata } from "./types.js";
 
 type Decisions = Pick<DecisionStorePort, "getDecision">;
 
-/** When the question is asked, and how long a review stays open. */
-export type RunWorkClock = { readonly nowMs: EpochMs; readonly reviewWindow: DurationMs };
+/** When the question is asked, and the longest the host keeps a review open. */
+export type RunWorkClock = { readonly nowMs: EpochMs; readonly hostWindow: DurationMs };
 
 export const runHasWork = (
   decisions: Decisions,
   record: RunMetadata,
-  { nowMs, reviewWindow }: RunWorkClock,
+  { nowMs, hostWindow }: RunWorkClock,
 ): Promise<Result<boolean, HostError>> =>
   match(record.status)
     .returnType<Promise<Result<boolean, HostError>>>()
     .with({ kind: "queued" }, { kind: "running" }, { kind: "reauthorized" }, async () => ok(true))
     // A parked gate has work once a decision is durably recorded, or once its window closed: then it is to be ended.
     .with({ kind: "suspended" }, async ({ nodeId }) => {
-      if (reviewWindowClosed(record, reviewWindow, nowMs)) return ok(true);
+      if (reviewWindowClosed(record, hostWindow, nowMs)) return ok(true);
       const decision = await decisions.getDecision(record.runId, nodeId);
       return decision.ok ? ok(decision.value !== null) : decision;
     })

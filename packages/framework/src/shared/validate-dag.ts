@@ -7,6 +7,7 @@ import type {
 import type { NodesRecord, MapNodeDef } from "../types/dag.js";
 import { MAP_FAN_RESOURCE, isAuthoredCollectGather, isConditionalEdge, isDefaultEdge } from "../types/dag.js";
 import { asMaxWidth, asWidthFrom } from "../types/map-width.js";
+import { asReviewWindowMs } from "../types/review-window.js";
 import { parseFanScheduling } from "../types/fan-scheduling.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 import type { FrameworkError } from "../types/errors.js";
@@ -315,12 +316,17 @@ const bucketEdgesBy = (
   return buckets;
 };
 
-/** Record key matches node id, and retry numbers are in their domains. */
+/** Record key matches node id, and the review deadline and retry numbers are in their domains. */
 const checkNodeEntry = ([key, node]: readonly [string, NodeDefOf]): Violation => {
   const keyValid = tryNodeId(key);
   if (!keyValid.ok) return dagErr(`nodes['${key}'] has invalid id: ${keyValid.error}`);
   if (node.id !== key) {
     return validationErr(node.id, `nodes['${key}'] has id '${node.id}' — record key and node.id must match`);
+  }
+  const decideWithinMs = node.humanReview?.decideWithinMs;
+  // An untyped gate skips the helpers' parse. Its run could not be stored, which would show only after a reviewer was asked.
+  if (decideWithinMs !== undefined && asReviewWindowMs(decideWithinMs) === undefined) {
+    return validationErr(node.id, `node '${node.id}' humanReview.decideWithinMs must be a whole number of milliseconds, at least 1000`);
   }
   if (node.retry === undefined) return undefined;
   // An empty ladder has no attempt-0 delay (`every` passes it vacuously and the

@@ -90,7 +90,13 @@ const reviewScreen = (state: OpenReview): readonly Child[] => {
   };
   const heading = element("h1", { textContent: review.prompt });
   return [
-    element("header", {}, notice === undefined ? focused(heading) : heading, element("p", { className: "origin", textContent: `${review.dagId} · ${review.nodeId}` })),
+    element(
+      "header",
+      {},
+      notice === undefined ? focused(heading) : heading,
+      element("p", { className: "origin", textContent: `${review.dagId} · ${review.nodeId}` }),
+      element("p", { className: "origin", textContent: `Open until ${new Date(review.openUntil).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" })}` }),
+    ),
     element("section", { className: "output", ariaLabel: "Output under review" }, element("pre", { textContent: outputTextOf(review.output) })),
     element(
       "footer",

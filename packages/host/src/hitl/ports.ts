@@ -9,7 +9,7 @@ import type {
   JobLike,
   DagPhase,
   DagMachineContextPersisted,
-  NonEmptyString,
+  ReviewWindowMs,
 } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
@@ -26,7 +26,7 @@ import type {
   RunRecord,
   ReviewOpening,
 } from "./types.js";
-import type { WorkerStatusUpdate } from "./run-status.js";
+import type { SuspendedStatus, WorkerStatusUpdate } from "./run-status.js";
 
 const RUN_LEASE: unique symbol = Symbol("RunLease");
 const RUN_EXECUTION_FENCE: unique symbol = Symbol("RunExecutionFence");
@@ -273,7 +273,7 @@ export interface DecisionStorePort {
  */
 export type RunExecOutcome =
   | { readonly kind: "completed"; readonly output: unknown }
-  | { readonly kind: "suspended"; readonly nodeId: NodeId; readonly prompt: NonEmptyString }
+  | SuspendedStatus
   | AwaitingReauthorizationStatus
   | { readonly kind: "failed"; readonly error: FrameworkError }
   /** Stopped at the request's `handover`: the run goes on from its last checkpoint, on another host. */
@@ -306,6 +306,8 @@ export interface RunExecutionRequest {
     nodeId: NodeId;
     output: unknown;
     prompt: string;
+    /** The gate's own deadline (ADR-0144). */
+    decideWithinMs?: ReviewWindowMs;
   }) => Promise<HumanReviewOutcome>;
   /**
    * ADR-0060: called once the post-gate checkpoint is durable, so a crash

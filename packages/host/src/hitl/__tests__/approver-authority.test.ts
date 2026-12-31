@@ -16,7 +16,7 @@ import type { DagId } from "@fuguejs/framework";
 import { markTeam } from "../../domain/auth.js";
 import type { TeamsApprover } from "../../domain/auth.js";
 import { parseEntraObjectId } from "../../domain/entra-guid.js";
-import { epochMsOf } from "../../domain/duration.js";
+import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { unbrokeredAccessOf } from "../../domain/run-access.js";
 import type { Initiator, RunAuthority } from "../../domain/run-authority-contract.js";
 import { tryRunTimestampMs, parseTeamsActivityId } from "../types.js";
@@ -25,7 +25,7 @@ import { describeRejectedApproverKey, httpApproverOf, parseApproverTeams, teamsA
 import { approvalAuditOf } from "../decision.js";
 import type { AttemptResolution } from "../decision.js";
 import { runViewOf } from "../run-view.js";
-import type { ReauthorizationPresenter } from "../run-view.js";
+import type { RunPresenter } from "../run-view.js";
 import { recordedAs } from "../../domain/__tests__/fixtures/admitted-run.js";
 import { userIdentityOf } from "../../domain/__tests__/fixtures/user-identity.js";
 import { decideAttemptOf, guidArb, oidArb, principalArb, realmSubArb, teamArb, unwrap } from "./fixtures/identity-generators.js";
@@ -134,7 +134,7 @@ const metadataOf = (authority: RunAuthority): RunMetadata =>
   });
 
 /** What a view is computed at: the runs here are suspended at a gate, so no re-authorization view is presented. */
-const PRESENTER: ReauthorizationPresenter = { audienceOf: () => ({ kind: "delegation-unconfigured" }), nowMs: epochMsOf(1) };
+const PRESENTER: RunPresenter = { audienceOf: () => ({ kind: "delegation-unconfigured" }), nowMs: epochMsOf(1), hostWindow: durationOfSeconds(3_600) };
 
 const initiatorArb: fc.Arbitrary<Initiator> =fc.tuple(realmSubArb, principalArb).map(([realmSub, entra]) => ({ realmSub, entra }));
 

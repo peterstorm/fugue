@@ -10,6 +10,8 @@ export interface ShownReview {
   readonly nodeId: string;
   readonly opening: string;
   readonly prompt: string;
+  /** Epoch ms: when it closes undecided and the run ends. */
+  readonly openUntil: number;
   readonly actsAs: string;
   readonly output: unknown;
 }
@@ -72,9 +74,9 @@ const refusedOrUnreadable = (answer: HostAnswer): Refusal =>
 export const reviewOf = (answer: HostAnswer): { readonly kind: "shown"; readonly review: ShownReview } | Refusal => {
   const data = dataOf(answer);
   if (data === undefined || !("output" in data)) return refusedOrUnreadable(answer);
-  const { runId, dagId, nodeId, opening, prompt, actsAs, output } = data;
-  return typeof runId === "string" && typeof dagId === "string" && typeof nodeId === "string" && typeof opening === "string" && typeof prompt === "string" && typeof actsAs === "string"
-    ? { kind: "shown", review: { runId, dagId, nodeId, opening, prompt, actsAs, output } }
+  const { runId, dagId, nodeId, opening, prompt, openUntil, actsAs, output } = data;
+  return typeof runId === "string" && typeof dagId === "string" && typeof nodeId === "string" && typeof opening === "string" && typeof prompt === "string" && typeof openUntil === "number" && typeof actsAs === "string"
+    ? { kind: "shown", review: { runId, dagId, nodeId, opening, prompt, openUntil, actsAs, output } }
     : UNREADABLE;
 };
 

@@ -24,6 +24,7 @@ import {
   DAG_INPUT,
   NoopObserver,
   nonEmptyString,
+  asReviewWindowMs,
 } from "@fuguejs/framework";
 import { compileDagToMachine, persistDagContext } from "@fuguejs/framework/advanced";
 import type {
@@ -37,6 +38,7 @@ import type {
   FrameworkError,
   RunId as RunIdT,
   Result,
+  ReviewWindowMs,
 } from "@fuguejs/framework";
 import type { HostError } from "../../domain/host-error.js";
 import type { LogPort } from "../../ports.js";
@@ -209,7 +211,7 @@ const makeCtx = (): NodeContext => ({
 });
 
 /** RunExecutor backed by the real framework kernel for one DAG. */
-const realExecutor = (dag: DagDef): RunExecutorPort => ({
+const realExecutor = (dag: DagDef, reviewDeadline: { readonly decideWithinMs?: ReviewWindowMs } = {}): RunExecutorPort => ({
   async seedCheckpoint(_dagId, input) {
     const compiled = compileDagToMachine(dag, input);
     if (!compiled.ok) return err({ kind: "internal-invariant-violated", message: "compile failed", context: {} });
@@ -226,7 +228,7 @@ const realExecutor = (dag: DagDef): RunExecutorPort => ({
         onDecisionConsumed: req.onDecisionConsumed,
       });
       if (outcome.kind === "suspended") {
-        return ok({ kind: "suspended", nodeId: outcome.nodeId, prompt: nonEmptyString(outcome.prompt) });
+        return ok({ kind: "suspended", nodeId: outcome.nodeId, prompt: nonEmptyString(outcome.prompt), ...reviewDeadline });
       }
       if (outcome.kind === "completed") return ok({ kind: "completed", output: outcome.output });
       throw new Error("the test DAGs pass no park predicate, so no slice parks");
@@ -1842,7 +1844,7 @@ describe("HITL run service — a review nobody decides in time (ADR-0137)", () =
   const CLOSES_AT = 1_000 + RUN_TTL;
 
   /** A run parked at its review by a service whose clock the test moves. */
-  const parked = async (extra: { readonly logger?: LogPort } = {}) => {
+  const parked = async (extra: { readonly logger?: LogPort; readonly executor?: RunExecutorPort } = {}) => {
     let now = 1_000;
     let reviewed = 0;
     const world = setup(twoWaveDag({ onReview: () => { reviewed += 1; } }), { ...extra, clock: () => now });
@@ -1881,6 +1883,35 @@ describe("HITL run service — a review nobody decides in time (ADR-0137)", () =
     }]);
     expect(await service.decide(runId, REVIEW, { kind: "approve" })).toMatchObject({ ok: true, value: { outcome: "not-pending" } });
     expect(status()).toEqual(EXPIRED);
+  });
+
+  it("closes at the deadline its gate asked for, which the status and the reviewer's read name (ADR-0144)", async () => {
+    const decideWithinMs = asReviewWindowMs(60_000)!;
+    const { runId, status, sweepAt, service } = await parked({ executor: realExecutor(twoWaveDag(), { decideWithinMs }) });
+    expect(status()).toMatchObject({ kind: "suspended", decideWithinMs });
+    expect(await service.getRun(runId)).toMatchObject({ ok: true, value: { openUntil: 61_000 } });
+    expect(await service.readReview(runId, ADMIN_IDENTITY)).toMatchObject({ value: { review: { openUntil: 61_000 } } });
+    expect(await service.listOpenReviews(ADMIN_IDENTITY)).toMatchObject({ value: [{ openUntil: 61_000 }] });
+
+    await sweepAt(60_999);
+    expect(status()?.kind).toBe("suspended");
+    await sweepAt(61_000);
+    expect(status()).toEqual(EXPIRED);
+  });
+
+  it("a wake before the deadline its gate asked for leaves the review open to a decision; the same wake at the deadline ends the run", async () => {
+    const executor = realExecutor(twoWaveDag(), { decideWithinMs: asReviewWindowMs(60_000)! });
+    const [inTime, late] = [await parked({ executor }), await parked({ executor })];
+
+    inTime.setNow(60_999);
+    expect(await inTime.wake()).toEqual(ok(undefined));
+    expect(inTime.status()?.kind).toBe("suspended");
+    expect(await inTime.service.decide(inTime.runId, REVIEW, { kind: "approve" })).toMatchObject({ value: { outcome: "accepted" } });
+
+    late.setNow(61_000);
+    expect(await late.wake()).toEqual(ok(undefined));
+    expect(late.status()).toEqual(EXPIRED);
+    expect(await late.service.decide(late.runId, REVIEW, { kind: "approve" })).toMatchObject({ value: { outcome: "not-pending" } });
   });
 
   it.each([
@@ -2092,6 +2123,7 @@ describe("HITL run service — reading the output under review (ADR-0123)", () =
       review: {
         runId, dagId: "test-dag" as DagId, nodeId: "review" as NodeId, opening,
         prompt: nonEmptyString("Approve the draft?"),
+        openUntil: epochMsOf(1_000 + RUN_TTL),
         executesAs: { kind: "unbrokered" }, output: LONG_OUTPUT,
       },
     }));

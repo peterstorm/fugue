@@ -124,6 +124,13 @@ describe("each node field changes the manifest and gets its classified outcome",
   it("adding a gate refuses too: the stored run would skip it", () => {
     expect(fieldsOf(diffOf(transform(), gated).refused)).toEqual(["gate"]);
   });
+
+  it("a gate's deadline is no change, whether it is added, moved or removed (ADR-0144)", () => {
+    const [hour, day] = [3_600_000, 86_400_000].map((decideWithinMs) => withHumanReview(transform(), { prompt: "Approve?", decideWithinMs }));
+    for (const [before, after] of [[gated, hour], [hour, day], [day, gated]] as const) {
+      expect(diffOf(before!, after!)).toEqual({ refused: [], recorded: [] });
+    }
+  });
 });
 
 const LLM_CASES = {

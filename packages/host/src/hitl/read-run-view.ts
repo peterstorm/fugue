@@ -11,11 +11,11 @@ import { logWithoutThrowing } from "../diagnostic-logging.js";
 import { awaitingWithoutDelegation, presenterAt, readEpochMs } from "./run-service-context.js";
 import type { HitlRunContext } from "./run-service-context.js";
 
-export type ViewCtx = Pick<HitlRunContext, "runStore" | "clock" | "delegatedAudience">;
+export type ViewCtx = Pick<HitlRunContext, "runStore" | "clock" | "delegatedAudience" | "runTtl">;
 type PollCtx = ViewCtx & Pick<HitlRunContext, "logger">;
 
 /** A record the view core refuses is an internal invariant breach: no admission or settle writes one. */
-const runViewAt = (ctx: Pick<HitlRunContext, "delegatedAudience">, record: RunMetadata, nowMs: EpochMs): Result<RunView, HostError> => {
+const runViewAt = (ctx: Pick<HitlRunContext, "delegatedAudience" | "runTtl">, record: RunMetadata, nowMs: EpochMs): Result<RunView, HostError> => {
   const view = runViewOf(record, presenterAt(ctx, nowMs));
   return view.ok ? view : err(awaitingWithoutDelegation(view.error.runId));
 };

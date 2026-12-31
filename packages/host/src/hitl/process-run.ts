@@ -92,8 +92,7 @@ const settleRunOutcome = (
     .with({ kind: "completed" }, (o) =>
       runStore.setStatus(lease, { kind: "completed", output: o.output }))
     // The job handle already persisted the checkpoint on suspend.
-    .with({ kind: "suspended" }, (o) =>
-      runStore.setStatus(lease, { kind: "suspended", nodeId: o.nodeId, prompt: o.prompt }))
+    .with({ kind: "suspended" }, (o) => runStore.setStatus(lease, o))
     // Parked for its initiator's re-authorization (AD-13): the custody stays.
     .with({ kind: "awaiting-reauthorization" }, (o) => runStore.setStatus(lease, o))
     .with({ kind: "failed" }, (o) =>
@@ -139,7 +138,7 @@ const executeRun = async (
     dagId: record.dagId,
     ownerTeam: record.ownerTeam,
     executesAs: actingPrincipalOf(record),
-    openFor: ctx.runTtl,
+    hostWindow: ctx.runTtl,
     job,
     logger,
   });
@@ -269,11 +268,11 @@ type Slice =
   | { readonly kind: "resume-review" }
   | { readonly kind: "close-review"; readonly nodeId: NodeId };
 
-const sliceOf = (record: RunMetadata, reviewWindow: DurationMs, nowMs: EpochMs): Slice =>
+const sliceOf = (record: RunMetadata, hostWindow: DurationMs, nowMs: EpochMs): Slice =>
   match(record.status)
     .with({ kind: "queued" }, { kind: "running" }, { kind: "reauthorized" }, (): Slice => ({ kind: "execute" }))
     .with({ kind: "suspended" }, ({ nodeId }): Slice =>
-      reviewWindowClosed(record, reviewWindow, nowMs) ? { kind: "close-review", nodeId } : { kind: "resume-review" },
+      reviewWindowClosed(record, hostWindow, nowMs) ? { kind: "close-review", nodeId } : { kind: "resume-review" },
     )
     .with({ kind: "completed" }, { kind: "failed" }, (): Slice => ({
       kind: "ignore",
@@ -323,7 +322,7 @@ const resumeReview = async (
   record: RunRecord,
   nowMs: EpochMs,
 ): Promise<Result<ProcessRunOutcome, HostError>> => {
-  const work = await runHasWork(ctx.decisions, record, { nowMs, reviewWindow: ctx.runTtl });
+  const work = await runHasWork(ctx.decisions, record, { nowMs, hostWindow: ctx.runTtl });
   if (!work.ok && work.error.kind !== "internal-invariant-violated") return work;
   return work.ok && !work.value ? ok(CONTINUING) : startSlice(ctx, lease, record);
 };

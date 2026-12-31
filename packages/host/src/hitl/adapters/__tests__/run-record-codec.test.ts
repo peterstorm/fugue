@@ -10,7 +10,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { err, fromJson, ok } from "@fuguejs/framework";
+import { asReviewWindowMs, err, fromJson, nonEmptyString, ok } from "@fuguejs/framework";
 import type { DagId, NonEmptyString, NodeId, RunId } from "@fuguejs/framework";
 import { markTeam } from "../../../domain/auth.js";
 import { serializeRunAuthority } from "../../../domain/run-authority-wire.js";
@@ -73,6 +73,19 @@ describe("parseStoredMeta", () => {
     expect(parsed.error.kind).toBe("invalid-shape");
     expect(parsed.error.error).toContain("authority-corrupt at authority.access");
     expect(parsed.error.error).not.toContain("s3cr3t-value");
+  });
+
+  it("keeps a review's own deadline; a record from before ADR-0144 has none, and one that is no deadline is refused", () => {
+    const status = { kind: "suspended", nodeId: "review" as NodeId, prompt: nonEmptyString("ok?") } as const;
+    const withDeadline: RunMetadataFields = { ...FIELDS, status: { ...status, decideWithinMs: asReviewWindowMs(60_000)! } };
+    expect<unknown>(parseStoredMeta(encoded(withDeadline))).toEqual(ok(recordedAs(withDeadline)));
+    expect(encoded({ ...FIELDS, status })).not.toContain("decideWithinMs");
+    expect<unknown>(parseStoredMeta(encoded({ ...FIELDS, status }))).toEqual(ok(recordedAs({ ...FIELDS, status })));
+    for (const decideWithinMs of [0, 1.5, "60000", null]) {
+      const stored = JSON.stringify({ ...JSON.parse(encoded(FIELDS)), status: { ...status, decideWithinMs } });
+      const parsed = parseStoredMeta(stored);
+      expect(parsed.ok ? undefined : parsed.error.kind).toBe("invalid-shape");
+    }
   });
 
   it("refuses an unknown status kind", () => {

@@ -155,6 +155,7 @@ export const MAPPING_FIELD_COVERAGE = {
 /** The same guarantee for a gate. */
 export const REVIEW_FIELD_COVERAGE = {
   prompt: { tracked: "gatePrompt" },
+  decideWithinMs: { excluded: "pacing only: a waiting review keeps the deadline it was given (ADR-0144)" },
 } as const satisfies Record<keyof NodeHumanReviewConfig, FieldCoverage<keyof LeafManifest>>;
 
 type KeysOfEach<T> = T extends unknown ? keyof T : never;

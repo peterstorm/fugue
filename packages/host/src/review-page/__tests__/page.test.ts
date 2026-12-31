@@ -5,7 +5,7 @@ import { rejectionOf } from "../answers.js";
 import { createReviewPage, decisionFormOf, type PageState } from "../page.js";
 
 const PAGE = "https://fugue.example/base/review";
-const REVIEW = { runId: "run-1", dagId: "call-list", nodeId: "review", opening: "opening-1", prompt: "Send it?", actsAs: "Acts as agent x.", output: { calls: ["Carelink"] } };
+const REVIEW = { runId: "run-1", dagId: "call-list", nodeId: "review", opening: "opening-1", prompt: "Send it?", openUntil: 9, actsAs: "Acts as agent x.", output: { calls: ["Carelink"] } };
 const SHOWN: Reply = [200, { ok: true, data: REVIEW }];
 const RECORDED: Reply = [200, { ok: true, data: { outcome: "accepted" } }];
 

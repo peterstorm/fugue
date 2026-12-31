@@ -10,7 +10,7 @@
 // full-loop service test never exercises.
 
 import { describe, it, expect } from "bun:test";
-import { nonEmptyString, ok, err } from "@fuguejs/framework";
+import { asReviewWindowMs, nonEmptyString, ok, err } from "@fuguejs/framework";
 import { durationOfSeconds } from "../../domain/duration.js";
 import type { DagId, HumanReviewOutcome, NodeId, RunId } from "@fuguejs/framework";
 import type { DecidedGate, DecisionStorePort, HumanReviewNotifierPort } from "../ports.js";
@@ -60,7 +60,7 @@ const takingDelivery = () => {
   return { job, delivered, answer };
 };
 
-const OPEN_FOR = durationOfSeconds(3_600);
+const HOST_WINDOW = durationOfSeconds(3_600);
 const OPENING = unwrap(parseReviewOpening("opening-1"));
 
 /** A decision store whose operations are individually overridable for the branch under test. */
@@ -89,7 +89,7 @@ const hookWith = (overrides: Partial<Parameters<typeof makeOnHumanReview>[0]> = 
     dagId: DAG,
     ownerTeam: OWNER_TEAM,
     executesAs: EXECUTES_AS,
-    openFor: OPEN_FOR,
+    hostWindow: HOST_WINDOW,
     job: takingDelivery().job,
     ...overrides,
   });
@@ -130,7 +130,22 @@ describe("makeOnHumanReview", () => {
 
     await hook(req);
 
-    expect(notifier.sent.map((n) => [n.executesAs, n.openFor, n.opening])).toEqual([[executesAs, OPEN_FOR, OPENING]]);
+    expect(notifier.sent.map((n) => [n.executesAs, n.openFor, n.opening])).toEqual([[executesAs, HOST_WINDOW, OPENING]]);
+  });
+
+  it.each([
+    ["shorter than the host's is what the reviewer is told", 60_000, 60_000, []],
+    ["as long as the host's is no surprise", 3_600_000, 3_600_000, []],
+    ["longer than the host's is cut to it, and logged", 3_600_001, 3_600_000, [
+      ["hitl: a review closes before its DAG's deadline: HITL_RUN_TTL_SEC is shorter", { runId: RUN, dagId: DAG, nodeId: NODE, decideWithinMs: 3_600_001, hostWindowMs: 3_600_000 }],
+    ]],
+  ])("ADR-0144: a deadline %s", async (_label, asked, told, logged) => {
+    const notifier = notifierSpy();
+    const warned: unknown[] = [];
+    const logger = { info: () => {}, warn: (...entry: readonly unknown[]) => { warned.push(entry); }, error: () => {} };
+    await hookWith({ notifier: notifier.port, logger })({ ...req, decideWithinMs: asReviewWindowMs(asked)! });
+    expect(notifier.sent.map(({ openFor }) => openFor as number)).toEqual([told]);
+    expect(warned).toEqual(logged);
   });
 
   it("shows a recorded decision where its review was delivered, whichever channel decided it, and nothing while there is none", async () => {

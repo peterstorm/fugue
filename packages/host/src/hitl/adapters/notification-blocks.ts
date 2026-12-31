@@ -47,10 +47,10 @@ const UNITS = [
   ["minute", 60_000],
 ] as const;
 
-/** In the largest unit that says it exactly, so 90 minutes is never "1 hour"; else in whole seconds. */
+/** In the largest unit that says it exactly, so 90 minutes is never "1 hour"; else in seconds, with their fraction. */
 const spelledDuration = (duration: DurationMs): string => {
   const [unit, ms] = UNITS.find(([, size]) => duration % size === 0) ?? ["second", 1000];
-  const count = Math.floor(duration / ms);
+  const count = duration / ms;
   return `${count} ${unit}${count === 1 ? "" : "s"}`;
 };
 
