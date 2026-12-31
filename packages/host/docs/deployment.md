@@ -907,9 +907,9 @@ last row applies instead of the third.
 rollout, and a rollback puts the old one back. This was tested with the published
 packages, in both directions, with runs started, approved and rejected on either side:
 
-| From | To 0.28.0 and back |
+| From | To 0.29.0 and back |
 |---|---|
-| 0.8.1, 0.9.4, 0.12.0, 0.15.0, 0.18.1, 0.19.0, 0.20.0, 0.21.0, 0.22.0, 0.23.0, 0.24.0, 0.25.0, 0.26.0, 0.27.0 | Works |
+| 0.8.1, 0.9.4, 0.12.0, 0.15.0, 0.18.1, 0.19.0, 0.20.0, 0.21.0, 0.22.0, 0.23.0, 0.24.0, 0.25.0, 0.26.0, 0.27.0, 0.28.0 | Works |
 | 0.7.x | Waiting runs are lost: let every run finish or be decided first. A run left behind is reported as corrupt until it expires |
 
 One case does not carry over between 0.9 or older and 0.10 or newer: a run stopped

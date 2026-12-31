@@ -9,6 +9,8 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ## [Unreleased]
 
+## [0.29.0] — 2026-12-31
+
 ### Changed
 
 - A parked run continues across a changed `inputSchema` or `outputSchema` when nothing it still has to run reads
