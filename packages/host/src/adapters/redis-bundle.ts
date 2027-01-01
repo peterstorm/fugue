@@ -39,6 +39,14 @@ export interface RedisBundle {
   readonly disconnect: () => Promise<void>;
 }
 
+export interface RedisBundleOptions {
+  /** Approximate MAXLEN on every audit-stream XADD; omitted uses the bounded default (#230). */
+  readonly auditStreamMaxLen?: number | undefined;
+}
+
+/** Bounded by default: the supervisor audit stream must not grow with every refused request. */
+export const AUDIT_STREAM_MAXLEN_DEFAULT = 10_000;
+
 type RedisFailure = (operation: string, error: unknown) => HostError;
 
 const pubSubPortOf = (client: IoRedis, subClient: IoRedis, redisFailure: RedisFailure): RedisPubSubPort => {
@@ -89,10 +97,10 @@ const aclAdminPortOf = (client: IoRedis, redisFailure: RedisFailure): RedisAclAd
 };
 
 // No catch: `AuditStreamPort` is a plain Promise; `createRedisStreamAuditSink` owns the catch.
-const auditStreamPortOf = (client: IoRedis): AuditStreamPort => ({
+const auditStreamPortOf = (client: IoRedis, maxLen: number): AuditStreamPort => ({
   xAdd: async (streamKey, fields) => {
     await ensureConnected(client);
-    const id = await client.xadd(streamKey, "*", ...Object.entries(fields).flat());
+    const id = await client.xadd(streamKey, "MAXLEN", "~", String(maxLen), "*", ...Object.entries(fields).flat());
     return String(id);
   },
 });
@@ -102,6 +110,7 @@ export const createRedisBundle = async (
   redisUrl: string,
   logger: LogPort,
   createClient?: RedisClientFactory,
+  options?: RedisBundleOptions,
 ): Promise<Result<RedisBundle, HostError>> => {
   try {
     const makeClient = createClient ?? (await defaultIoredisFactory());
@@ -126,7 +135,7 @@ export const createRedisBundle = async (
       redis,
       pubsub: pubSubPortOf(client, subClient, redisFailure),
       aclAdmin: aclAdminPortOf(client, redisFailure),
-      auditStream: auditStreamPortOf(client),
+      auditStream: auditStreamPortOf(client, options?.auditStreamMaxLen ?? AUDIT_STREAM_MAXLEN_DEFAULT),
       disconnect: () => disconnectRedisClients([
         { name: "command", quit: () => quitOrDrop(client) },
         { name: "subscriber", quit: () => quitOrDrop(subClient) },

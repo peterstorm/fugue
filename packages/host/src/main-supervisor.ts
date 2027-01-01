@@ -85,7 +85,9 @@ const parseHostConfigOrExit = (logger: LogPort) => {
 };
 
 const connectRedisOrExit = async (config: SupervisorConfig, logger: LogPort): Promise<RedisBundleValue> => {
-  const redisResult = await createRedisBundle(config.REDIS_URL, logger);
+  const redisResult = await createRedisBundle(config.REDIS_URL, logger, undefined, {
+    auditStreamMaxLen: config.SUPERVISOR_AUDIT_STREAM_MAXLEN,
+  });
   if (!redisResult.ok) {
     logger.error(`[supervisor] Redis connectivity failed: ${formatHostError(redisResult.error)}`);
     process.exit(1);

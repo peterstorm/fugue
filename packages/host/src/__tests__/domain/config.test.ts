@@ -135,6 +135,16 @@ describe("HostConfig — worker/supervisor defaults + bounds", () => {
     const result = parseHostConfig({ ...baseEnv, SUPERVISOR_MAX_LIVE_WORKERS: "0" });
     expect(result.ok).toBe(false);
   });
+
+  it("defaults SUPERVISOR_AUDIT_STREAM_MAXLEN to a bounded cap and coerces an override", () => {
+    const defaults = parseHostConfig(baseEnv);
+    expect(defaults.ok).toBe(true);
+    if (defaults.ok) expect(defaults.value.SUPERVISOR_AUDIT_STREAM_MAXLEN).toBe(10_000);
+    const override = parseHostConfig({ ...baseEnv, SUPERVISOR_AUDIT_STREAM_MAXLEN: "250" });
+    expect(override.ok).toBe(true);
+    if (override.ok) expect(override.value.SUPERVISOR_AUDIT_STREAM_MAXLEN).toBe(250);
+    expect(parseHostConfig({ ...baseEnv, SUPERVISOR_AUDIT_STREAM_MAXLEN: "0" }).ok).toBe(false);
+  });
 });
 
 describe("workerSocketPath (SHARED CONTRACT — T7 derives the same path)", () => {

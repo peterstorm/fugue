@@ -741,6 +741,8 @@ const HostConfigFieldsSchema = z.object({
   SUPERVISOR_GRACE_WINDOW_MS: z.coerce.number().int().min(1000).default(7 * 24 * 60 * 60 * 1000),
   /** Auto-purge sweep cadence (FR-030); the sweep is idempotent. */
   SUPERVISOR_GRACE_PURGE_INTERVAL_MS: z.coerce.number().int().min(1000).default(60 * 60 * 1000),
+  /** Approximate MAXLEN cap for the supervisor audit stream (`fugue:supervisor:audit`); bounds attacker or operator growth (#230). */
+  SUPERVISOR_AUDIT_STREAM_MAXLEN: z.coerce.number().int().min(1).default(10_000),
   // ── Declarative bootstrap (ADR-0064) ──
   /**
    * A mounted JSON array of tenant configs (each an `/admin/tenants` body plus

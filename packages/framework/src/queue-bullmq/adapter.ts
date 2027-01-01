@@ -3,7 +3,7 @@
 
 import type { ConnectionOptions as TlsOptions } from "node:tls";
 import { Queue, Worker } from "bullmq";
-import type { ConnectionOptions, RedisOptions as BullRedisOptions } from "bullmq";
+import type { ConnectionOptions, DefaultJobOptions, KeepJobs, RedisOptions as BullRedisOptions } from "bullmq";
 import Redis from "ioredis";
 import type { RedisOptions } from "ioredis";
 import type { JobLike } from "../state-machine/types.js";
@@ -14,6 +14,7 @@ import type {
   QueueOpts,
   WorkerOpts,
   EventLogOpts,
+  JobRetention,
 } from "../queue/types.js";
 import { adaptBullMQJob } from "./job.js";
 import { queueHandleOver } from "./queue-handle.js";
@@ -83,6 +84,43 @@ const assertPositiveInteger = (field: string, value: number | undefined): void =
   }
 };
 
+const assertNonNegativeInteger = (field: string, value: number | undefined): void => {
+  if (value !== undefined && (!Number.isInteger(value) || value < 0)) {
+    throw new RangeError(`${field} must be a finite integer >= 0, got ${value}`);
+  }
+};
+
+/**
+ * Default retention for finished jobs (#230): BullMQ keeps completed and failed
+ * jobs forever unless told otherwise, so lock-contention wakeups grow Redis
+ * without bound. A count bounds the set regardless of traffic; a caller may
+ * override it per queue through `QueueOpts`.
+ */
+export const DEFAULT_REMOVE_ON_COMPLETE = 1_000;
+export const DEFAULT_REMOVE_ON_FAIL = 1_000;
+
+const retentionOf = (field: string, value: JobRetention): boolean | number | KeepJobs => {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") {
+    assertNonNegativeInteger(field, value);
+    return value;
+  }
+  assertNonNegativeInteger(`${field}.age`, value.age);
+  assertNonNegativeInteger(`${field}.count`, value.count);
+  if (value.age !== undefined) {
+    return { age: value.age, ...(value.count !== undefined ? { count: value.count } : {}) };
+  }
+  if (value.count !== undefined) return { count: value.count };
+  throw new RangeError(`${field} must name an age or a count`);
+};
+
+/** The queue's `defaultJobOptions`: attempts plus bounded retention (#230). */
+export const __defaultJobOptionsOf = (opts: QueueOpts | undefined): DefaultJobOptions => ({
+  ...(opts?.defaultAttempts !== undefined ? { attempts: opts.defaultAttempts } : {}),
+  removeOnComplete: retentionOf("removeOnComplete", opts?.removeOnComplete ?? DEFAULT_REMOVE_ON_COMPLETE),
+  removeOnFail: retentionOf("removeOnFail", opts?.removeOnFail ?? DEFAULT_REMOVE_ON_FAIL),
+});
+
 // `any` for BullMQ internals; the public API is typed via QueueHandle<S, C>.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyQueue = Queue<any, any, string>;
@@ -114,11 +152,11 @@ const closeOnce = (close: () => Promise<void>): (() => Promise<void>) => {
 const openQueue = (
   state: BullBackendState,
   name: string,
-  opts: QueueOpts | undefined,
+  defaultJobOptions: DefaultJobOptions,
 ): { readonly queue: AnyQueue; readonly close: () => Promise<void> } => {
   const queue: AnyQueue = new Queue(name, {
     connection: state.bullConnection,
-    ...(opts?.defaultAttempts !== undefined ? { defaultJobOptions: { attempts: opts.defaultAttempts } } : {}),
+    defaultJobOptions,
   });
 
   // BullMQ re-emits its internal connection's failures as "error" on the Queue;
@@ -132,7 +170,10 @@ const openQueue = (
       {
         describe: () => `Queue "${name}"`,
         close: () => queue.close(),
-        drop: () => void queue.disconnect().catch(() => {}),
+        drop: () =>
+          void queue.disconnect().catch((error) => {
+            logErrorWithoutThrowing(`[BullMQ] Queue "${name}" disconnect after close failed:`, error);
+          }),
       },
       () => false,
       CLOSE_CHECKS,
@@ -144,7 +185,8 @@ const openQueue = (
 /** A producer's handle over a new queue the backend tracks for `close()`. */
 const createQueueOn = <S, C>(state: BullBackendState, name: string, opts?: QueueOpts): QueueHandle<S, C> => {
   assertPositiveInteger("defaultAttempts", opts?.defaultAttempts);
-  const { queue, close } = openQueue(state, name, opts);
+  const defaultJobOptions = __defaultJobOptionsOf(opts);
+  const { queue, close } = openQueue(state, name, defaultJobOptions);
   return { ...queueHandleOver<S, C>(queue, name), close };
 };
 
