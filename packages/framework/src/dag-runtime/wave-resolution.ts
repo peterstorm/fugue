@@ -101,10 +101,17 @@ export const awaitReview = (
   };
 };
 
-/** The last active node with an output, walking back so a fully pruned final wave doesn't strand the run. */
+/**
+ * The last active node with an output, walking back so a fully pruned final
+ * wave doesn't strand the run. Ties inside a wave are resolved by node id, so
+ * the result does not depend on node declaration order.
+ */
 const lastProducingNode = (ctx: DagMachineContextPersisted): NodeId | undefined => {
   for (let w = ctx.waves.length - 1; w >= 0; w--) {
-    const found = (ctx.waves[w] ?? []).findLast((id) => ctx.activeNodeIds.has(id) && ctx.outputs.has(id));
+    const found = (ctx.waves[w] ?? [])
+      .filter((id) => ctx.activeNodeIds.has(id) && ctx.outputs.has(id))
+      .sort()
+      .at(-1);
     if (found !== undefined) return found;
   }
   return undefined;

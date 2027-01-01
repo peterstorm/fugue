@@ -39,8 +39,9 @@ Fugue is a DAG-shaped, durable runtime for LLM-bearing workflows. This document 
 `defineDag` validates your DAG at **module load time** — not at first request. It enforces:
 
 - All edge endpoints reference known nodes
+- No cycles: the graph is acyclic, checked at definition time (including mapped children)
 - Every node with conditional out-edges has exactly one default edge (else-totality)
-- The output node is reachable along unconditional + default edges
+- An explicit `outputNodeId` is activated on every possible route: every conditional and default branch either contains it or rejoins a path that does
 - No duplicate `(from, to)` edge pairs
 - No edge carries only values its consumer's `inputSchema` refuses (ADR-0117). An edge where *some* values are refused, such as a nullable field into a required one, still loads and is reported by `fugue lint`
 - Predicates have `label`, `version`, and `check` function
@@ -82,7 +83,7 @@ const dag = defineDag({
   ],
 });
 
-// ❌ CAUGHT AT BOOT: Output node unreachable under routing
+// ❌ CAUGHT AT BOOT: Explicit output bypassed by a route
 const dag = defineDag({
   id: "unreachable-output",
   nodes: { "a": nodeA, "b": nodeB, "c": nodeC, "sink": sinkNode },
@@ -90,10 +91,21 @@ const dag = defineDag({
     { from: "a", to: "b", when: predicate },
     { from: "a", to: "c", kind: "default" },
     { from: "b", to: "sink" },
-    // 💥 'sink' is only reachable via a conditional edge — not guaranteed
-    // DagDefinitionError: outputNodeId 'sink' is not reachable along unconditional + default edges
+    // 💥 The default route a -> c bypasses 'sink'
+    // DagDefinitionError: outputNodeId 'sink' is not active on every possible route
   ],
   outputNodeId: "sink",
+});
+
+// ❌ CAUGHT AT BOOT: Cycle
+const dag = defineDag({
+  id: "cyclic",
+  nodes: { "a": nodeA, "b": nodeB },
+  edges: [
+    { from: "a", to: "b" },
+    { from: "b", to: "a" },
+    // 💥 DagDefinitionError: cycle detected: a -> b -> a
+  ],
 });
 ```
 
@@ -1179,6 +1191,7 @@ metadata. `fugue visualize` and compose render one plate labelled with symbolic
 - When backed by a durable `Checkpointer`, every successfully acknowledged index is retained under map/index/execution-epoch addressing, so process replacement reruns only missing work. Child effects completed before a lost fan-save acknowledgement may repeat.
 - A reroute advances the epoch, preventing stale completions from satisfying new work.
 - Corrupt fan checkpoints refuse execution rather than looking like missing work and repeating effects.
+- A changed child DAG structure changes its `dagFingerprint`; resuming the fan refuses with `checkpoint-version-mismatch` instead of replaying completions against incompatible children.
 - Authored child maps, child human review, no-join child fan-outs, and router terminals with incompatible outputs are rejected before code generation.
 
 ### Why It Matters

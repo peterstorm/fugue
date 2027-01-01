@@ -64,7 +64,6 @@ describe("confidence-gated routing — end-to-end", () => {
         },
         { from: "router", to: "fallback-path", kind: "default" as const },
       ],
-      outputNodeId: "fallback-path",
     });
 
     const obs = new RecordingObserver();

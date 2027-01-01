@@ -66,7 +66,7 @@ describe("a single edge", () => {
     const dag = dagOf([classify, step("yes", z.object({ kind: z.string() })), step("no", z.object({ kind: z.string() }))], [
       { from: "classify", to: "yes", when: always },
       { from: "classify", to: "no", kind: "default" },
-    ]);
+    ], classify.id);
     expect(analyzeDag(dag)).toMatchObject({ errors: [], edgeSchemas: { compatible: 2, unknown: 0 } });
   });
 });

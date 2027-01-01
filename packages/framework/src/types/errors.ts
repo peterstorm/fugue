@@ -139,6 +139,7 @@ export type FrameworkError =
     }
   | { readonly kind: "missing-default-edge"; readonly nodeId: NodeId }
   | {
+      /** Explicit output must be activated on every possible conditional/default route; `missedFromNode` is the routing frontier. */
       readonly kind: "output-unreachable-under-routing";
       readonly outputNodeId: NodeId;
       readonly missedFromNode: NodeId;
@@ -842,7 +843,7 @@ export const formatFrameworkError = (e: FrameworkError): string =>
     .with({ kind: "validation" }, (e) => `${e.message} (node '${e.nodeId}')`)
     .with({ kind: "request-rejected" }, (e) => `node '${e.nodeId}' rejected the request (field '${e.field}'): ${e.message}`)
     .with({ kind: "missing-default-edge" }, (e) => `node '${e.nodeId}' has conditional out-edges but no default edge`)
-    .with({ kind: "output-unreachable-under-routing" }, (e) => `outputNodeId '${e.outputNodeId}' is not reachable along unconditional + default edges (frontier at '${e.missedFromNode}')`)
+    .with({ kind: "output-unreachable-under-routing" }, (e) => `outputNodeId '${e.outputNodeId}' is not active on every possible route (frontier at '${e.missedFromNode}')`)
     .with({ kind: "duplicate-edge" }, (e) => `duplicate edge '${e.fromNodeId}' -> '${e.toNodeId}'`)
     .with({ kind: "root-expects-input" }, (e) => `${e.message} (node '${e.nodeId}')`)
     .with({ kind: "source-has-incoming" }, (e) => `${e.message} (node '${e.nodeId}')`)

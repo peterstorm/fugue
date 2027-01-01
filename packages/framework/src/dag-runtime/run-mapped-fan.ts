@@ -49,6 +49,7 @@ import { err, ok, type Result } from "../types/result.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 import { NO_SPEND, type Spend } from "../types/spend.js";
 import type { FreshnessExecutionEpoch } from "../types/witness.js";
+import { dagFingerprint } from "../checkpoint/fingerprint.js";
 import { compositeNodeKey } from "../shared/composite-node-key.js";
 import { bestEffort } from "./best-effort.js";
 import { emit } from "./emit.js";
@@ -131,11 +132,12 @@ export const runMappedFan = async (
 ): Promise<FanResult> => {
   if (ctx.signal?.aborted) return err(frameworkError.aborted("signal"));
   const { id, mapping } = node;
+  const childFingerprint = dagFingerprint(mapping.child);
   const resolved = resolveMappedItems(id, input, mapping.widthFrom, mapping.maxWidth);
   if (!resolved.ok) return resolved;
   const { items, width } = resolved.value;
   // A failed load never means an empty checkpoint: that would repeat effects.
-  const loaded = await ctx.checkpointer.load(ctx.runId);
+  const loaded = await ctx.checkpointer.load(ctx.runId, { expectedDagFingerprint: childFingerprint });
   if (!loaded.ok) return loaded;
   // Refuse all corruption (the seed's included): an opaque digest cannot prove a
   // dropped completion belongs to another map/epoch.
@@ -148,7 +150,7 @@ export const runMappedFan = async (
   if (!seed.ok) return seed;
   if (loaded.value === null) {
     const seeded = await ctx.checkpointer.setMeta(ctx.runId, {
-      dagId: ctx.dagId, startedAt: new Date(now()), nodeCount: width,
+      dagId: ctx.dagId, startedAt: new Date(now()), nodeCount: width, dagFingerprint: childFingerprint,
     });
     if (!seeded.ok) return seeded;
   }

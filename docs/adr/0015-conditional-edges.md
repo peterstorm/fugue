@@ -1,6 +1,6 @@
 # ADR 0015: Conditional edges in the DAG runtime
 
-**Status:** Accepted — `when` payload superseded by ADR 0016 (structural predicates)
+**Status:** Accepted — `when` payload superseded by ADR 0016 (structural predicates). Amended 2027-01-02 (#234): cycles and explicit outputs are checked at definition time.
 **Date:** 2026-05-10
 **Plan ref:** `docs/plans/2026-05-10-conditional-edges.md`
 **Related:** ADR 0009 (runtime routing by node config), ADR 0007 (legacy fast path), **ADR 0016 (structural-match predicates)**.
@@ -11,6 +11,12 @@
 > ADR 0028. The active-set runtime, else-totality, and routing rules below
 > are unchanged; only the `when` payload type and the guard-threw error
 > kind (renamed `predicate-malformed`) differ.
+
+## Amendment — cycles and explicit outputs are checked at definition time (2027-01-02, #234)
+
+**Status:** Accepted. `defineDag`, `validateDagShape` and `fugue lint` reject cyclic graphs with `cycle-detected` before any run; `snapshotMappedChild` runs the same gate for mapped children. An explicit `outputNodeId` must now be activated on **every possible route** (`possibleActiveSets`), not merely reachable along unconditional + default edges: a default-only or conditional-only branch target is rejected when another branch bypasses it, and per-branch terminals still require an explicit rejoin. When too many routes exist to enumerate, the validator falls back to a backward avoidability analysis. The omitted-output fallback breaks ties in the boundary wave by node id, deterministically. Mapped-fan checkpoints also verify the child DAG's `dagFingerprint`, so resuming a fan after a child topology change refuses with `checkpoint-version-mismatch`.
+
+The rejected-output error keeps the `output-unreachable-under-routing` kind; its message now says the output is not active on every possible route.
 
 ## Context
 

@@ -15,6 +15,8 @@ import type { DagDef } from "../types/dag.js";
 import type { EdgeSchemaCounts, LintAdvisory, LintError } from "./types.js";
 import type { z } from "zod";
 import { computeIncomingByNode } from "../shared/topology.js";
+import { topoSort } from "../shared/topo.js";
+import { formatFrameworkError } from "../types/errors.js";
 import { fanInKeyCheck, describeFanInKeyMismatch } from "../executor/fan-in-keys.js";
 import { isDagInput } from "../types/ids.js";
 import {
@@ -56,6 +58,9 @@ const checkFanInKeys = (dag: DagDef): LintError[] => {
       missingKeys: check.missing,
       extraKeys: check.extra,
     });
+  }
+  for (const node of dag.nodes) {
+    if (node.kind === "map") errors.push(...checkFanInKeys(node.mapping.child));
   }
   return errors;
 };
@@ -245,10 +250,19 @@ const detectRedundantPassthrough = (dag: DagDef): LintAdvisory[] => {
 
 /** Errors fail `runLint`; advisories ride alongside. `requestSchema` describes what `DAG_INPUT` delivers. */
 export const analyzeDag = (dag: DagDef, requestSchema?: z.ZodType): DagAnalysis => {
+  const sorted = topoSort(dag);
+  const cycleErrors: readonly LintError[] = sorted.ok
+    ? []
+    : [{
+        kind: "dag-definition-error",
+        dagId: dag.id,
+        message: `[defineDag] DAG '${dag.id}' is unsound: ${formatFrameworkError(sorted.error)}`,
+        detail: sorted.error,
+      }];
   const shapeHint = detectShapeHelper(dag);
   const edgeChecks = checkEdgeSchemas(dag, requestSchema);
   return {
-    errors: [...checkFanInKeys(dag), ...edgeSchemaErrors(edgeChecks)],
+    errors: [...cycleErrors, ...checkFanInKeys(dag), ...edgeSchemaErrors(edgeChecks)],
     edgeSchemas: countEdgeSchemas(edgeChecks),
     advisories: [
       ...(shapeHint === null ? [] : [shapeHint]),

@@ -266,6 +266,7 @@ describe("topology changes name the node", () => {
       { from: DAG_INPUT, to: "a" },
       { from: "a", to: "b", when: { label: "yes", version: 1, check: () => true, minConfidence: over.minConfidence ?? "low" } },
       { from: "a", to: "c", kind: "default" },
+      { from: "b", to: "c" },
       ...(over.extra ? [{ from: "c", to: "x" }] : []),
     ],
     outputNodeId: over.output ?? "c",
@@ -286,6 +287,7 @@ describe("topology changes name the node", () => {
         { from: DAG_INPUT, to: "a" },
         { from: "a", to: "b", when: { label, version: 1, check: () => true } },
         { from: "a", to: "c", kind: "default" },
+        { from: "b", to: "c" },
       ],
       outputNodeId: "c",
     } as never);

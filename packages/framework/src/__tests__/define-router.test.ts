@@ -238,10 +238,7 @@ describe("defineRouter", () => {
     expect(cond.when.check({ category: "other" }, null)).toBe(false);
   });
 
-  it("accepts the default node as an explicit outputNodeId", () => {
-    // The validator requires `outputNodeId` to be reachable via
-    // unconditional/default edges only. The default branch qualifies; a
-    // conditional case target does not.
+  it("accepts an outputNodeId that every route activates (the classifier)", () => {
     const dag = defineRouter({
       id: "output-test",
       classifier,
@@ -252,16 +249,19 @@ describe("defineRouter", () => {
         },
       },
       default: fallback,
-      outputNodeId: "fallback",
+      outputNodeId: "classify",
     });
 
-    expect(dag.outputNodeId).toBe(nodeId("fallback"));
+    expect(dag.outputNodeId).toBe(nodeId("classify"));
   });
 
-  it("rejects setting outputNodeId to a conditional-only case target", () => {
-    // simpleHandler is only reachable via a conditional edge. The output
-    // reachability rule (unconditional + default only) must reject this with
-    // a structured `output-unreachable-under-routing` FrameworkError.
+  it.each([
+    ["the default node", "fallback"],
+    ["a conditional-only case target", "handle-simple"],
+  ])("rejects setting outputNodeId to %s when another route bypasses it", (_label, outputNodeId) => {
+    // A conditional branch selects exactly one target; a branch target is not
+    // active on the route that takes the other branch, so only a node every
+    // route activates can be named as the output.
     let captured: unknown;
     try {
       defineRouter({
@@ -274,7 +274,7 @@ describe("defineRouter", () => {
           },
         },
         default: fallback,
-        outputNodeId: "handle-simple",
+        outputNodeId,
       });
     } catch (e) {
       captured = e;
