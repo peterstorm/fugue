@@ -1,6 +1,6 @@
 # ADR 0013: `onHumanReview` hook-crash retry — distinct from node retry
 
-**Status:** Accepted
+**Status:** Accepted (2026-05-08). Amended 2027-01-02 (#233): non-retriable hook errors fail at once; the retry budget is spent only on retriable ones.
 **Date:** 2026-05-08
 **Spec ref:** FR-084 (`.claude/specs/2026-05-08-durable-state-machine-runtime/spec.md`)
 **Related:** ADR 0001 (single-package layout), AD-2 (rundag back-compat).
@@ -86,3 +86,9 @@ The hook retry budget is shared with the node retry budget (one counter per `nod
 ## Implementation note
 
 The `awaiting-human + node-failed` transition guards on `event.nodeId === phase.nodeId` and routes mismatched-nodeId failures to a no-op. This preserves FR-028 sequential-HITL ordering — a `node-failed` event for a different active reviewer must not collapse the current one. The `retrying-hook + node-failed` case applies the same guard.
+
+## Amendment — non-retriable hook failures fail fast (2027-01-02, #233)
+
+**Status:** Accepted. Refines the `awaiting-human` + `node-failed` and `retrying-hook` + `node-failed` transitions above and supersedes the last Negative bullet.
+
+`handleHookCrash` (`packages/framework/src/dag-runtime/retry-policy.ts`) consults `retriabilityOf(error)` before spending the shared budget, as `handleNodeFailed` already did. A non-retriable gate error — a schema-violating edit (`validation`), an unknown reroute target (`invalid-reroute`), a stale output or a throwing `confidence.extract` (`node-crash`) — fails the run immediately with that original error, and leaves `ctx.retries` unchanged. A retriable hook crash still enters or stays in `retrying-hook` within the shared budget. The negative consequence above that a deterministically broken hook consumes the full retry budget no longer applies.

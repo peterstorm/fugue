@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted. Amended 2027-01-02 (#233): approve-with-edit routing is precomputed in the executor too.
 
 ## Context
 
@@ -52,3 +52,9 @@ for prior waves to reconstruct the active-node set after a backward reroute.
   (closure-free) instead of the full `outgoingByNode` (which carries predicates).
 - The executor is responsible for all predicate evaluation — it's the only module
   that imports `decideRoute` for routing purposes.
+
+## Amendment — approve-with-edit routing is precomputed in the executor (2027-01-02, #233)
+
+**Status:** Accepted. Extends decision 2 to `approve-with-edit`.
+
+An edited gate output can change a downstream conditional route. The executor validates the edited output, extracts its confidence when the gate has a value extractor, and replays `decideRoute` through the gate's wave (`computeEditRouting` in `packages/framework/src/dag-runtime/reroute.ts`). The resulting `HumanEditRouting { activeNodeIds, confidence? }` travels on the `human-responded` event; the transition layer applies it to `activeNodeIds` and `confidenceByNode` without evaluating a predicate. A schema-violating edit is a `validation` error and fails fast without spending the hook retry budget; a throwing `confidence.extract` is a non-retriable `node-crash`, and a malformed predicate is a `predicate-malformed` error.

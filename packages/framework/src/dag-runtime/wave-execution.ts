@@ -64,10 +64,16 @@ const waveFailureEvent = (
     partialOutputs: sizedOrUndefined(partialOutputs),
     coFailedNodeIds: verdict.coFailedNodeIds.length > 0 ? verdict.coFailedNodeIds : undefined,
   };
+  const coFailedFailures = failures.filter(({ nodeId }) => nodeId !== verdict.primary.nodeId);
   return match(verdict)
     .returnType<DagEvent>()
     .with({ kind: "park" }, ({ primary }) => ({ type: "node-parked", ...primary, ...siblings }))
-    .with({ kind: "fail" }, ({ primary }) => ({ type: "node-failed", ...primary, ...siblings }))
+    .with({ kind: "fail" }, ({ primary }) => ({
+      type: "node-failed",
+      ...primary,
+      ...siblings,
+      ...(coFailedFailures.length > 0 ? { coFailedFailures } : {}),
+    }))
     .exhaustive();
 };
 

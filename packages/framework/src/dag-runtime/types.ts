@@ -9,6 +9,7 @@ import { nodeId } from "../types/ids.js";
 import type { Witness, FreshnessExecutionEpoch } from "../types/witness.js";
 import type { NonEmptyString } from "../types/non-empty-string.js";
 import type { Capability } from "../types/node.js";
+import type { Confidence } from "../types/confidence.js";
 
 /** Node id for an ERROR event that cannot be attributed to a specific node. */
 export const EXECUTOR_NODE_ID: NodeId = nodeId("__executor__");
@@ -18,6 +19,18 @@ export type HumanAction =
   | { readonly kind: "approve-with-edit"; readonly newOutput: unknown; readonly actor?: string }
   | { readonly kind: "reject"; readonly reason: string; readonly actor?: string }
   | { readonly kind: "reroute"; readonly targetNodeId: NodeId; readonly reason?: string | undefined; readonly actor?: string };
+
+/**
+ * Precomputed routing state after an `approve-with-edit`, calculated by the
+ * executor from the live DAG (ADR-0029): the transition layer applies it
+ * without evaluating predicates or confidence extractors.
+ */
+export interface HumanEditRouting {
+  /** Active set recomputed through the gate's wave with the edited output. */
+  readonly activeNodeIds: ReadonlySet<NodeId>;
+  /** Extracted confidence for the edited output; absent when routing was not evaluated. */
+  readonly confidence?: Confidence | null | undefined;
+}
 
 /**
  * What an `onHumanReview` hook returns (ADR-0060): a settled `HumanAction`, or
@@ -145,6 +158,8 @@ export type DagEvent =
        * siblings, and pre-increments the `coFailedNodeIds`' retry counters.
        */
       readonly type: "node-failed";
+      /** The co-failed siblings' errors, so one without retry budget can report its own exhaustion. */
+      readonly coFailedFailures?: ReadonlyArray<{ readonly nodeId: NodeId; readonly error: FrameworkError }> | undefined;
       /** Present only when the failure occurred after freshness emission began. */
       readonly priorWitnesses?: ReadonlyMap<string, Witness>;
       /** Present only when the failure occurred after freshness emission began. */
@@ -162,6 +177,8 @@ export type DagEvent =
       readonly type: "human-responded";
       readonly nodeId: NodeId;
       readonly action: Exclude<HumanAction, { kind: "reroute" }>;
+      /** Precomputed routing state for `approve-with-edit` (ADR-0029). */
+      readonly editRouting?: HumanEditRouting | undefined;
     }
   | {
       readonly type: "human-responded";

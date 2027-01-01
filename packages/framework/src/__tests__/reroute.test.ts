@@ -67,9 +67,8 @@ describe("enrichHumanRespondedEvent", () => {
     if (result.kind === "err") {
       expect(result.nodeId).toBe(N("reviewer"));
       expect(result.error).toMatchObject({
-        kind: "node-crash",
-        nodeId: N("reviewer"),
-        retriability: "non-retriable",
+        kind: "invalid-reroute",
+        targetNodeId: N("ghost"),
         message: expect.stringContaining("not found in DAG waves"),
       });
     }

@@ -66,6 +66,25 @@ const spendRetry = (
   };
 };
 
+/** The error for a co-failed sibling with no retry left: the wave cannot run again without re-executing it. */
+const exhaustedCoFailedError = (
+  nodeId: NodeId,
+  attempts: number,
+  primaryError: FrameworkError,
+  siblingError: FrameworkError | undefined,
+): FrameworkError => {
+  const source = siblingError ?? primaryError;
+  return {
+    kind: "retry-exhausted",
+    nodeId,
+    attempts,
+    lastError: siblingError === undefined
+      ? `co-failed sibling '${nodeId}' exhausted its retry budget`
+      : messageOf(siblingError),
+    rootErrorKind: source.kind === "retry-exhausted" ? source.rootErrorKind : source.kind,
+  };
+};
+
 /** FR-026: retry within budget, else exhausted. */
 export const handleNodeFailed = (
   currentWave: number,
@@ -74,6 +93,7 @@ export const handleNodeFailed = (
   ctx: DagMachineContextPersisted,
   partialOutputs?: ReadonlyMap<NodeId, unknown>,
   coFailedNodeIds?: ReadonlyArray<NodeId>,
+  coFailedFailures?: ReadonlyArray<{ readonly nodeId: NodeId; readonly error: FrameworkError }>,
 ): WaveDoneResult => {
   // Deterministic failures (validation, aborted, settled authorization refusals
   // per ADR-0059, budget exhaustion, broker contract violations, ...) fail
@@ -86,12 +106,26 @@ export const handleNodeFailed = (
   const ctxWithPartials = withPartialOutputs(ctx, partialOutputs);
 
   // Co-failed siblings consume the same retry slot as the primary failure;
-  // otherwise they would get retryLimit+1 total executions.
+  // otherwise they would get retryLimit+1 total executions. A sibling with no
+  // slot left makes the retry impossible: fail now, never run it once more.
+  const primaryHasBudget = (ctxWithPartials.retries.get(nodeId) ?? 0) < getRetryLimit(nodeId, ctxWithPartials);
   let ctxWithCoFailed = ctxWithPartials;
   if (coFailedNodeIds && coFailedNodeIds.length > 0) {
+    const siblingErrors = new Map((coFailedFailures ?? []).map((failure) => [failure.nodeId, failure.error]));
     const newRetries = new Map(ctxWithPartials.retries);
     for (const sibId of coFailedNodeIds) {
-      newRetries.set(sibId, Math.min((newRetries.get(sibId) ?? 0) + 1, getRetryLimit(sibId, ctxWithPartials)));
+      const current = newRetries.get(sibId) ?? 0;
+      const limit = getRetryLimit(sibId, ctxWithPartials);
+      if (primaryHasBudget && current >= limit) {
+        return {
+          state: {
+            kind: "failed",
+            error: exhaustedCoFailedError(sibId, current + 1, error, siblingErrors.get(sibId)),
+          },
+          context: { ...ctxWithPartials, retries: newRetries },
+        };
+      }
+      newRetries.set(sibId, Math.min(current + 1, limit));
     }
     ctxWithCoFailed = { ...ctxWithPartials, retries: newRetries };
   }
@@ -118,8 +152,11 @@ export const handleHookCrash = (
   ctx: DagMachineContextPersisted,
   pendingReviews: readonly NodeId[] = [],
   wave: number = 0,
-): WaveDoneResult =>
-  spendRetry(nodeId, error, ctx, (attempt, nextDelayMs) => ({
+): WaveDoneResult => {
+  // Deterministic gate refusals (invalid edit, unknown reroute target, stale
+  // output) fail with the original error; retrying the hook can never clear them.
+  if (retriabilityOf(error) === "non-retriable") return { state: { kind: "failed", error }, context: ctx };
+  return spendRetry(nodeId, error, ctx, (attempt, nextDelayMs) => ({
     kind: "retrying-hook",
     nodeId,
     output,
@@ -129,3 +166,4 @@ export const handleHookCrash = (
     pendingReviews,
     wave,
   }));
+};

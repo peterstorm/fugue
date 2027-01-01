@@ -87,7 +87,13 @@ const humanResponded = (
   e: Extract<DagEvent, { type: "human-responded" }>,
   ctx: DagMachineContextPersisted,
 ): TransitionResult =>
-  handleHumanResponse(gate, e.action, ctx, "rerouteActiveSet" in e ? e.rerouteActiveSet : undefined);
+  handleHumanResponse(
+    gate,
+    e.action,
+    ctx,
+    "rerouteActiveSet" in e ? e.rerouteActiveSet : undefined,
+    "editRouting" in e ? e.editRouting : undefined,
+  );
 
 /** The gate phases: `suspended` accepts the same events as `awaiting-human` on resume (ADR-0060). */
 const GATE_PHASES = ["awaiting-human", "suspended", "retrying-hook"] as const;
@@ -142,7 +148,15 @@ export const dagTransition = (
     })
     .with([{ kind: P.union(...WAVE_PHASES) }, { type: "node-failed" }], ([p, e]) => {
       const updatedCtx = mergeFreshnessProgress(ctx, e);
-      return handleNodeFailed(p.wave, e.nodeId, e.error, updatedCtx, e.partialOutputs, e.coFailedNodeIds);
+      return handleNodeFailed(
+        p.wave,
+        e.nodeId,
+        e.error,
+        updatedCtx,
+        e.partialOutputs,
+        e.coFailedNodeIds,
+        e.coFailedFailures,
+      );
     })
     // AD-13: park at the node. Completed siblings are carried so a resume
     // does not re-run them; the retry budget is untouched (a park is not a retry).

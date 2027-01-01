@@ -73,7 +73,7 @@ export class InMemoryCache implements Cache {
     try {
       json = JSON.stringify(value);
     } catch (e) {
-      return err({ kind: "cache-error", operation: "set", message: `key="${key}": JSON.stringify failed: ${safeErrorMessage(e)}` });
+      return err({ kind: "cache-error", operation: "set", message: `key="${key}": JSON.stringify failed: ${safeErrorMessage(e)}`, failureClass: "permanent" });
     }
     const now = this.readClock("set", key);
     if (!now.ok) return now;

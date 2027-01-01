@@ -1,7 +1,7 @@
 # ADR-0096: Re-authorization parks the run at the node through a vendor-neutral framework seam
 
 ## Status
-Accepted (2026-12-02). Amended 2026-12-14 (#77): a mapped child's parkable failure parks the root at the map node, and a fan summary is parkable only when every cause is — see the Amendment below.
+Accepted (2026-12-02). Amended 2026-12-14 (#77): a mapped child's parkable failure parks the root at the map node, and a fan summary is parkable only when every cause is. Amended 2027-01-02 (#233): a deterministic sibling wins the wave verdict over a retriable one, and a co-failed sibling without retry budget fails the retry — see the Amendments below.
 
 ## Context
 A `user-delegated` HITL run continues on its initiator's behalf through run-bound custody ([ADR-0095](0095-delegated-continuation-run-bound-custody.md)). When Entra refuses a redeem, or custody is absent or expired while the run is live, the mint fails `authority-unavailable{reauthorization-required}` ([ADR-0101](0101-extend-the-capability-failure-taxonomy-with-authority-unavailable.md)). The initiator can fix that by presenting fresh consent, so the run should wait for them at the failing node. It should not fail and start over, which re-executes and re-bills completed siblings (FR-017, FR-027, AS-034, AS-041).
@@ -69,3 +69,11 @@ A mapped child never pauses and never parks: it runs with no root options, so it
 - **Limit, recorded not fixed.** A failed child invocation restarts at its child DAG's first node. A mapped child owns no durable checkpoint, and the framework reads no per-node child outputs — those are the write-only `CheckpointWriter` records with no reader ([#68](https://github.com/peterstorm/fugue/issues/68)). Child-level resumption is #68's territory. [#74](https://github.com/peterstorm/fugue/issues/74) owns any refinement of the `parked` error type.
 
 This amendment changes the reading of the "entries that cannot pause — ... a mapped child ..." bullet only: a mapped child entry still fails closed if it is asked to pause. It does not alter the rejected options above.
+
+## Amendment — deterministic siblings and exhausted co-failed siblings (2027-01-02, #233)
+
+**Status:** Accepted. Refines the park verdict in the Framework bullet and the "Mixed waves fail closed" consequence above.
+
+`waveFailureVerdict` (`packages/framework/src/dag-runtime/park-verdict.ts`) scans every failure in wave order. A hard failure — non-retriable and not accepted by `parkOn`, including a guard that throws — wins immediately as `node-failed`'s primary; a retriable sibling never hides it. If no failure is hard, the first retriable failure is primary (the retry machinery owns it), so the wave retries or fails through `handleNodeFailed`; `parkOn` is not consulted for it. A wave parks only when every failure is parkable.
+
+A wave that fails with co-failed siblings carries their errors in `coFailedFailures`. `handleNodeFailed` fails the wave with `retry-exhausted` for a sibling that has no retry slot left rather than running it again under the primary's budget. `fan-child-failed` is non-retriable when any child failure in the summary is non-retriable, not only the primary.

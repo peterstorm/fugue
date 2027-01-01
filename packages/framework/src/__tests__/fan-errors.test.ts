@@ -298,7 +298,7 @@ describe("fan-child-failed", () => {
     expect(refusalOnly).toContain("also refused by budget projection");
   });
 
-  it("takes its retriability from the primary child error, whatever the causes (property)", async () => {
+  it("is non-retriable when the primary or any secondary is non-retriable (property)", async () => {
     const primaries: readonly FrameworkError[] = [
       transient("retry me"),
       crash("deterministic"),
@@ -311,12 +311,19 @@ describe("fan-child-failed", () => {
       fc.constantFrom(...arms.map(([, c]) => c)),
       (error, causes) => {
         const e = frameworkError.fanChildFailed(mapNode, failed(0, error), causes);
-        expect(retriabilityOf(e)).toBe(retriabilityOf(error));
+        const causesRetriable = causes.kind === "secondaries"
+          ? causes.secondary.every(({ error: secondary }) => retriabilityOf(secondary) === "retriable")
+          : causes.kind === "secondaries-and-refusal"
+            ? causes.secondary.every(({ error: secondary }) => retriabilityOf(secondary) === "retriable")
+            : true;
+        expect(retriabilityOf(e)).toBe(
+          retriabilityOf(error) === "retriable" && causesRetriable ? "retriable" : "non-retriable",
+        );
       },
     ));
   });
 
-  it("follows its primary recursively: a nested fan-child-failed inherits the innermost primary's retriability (property)", async () => {
+  it("never hides a non-retriable child in a nested fan (property)", async () => {
     const primaries: readonly FrameworkError[] = [
       transient("retry me"),
       crash("deterministic"),
@@ -332,7 +339,7 @@ describe("fan-child-failed", () => {
           kind: "secondaries",
           secondary: [failed(1, crash("s"))],
         });
-        expect(retriabilityOf(outer)).toBe(retriabilityOf(innermost));
+        expect(retriabilityOf(outer)).toBe("non-retriable");
       },
     ));
   });

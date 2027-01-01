@@ -61,24 +61,29 @@ describe("waveFailureVerdict — property over every mix of failures", () => {
         // Every other failed node is co-failed, in wave order.
         expect(verdict.coFailedNodeIds).toEqual(ids.filter((id) => id !== verdict.primary.nodeId));
 
-        const firstHard = wave.findIndex(({ failureClass }) => failureClass !== "parkable");
-        if (firstHard === -1) {
+        const firstHard = wave.findIndex(({ failureClass }) => failureClass !== "parkable" && failureClass !== "retriable");
+        const firstRetriable = wave.findIndex(({ failureClass }) => failureClass === "retriable");
+        if (firstHard === -1 && firstRetriable === -1) {
           expect(verdict.kind).toBe("park");
           expect(verdict.primary).toEqual(failures[0]);
           expect(consulted).toEqual(ids);
           return;
         }
+        const primaryIndex = firstHard === -1 ? firstRetriable : firstHard;
         expect(verdict.kind).toBe("fail");
-        expect(verdict.primary.nodeId).toBe(ids[firstHard]!);
-        const hardClass = wave[firstHard]?.failureClass;
+        expect(verdict.primary.nodeId).toBe(ids[primaryIndex]!);
+        const hardClass = wave[primaryIndex]?.failureClass;
         if (hardClass === "throws") {
-          expect(verdict.primary.error).toMatchObject({ kind: "node-crash", nodeId: ids[firstHard] });
+          expect(verdict.primary.error).toMatchObject({ kind: "node-crash", nodeId: ids[primaryIndex] });
           expect(retriabilityOf(verdict.primary.error)).toBe("non-retriable");
         } else {
-          expect(verdict.primary.error).toBe(failures[firstHard]!.error);
+          expect(verdict.primary.error).toBe(failures[primaryIndex]!.error);
         }
-        // The guard saw exactly the non-retriable failures up to the first hard one.
-        const seen = wave.slice(0, firstHard + 1).filter(({ failureClass }) => failureClass !== "retriable");
+        // The guard sees the non-retriable failures up to and including the first hard one,
+        // or every parkable failure when only retriable failures fail the wave.
+        const seen = firstHard === -1
+          ? wave.filter(({ failureClass }) => failureClass !== "retriable")
+          : wave.slice(0, firstHard + 1).filter(({ failureClass }) => failureClass !== "retriable");
         expect(consulted).toEqual(seen.map(({ id }) => N(id)));
       }),
       { numRuns: 300 },

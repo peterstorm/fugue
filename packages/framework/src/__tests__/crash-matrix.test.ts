@@ -306,7 +306,7 @@ describe("a DAG that survives every crash", () => {
     expect((await crashMatrix(() => ({ dag, input: INVOICE }))).failures).toEqual([]);
   });
 
-  it("a map that fails once, without waiting for its backoff", async () => {
+  it("a map whose child fails once, without waiting for its backoff", async () => {
     const report = await crashMatrix(() => {
       let failed = false;
       const flaky = createFetchNode({
@@ -317,7 +317,7 @@ describe("a DAG that survives every crash", () => {
           return err({ kind: "node-crash", nodeId: N("flaky"), retriability: "retriable", message: "timeout" });
         },
       });
-      const { dag, input } = fanOver(line([flaky], {}, "one"), 1);
+      const { dag, input } = fanOver(line([flaky], { defaultRetryLimit: 2 }, "one"), 1);
       return { dag: defineDag({ id: "d", nodes: { fan: dag.nodes[0]! }, edges: [{ from: DAG_INPUT, to: "fan" }], outputNodeId: "fan", defaultRetryLimit: 2 }), input };
     });
     expect(report.failures).toEqual([]);

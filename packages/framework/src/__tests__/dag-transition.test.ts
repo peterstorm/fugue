@@ -1221,7 +1221,7 @@ describe("dagTransition — awaiting-human hook-crash retry (FR-084)", () => {
     }
   });
 
-  it("awaiting-human + ERROR budget exhausted => terminal failed with retry-exhausted", () => {
+  it("awaiting-human + non-retriable ERROR fails with the gate error, not retry-exhausted", () => {
     const dag = makeDag({ defaultRetryLimit: 0 });
     const ctx = makeCtx({ dag });
     const phase = awaitingWithPrompt("a");
@@ -1230,7 +1230,11 @@ describe("dagTransition — awaiting-human hook-crash retry (FR-084)", () => {
 
     expect(result.state.kind).toBe("failed");
     if (result.state.kind === "failed") {
-      expect(result.state.error.kind).toBe("retry-exhausted");
+      expect(result.state.error).toMatchObject({
+        kind: "node-crash",
+        retriability: "non-retriable",
+        message: "hook blew up",
+      });
     }
   });
 

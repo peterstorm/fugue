@@ -478,7 +478,7 @@ describe("runDagStateful — HITL approve-with-edit", () => {
   // Wave 2 §2.5: a reviewer's edited output must conform to the node's
   // outputSchema. Without this guard, a mis-typed edit silently propagates to
   // downstream nodes.
-  it("approve-with-edit with schema-violating output fails the run (validation, retry-exhausted, or node-crash)", async () => {
+  it("approve-with-edit with schema-violating output fails the run as validation", async () => {
     const dag = makeDag({
       nodes: [
         makeNode("a", {
@@ -501,30 +501,15 @@ describe("runDagStateful — HITL approve-with-edit", () => {
     const result = await runDagStateful(dag, null, makeCtx(), { onHumanReview });
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      // Validation failure from the executor flows through the hook-crash
-      // path; with retryLimit=0 it surfaces as retry-exhausted carrying the
-      // validation message, or directly as validation if it fast-fails.
-      const isExpectedKind =
-        result.error.kind === "validation" ||
-        result.error.kind === "retry-exhausted" ||
-        result.error.kind === "node-crash";
-      expect(isExpectedKind).toBe(true);
-      if (result.error.kind === "retry-exhausted") {
-        expect(result.error.lastError).toContain("approve-with-edit");
-      } else {
-        const msg =
-          result.error.kind === "validation"
-            ? result.error.message
-            : result.error.kind === "node-crash"
-              ? result.error.message
-              : "";
-        expect(msg).toContain("approve-with-edit");
-        expect(msg).toContain("schema");
+      expect(result.error.kind).toBe("validation");
+      if (result.error.kind === "validation") {
+        expect(result.error.message).toContain("approve-with-edit");
+        expect(result.error.message).toContain("schema");
       }
     }
   });
 
-  it("approve-with-edit retries the hook when validation fails (retry budget allows reviewer to fix)", async () => {
+  it("approve-with-edit schema validation fails fast without consuming the retry budget", async () => {
     const dag = makeDag({
       nodes: [
         makeNode("a", {
@@ -543,18 +528,19 @@ describe("runDagStateful — HITL approve-with-edit", () => {
     let call = 0;
     const onHumanReview = async (_req: unknown): Promise<HumanAction> => {
       call++;
-      // First attempt: bad output. Second attempt: valid output.
-      return call === 1
-        ? { kind: "approve-with-edit", newOutput: { score: "bad" } }
-        : { kind: "approve-with-edit", newOutput: { score: 0.9 } };
+      return { kind: "approve-with-edit", newOutput: { score: "bad" } };
     };
 
     const result = await runDagStateful(dag, null, makeCtx(), { onHumanReview });
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.value).toEqual({ score: 0.9 });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.kind).toBe("validation");
+      if (result.error.kind === "validation") {
+        expect(result.error.message).toContain("approve-with-edit");
+        expect(result.error.message).toContain("schema");
+      }
     }
-    expect(call).toBeGreaterThanOrEqual(2);
+    expect(call).toBe(1);
   });
 });
 
