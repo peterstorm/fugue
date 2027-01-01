@@ -34,7 +34,7 @@ import { resolveTenant } from "../domain/tenant.js";
 import type { RedisConnectivityPort, LogPort } from "../ports.js";
 import { startRedisProbe } from "../lifecycle/redis-probe.js";
 import type { RedisProbeHandle } from "../lifecycle/redis-probe.js";
-import { routeRequest, workerSocketForTenant } from "./routing.js";
+import { isRunStartingRequest, routeRequest, workerSocketForTenant } from "./routing.js";
 import type { AdmissionDecision, WorkerPresence, RouteDecision } from "./routing.js";
 import { proxyToWorker, makeBunUdsTransport, UDS_PROXY_OVERHEAD_MS } from "./uds-proxy.js";
 import type { UdsTransport } from "./uds-proxy.js";
@@ -109,6 +109,8 @@ export interface SupervisorDeps {
    * (multi-tenant spec FR-023).
    */
   readonly onRedisProbeEdge?: (dead: boolean) => void;
+  /** Audit writes the log refused (ADR-0129), shown on `/health`. */
+  readonly failedAuditWrites?: () => number;
   readonly logger: LogPort;
   /** Stamps the supervisor's own state transitions. Defaults to `Date.now`. */
   readonly clock?: () => number;
@@ -159,13 +161,17 @@ const JSON_HEADERS = { "Content-Type": "application/json" } as const;
 
 /**
  * Always 200 while the listener is up: `degraded` alerts through the body without
- * a restart storm. Mirrors the worker's `/health`.
+ * a restart storm. Mirrors the worker's `/health`, including the count of refused
+ * audit writes (ADR-0129).
  */
-export const buildLivenessResponse = (state: HostState): Response =>
-  new Response(JSON.stringify({ status: state.phase === "degraded" ? "degraded" : "ok" }), {
-    status: 200,
-    headers: JSON_HEADERS,
-  });
+export const buildLivenessResponse = (state: HostState, failedAuditWrites = 0): Response =>
+  new Response(
+    JSON.stringify({
+      status: state.phase === "degraded" || failedAuditWrites > 0 ? "degraded" : "ok",
+      failedAuditWrites,
+    }),
+    { status: 200, headers: JSON_HEADERS },
+  );
 
 /** 200 iff `canServeRequests`, else 503 so an unready pod stays out of the load balancer. */
 export const buildReadinessResponse = (state: HostState): Response => {
@@ -260,6 +266,43 @@ const resolveWorkerPresence = async (
 const isTeamsMessage = (request: Request): boolean =>
   request.method === "POST" && new URL(request.url).pathname === TEAMS_MESSAGES_PATH;
 
+/**
+ * A non-run request is admitted without consuming a slot or consulting the
+ * new-run gate; worker presence is still ensured below, so only a down worker
+ * refuses it.
+ */
+const NON_RUN_ADMISSION: AdmissionOutcome = {
+  decision: { kind: "admitted" },
+  release: () => {},
+};
+
+/**
+ * Admin routes the supervisor does not serve (team token minting and capability
+ * health are per-tenant worker concerns) are explicitly refused after admin
+ * auth, never mistaken for a tenant path and answered `tenant-unknown`.
+ */
+const handleUnsupportedAdminRoute = async (
+  deps: SupervisorDeps,
+  request: Request,
+): Promise<Response | undefined> => {
+  const pathname = new URL(request.url).pathname;
+  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  let message: string | undefined;
+  if (normalized === "/admin/capabilities/health") {
+    message = "Capability health is not served by the multi-tenant supervisor; capabilities are scoped to each tenant worker";
+  } else if (normalized === "/admin/teams" || normalized.startsWith("/admin/teams/")) {
+    message = "Team token administration is not served by the multi-tenant supervisor; manage team tokens through declarative bootstrap";
+  }
+  if (message === undefined) return undefined;
+
+  const identityResult = await authenticateIdentity(deps.auth, request.headers.get("Authorization") ?? undefined);
+  if (!identityResult.ok) return errorToResponse(deps.logger, identityResult.error);
+  if (identityResult.value.kind !== "admin") {
+    return new Response(JSON.stringify({ ok: false, error: "Admin access required" }), { status: 403, headers: JSON_HEADERS });
+  }
+  return new Response(JSON.stringify({ ok: false, error: message }), { status: 501, headers: JSON_HEADERS });
+};
+
 /** An identity mapping to no tenant is a non-leaking `tenant-unknown` (multi-tenant spec FR-002). */
 const authenticateTenant = async (
   deps: SupervisorDeps,
@@ -304,17 +347,17 @@ const routeAndProxy = async (
  * Unauthenticated probes, served before admin dispatch and auth; otherwise
  * `/health` would 401 and the container would read as permanently unhealthy.
  */
-const probeResponseFor = (request: Request, state: HostState): Response | undefined => {
+const probeResponseFor = (request: Request, state: HostState, failedAuditWrites: () => number): Response | undefined => {
   if (request.method !== "GET") return undefined;
   const pathname = new URL(request.url).pathname;
-  if (pathname === "/health") return buildLivenessResponse(state);
+  if (pathname === "/health") return buildLivenessResponse(state, failedAuditWrites());
   if (pathname === "/readiness") return buildReadinessResponse(state);
   return undefined;
 };
 
 const handleRequest = async (ctx: RequestContext, request: Request): Promise<Response> => {
   const { deps, shell } = ctx;
-  const probe = probeResponseFor(request, shell.state);
+  const probe = probeResponseFor(request, shell.state, deps.failedAuditWrites ?? (() => 0));
   if (probe !== undefined) return probe;
 
   // An admin request is never resolved as a tenant or proxied; the handler does
@@ -323,6 +366,8 @@ const handleRequest = async (ctx: RequestContext, request: Request): Promise<Res
     const adminResponse = await handleAdminTenants(deps.adminTenants, request);
     if (adminResponse !== undefined) return adminResponse;
   }
+  const unsupportedAdmin = await handleUnsupportedAdminRoute(deps, request);
+  if (unsupportedAdmin !== undefined) return unsupportedAdmin;
 
   const tenantResult = await authenticateTenant(deps, request);
   if (!tenantResult.ok) return errorToResponse(deps.logger, tenantResult.error);
@@ -330,8 +375,11 @@ const handleRequest = async (ctx: RequestContext, request: Request): Promise<Res
 
   // `canServeRequests` is deliberately not consulted: it stays true while degraded
   // so in-flight work is unaffected; only new-run admission fails closed
-  // (multi-tenant spec FR-022/FR-023).
-  const admission: AdmissionOutcome = deps.admission.admit(tenant);
+  // (multi-tenant spec FR-022/FR-023). Reads, approvals and Teams callbacks never
+  // take a run slot or consult the degraded registry gate.
+  const admission: AdmissionOutcome = isRunStartingRequest(request)
+    ? deps.admission.admit(tenant)
+    : NON_RUN_ADMISSION;
 
   const presence = await resolveWorkerPresence(deps, tenant, admission.decision);
 

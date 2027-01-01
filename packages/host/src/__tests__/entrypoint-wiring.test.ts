@@ -14,6 +14,7 @@ import {
   planHostLlm,
   redisOperationFailure,
   redisUrlRedactions,
+  resolveSiblingEntrypoint,
   warnIfRedisUnauthenticated,
   withObservability,
 } from "../entrypoint-wiring.js";
@@ -121,6 +122,15 @@ describe("createJsonConsoleLogger", () => {
       ts: null,
       logSerializationError: "log payload could not be serialized",
     });
+  });
+});
+
+describe("sibling entrypoint resolution", () => {
+  it("resolves a compiled .js binary's sibling as .js and a source .ts run's sibling as .ts", () => {
+    expect(resolveSiblingEntrypoint("/app/dist/main-supervisor.js", "worker-main")).toBe("/app/dist/worker-main.js");
+    expect(resolveSiblingEntrypoint("/app/dist/main-thin-init.js", "main-supervisor")).toBe("/app/dist/main-supervisor.js");
+    expect(resolveSiblingEntrypoint("/app/src/main-supervisor.ts", "worker-main")).toBe("/app/src/worker-main.ts");
+    expect(resolveSiblingEntrypoint("/app/src/main-thin-init.ts", "main-supervisor")).toBe("/app/src/main-supervisor.ts");
   });
 });
 

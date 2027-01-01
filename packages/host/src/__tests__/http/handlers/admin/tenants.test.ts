@@ -80,23 +80,38 @@ interface Harness {
   readonly audit: FakeAuditSink;
   readonly lifecycle: RecordingLifecycle;
   readonly tokenStore: RecordingTokenStore;
+  readonly tenantTokenStore: RecordingTokenStore;
+  readonly tenantStoreCalls: readonly TenantId[];
   now: number;
 }
 
 const harness = async (
-  opts: { failEvict?: boolean; failRevoke?: boolean; audit?: FakeAuditSink; auditOverride?: AdminTenantsDeps["audit"]; logger?: LogPort } = {},
+  opts: {
+    failEvict?: boolean;
+    failRevoke?: boolean;
+    failTenantRevoke?: boolean;
+    audit?: FakeAuditSink;
+    auditOverride?: AdminTenantsDeps["audit"];
+    logger?: LogPort;
+  } = {},
 ): Promise<Harness> => {
   const fake = createInMemoryRedisFake();
   const registry = createRedisTenantRegistry(fake.redis, fake.pubsub, {}, silentLog);
   const audit = opts.audit ?? createFakeAuditSink();
   const lifecycle = recordingLifecycle({ failEvict: opts.failEvict });
   const tokenStore = recordingTokenStore({ failRevoke: opts.failRevoke });
+  const tenantTokenStore = recordingTokenStore({ failRevoke: opts.failTenantRevoke });
+  const tenantStoreCalls: TenantId[] = [];
   const state = { now: 1_000 };
   const deps: AdminTenantsDeps = {
     auth: authDeps(),
     registry,
     lifecycle,
     tokenStore,
+    tenantTokenStore: (tenant) => {
+      tenantStoreCalls.push(tenant);
+      return tenantTokenStore;
+    },
     audit: opts.auditOverride ?? audit,
     now: () => state.now,
     logger: opts.logger ?? silentLog,
@@ -107,6 +122,8 @@ const harness = async (
     audit,
     lifecycle,
     tokenStore,
+    tenantTokenStore,
+    tenantStoreCalls,
     get now() { return state.now; },
     set now(v: number) { state.now = v; },
   };
@@ -265,8 +282,10 @@ describe("deregister immediate revoke + grace-window retain (FR-029, SC-010)", (
 
     // FR-029 worker-kill: lifecycle.evict was called for this tenant.
     expect(h.lifecycle.evicted).toEqual([tid("acme")]);
-    // FR-029 token-invalidate: the team's token was revoked.
+    // FR-029 token-invalidate: the team's token was revoked in both stores.
     expect(h.tokenStore.revoked).toEqual(["acme-team"]);
+    expect(h.tenantTokenStore.revoked).toEqual(["acme-team"]);
+    expect(h.tenantStoreCalls).toEqual([tid("acme")]);
 
     // SC-010 immediate access revoke: the tenant no longer resolves for new runs.
     expect(h.registry.lookup(tid("acme")).ok).toBe(false);
@@ -339,6 +358,19 @@ describe("deregister revoke-failure is TRUTHFULLY audited (C3, FR-029, SC-008)",
     expect(dereg[0]!.detail).toBe("revoke-incomplete: evict=true token=false");
   });
 
+  it("with only the tenant-store revoke failing: still partial, and both stores are attempted", async () => {
+    const h = await harness({ failTenantRevoke: true });
+    await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validTenantBody("acme") }));
+    const res = await handleAdminTenants(h.deps, req("DELETE", "/admin/tenants/acme", { token: ADMIN_TOKEN }));
+    expect(res!.status).toBe(200);
+    expect((await res!.json()).revokeComplete).toBe(false);
+    expect(h.tokenStore.revoked).toEqual(["acme-team"]);
+    expect(h.tenantTokenStore.revoked).toEqual(["acme-team"]);
+    const dereg = h.audit.records.filter((r) => r.action === "deregister");
+    expect(dereg[0]!.outcome).toBe("partial");
+    expect(dereg[0]!.detail).toBe("revoke-incomplete: evict=true token=false");
+  });
+
   it("a clean deregister reports revokeComplete:true and outcome=succeeded", async () => {
     const h = await harness();
     await handleAdminTenants(h.deps, req("POST", "/admin/tenants/acme", { token: ADMIN_TOKEN, body: validTenantBody("acme") }));
@@ -358,6 +390,7 @@ describe("deregister revoke-failure is TRUTHFULLY audited (C3, FR-029, SC-008)",
     expect((await res!.json()).revokeComplete).toBe(true);
     // acme-team is exactly the team carried on the tombstone (validTenantBody).
     expect(h.tokenStore.revoked).toEqual(["acme-team"]);
+    expect(h.tenantTokenStore.revoked).toEqual(["acme-team"]);
   });
 });
 
@@ -463,6 +496,8 @@ describe("team is canonicalized to lowercase so deregister revoke can't silently
     const derBody = (await der!.json()) as { revokeComplete: boolean };
     expect(h.tokenStore.revoked).toContain("foo-bar");
     expect(h.tokenStore.revoked).not.toContain("Foo-Bar");
+    expect(h.tenantTokenStore.revoked).toContain("foo-bar");
+    expect(h.tenantTokenStore.revoked).not.toContain("Foo-Bar");
     expect(derBody.revokeComplete).toBe(true);
   });
 });

@@ -43,7 +43,7 @@ const summarize = (rec: AuditRecord): string =>
 const writeAuditFallback = (message: string): void => {
   try {
     process.stderr.write(`${message}\n`);
-  } catch {
+  } catch { // unread-failure: stderr is the last-resort sink; nothing further exists to report to
     // stderr itself is unavailable — nothing further is possible.
   }
 };
@@ -136,13 +136,27 @@ export const createCompoundAuditSink = (
   },
 });
 
+/** The audit port plus the count of log writes it refused (ADR-0129), reported on `/health`. */
+export interface TenantAudit extends AuditPort {
+  readonly failedAuditWrites: () => number;
+}
+
 /**
  * The supervisor's tenant audit: each record on `auditLog` and on the stream. A
  * write `auditLog` refuses is announced on stderr, a stream failure on `logger`,
- * both with the event an operator alerts on (ADR-0129).
+ * both with the event an operator alerts on (ADR-0129). The channel's refusal
+ * count stays reachable so `/health` degrades when a record was lost.
  */
-export const createTenantAudit = (auditLog: LogPort, stream: AuditStreamPort, logger: LogPort): AuditPort =>
-  createCompoundAuditSink([createLogAuditSink(createAuditChannel(auditLog).log), createRedisStreamAuditSink(stream, logger)], logger);
+export const createTenantAudit = (auditLog: LogPort, stream: AuditStreamPort, logger: LogPort): TenantAudit => {
+  const channel = createAuditChannel(auditLog);
+  return {
+    record: createCompoundAuditSink(
+      [createLogAuditSink(channel.log), createRedisStreamAuditSink(stream, logger)],
+      logger,
+    ).record,
+    failedAuditWrites: channel.failedWrites,
+  };
+};
 
 /** In-memory sink capturing every record in order. */
 export interface FakeAuditSink extends AuditPort {

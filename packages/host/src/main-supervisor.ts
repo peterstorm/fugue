@@ -7,7 +7,6 @@
  * on proxied requests is the platform-internal `FUGUE_SUPERVISOR_HMAC_KEY`.
  */
 
-import path from "node:path";
 import { rm } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { parseSupervisorConfig, tokenDigestPostureOf } from "./domain/config.js";
@@ -49,16 +48,17 @@ import type { GracePurgeDeps } from "./supervisor/lifecycle/grace-window-purge.j
 import { apply as applyAclUser, revoke as revokeAclUser } from "./supervisor/secrets/redis-acl-provisioner.js";
 import { createJsonAuditLog } from "./audit-channel.js";
 import { createTenantAudit } from "./supervisor/audit/audit-sink-log-redis.js";
+import type { TenantAudit } from "./supervisor/audit/audit-sink-log-redis.js";
 import { openSupervisorTokenStores, type SupervisorTokenStores } from "./supervisor/token-stores.js";
 import { createRedisBundle } from "./adapters/redis-bundle.js";
 import { createTenantRunWork } from "./adapters/tenant-run-work.js";
 import { runBootstrap } from "./supervisor/bootstrap/run-bootstrap.js";
 import { createRealmJwtVerifier } from "./adapters/realm-jwt-verifier.js";
-import type { RealmJwtDeps } from "./http/middleware/auth.js";
+import type { RealmJwtDeps } from "./domain/jwt-validation.js";
 import type { AuthenticatedUser, Team } from "./domain/auth.js";
 import { createTeamsBotAuthenticator } from "./supervisor/teams-tenant.js";
 import { createVerifiedBotOf } from "./hitl/adapters/bot/verify.js";
-import { createJsonConsoleLogger, warnIfRedisUnauthenticated } from "./entrypoint-wiring.js";
+import { createJsonConsoleLogger, resolveSiblingEntrypoint, warnIfRedisUnauthenticated } from "./entrypoint-wiring.js";
 
 type RedisBundleValue = Extract<Awaited<ReturnType<typeof createRedisBundle>>, { readonly ok: true }>["value"];
 type SupervisorConfig = ReturnType<typeof parseHostConfigOrExit>;
@@ -189,8 +189,8 @@ const buildWorkerLifecycle = (
   const udsProbe = createUdsProbe(config);
   const workerRegistry = createWorkerRegistry(redis, udsProbe, {}, logger);
   const spawnAdapter = createBunSpawnAdapter(process.env as Record<string, string | undefined>, logger);
-  // A sibling of this binary in src/ or dist/.
-  const workerEntry = path.join(path.dirname(process.argv[1] ?? ""), "worker-main.ts");
+  // A `.ts` sibling in src/ or a `.js` sibling in a compiled build.
+  const workerEntry = resolveSiblingEntrypoint(process.argv[1], "worker-main");
 
   const lifecycle = createWorkerLifecycle({
     // Two narrow ports for tests; one Bun adapter in production.
@@ -345,11 +345,16 @@ const runBootstrapOrFailClosed = async (
   }
 };
 
-const buildAuthDeps = (config: SupervisorConfig, tokenStore: TokenStorePort, logger: LogPort): AuthDeps => {
+export const buildAuthDeps = (config: SupervisorConfig, tokenStore: TokenStorePort, logger: LogPort): AuthDeps => {
   const realmJwt: RealmJwtDeps | undefined =
     config.REALM_JWT_ISSUER !== undefined
       ? {
-          verify: createRealmJwtVerifier({ issuer: config.REALM_JWT_ISSUER }),
+          verify: createRealmJwtVerifier({
+            issuer: config.REALM_JWT_ISSUER,
+            // Fetch keys over the in-cluster route when given, while `expectedIss`
+            // below still pins the public-route identity (split-horizon JWKS).
+            ...(config.REALM_JWKS_URL !== undefined ? { jwksUri: config.REALM_JWKS_URL } : {}),
+          }),
           expectedIss: config.REALM_JWT_ISSUER,
           expectedAud: config.REALM_JWT_AUDIENCE,
           authorizeUserRun: (user: AuthenticatedUser, dagTeam: Team): boolean => user.teams.includes(dagTeam),
@@ -365,18 +370,31 @@ const buildAuthDeps = (config: SupervisorConfig, tokenStore: TokenStorePort, log
 
 /**
  * The admin API (FR-025) shares the data plane's auth. Audit (FR-028, SC-008) is
- * a log floor plus a queryable Redis stream.
+ * a log floor plus a queryable Redis stream; its refused-write count is surfaced
+ * on the supervisor's `/health` (ADR-0129).
  */
 const buildAdminTenantsDeps = (
   registry: TenantRegistryHandle,
   lifecycle: Lifecycle,
   auth: AuthDeps,
-  tokenStore: TokenStorePort,
+  tokenStores: SupervisorTokenStores,
   auditStream: RedisBundleValue["auditStream"],
   logger: LogPort,
-): AdminTenantsDeps => {
-  const audit = createTenantAudit(createJsonAuditLog(), auditStream, logger);
-  return { auth, registry, lifecycle, tokenStore, audit, now: () => Date.now(), logger };
+): { readonly adminTenants: AdminTenantsDeps; readonly failedAuditWrites: () => number } => {
+  const audit: TenantAudit = createTenantAudit(createJsonAuditLog(), auditStream, logger);
+  return {
+    adminTenants: {
+      auth,
+      registry,
+      lifecycle,
+      tokenStore: tokenStores.platform,
+      tenantTokenStore: tokenStores.tenant,
+      audit,
+      now: () => Date.now(),
+      logger,
+    },
+    failedAuditWrites: audit.failedAuditWrites,
+  };
 };
 
 /** Grace-window purge ports (FR-030, SC-010) over the admin connection; every step is idempotent. */
@@ -462,6 +480,7 @@ interface SupervisorWiring {
   readonly lifecycle: Lifecycle;
   readonly auth: AuthDeps;
   readonly adminTenants: AdminTenantsDeps;
+  readonly failedAuditWrites: () => number;
   readonly sweepTimers: SweepTimers;
 }
 
@@ -474,6 +493,7 @@ const startSupervisor = (wiring: SupervisorWiring, logger: LogPort) =>
     admission: wiring.admission,
     lifecycle: wiring.lifecycle,
     adminTenants: wiring.adminTenants,
+    failedAuditWrites: wiring.failedAuditWrites,
     authenticateTeamsBot: createTeamsBotAuthenticator({ verifiedBotOf: createVerifiedBotOf(), tenantForBot: wiring.registryView.tenantForBot, logger }),
     // FR-022: the probe drives the registry's new-run gate.
     onRedisProbeEdge: (dead: boolean) => wiring.registry.markRedisDegraded(dead),
@@ -534,13 +554,20 @@ const main = async () => {
   const auth = buildAuthDeps(config, tokenStore, logger);
   warnIfHmacKeyUnset(config, logger);
 
-  const adminTenants = buildAdminTenantsDeps(registry, lifecycle, auth, tokenStore, redisBundle.auditStream, logger);
+  const { adminTenants, failedAuditWrites } = buildAdminTenantsDeps(
+    registry,
+    lifecycle,
+    auth,
+    tokenStores,
+    redisBundle.auditStream,
+    logger,
+  );
 
   const gracePurgeDeps = buildGracePurgeDeps(redisBundle, registry, workerRegistry, admissionCell);
   const gracePurgeTimer = startGracePurgeSweep(config, gracePurgeDeps, registry, logger);
 
   const supervisorResult = await startSupervisor(
-    { config, redisBundle, registry, registryView, admission, lifecycle, auth, adminTenants, sweepTimers: [...lifecycleTimers, neededWorkersTimer, gracePurgeTimer] },
+    { config, redisBundle, registry, registryView, admission, lifecycle, auth, adminTenants, failedAuditWrites, sweepTimers: [...lifecycleTimers, neededWorkersTimer, gracePurgeTimer] },
     logger,
   );
   if (!supervisorResult.ok) {
@@ -551,7 +578,11 @@ const main = async () => {
   logger.info("[supervisor] running");
 };
 
-main().catch((e) => {
-  console.error("Fatal error during supervisor startup:", e);
-  process.exit(1);
-});
+// Run only as the entrypoint, never when a test imports this module.
+const invokedScript = process.argv[1] ?? "";
+if (invokedScript.endsWith("main-supervisor.ts") || invokedScript.endsWith("main-supervisor.js")) {
+  main().catch((e) => {
+    console.error("Fatal error during supervisor startup:", e);
+    process.exit(1);
+  });
+}

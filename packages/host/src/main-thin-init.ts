@@ -10,7 +10,6 @@
  * @satisfies FR-019/FR-020/FR-021, SC-006 — live workers persist + are re-adopted.
  */
 
-import path from "node:path";
 import { match } from "ts-pattern";
 import { runThinInit } from "./supervisor/lifecycle/thin-init.js";
 import type { ThinInitConfig, InitProcessPort, ReapOutcome } from "./supervisor/lifecycle/thin-init.js";
@@ -24,7 +23,7 @@ import {
 } from "./domain/drain-budget.js";
 import { logWithoutThrowing } from "./diagnostic-logging.js";
 import type { LogPort } from "./ports.js";
-import { createJsonConsoleLogger } from "./entrypoint-wiring.js";
+import { createJsonConsoleLogger, resolveSiblingEntrypoint } from "./entrypoint-wiring.js";
 
 type ThinInitEnvName =
   | "THIN_INIT_MAX_SUPERVISOR_RESTARTS"
@@ -228,8 +227,8 @@ const main = async (): Promise<void> => {
   const logger = createJsonConsoleLogger();
   installLastResortErrorNets(logger);
   const cfg = readThinInitConfig(logger);
-  // A sibling of this file (src/ in dev, dist/ in build).
-  const supervisorEntry = path.join(path.dirname(process.argv[1] ?? ""), "main-supervisor.ts");
+  // A `.ts` sibling in src/ or a `.js` sibling in a compiled build.
+  const supervisorEntry = resolveSiblingEntrypoint(process.argv[1], "main-supervisor");
 
   const adapter = createBunInitProcessAdapter({ supervisorEntry }, logger);
 

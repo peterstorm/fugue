@@ -160,6 +160,31 @@ describe("supervisor dispatch → admin-tenants (C1, FR-025)", () => {
     await b.supervisor.shutdown();
   });
 
+  it("explicitly refuses /admin/teams and /admin/capabilities/health with a clear error, never proxying them as tenants", async () => {
+    const b = await build();
+    for (const [method, path] of [
+      ["GET", "/admin/capabilities/health"],
+      ["POST", "/admin/teams"],
+      ["DELETE", "/admin/teams/acme"],
+    ] as const) {
+      const res = await b.supervisor.handle(adminReq(method, path, { token: ADMIN_TOKEN }));
+      expect(res.status).toBe(501);
+      const body = await res.json() as { ok: boolean; error: string };
+      expect(body.ok).toBe(false);
+      expect(body.error).toContain("multi-tenant supervisor");
+    }
+    expect(b.lifecycle.ensured).toHaveLength(0);
+    await b.supervisor.shutdown();
+  });
+
+  it("still requires admin auth on the unsupported admin routes", async () => {
+    const b = await build();
+    expect((await b.supervisor.handle(adminReq("GET", "/admin/capabilities/health"))).status).toBe(401);
+    expect((await b.supervisor.handle(adminReq("POST", "/admin/teams", { token: "not-admin" }))).status).toBe(401);
+    expect(b.lifecycle.ensured).toHaveLength(0);
+    await b.supervisor.shutdown();
+  });
+
   it("a non-admin-tenants path falls through to the normal proxy path", async () => {
     const b = await build();
     // A team-shaped path with an admin token resolves a tenant and proxies.

@@ -44,8 +44,10 @@ export interface AdminTenantsDeps {
   readonly registry: RedisTenantRegistry;
   /** `evict` is the immediate worker kill on deregister (FR-029). */
   readonly lifecycle: WorkerLifecyclePort;
-  /** `revoke(team)` is the token-invalidation half of FR-029. */
+  /** `revoke(team)` is the platform token-invalidation half of FR-029. */
   readonly tokenStore: TokenStorePort;
+  /** The tenant's own store, which its worker re-authenticates against; revoked with the platform store. */
+  readonly tenantTokenStore?: ((tenant: TenantId) => TokenStorePort) | undefined;
   readonly audit: AuditPort;
   readonly now: () => number;
   /** Required: an audit-sink failure degrades to a log line, which must never be dropped. */
@@ -150,10 +152,25 @@ const handleDeregister = async (
   }
   let tokenOk = true;
   if (team !== undefined && team.length > 0) {
-    const revokeR = await deps.tokenStore.revoke(team);
-    tokenOk = revokeR.ok;
+    const platformRevoke = await deps.tokenStore.revoke(team);
+    const platformError = platformRevoke.ok ? undefined : formatHostError(platformRevoke.error);
+    let tenantRevokeOk = true;
+    let tenantError: string | undefined;
+    if (deps.tenantTokenStore !== undefined) {
+      const tenantRevoke = await deps.tenantTokenStore(id).revoke(team);
+      tenantRevokeOk = tenantRevoke.ok;
+      if (!tenantRevoke.ok) tenantError = formatHostError(tenantRevoke.error);
+    }
+    tokenOk = platformRevoke.ok && tenantRevokeOk;
     if (!tokenOk) {
-      deps.logger.warn("[admin/tenants] token revoke during deregister failed", { tenant: id, team });
+      deps.logger.warn("[admin/tenants] token revoke during deregister failed", {
+        tenant: id,
+        team,
+        platform: platformRevoke.ok,
+        tenantStore: tenantRevokeOk,
+        ...(platformError !== undefined ? { platformError } : {}),
+        ...(tenantError !== undefined ? { tenantError } : {}),
+      });
     }
   } else if (wasActive) {
     tokenOk = false;

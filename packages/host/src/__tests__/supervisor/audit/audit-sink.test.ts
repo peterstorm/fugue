@@ -368,8 +368,10 @@ describe("compound sink", () => {
 describe("createTenantAudit", () => {
   it("announces a record its log refuses as an event to alert on, and still writes the stream", async () => {
     const stream = createFakeAuditStream();
-    const { writes } = await withStderrCaptured(() => createTenantAudit(throwingLogger, stream, silentLog).record(rec()));
+    const audit = createTenantAudit(throwingLogger, stream, silentLog);
+    const { writes } = await withStderrCaptured(() => audit.record(rec()));
     expect(stream.entries).toHaveLength(1);
     expect(JSON.parse(writes[0] ?? "")).toMatchObject({ event: "audit-write-failed", error: "logger info down", failedWrites: 1 });
+    expect(audit.failedAuditWrites()).toBe(1);
   });
 });
