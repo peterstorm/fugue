@@ -70,6 +70,14 @@ const admissionAlways = (decision: AdmissionDecision): AdmissionPort => ({
   admit: () => ({ decision, release: () => {} }),
 });
 
+const admissionCounting = (decision: AdmissionDecision): { port: AdmissionPort; calls: () => number } => {
+  let calls = 0;
+  return {
+    port: { admit: () => { calls += 1; return { decision, release: () => {} }; } },
+    calls: () => calls,
+  };
+};
+
 const admissionAlwaysTracked = (
   decision: AdmissionDecision,
 ): { port: AdmissionPort; releases: () => number } => {
@@ -326,12 +334,20 @@ describe("buildLivenessResponse / buildReadinessResponse (pure, all phases)", ()
     // trigger a restart (the restart-storm the design avoids).
     const degradedRes = buildLivenessResponse(degraded);
     expect(degradedRes.status).toBe(200);
-    expect((await degradedRes.json()) as { status: string }).toEqual({ status: "degraded" });
+    expect(await degradedRes.json()).toEqual({ status: "degraded", failedAuditWrites: 0 });
 
     for (const s of [ready, syncing, bootingState, draining, stopped]) {
       const res = buildLivenessResponse(s);
       expect(res.status).toBe(200);
-      expect((await res.json()) as { status: string }).toEqual({ status: "ok" });
+      expect(await res.json()).toEqual({ status: "ok", failedAuditWrites: 0 });
+    }
+  });
+
+  it("/health reports refused audit writes and degrades when the count is above zero", async () => {
+    for (const s of [ready, degraded]) {
+      const res = buildLivenessResponse(s, 2);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ status: "degraded", failedAuditWrites: 2 });
     }
   });
 
@@ -555,7 +571,20 @@ describe("createSupervisor — unauthenticated health probes (Docker HEALTHCHECK
     try {
       const res = await sup.value.handle(new Request("http://host/health", { method: "GET" }));
       expect(res.status).toBe(200);
-      expect((await res.json()) as { status: string }).toEqual({ status: "ok" });
+      expect(await res.json()).toEqual({ status: "ok", failedAuditWrites: 0 });
+    } finally {
+      await sup.value.shutdown();
+    }
+  });
+
+  it("GET /health degrades and reports the wired failedAuditWrites count", async () => {
+    const sup = await createSupervisor(buildDeps({ failedAuditWrites: () => 3 }));
+    expect(sup.ok).toBe(true);
+    if (!sup.ok) return;
+    try {
+      const res = await sup.value.handle(new Request("http://host/health", { method: "GET" }));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ status: "degraded", failedAuditWrites: 3 });
     } finally {
       await sup.value.shutdown();
     }
@@ -1021,6 +1050,89 @@ describe("createSupervisor — routing + proxy with fakes", () => {
       expect(res.status).toBe(200);
       // Admitted → ensureWorker invoked exactly once, for THIS tenant only.
       expect(recording.ensureCalls()).toEqual([tenant.id]);
+    } finally {
+      await sup.value.shutdown();
+    }
+  });
+});
+
+describe("createSupervisor — admission gates only run-starting requests (FR-022/FR-023)", () => {
+  const token = teamToken("acme");
+  const request = (method: string, path: string, headers: Record<string, string> = { Authorization: `Bearer ${token}` }) =>
+    new Request(`http://host${path}`, { method, headers, ...(method === "POST" ? { body: "{}" } : {}) });
+
+  it("reads, approvals and delegation re-authorization bypass a saturated or degraded admission gate", async () => {
+    const decisions: readonly AdmissionDecision[] = [
+      { kind: "over-quota", retryAfterSeconds: 12 },
+      { kind: "unknown" },
+    ];
+    for (const decision of decisions) {
+      const adm = admissionCounting(decision);
+      const proxied: string[] = [];
+      const sup = await createSupervisor(buildDeps({
+        auth: acmeAuth(token),
+        registryView: registryViewOf([makeTenant("acme")]),
+        admission: adm.port,
+        lifecycle: lifecycleLive("/run/fugue/acme.sock"),
+        transport: async (_sock, req) => {
+          proxied.push(`${req.method} ${new URL(req.url).pathname}`);
+          return ok(Response.json({ ok: true }));
+        },
+      }));
+      if (!sup.ok) throw new Error("supervisor boot failed");
+      try {
+        for (const [method, path] of [
+          ["GET", "/runs/r1"],
+          ["GET", "/reviews"],
+          ["POST", "/runs/r1/approve"],
+          ["POST", "/runs/r1/delegation"],
+        ] as const) {
+          const res = await sup.value.handle(request(method, path));
+          expect([method, path, res.status]).toEqual([method, path, 200]);
+        }
+        expect(adm.calls()).toBe(0);
+        expect(proxied).toEqual([
+          "GET /runs/r1",
+          "GET /reviews",
+          "POST /runs/r1/approve",
+          "POST /runs/r1/delegation",
+        ]);
+        const run = await sup.value.handle(request("POST", "/dags/acme/run"));
+        expect(run.status).toBe(decision.kind === "over-quota" ? 429 : 404);
+        expect(adm.calls()).toBe(1);
+      } finally {
+        await sup.value.shutdown();
+      }
+    }
+  });
+
+  it("Teams callbacks bypass the admission gate and use the cached bot→tenant view", async () => {
+    const adm = admissionCounting({ kind: "unknown" });
+    let proxiedPath = "";
+    const sup = await createSupervisor(buildDeps({
+      auth: acmeAuth(token),
+      authenticateTeamsBot: async () => ok(makeTenant("acme")),
+      registryView: registryViewOf([makeTenant("acme")]),
+      admission: adm.port,
+      lifecycle: lifecycleLive("/run/fugue/acme.sock"),
+      transport: async (_sock, req) => {
+        proxiedPath = new URL(req.url).pathname;
+        return ok(Response.json({ ok: true }));
+      },
+    }));
+    if (!sup.ok) throw new Error("supervisor boot failed");
+    try {
+      const res = await sup.value.handle(new Request("http://host/teams/messages", {
+        method: "POST",
+        headers: { Authorization: "Bearer bot" },
+        body: "{}",
+      }));
+      expect(res.status).toBe(200);
+      expect(proxiedPath).toBe("/teams/messages");
+      expect(adm.calls()).toBe(0);
+      const run = await sup.value.handle(request("POST", "/dags/acme/run"));
+      expect(run.status).toBe(404);
+      expect(adm.calls()).toBe(1);
     } finally {
       await sup.value.shutdown();
     }

@@ -185,6 +185,20 @@ describe("admission wiring — REAL admitTenant enforces per-tenant ceiling (T9)
       const body = await run2.text();
       expect(body).not.toContain("beta"); // no cross-tenant leakage (FR-040)
 
+      // While acme's run ceiling is saturated, reads and approvals still route
+      // without taking a run slot (FR-022/FR-023).
+      const read = await sup.value.handle(new Request("http://host/runs/r1", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${acmeToken}` },
+      }));
+      expect(read.status).toBe(200);
+      const approve = await sup.value.handle(new Request("http://host/runs/r1/approve", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${acmeToken}` },
+        body: "{}",
+      }));
+      expect(approve.status).toBe(200);
+
       // beta is UNAFFECTED by acme's saturation (anti-starvation, no bleed).
       const betaRun = await sup.value.handle(mkReq(betaToken));
       expect(betaRun.status).toBe(200);

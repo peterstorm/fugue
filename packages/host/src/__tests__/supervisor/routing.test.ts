@@ -7,7 +7,7 @@
 
 import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
-import { routeRequest, workerSocketForTenant } from "../../supervisor/routing.js";
+import { isRunStartingRequest, routeRequest, workerSocketForTenant } from "../../supervisor/routing.js";
 import type { AdmissionDecision, WorkerPresence } from "../../supervisor/routing.js";
 import { markTenant } from "../../domain/tenant.js";
 import type { Tenant } from "../../domain/tenant.js";
@@ -73,6 +73,30 @@ describe("routeRequest — fail-closed refusals", () => {
     const d = routeRequest(tenant, { kind: "unavailable" }, live("/run/fugue/acme.sock"));
     expect(d.kind).toBe("refuse");
     if (d.kind === "refuse") expect(d.error.kind).toBe("worker-unavailable");
+  });
+});
+
+describe("isRunStartingRequest — only run-starting POSTs take the admission gate", () => {
+  const req = (method: string, path: string) => ({ method, url: `http://host${path}` });
+
+  it.each([
+    ["POST", "/dags/acme/run", true],
+    ["POST", "/dags/acme/run/", true],
+    ["POST", "/dags/acme/run?x=1", true],
+    ["POST", "/custom/route", true],
+    ["POST", "/runs/unrouted", true],
+    ["GET", "/dags/acme/run", false],
+    ["GET", "/runs/r1", false],
+    ["GET", "/reviews", false],
+    ["POST", "/runs/r1/approve", false],
+    ["POST", "/runs/r1/approve/", false],
+    ["POST", "/runs/r1/delegation", false],
+    ["POST", "/teams/messages", false],
+    ["POST", "/teams/messages/", false],
+    ["POST", "/admin/teams", false],
+    ["DELETE", "/dags/acme/run", false],
+  ] as const)("%s %s → %s", (method, path, expected) => {
+    expect(isRunStartingRequest(req(method, path))).toBe(expected);
   });
 });
 

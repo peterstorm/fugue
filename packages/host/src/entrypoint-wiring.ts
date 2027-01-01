@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   AnthropicLlmClient,
   OpenAILlmClient,
@@ -57,11 +58,11 @@ export const redisUrlRedactions = (redisUrl: string): readonly string[] => {
       redactions.add(password);
       try {
         redactions.add(decodeURIComponent(password));
-      } catch {
+      } catch { // unread-failure: malformed percent escapes only mean there is no decoded spelling to add
         // Keep the URL-encoded spelling; malformed percent escapes cannot add a decoded form.
       }
     }
-  } catch {
+  } catch { // unread-failure: non-URL connection strings still redact verbatim; the parse error adds nothing
     // Host config currently accepts non-URL Redis connection strings; redact the raw value.
   }
   return [...redactions];
@@ -141,6 +142,16 @@ export const closeInfrastructure = async (
   ]);
   const failures = outcomes.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason as unknown] : []));
   if (failures.length > 0) throw failures.length === 1 ? failures[0] : new AggregateError(failures, "Infrastructure cleanup failed");
+};
+
+/**
+ * The sibling executable entrypoint: a compiled `.js` binary spawns its `.js`
+ * sibling, while a source `.ts` run spawns `.ts`. `main-supervisor` and
+ * `main-thin-init` share this so a compiled image never points at a missing `.ts`.
+ */
+export const resolveSiblingEntrypoint = (invokedScript: string | undefined, siblingBaseName: string): string => {
+  const extension = invokedScript !== undefined && path.extname(invokedScript) === ".js" ? ".js" : ".ts";
+  return path.join(path.dirname(invokedScript ?? ""), `${siblingBaseName}${extension}`);
 };
 
 /** Structured JSON logger shared by every executable shell entrypoint. */

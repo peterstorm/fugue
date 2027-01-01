@@ -14,6 +14,7 @@ import type { Tenant } from "../domain/tenant.js";
 import type { HostError } from "../domain/host-error.js";
 import { workerUnavailable, tenantOverQuota } from "../domain/host-error.js";
 import { workerSocketPath } from "../domain/config.js";
+import { TEAMS_MESSAGES_PATH } from "../hitl/adapters/bot/ports.js";
 
 /**
  * The resolved tenant's worker, as the supervisor sees it. `unavailable`
@@ -40,6 +41,25 @@ export type AdmissionDecision =
   | { readonly kind: "unknown" }
   | { readonly kind: "over-quota"; readonly retryAfterSeconds: number }
   | { readonly kind: "unavailable" };
+
+/**
+ * Whether a request can start a new run and must pass the fail-closed admission
+ * gate (registry `resolveForNewRun` + the per-tenant ceiling). Reads, approvals,
+ * delegation re-authorization, Teams callbacks and admin routes never consume a
+ * run slot and keep working on the cached registry view while Redis is degraded
+ * (multi-tenant spec FR-022/FR-023). Every other POST — including `/dags/:id/run`
+ * and custom DAG routes — is treated as run-starting so a new route cannot
+ * bypass admission by accident.
+ */
+export const isRunStartingRequest = (request: Pick<Request, "method" | "url">): boolean => {
+  if (request.method !== "POST") return false;
+  const pathname = new URL(request.url).pathname;
+  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  if (normalized === TEAMS_MESSAGES_PATH) return false;
+  if (/^\/runs\/[^/]+\/(?:approve|delegation)$/.test(normalized)) return false;
+  if (normalized === "/admin" || normalized.startsWith("/admin/")) return false;
+  return true;
+};
 
 /** There is deliberately no fallback arm: a request that cannot reach its own tenant's worker is refused, never re-homed. */
 export type RouteDecision =
