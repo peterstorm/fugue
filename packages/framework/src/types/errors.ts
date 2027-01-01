@@ -282,7 +282,8 @@ export type FrameworkError =
        * refusal in the same drain (FR-021, FR-025). `primary` is the
        * lowest-index failure; `causes` keeps everything else so a mixed drain
        * loses nothing. A lone failure with no refusal is returned bare instead
-       * (FR-004). Retriability follows the primary.
+       * (FR-004). Non-retriable when any child failure is non-retriable;
+       * otherwise retriable.
        */
       readonly kind: "fan-child-failed";
       readonly nodeId: NodeId;
@@ -630,6 +631,7 @@ export const isFrameworkError = (value: unknown): value is FrameworkError => {
   try {
     const parsed = PersistedFrameworkErrorSchema.safeParse(value);
     return parsed.success && isSameOwnData(value, parsed.data);
+    // unread-failure: an unparseable value is not a framework error
   } catch {
     return false;
   }
@@ -643,8 +645,10 @@ export const isFrameworkError = (value: unknown): value is FrameworkError => {
 export const asFrameworkError = (value: unknown): FrameworkError | undefined => {
   try {
     const parsed = PersistedFrameworkErrorSchema.safeParse(value);
+    // unread-failure: a value failing the schema cannot be recovered
     return parsed.success ? parsed.data : undefined;
   } catch {
+    // unread-failure: a hostile value cannot be parsed as an error
     return undefined;
   }
 };
@@ -698,21 +702,28 @@ export const usageOfError = (e: FrameworkError): PartialTokenUsage | undefined =
 export type Retriability = "retriable" | "non-retriable";
 
 /**
- * Kinds fully described by their context fields: `retriabilityOf` retries them
- * and `messageOf` serialises the whole value. A `P.union`, so each member stays
- * visible to both matches' `.exhaustive()`.
+ * Kinds deterministically described by their context fields: `retriabilityOf`
+ * fast-fails them and `messageOf` serialises the whole value.
  */
-const CONTEXT_ONLY_KINDS = P.union(
+const DETERMINISTIC_CONTEXT_ONLY_KINDS = P.union(
   { kind: "retry-exhausted" },
   { kind: "checkpoint-missing" },
   { kind: "checkpoint-expired" },
   { kind: "checkpoint-corrupt" },
   { kind: "checkpoint-version-mismatch" },
   { kind: "prompt-not-found" },
-  { kind: "cache-error" },
-  { kind: "cycle-detected" },
   { kind: "rejected" },
   { kind: "invalid-reroute" },
+);
+
+/**
+ * Kinds whose context-only fields `messageOf` serialises; `retriabilityOf`
+ * classifies the graph-structural ones as nominal-retriable and the cache
+ * failure by its `failureClass`.
+ */
+const RETRIABLE_CONTEXT_ONLY_KINDS = P.union(
+  { kind: "cache-error" },
+  { kind: "cycle-detected" },
   { kind: "missing-default-edge" },
   { kind: "output-unreachable-under-routing" },
   { kind: "duplicate-edge" },
@@ -749,15 +760,24 @@ export const retriabilityOf = (e: FrameworkError): Retriability =>
       { kind: "map-width-invalid" },
       { kind: "map-width-exceeded" },
       { kind: "fan-budget-refused" },
+      DETERMINISTIC_CONTEXT_ONLY_KINDS,
       () => "non-retriable" as const,
     )
-    // Replay can clear the fan exactly when it can clear its lowest-index child.
-    .with({ kind: "fan-child-failed" }, (e) => retriabilityOf(e.primary.error))
+    // Replay can clear a fan only when it can clear every failed child: a
+    // non-retriable sibling would otherwise be re-executed across the budget.
+    .with({ kind: "fan-child-failed" }, (e): Retriability => {
+      const children = e.causes.kind === "refusal"
+        ? [e.primary.error]
+        : [e.primary.error, ...e.causes.secondary.map((secondary) => secondary.error)];
+      return children.some((child) => retriabilityOf(child) === "non-retriable")
+        ? "non-retriable"
+        : "retriable";
+    })
     // The graph-structural kinds here are emitted at validation time and never
     // reach the retry machinery; their `"retriable"` label is nominal.
     .with(
       { kind: "transient" },
-      CONTEXT_ONLY_KINDS,
+      RETRIABLE_CONTEXT_ONLY_KINDS,
       () => "retriable" as const,
     )
     .exhaustive();
@@ -796,10 +816,12 @@ export const messageOf = (e: unknown): string => {
         { kind: "authority-unavailable" },
         { kind: "llm-budget-exceeded" },
         { kind: "missing-capability" },
-        CONTEXT_ONLY_KINDS,
+        DETERMINISTIC_CONTEXT_ONLY_KINDS,
+        RETRIABLE_CONTEXT_ONLY_KINDS,
         (rest) => JSON.stringify(rest),
       )
       .exhaustive();
+    // unread-failure: the caught failure is not the value being summarised
   } catch {
     return safeErrorMessage(e);
   }

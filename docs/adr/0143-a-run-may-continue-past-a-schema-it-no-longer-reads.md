@@ -1,7 +1,7 @@
 # ADR 0143: A run may continue past a schema it no longer reads
 
 ## Status
-Accepted (2026-12-31). Amends [0116](0116-one-behaviour-manifest-decides-what-a-changed-dag-may-resume.md) and [0120](0120-a-dag-version-is-compared-with-the-deployed-one-before-the-deploy.md).
+Accepted (2026-12-31). Amends [0116](0116-one-behaviour-manifest-decides-what-a-changed-dag-may-resume.md) and [0120](0120-a-dag-version-is-compared-with-the-deployed-one-before-the-deploy.md). Amended 2027-01-02 (#233): a changed `inputSchema` also marks the node's stored output outdated.
 
 ## Context
 
@@ -17,6 +17,12 @@ It turned out to be too strict where runs wait longest. A run reads a pull reque
 - **Everything else refuses as before**: topology, node kind, gates, side effects, confidence, and all of a map's own fields. A map saves its children's outputs apart from its own, and a reroute can bring those back.
 - **The checkpoint remembers which stored outputs are outdated, and a reroute may not have one read.** A reroute keeps the outputs from before the wave it goes to. When a node that runs again, or a predicate that is decided again, would read an outdated one, the run fails and the message names the node that returned it. An output stops being outdated when its node runs again, or when the schema is back at the one it was written under, as after a rollback. A branch that was not taken stored nothing, so it has nothing outdated.
 - **A resume and `fugue diff --runs` use the same function**, so they cannot disagree. Without `--runs`, `fugue diff` answers for a run that may still read everything.
+
+## Amendment — a changed input schema marks the stored output outdated (2027-01-02, #233)
+
+**Status:** Accepted. Refines the outdated-outputs bullet above.
+
+`outdatedOutputsAfter` (`packages/framework/src/dag-runtime/settled-nodes.ts`) marks a stored output outdated when either the node's `input` or its `output` schema changed, since the output was produced under the old input contract too. It still skips a node that stored nothing and clears the mark when the schema returns to the one it was written under.
 
 ## Consequences
 

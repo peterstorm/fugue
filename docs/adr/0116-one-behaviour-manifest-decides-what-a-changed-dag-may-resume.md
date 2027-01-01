@@ -1,7 +1,7 @@
 # ADR-0116: One behaviour manifest decides what a changed DAG may resume
 
 ## Status
-Accepted (2026-12-21). Amended by [0143](0143-a-run-may-continue-past-a-schema-it-no-longer-reads.md).
+Accepted (2026-12-21). Amended by [0143](0143-a-run-may-continue-past-a-schema-it-no-longer-reads.md), and 2027-01-02 (#233): eval judges are tracked and recorded, never refused.
 
 ## Context
 
@@ -46,6 +46,12 @@ Three questions the issue left open:
 - The manifest is versioned. A Zod upgrade that changes how schemas are defined internally changes the hashes; a pinned test fails when that happens, and `BEHAVIOUR_MANIFEST_VERSION` must be bumped. A checkpoint of another manifest version is held to its topology only, with the same warning. A malformed manifest fails the resume with `checkpoint-corrupt`.
 - `Checkpointer` callers who drive their own resume can stamp `resumeContractHash(dag)` where they stamped `dagFingerprint(dag)` to get the same refusals, without the field names or the record of accepted changes. It is one string, so there is no version fallback: switching to it, or bumping how it is derived, refuses runs stamped with the old value. Let those finish first, or keep comparing them with the old hash.
 - A rollback to a framework without the manifest still reads these checkpoints: the fingerprint is still written.
+
+## Amendment — eval judges are tracked and recorded (2027-01-02, #233)
+
+**Status:** Accepted. Adds `evalJudges` to the manifest's `record` fields.
+
+A manifest stores each eval judge's id and a stable hash of its config, and `diffBehaviour` reports an added, removed or changed judge as `field: "evalJudge"` with effect `record`: a parked run continues, never refuses. Judges run after the output and store nothing in the checkpoint. A manifest written before this change parses as having no judges, so adding a judge is recorded at the next resume rather than rejected as malformed.
 
 ## Related
 

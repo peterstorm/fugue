@@ -5,7 +5,7 @@ import { createMapNode } from "../nodes/map.js";
 import { createFetchNode } from "../nodes/fetch.js";
 import { withHumanReview } from "../nodes/human-review.js";
 import { makeNodeContext } from "../shared/make-node-context.js";
-import { InMemoryCheckpointer } from "../checkpoint/checkpointer.js";
+import { InMemoryCheckpointer, type Checkpointer } from "../checkpoint/checkpointer.js";
 import { DAG_INPUT, nodeId } from "../types/ids.js";
 import { ok, err } from "../types/result.js";
 import type { DagDef } from "../types/dag.js";
@@ -50,7 +50,7 @@ const fanConfig = (dag: DagDef) => ({
 });
 const fan = (dag: DagDef) => createMapNode(fanConfig(dag));
 const wrap = (dag: DagDef) => defineDag({ id: "outer", nodes: { fan: fan(dag) }, edges: [{ from: DAG_INPUT, to: "fan" }], outputNodeId: "fan" });
-const context = (cp = new InMemoryCheckpointer()) => makeNodeContext({ runId: "map-composition", dagId: "outer", capabilities: { checkpointer: cp } });
+const context = (cp: Checkpointer = new InMemoryCheckpointer()) => makeNodeContext({ runId: "map-composition", dagId: "outer", capabilities: { checkpointer: cp } });
 
 const rerouting = (replacement: number) => {
   const calls: number[] = [];
@@ -324,15 +324,22 @@ describe("mapped persistence and option ownership", () => {
   });
   it("an ordinary map retry reuses its completed prefix in the same generation", async () => {
     const calls: number[] = [];
-    let failed = false;
+    const storage = new InMemoryCheckpointer();
+    let saves = 0;
+    const cp: Checkpointer = {
+      load: (id, opts) => storage.load(id, opts),
+      setMeta: (id, value) => storage.setMeta(id, value),
+      saveNode: (id, value, opts) => ++saves === 2
+        ? Promise.resolve(err({ kind: "cache-error", operation: "saveNode", message: "transient save" }))
+        : storage.saveNode(id, value, opts),
+    };
     const mapped = fan(child(async n => {
       calls.push(n);
-      if (n === 2 && !failed) { failed = true; return err({ kind: "transient", nodeId: nodeId("work"), message: "retry" }); }
       return ok(n * 2);
     }));
     const dag = defineDag({ id: "outer", nodes: { fan: { ...mapped, retry: { backoffMs: [0], jitterRatio: 0 } } },
       edges: [{ from: DAG_INPUT, to: "fan" }], outputNodeId: "fan", defaultRetryLimit: 1 });
-    expect(await runDag(dag, { items: [1, 2, 3] }, context(), { suppressRoutingWarnings: true })).toEqual(ok([2, 4, 6]));
+    expect(await runDag(dag, { items: [1, 2, 3] }, context(cp), { suppressRoutingWarnings: true })).toEqual(ok([2, 4, 6]));
     expect(calls).toEqual([1, 2, 2, 3]);
   });
 

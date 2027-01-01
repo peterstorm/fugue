@@ -141,7 +141,7 @@ const stored = (job: Job): Job => {
   return createInMemoryJob<DagPhase, DagMachineContextPersisted>({ resumed: parsed.value });
 };
 const outdatedIn = (job: Job): readonly string[] => [...((job.data.context as PersistedDagContext).outdatedOutputs ?? new Map()).keys()];
-const refusal = (from: string): string => `what '${from}' returned before its output schema changed. Start a new run instead`;
+const refusal = (from: string): string => `what '${from}' returned before its schema changed. Start a new run instead`;
 
 describe("settledNodesOf", () => {
   const context = {
@@ -193,8 +193,8 @@ describe("outdatedOutputsAfter", () => {
     expect(after({ a: "v1", b: "w1" }, output("a", "v2", "v1"))).toEqual({ b: "w1" });
   });
 
-  it("skips a node that stored nothing, and every other field", () => {
-    expect(after({}, output("c", "v1", "v2"), { ...output("a", "v1", "v2"), field: "input" })).toEqual({});
+  it("marks a stored output outdated on an input schema change too, and skips a node that stored nothing", () => {
+    expect(after({}, output("c", "v1", "v2"), { ...output("a", "v1", "v2"), field: "input" })).toEqual({ a: "v1" });
   });
 });
 
@@ -226,7 +226,7 @@ describe("a parked run whose finished steps changed", () => {
   it("does not let a reroute read the old output, and names the node that returned it", async () => {
     const { outcome } = await drive(dagOf({ ...DESK, changed: ["read"] }), await park(DESK), rerouteTo(["show"], approve));
     if (outcome.ok) throw new Error("expected a refusal");
-    expect(outcome.error).toMatchObject({ kind: "retry-exhausted", attempts: 1, rootErrorKind: "node-crash" });
+    expect(outcome.error).toMatchObject({ kind: "node-crash", nodeId: N("read"), retriability: "non-retriable" });
     expect(formatFrameworkError(outcome.error)).toContain(refusal("read"));
   });
 
@@ -235,7 +235,7 @@ describe("a parked run whose finished steps changed", () => {
     const first = await park(DESK);
     expect((await drive(changed, first, pending)).recorded).toEqual(["read.output", "show.input"]);
     const restarted = stored(first);
-    expect(outdatedIn(restarted)).toEqual(["read"]);
+    expect(outdatedIn(restarted)).toEqual(["read", "show"]);
     expect((await drive(changed, stored(first), rerouteTo(["show"], approve))).outcome.ok).toBe(false);
 
     const again = await drive(changed, restarted, rerouteTo(["read"], pending));
@@ -248,7 +248,7 @@ describe("a parked run whose finished steps changed", () => {
     const wrapped = wrapDagJobLike(await park(DESK), dagOf({ ...DESK, changed: ["read"] }), R("run-1"), null);
     if (!wrapped.ok) throw new Error("expected the resume to be accepted");
     const { job } = wrapped.value;
-    expect([...(job.data.context.outdatedOutputs?.keys() ?? [])]).toEqual([N("read")]);
+    expect([...(job.data.context.outdatedOutputs?.keys() ?? [])]).toEqual([N("read"), N("show")]);
     await job.updateData({ ...job.data, context: { ...job.data.context, outdatedOutputs: new Map() } });
     expect(job.data.context.outdatedOutputs?.size).toBe(0);
   });
@@ -259,8 +259,9 @@ describe("a parked run whose finished steps changed", () => {
   });
 
   it("lets a reroute pass that reads no old output, and keeps it from a later one that does", async () => {
-    const changed = dagOf({ ...CHAIN, changed: ["first"] });
-    const job = await park(CHAIN);
+    // A tolerant reader keeps `second`'s input schema unchanged, so only `first`'s stored output is outdated.
+    const changed = dagOf({ ...CHAIN, changed: ["first"], tolerant: true });
+    const job = await park({ ...CHAIN, tolerant: true });
     const again = await drive(changed, job, rerouteTo(["show"], pending));
     expect(again.outcome.ok && again.outcome.value.kind).toBe("suspended");
     expect(outdatedIn(job)).toEqual(["first"]);
@@ -273,7 +274,7 @@ describe("a parked run whose finished steps changed", () => {
     await drive(dagOf({ ...CHAIN, changed: ["first"] }), job, pending);
     const both = dagOf({ ...CHAIN, changed: ["first", "second"] });
     await drive(both, job, pending);
-    expect(outdatedIn(job).toSorted()).toEqual(["first", "second"]);
+    expect(outdatedIn(job).toSorted()).toEqual(["first", "second", "show"]);
     const { outcome } = await drive(both, stored(job), rerouteTo(["second"], approve));
     expect(!outcome.ok && formatFrameworkError(outcome.error)).toContain(refusal("first"));
   });
@@ -281,7 +282,7 @@ describe("a parked run whose finished steps changed", () => {
   it("takes an output for current again after a rollback", async () => {
     const job = await park(DESK);
     await drive(dagOf({ ...DESK, changed: ["read"] }), job, pending);
-    expect(outdatedIn(job)).toEqual(["read"]);
+    expect(outdatedIn(job)).toEqual(["read", "show"]);
     const { outcome } = await drive(dagOf(DESK), stored(job), rerouteTo(["show"], approve));
     expect(outcome.ok && outcome.value.kind).toBe("completed");
   });
@@ -353,10 +354,11 @@ describe("over any DAG, gate, change and reroute", () => {
       const { outcome } = await drive(dagOf({ ...shape, changed }, reads), job, rerouteTo(targets, approve));
       if (outcome.ok) seen[targets.length > 0 ? "completedAfterReroute" : "completed"] += 1;
       else if (outcome.error.kind === "checkpoint-version-mismatch") seen.refused += 1;
-      else if (formatFrameworkError(outcome.error).includes("before its output schema changed")) {
+      else if (formatFrameworkError(outcome.error).includes("before its schema changed")) {
         seen.rerouteRefused += 1;
-        // It names a changed node that did return something before the change.
-        const named = changed.filter((id) => formatFrameworkError(outcome.error).includes(refusal(id)));
+        // It names one node whose stored output was written before a schema changed and was not pruned by the reroute.
+        const errorLine = formatFrameworkError(outcome.error);
+        const named = shape.ids.filter((id) => errorLine.includes(refusal(id)));
         expect(before.map(({ node }) => node)).toEqual(expect.arrayContaining(named));
         expect(named).toHaveLength(1);
       }

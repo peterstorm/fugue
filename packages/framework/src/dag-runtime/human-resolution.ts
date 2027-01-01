@@ -1,9 +1,10 @@
 // Human-resolution helpers — approve / reject / reroute. Pure; no predicate evaluation.
 
 import { match } from "ts-pattern";
-import type { DagPhase, DagMachineContextPersisted, HumanAction } from "./types.js";
+import type { DagPhase, DagMachineContextPersisted, HumanAction, HumanEditRouting } from "./types.js";
 import type { NodeId } from "../types/ids.js";
 import { freshnessExecutionEpoch } from "../types/witness.js";
+import { expandActive } from "../shared/topology.js";
 import {
   type WaveDoneResult,
   advanceToNextWave,
@@ -15,17 +16,37 @@ import {
 
 type AwaitingHuman = Extract<DagPhase, { kind: "awaiting-human" }>;
 
+/** Apply an edited gate output and the routing state the executor precomputed for it. */
+const withEditedOutput = (
+  nodeId: NodeId,
+  newOutput: unknown,
+  ctx: DagMachineContextPersisted,
+  editRouting: HumanEditRouting | undefined,
+): DagMachineContextPersisted => {
+  const outputs = new Map(ctx.outputs).set(nodeId, newOutput);
+  if (editRouting === undefined) return { ...ctx, outputs };
+  return {
+    ...ctx,
+    outputs,
+    activeNodeIds: editRouting.activeNodeIds,
+    ...(editRouting.confidence !== undefined
+      ? { confidenceByNode: new Map(ctx.confidenceByNode).set(nodeId, editRouting.confidence) }
+      : {}),
+  };
+};
+
 /** FR-029..FR-032. */
 export const handleHumanResponse = (
   currentState: AwaitingHuman,
   action: HumanAction,
   ctx: DagMachineContextPersisted,
   rerouteActiveSet?: ReadonlySet<NodeId>,
+  editRouting?: HumanEditRouting,
 ): WaveDoneResult =>
   match(action)
     .with({ kind: "approve" }, () => resolveHumanApproved(currentState, ctx))
     .with({ kind: "approve-with-edit" }, ({ newOutput }) =>
-      resolveHumanApproved(currentState, { ...ctx, outputs: new Map(ctx.outputs).set(currentState.nodeId, newOutput) }))
+      resolveHumanApproved(currentState, withEditedOutput(currentState.nodeId, newOutput, ctx, editRouting)))
     .with({ kind: "reject" }, ({ reason }): WaveDoneResult => ({
       state: { kind: "failed", error: { kind: "rejected", nodeId: currentState.nodeId, reason } },
       context: ctx,
@@ -80,6 +101,7 @@ const handleReroute = (
       ...ctx,
       outputs: new Map([...ctx.outputs].filter(([nodeId]) => beforeTargetWave(nodeId))),
       retries: new Map([...ctx.retries].filter(([nodeId]) => beforeTargetWave(nodeId))),
+      confidenceByNode: new Map([...ctx.confidenceByNode].filter(([nodeId]) => beforeTargetWave(nodeId))),
       // Completion proof survives only for work the reroute keeps.
       freshnessCompletedNodeIds: new Set([...ctx.freshnessCompletedNodeIds].filter(beforeTargetWave)),
       // A reroute is a new logical execution; bookkeeping retries keep this epoch.
@@ -87,8 +109,9 @@ const handleReroute = (
       ...(ctx.outdatedOutputs !== undefined && {
         outdatedOutputs: new Map([...ctx.outdatedOutputs].filter(([nodeId]) => beforeTargetWave(nodeId))),
       }),
-      // Fallback when the executor supplied no set: safe but imprecise.
-      activeNodeIds: rerouteActiveSet ?? ctx.activeNodeIds,
+      // The target is forced active even when it sat on a branch the prior
+      // routing pruned; its unconditional descendants come with it.
+      activeNodeIds: expandActive(ctx.unconditionalAdj, rerouteActiveSet ?? ctx.activeNodeIds, [targetNodeId]),
     },
   };
 };

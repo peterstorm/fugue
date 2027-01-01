@@ -13,6 +13,7 @@ import { emit } from "./emit.js";
 import type { PostWaveContext } from "./post-wave-context.js";
 import { nodeErrorEmitter } from "./post-wave-context.js";
 import { safeErrorMessage } from "../types/safe-error.js";
+import { expandActive } from "../shared/topology.js";
 
 interface RoutingPhaseResult {
   readonly decisions: ReadonlyMap<NodeId, Decision>;
@@ -30,6 +31,7 @@ export function emitRoutingDecisions(
   const stamp = (): Date => new Date(nowFn());
   const routingDecisions = new Map<NodeId, Decision>();
   const confidenceValues = new Map<NodeId, Confidence | null>();
+  const prunedCandidates: NodeId[] = [];
 
   const emitNodeError = nodeErrorEmitter(ctx);
   const fail = (nodeId: NodeId, display: string, error: FrameworkError): RoutingPhaseResult => {
@@ -88,16 +90,30 @@ export function emitRoutingDecisions(
       },
       timestamp: stamp(),
     });
-    for (const pruned of decision.prunedTargets) {
-      emit(nodeCtx, {
-        type: "node-pruned",
-        runId: nodeCtx.runId,
-        dagId,
-        nodeId: pruned,
-        reason: "branch-not-taken",
-        timestamp: stamp(),
-      });
+    prunedCandidates.push(...decision.prunedTargets);
+  }
+
+  // A target one router pruned can stay active through another router's edge
+  // (or an unconditional path); emit node-pruned only for targets the wave's
+  // whole decision set leaves inactive, once per target.
+  let nextActive = machineCtx.activeNodeIds ?? new Set<NodeId>();
+  for (const decision of routingDecisions.values()) {
+    if (decision.kind === "decided") {
+      nextActive = expandActive(machineCtx.unconditionalAdj ?? new Map(), nextActive, decision.chosenTargets);
     }
+  }
+  const emittedPruned = new Set<NodeId>();
+  for (const pruned of prunedCandidates) {
+    if (nextActive.has(pruned) || emittedPruned.has(pruned)) continue;
+    emittedPruned.add(pruned);
+    emit(nodeCtx, {
+      type: "node-pruned",
+      runId: nodeCtx.runId,
+      dagId,
+      nodeId: pruned,
+      reason: "branch-not-taken",
+      timestamp: stamp(),
+    });
   }
 
   return { decisions: routingDecisions, confidenceValues };

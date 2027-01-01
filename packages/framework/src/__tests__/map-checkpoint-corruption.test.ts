@@ -15,7 +15,7 @@ import { createFetchNode } from "../nodes/fetch.js";
 import { createMapNode } from "../nodes/map.js";
 import { makeNodeContext } from "../shared/make-node-context.js";
 import { frameworkError } from "../types/error-factories.js";
-import { PersistedFrameworkErrorSchema, type FrameworkError } from "../types/errors.js";
+import type { FrameworkError } from "../types/errors.js";
 import { DAG_INPUT, dagId, nodeId, runId } from "../types/ids.js";
 import { err, ok } from "../types/result.js";
 import type { Result } from "../types/result.js";
@@ -59,14 +59,10 @@ const recording = (delegate: Checkpointer) => {
 };
 
 const expectCorrupt = (result: Result<unknown, FrameworkError>, address: CorruptCheckpointAddress) => {
-  expect(result).toMatchObject({ ok: false, error: { kind: "retry-exhausted", rootErrorKind: "checkpoint-corrupt", nodeId: FAN, attempts: 1 } });
-  if (result.ok || result.error.kind !== "retry-exhausted") throw new Error("expected attributable corruption refusal");
-  // The existing retry taxonomy retains the complete original error as JSON.
-  const cause = PersistedFrameworkErrorSchema.parse(JSON.parse(result.error.lastError));
-  expect(cause).toMatchObject({ kind: "checkpoint-corrupt", runId: RUN, nodeId: FAN });
-  if (cause.kind !== "checkpoint-corrupt") throw new Error("expected original checkpoint-corrupt cause");
-  expect(cause.message).toContain(address.kind);
-  expect(cause.message).toContain(address.kind === "node-key" ? address.nodeKey : address.fileName);
+  expect(result).toMatchObject({ ok: false, error: { kind: "checkpoint-corrupt", runId: RUN, nodeId: FAN } });
+  if (result.ok || result.error.kind !== "checkpoint-corrupt") throw new Error("expected attributable corruption refusal");
+  expect(result.error.message).toContain(address.kind);
+  expect(result.error.message).toContain(address.kind === "node-key" ? address.nodeKey : address.fileName);
 };
 
 describe("mapped fan checkpoint failure gates", () => {

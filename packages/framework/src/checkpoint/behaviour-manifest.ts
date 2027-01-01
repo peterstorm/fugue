@@ -75,9 +75,16 @@ const nodeSchema = leafSchema.extend({
   }).readonly().nullable(),
 }).refine(({ kind, map }) => (kind === "map") === (map !== null), "a map node, and only a map node, has a map");
 
+const evalJudgeSchema = z.object({
+  id: PersistedNodeIdSchema,
+  config: z.string(),
+}).readonly();
+
 const manifestSchema = z.object({
   version: z.literal(BEHAVIOUR_MANIFEST_VERSION),
   ...topologyOf(nodeSchema),
+  // Absent in manifests written before judges were tracked; they compare as no judges.
+  evalJudges: z.array(evalJudgeSchema).readonly().default([]),
 }).readonly();
 
 /** A node as a validated DAG holds it, with its generics erased. */
@@ -178,7 +185,7 @@ export const DAG_FIELD_COVERAGE = {
   nodes: { tracked: "nodes" },
   edges: { tracked: "edges" },
   outputNodeId: { tracked: "outputNode" },
-  evalJudges: { excluded: "judges run after the output and store nothing" },
+  evalJudges: { tracked: "evalJudges" },
   retryLimits: { excluded: "pacing only" },
   defaultRetryLimit: { excluded: "pacing only" },
   provenance: { excluded: "authoring metadata" },
@@ -252,6 +259,10 @@ export const behaviourManifest = (dag: DagDef, prompts: PromptAccess | null): Be
       maxWidth: node.mapping.maxWidth,
     },
   })),
+  evalJudges: (dag.evalJudges ?? []).map((judge) => ({
+    id: judge.id,
+    config: stableHash(judge.config),
+  })),
 });
 
 /** What each node declares about its LLM call, a map's children as `map.child`. */
@@ -310,6 +321,32 @@ type Fields = Readonly<Record<string, unknown>>;
 
 const ABSENT = "absent";
 const PRESENT = "present";
+
+/**
+ * Judge configuration changes are recorded, never refused: judges run after
+ * the output and store nothing, so a parked run can continue without them.
+ */
+const diffEvalJudges = (
+  stored: readonly z.infer<typeof evalJudgeSchema>[],
+  live: readonly z.infer<typeof evalJudgeSchema>[],
+): readonly LocatedChange[] => {
+  const before = new Map(stored.map((judge) => [judge.id, judge]));
+  const after = new Map(live.map((judge) => [judge.id, judge]));
+  const changed = stored.flatMap((judge): readonly LocatedChange[] => {
+    const now = after.get(judge.id);
+    if (now === undefined) {
+      return [{ nodeId: judge.id, field: "evalJudge", from: judge.config, to: ABSENT, effect: "record" }];
+    }
+    return now.config === judge.config
+      ? []
+      : [{ nodeId: judge.id, field: "evalJudge", from: judge.config, to: now.config, effect: "record" }];
+  });
+  const added = live.flatMap((judge): readonly LocatedChange[] =>
+    before.has(judge.id)
+      ? []
+      : [{ nodeId: judge.id, field: "evalJudge", from: ABSENT, to: judge.config, effect: "record" }]);
+  return [...changed, ...added];
+};
 
 /** Compare the listed fields; `null` on either side is "not known", never a change. */
 const diffFields = <F extends Fields>(
@@ -412,11 +449,14 @@ export const diffBehaviour = (
   live: BehaviourManifest,
   settled: SettledNodes = NOTHING_SETTLED,
 ): BehaviourDiff => {
-  const changes = diffTopology(stored, live, (before, after) => [
-    ...diffLeaf(before, after),
-    // A map that became an ordinary node, or the reverse, already changed `kind`.
-    ...(before.map !== null && after.map !== null ? diffMap(before.map, after.map) : []),
-  ]).map((change) => settle(change, settled));
+  const changes = [
+    ...diffTopology(stored, live, (before, after) => [
+      ...diffLeaf(before, after),
+      // A map that became an ordinary node, or the reverse, already changed `kind`.
+      ...(before.map !== null && after.map !== null ? diffMap(before.map, after.map) : []),
+    ]),
+    ...diffEvalJudges(stored.evalJudges ?? [], live.evalJudges ?? []),
+  ].map((change) => settle(change, settled));
   const withEffect = (wanted: ResumeEffect): readonly BehaviourChange[] =>
     changes
       .filter(({ effect }) => effect === wanted)

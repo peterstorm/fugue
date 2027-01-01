@@ -607,7 +607,10 @@ export const runNodeShared = async (
     node, ctx, dagId, execution, nowFn, stamp, emitNodeError: nodeErrorEmission({ node, ctx, dagId, stamp }),
   };
 
-  if (opts.checkpoint?.has(node.id)) {
+  // A resume checkpoint belongs to the first logical execution: after a
+  // reroute (epoch 1) the stored values are from a branch the run left behind,
+  // so replaying them would resurrect stale work.
+  if (Number(execution.executionEpoch) === 0 && opts.checkpoint?.has(node.id)) {
     return { result: replayedOutput(call, opts.checkpoint.get(node.id)), outcome: EMPTY_OUTCOME };
   }
   const prepared = prepareInput(call, outputs, incoming);

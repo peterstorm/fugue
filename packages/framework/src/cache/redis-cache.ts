@@ -6,10 +6,15 @@ import { ok, err } from "../types/result.js";
 import type { Cache } from "./cache.js";
 import { fwLogger } from "../logger.js";
 
-const cacheError = (operation: string, message: string): FrameworkError => ({
+const cacheError = (
+  operation: string,
+  message: string,
+  failureClass?: "transient" | "permanent",
+): FrameworkError => ({
   kind: "cache-error",
   operation,
   message,
+  ...(failureClass === undefined ? {} : { failureClass }),
 });
 
 export class RedisCache implements Cache {
@@ -40,7 +45,7 @@ export class RedisCache implements Cache {
     } catch (e) {
       const message = `key="${key}": serialization failed: ${e instanceof Error ? e.message : String(e)}`;
       fwLogger().error(`[RedisCache.set] ${message}`);
-      return err(cacheError("set-serialize", message));
+      return err(cacheError("set-serialize", message, "permanent"));
     }
     try {
       await this.redis.set(key, serialized, "EX", ttlSec);

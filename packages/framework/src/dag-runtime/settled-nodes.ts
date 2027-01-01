@@ -35,8 +35,10 @@ export const settledNodesOf = (
 
 /**
  * The outdated outputs once a resume has accepted `changes`. A branch that was
- * not taken stored no output, so there is none to be outdated. A schema that is
- * back at the one its output was written under, as after a rollback, is current.
+ * not taken stored no output, so there is none to be outdated. A change to a
+ * node's input or output schema makes its stored output outdated until it runs
+ * again; a schema that is back at the one its output was written under, as
+ * after a rollback, is current.
  */
 export const outdatedOutputsAfter = (
   known: OutdatedOutputs,
@@ -44,7 +46,7 @@ export const outdatedOutputsAfter = (
   outputs: DagMachineContextPersisted["outputs"],
 ): OutdatedOutputs =>
   changes
-    .filter(({ field, nodeId }) => field === "output" && outputs.has(nodeId))
+    .filter(({ field, nodeId }) => (field === "output" || field === "input") && outputs.has(nodeId))
     .reduce<OutdatedOutputs>((outdated, { nodeId, from, to }) => {
       const writtenUnder = outdated.get(nodeId) ?? from;
       const others = [...outdated].filter(([other]) => other !== nodeId);

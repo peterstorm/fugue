@@ -586,21 +586,21 @@ describe("retriabilityOf — single source of truth for the retry fast-fail fork
     [{ kind: "node-crash", nodeId: nid, message: "boom", retriability: "retriable" }, "retriable"],
     // Transient + everything else — standard backoff path.
     [{ kind: "transient", nodeId: nid, message: "429" }, "retriable"],
-    [{ kind: "retry-exhausted", nodeId: nid, attempts: 3, lastError: "x", rootErrorKind: "transient" }, "retriable"],
-    [{ kind: "checkpoint-missing", runId: rid2 }, "retriable"],
-    [{ kind: "checkpoint-expired", runId: rid2, expiredAt: "2026-01-01T00:00:00Z" }, "retriable"],
-    [{ kind: "checkpoint-corrupt", runId: rid2, message: "corrupt" }, "retriable"],
-    [{ kind: "checkpoint-version-mismatch", runId: rid2, expected: "2", actual: "1" }, "retriable"],
-    [{ kind: "prompt-not-found", promptName: "p", reason: "missing" }, "retriable"],
+    [{ kind: "retry-exhausted", nodeId: nid, attempts: 3, lastError: "x", rootErrorKind: "transient" }, "non-retriable"],
+    [{ kind: "checkpoint-missing", runId: rid2 }, "non-retriable"],
+    [{ kind: "checkpoint-expired", runId: rid2, expiredAt: "2026-01-01T00:00:00Z" }, "non-retriable"],
+    [{ kind: "checkpoint-corrupt", runId: rid2, message: "corrupt" }, "non-retriable"],
+    [{ kind: "checkpoint-version-mismatch", runId: rid2, expected: "2", actual: "1" }, "non-retriable"],
+    [{ kind: "prompt-not-found", promptName: "p", reason: "missing" }, "non-retriable"],
     [{ kind: "cache-error", operation: "get", message: "timeout" }, "retriable"],
     // cache-error's explicit failure-class discriminant overrides the default:
     // deterministic file-backend failures must fast-fail like the other
     // deterministic kinds instead of burning the retry budget.
     [{ kind: "cache-error", operation: "appendEvent", message: "capacity exhausted", failureClass: "permanent" }, "non-retriable"],
     [{ kind: "cycle-detected", nodeIds: [nid] }, "retriable"],
-    [{ kind: "rejected", nodeId: nid, reason: "no" }, "retriable"],
+    [{ kind: "rejected", nodeId: nid, reason: "no" }, "non-retriable"],
     [{ kind: "review-expired", nodeId: nid }, "non-retriable"],
-    [{ kind: "invalid-reroute", targetNodeId: nid, message: "bad" }, "retriable"],
+    [{ kind: "invalid-reroute", targetNodeId: nid, message: "bad" }, "non-retriable"],
     [{ kind: "missing-default-edge", nodeId: nid }, "retriable"],
     [{ kind: "output-unreachable-under-routing", outputNodeId: nid, missedFromNode: nid }, "retriable"],
     [{ kind: "duplicate-edge", fromNodeId: nid, toNodeId: nid }, "retriable"],
@@ -629,14 +629,13 @@ describe("retriabilityOf — single source of truth for the retry fast-fail fork
       { index: mapIndex(0), error: { kind: "validation", nodeId: nid, message: "bad" } },
       { kind: "refusal", refusal: coverageRefusal },
     ), "non-retriable"],
-    // The remaining two FanFailureCauses arms: neither the secondary's
-    // retriability nor the attached refusal leaks into the classification —
-    // the primary alone decides, in every arm.
+    // A deterministic secondary is not hidden by a retriable primary: the fan
+    // cannot retry around it, so it is non-retriable in every arm.
     [frameworkError.fanChildFailed(
       nid,
       { index: mapIndex(0), error: { kind: "transient", nodeId: nid, message: "429" } },
       { kind: "secondaries", secondary: [{ index: mapIndex(2), error: { kind: "node-crash", nodeId: nid, message: "boom", retriability: "non-retriable" } }] },
-    ), "retriable"],
+    ), "non-retriable"],
     [frameworkError.fanChildFailed(
       nid,
       { index: mapIndex(0), error: { kind: "validation", nodeId: nid, message: "bad" } },

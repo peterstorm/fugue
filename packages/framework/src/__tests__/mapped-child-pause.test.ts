@@ -223,7 +223,7 @@ describe("a mapped child never pauses the run", () => {
     expect(hookCalls).toBe(0);
     expect(result).toMatchObject({
       ok: false,
-      error: { kind: "retry-exhausted", nodeId: N("fan"), rootErrorKind: "node-crash" },
+      error: { kind: "retry-exhausted", nodeId: N("work"), attempts: 1, rootErrorKind: "node-crash" },
     });
     const lastError = !result.ok && result.error.kind === "retry-exhausted" ? result.error.lastError : "";
     expect(lastError).toContain("awaiting-human: no onHumanReview hook supplied");

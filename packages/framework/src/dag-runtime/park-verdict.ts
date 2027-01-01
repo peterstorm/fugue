@@ -59,6 +59,7 @@ export type WaveFailureVerdict =
 
 type ClassifiedFailure =
   | { readonly kind: "parkable"; readonly failure: NodeFailure<NonRetriableError> }
+  | { readonly kind: "retriable"; readonly failure: NodeFailure }
   | { readonly kind: "hard"; readonly failure: NodeFailure };
 
 /** One failure against `parkOn`; a throwing guard's failure becomes its `node-crash`. */
@@ -66,26 +67,18 @@ const classifiedFailureOf = ({ nodeId, error }: NodeFailure, parkOn: ParkOn<Fram
   match(parkVerdict(parkOn, nodeId, error))
     .returnType<ClassifiedFailure>()
     .with({ kind: "parkable" }, (v) => ({ kind: "parkable", failure: { nodeId, error: v.error } }))
-    .with({ kind: "not-parkable" }, () => ({ kind: "hard", failure: { nodeId, error } }))
+    .with({ kind: "not-parkable" }, () => isNonRetriable(error)
+      ? { kind: "hard", failure: { nodeId, error } }
+      : { kind: "retriable", failure: { nodeId, error } })
     .with({ kind: "guard-threw" }, ({ crash }) => ({ kind: "hard", failure: { nodeId, error: crash } }))
     .exhaustive();
 
-/** The first hard failure in wave order, or `undefined`. The predicate is not consulted after it. */
-const firstHardFailure = (
-  failures: readonly NodeFailure[],
-  parkOn: ParkOn<FrameworkError> | undefined,
-): NodeFailure | undefined => {
-  for (const failure of failures) {
-    const classified = classifiedFailureOf(failure, parkOn);
-    if (classified.kind === "hard") return classified.failure;
-  }
-  return undefined;
-};
-
 /**
- * AD-13: a wave parks, at its first failure, only when every failure is
- * parkable; otherwise it fails with the first non-parkable one, so `parked`
- * never holds a hard failure a resume would retry.
+ * AD-13: a wave fails at its first hard non-retriable failure in wave order,
+ * else at its first retriable failure (the retry machinery owns that one),
+ * and parks at its first failure only when every failure is parkable. A guard
+ * is consulted only until a hard failure, or over the whole wave when none is
+ * hard, so a retriable sibling never hides a deterministic one.
  */
 export const waveFailureVerdict = (
   failures: readonly [NodeFailure, ...NodeFailure[]],
@@ -95,10 +88,18 @@ export const waveFailureVerdict = (
   const coFailedWith = (primary: NodeFailure): readonly NodeId[] =>
     failures.map((failure) => failure.nodeId).filter((id) => id !== primary.nodeId);
   const failAt = (primary: NodeFailure): WaveFailureVerdict => ({ kind: "fail", primary, coFailedNodeIds: coFailedWith(primary) });
-  const [head, ...rest] = failures;
-  const first = classifiedFailureOf(head, parkOn);
-  if (first.kind === "hard") return failAt(first.failure);
-  const hard = firstHardFailure(rest, parkOn);
-  if (hard !== undefined) return failAt(hard);
-  return { kind: "park", primary: first.failure, coFailedNodeIds: coFailedWith(first.failure) };
+  let firstRetriable: NodeFailure | undefined;
+  let firstParkable: NodeFailure<NonRetriableError> | undefined;
+  for (const failure of failures) {
+    const classified = classifiedFailureOf(failure, parkOn);
+    if (classified.kind === "hard") return failAt(classified.failure);
+    if (classified.kind === "retriable") {
+      if (firstRetriable === undefined) firstRetriable = classified.failure;
+      continue;
+    }
+    if (firstParkable === undefined) firstParkable = classified.failure;
+  }
+  if (firstRetriable !== undefined) return failAt(firstRetriable);
+  if (firstParkable === undefined) return failAt(failures[0]);
+  return { kind: "park", primary: firstParkable, coFailedNodeIds: coFailedWith(firstParkable) };
 };
