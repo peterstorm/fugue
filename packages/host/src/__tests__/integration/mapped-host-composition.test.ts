@@ -754,8 +754,8 @@ describe.skipIf(!redisUrl)("fan scheduling through the host factory + Redis chec
     const resumed = await createNodeContextForDag(infra, raised, id, new AbortController().signal);
     const run = watched(resumed.ctx);
     const result = await runDag(v1, width(4), run.ctx, syncRunOptions(operatorCap(), undefined));
-    // The kernel reports the fan's refusal through its retry envelope; the root cause is the corruption.
-    expect(result).toMatchObject({ ok: false, error: { nodeId: "fan", rootErrorKind: "checkpoint-corrupt" } });
+    // Corrupt checkpoint data is deterministic and surfaces directly, without a retry envelope.
+    expect(result).toMatchObject({ ok: false, error: { kind: "checkpoint-corrupt", runId: id, nodeId: "fan" } });
     if (!result.ok) expect(formatFrameworkError(result.error)).toContain("fan-seed@fan@0@0");
     expect(run.fanStarts()).toEqual([]);
     expect(resumed.ctx.budget?.spent().calls).toBe(1);
