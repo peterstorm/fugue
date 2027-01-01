@@ -29,14 +29,21 @@ export const reviewWindowOf = (hostWindow: DurationMs, decideWithinMs: ReviewWin
   decideWithinMs === undefined ? hostWindow : durationOfMs(Math.min(decideWithinMs, hostWindow));
 
 /**
- * When a waiting review closes. Its window starts when the run parks. The gate's
- * deadline was stored then; the host's is the one configured now, so a changed
- * setting applies to runs already waiting.
+ * When a waiting review closes. Its window starts when the run parks. The
+ * effective window was stored then (ADR-0144, amended), so the supervisor
+ * closes at the tenant's deadline without the DAG or the tenant's settings; a
+ * record from an older host falls back to the host's window now.
  */
 export const reviewClosesAt = (
   { status, updatedAtMs }: { readonly status: SuspendedStatus; readonly updatedAtMs: RunMetadata["updatedAtMs"] },
   hostWindow: DurationMs,
-): EpochMs => addDuration(epochMsOf(updatedAtMs), reviewWindowOf(hostWindow, status.decideWithinMs));
+): EpochMs =>
+  addDuration(
+    epochMsOf(updatedAtMs),
+    status.reviewWindowMs === undefined
+      ? reviewWindowOf(hostWindow, status.decideWithinMs)
+      : durationOfMs(status.reviewWindowMs),
+  );
 
 type Suspension = Pick<RunMetadata, "status" | "updatedAtMs">;
 

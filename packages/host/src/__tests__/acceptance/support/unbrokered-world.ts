@@ -19,7 +19,7 @@ import { bootCapabilityCatalog, buildRouterDeps, createHostRuntime } from "../..
 import { createRouter } from "../../../http/router.js";
 import type { LogPort } from "../../../ports.js";
 import { proxyToWorker } from "../../../supervisor/uds-proxy.js";
-import { ADMIN_TOKEN, composeIdentityWiring, createForwarder, identityDeploymentOf, tenantCheckedWorker, TENANT_ID } from "./acceptance-world.js";
+import { ADMIN_TOKEN, composeIdentityWiring, createForwarder, identityDeploymentOf, TEAM_A, tenantCheckedWorker, TENANT_ID } from "./acceptance-world.js";
 import type { IdentityWiring } from "./acceptance-world.js";
 import { createCapturingLogger } from "./capturing-sinks.js";
 import type { CredentialLedger } from "./credential-sentinel.js";
@@ -82,7 +82,7 @@ export const buildUnbrokeredWorld = async (scope: WorldScope, options: Unbrokere
   const { sharedInfra, service, close } = composeHitlRunPath({
     identity,
     getHostState: runtime.hostState.get,
-    notifier: createWebhookNotifier({ webhookUrl: WEBHOOK_URL, approvalBaseUrl: BASE_URL }, webhook),
+    notifier: createWebhookNotifier({ webhookUrl: WEBHOOK_URL, team: TEAM_A, approvalBaseUrl: BASE_URL }, webhook),
     audit: options.audit,
   });
   // No capability is connected on this host.

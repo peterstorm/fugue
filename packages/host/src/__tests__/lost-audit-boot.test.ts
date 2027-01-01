@@ -26,6 +26,7 @@ it("answers as before, and /health is degraded by one per refused write, from th
     // A brokered host that grants nothing: its one DAG's scope is refused, and audited, without a network call.
     env: {
       TEAMS_WEBHOOK_URL: "https://teams.example.test/hook",
+      TEAMS_WEBHOOK_TEAM: "eng",
       REALM_JWT_ISSUER: REALM_ISSUER,
       AGENT_CLIENT_MAP: JSON.stringify({ [MAIL_DAG]: MAIL_AGENT }),
       KEYCLOAK_AGENT_CLIENT_CREDENTIALS: JSON.stringify({ [MAIL_AGENT]: { clientId: MAIL_AGENT, clientSecret: "never-sent" } }),

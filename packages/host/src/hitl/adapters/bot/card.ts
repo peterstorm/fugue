@@ -53,7 +53,7 @@ export const buildClosedCard = (outcome: ReviewOutcome): unknown => {
   return adaptiveCard([
     { type: "TextBlock", size: "Large", weight: "Bolder", text: title },
     { type: "TextBlock", wrap: true, text: markdownOf(spans) },
-    { type: "TextBlock", isSubtle: true, wrap: true, text: `run \`${runId}\` · node \`${nodeId}\`` },
+    { type: "TextBlock", isSubtle: true, wrap: true, text: markdownOf(["run ", { code: runId }, " · node ", { code: nodeId }]) },
   ]);
 };
 

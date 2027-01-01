@@ -24,7 +24,7 @@ Closing the review earlier and leaving the TTL alone would have kept the retenti
 ## Consequences
 
 - **A run's data is kept a day longer:** `HITL_RUN_TTL_SEC` plus one day from the last write. A host with a retention limit lowers the setting by a day.
-- **A changed setting applies to runs already waiting.** The deadline is worked out from the setting, not stored with the run. After it is lowered, a review closes earlier than its card said; after it is raised, a run already waiting keeps its old TTL and may be gone, and logged as lost, before the new deadline.
+- **A changed setting applies to runs already waiting.** The deadline is worked out from the setting, not stored with the run. After it is lowered, a review closes earlier than its card said; after it is raised, a run already waiting keeps its old TTL and may be gone, and logged as lost, before the new deadline. *Amended by ADR 0144 (#232):* a parked run stores its effective window, so a changed setting applies to the next review.
 - A run that waited on an older host keeps the TTL it was given there. If nobody decides on it and the setting is unchanged, it still disappears at about the moment its review closes, but the host now logs it.
 - After a rollback, an older host cannot read a run that ended `review-expired`. A poll for it is an error until the record expires. Nothing else is affected.
 - The wait starts again when a run reaches its next review, or comes back to the same one.

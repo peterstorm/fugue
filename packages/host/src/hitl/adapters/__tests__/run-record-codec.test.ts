@@ -75,16 +75,21 @@ describe("parseStoredMeta", () => {
     expect(parsed.error.error).not.toContain("s3cr3t-value");
   });
 
-  it("keeps a review's own deadline; a record from before ADR-0144 has none, and one that is no deadline is refused", () => {
+  it("keeps a review's own deadline and its stored effective window; a record from before ADR-0144 has neither, and one that is no window is refused", () => {
     const status = { kind: "suspended", nodeId: "review" as NodeId, prompt: nonEmptyString("ok?") } as const;
     const withDeadline: RunMetadataFields = { ...FIELDS, status: { ...status, decideWithinMs: asReviewWindowMs(60_000)! } };
     expect<unknown>(parseStoredMeta(encoded(withDeadline))).toEqual(ok(recordedAs(withDeadline)));
+    const withWindow: RunMetadataFields = { ...FIELDS, status: { ...status, decideWithinMs: asReviewWindowMs(60_000)!, reviewWindowMs: asReviewWindowMs(30_000)! } };
+    expect<unknown>(parseStoredMeta(encoded(withWindow))).toEqual(ok(recordedAs(withWindow)));
     expect(encoded({ ...FIELDS, status })).not.toContain("decideWithinMs");
+    expect(encoded({ ...FIELDS, status })).not.toContain("reviewWindowMs");
     expect<unknown>(parseStoredMeta(encoded({ ...FIELDS, status }))).toEqual(ok(recordedAs({ ...FIELDS, status })));
-    for (const decideWithinMs of [0, 1.5, "60000", null]) {
-      const stored = JSON.stringify({ ...JSON.parse(encoded(FIELDS)), status: { ...status, decideWithinMs } });
-      const parsed = parseStoredMeta(stored);
-      expect(parsed.ok ? undefined : parsed.error.kind).toBe("invalid-shape");
+    for (const field of ["decideWithinMs", "reviewWindowMs"] as const) {
+      for (const value of [0, 1.5, "60000", null]) {
+        const stored = JSON.stringify({ ...JSON.parse(encoded(FIELDS)), status: { ...status, [field]: value } });
+        const parsed = parseStoredMeta(stored);
+        expect(parsed.ok ? undefined : parsed.error.kind).toBe("invalid-shape");
+      }
     }
   });
 

@@ -84,6 +84,7 @@ import {
   realmJwtDeps,
   signEntraUserToken,
   signRealmUserToken,
+  TEAM_A,
   TENANT_ID,
   workerHarness,
 } from "./acceptance-world.js";
@@ -268,7 +269,7 @@ const productionNotifiers = (edges: WorldEdges) => {
   const notifier = fanOutNotifier(
     [
       createBotFrameworkNotifier({ connector: bot, conversations, cards }),
-      createWebhookNotifier({ webhookUrl: WEBHOOK_URL, approvalBaseUrl: BASE_URL }, webhook),
+      createWebhookNotifier({ webhookUrl: WEBHOOK_URL, team: TEAM_A, approvalBaseUrl: BASE_URL }, webhook),
     ],
     notifications,
   );

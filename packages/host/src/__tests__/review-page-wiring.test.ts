@@ -5,6 +5,7 @@
 
 import { afterEach, describe, expect, it } from "bun:test";
 import { buildHitlNotifier } from "../host.js";
+import { markTeam } from "../domain/auth.js";
 import { reviewNotificationOf } from "../hitl/adapters/__tests__/fixtures/run-notifications.js";
 import { bootHarness, getAsAdmin, hostOf, REALM_ISSUER } from "./fixtures/boot-harness.js";
 import { fakeInfra, fakeRedis, makeConfig, mkTenant, testLogger } from "./fixtures/host-boot-fakes.js";
@@ -33,7 +34,7 @@ describe("a booted host", () => {
     try {
       for (const env of [PAGE_ENV, {}]) {
         const wired = buildHitlNotifier(
-          { kind: "webhook", webhookUrl: teams.url.href, approvalBaseUrl: "https://fugue.example" },
+          { kind: "webhook", webhookUrl: teams.url.href, team: markTeam("sales"), approvalBaseUrl: "https://fugue.example" },
           { config: makeConfig(env), sharedInfra: fakeInfra(fakeRedis().redis), routedTenant: mkTenant("acme"), logger: testLogger() },
         );
         expect((wired.kind === "wired" ? await wired.notifier.notify(reviewNotificationOf()) : undefined)?.ok).toBe(true);

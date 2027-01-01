@@ -16,6 +16,7 @@ import {
   mkTenant,
   testLogger,
 } from "./fixtures/host-boot-fakes.js";
+import { markTeam } from "../domain/auth.js";
 import { hostErrorMessage } from "./fixtures/host-error-message.js";
 import { fakeCapabilityHandle } from "./fixtures/capability-handle-fake.js";
 
@@ -88,7 +89,7 @@ describe("createHost — HITL reconciliation lifecycle", () => {
     const { base, redis } = redisWithFailingActiveSet();
     const logger = testLogger();
     const booted = await createHost({
-      config: makeConfig({ TEAMS_WEBHOOK_URL: "https://teams.example.test/hook" }),
+      config: makeConfig({ TEAMS_WEBHOOK_URL: "https://teams.example.test/hook", TEAMS_WEBHOOK_TEAM: "acme" }),
       git: fakeGit(),
       loader: fakeLoader(),
       redis: base.port,
@@ -110,7 +111,7 @@ describe("createHost — HITL reconciliation lifecycle", () => {
     const { base, redis } = redisWithFailingActiveSet();
     const logger = testLogger();
     const booted = await createHost({
-      config: makeConfig({ TEAMS_WEBHOOK_URL: "https://teams.example.test/hook" }),
+      config: makeConfig({ TEAMS_WEBHOOK_URL: "https://teams.example.test/hook", TEAMS_WEBHOOK_TEAM: "acme" }),
       git: fakeGit(),
       loader: fakeLoader(),
       redis: base.port,
@@ -158,6 +159,7 @@ describe("createHost — HITL reconciliation lifecycle", () => {
     const booted = await createHost({
       config: makeConfig({
         TEAMS_WEBHOOK_URL: "https://teams.example.test/hook",
+        TEAMS_WEBHOOK_TEAM: "acme",
         HITL_RECONCILE_INTERVAL_MS: "1000",
       }),
       git: fakeGit(),
@@ -201,7 +203,7 @@ describe("createHost — HITL reconciliation lifecycle", () => {
       },
     };
     const booted = await createHost({
-      config: makeConfig({ TEAMS_WEBHOOK_URL: "https://teams.example.test/hook", HITL_RECONCILE_INTERVAL_MS: "1000" }),
+      config: makeConfig({ TEAMS_WEBHOOK_URL: "https://teams.example.test/hook", TEAMS_WEBHOOK_TEAM: "acme", HITL_RECONCILE_INTERVAL_MS: "1000" }),
       git: fakeGit(),
       loader: fakeLoader(),
       redis: base.port,
@@ -301,7 +303,7 @@ describe("createHost — HITL reconciliation lifecycle", () => {
     const queue = lifecycleQueue([]);
     const booted = await createHost({
       // Set after parsing, which takes https only.
-      config: { ...makeConfig({ DRAIN_TIMEOUT_MS: String(drainTimeoutMs) }), TEAMS_WEBHOOK_URL: cards.url.href },
+      config: { ...makeConfig({ DRAIN_TIMEOUT_MS: String(drainTimeoutMs) }), TEAMS_WEBHOOK_URL: cards.url.href, TEAMS_WEBHOOK_TEAM: markTeam("acme") },
       git: fakeGit(),
       loader: { ...fakeLoader(), loadAll: async () => ({ loaded: [loadedOf(dag), loadedOf(openDag)], errors: [] }) },
       redis: base.port,
@@ -425,7 +427,7 @@ describe("createHost — HITL reconciliation lifecycle", () => {
     const events: string[] = [];
     let infrastructureClosed = 0;
     const booted = await createHost({
-      config: makeConfig({ TEAMS_WEBHOOK_URL: "https://teams.example.test/hook" }),
+      config: makeConfig({ TEAMS_WEBHOOK_URL: "https://teams.example.test/hook", TEAMS_WEBHOOK_TEAM: "acme" }),
       git: fakeGit(),
       loader: fakeLoader(),
       redis: base.port,
@@ -476,7 +478,7 @@ describe("createHost — HITL reconciliation lifecycle", () => {
 
     try {
       const booted = await createHost({
-        config: makeConfig({ TEAMS_WEBHOOK_URL: "https://teams.example.test/hook" }),
+        config: makeConfig({ TEAMS_WEBHOOK_URL: "https://teams.example.test/hook", TEAMS_WEBHOOK_TEAM: "acme" }),
         git: fakeGit(),
         loader: fakeLoader(),
         redis: base.port,
@@ -521,6 +523,7 @@ describe("createHost — HITL reconciliation lifecycle", () => {
     const booted = await createHost({
       config: makeConfig({
         TEAMS_WEBHOOK_URL: "https://teams.example.test/hook",
+        TEAMS_WEBHOOK_TEAM: "acme",
         HITL_RECONCILE_INTERVAL_MS: "1000",
       }),
       git: fakeGit(),

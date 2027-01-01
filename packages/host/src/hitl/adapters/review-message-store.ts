@@ -5,8 +5,10 @@
  *   fugue:<tenant>:hitl:<messages>:<runId>␟<nodeId>  →  JSON M[]
  *
  * More than one when a notification was sent again. The keys expire with the
- * run. Every write is conditional on what was read, because a click takes a
- * gate's messages without holding the run's lease. Bound to one `TenantId`, as every HITL store is (FR-013 / SC-001).
+ * run. Every write is conditional on what was read, because a click removes a
+ * gate's message without holding the run's lease. A message stays until its
+ * edit succeeded, so a transient failure retries on the next pass. Bound to one
+ * `TenantId`, as every HITL store is (FR-013 / SC-001).
  */
 
 import { z } from "zod";
@@ -31,7 +33,7 @@ const decode = <M>(schema: z.ZodType<readonly M[]>, raw: string): Result<readonl
   return parsed.success ? ok(parsed.data) : err(internalInvariantViolated("corrupt review messages", { error: parsed.error.message }));
 };
 
-/** Enough to outlast the add and the takes one gate can have in flight. */
+/** Enough to outlast the adds and removals one gate can have in flight. */
 const WRITE_ATTEMPTS = 3;
 
 /** `write` is given the stored bytes and says whether they still stood; when they did not, it starts over from the new ones. */
@@ -78,9 +80,23 @@ export const createRedisReviewMessageStore = <M>(
       });
       return added.ok ? ok(undefined) : added;
     },
-    take: (gate) => {
+    list: async (gate) => {
+      const stored = await guarded.get(keyOf(gate));
+      if (!stored.ok) return stored;
+      return stored.value === null ? ok([]) : decode(schema, stored.value);
+    },
+    remove: async (gate, matches) => {
       const key = keyOf(gate);
-      return replacing(guarded, schema, key, async (raw) => (raw === null ? ok(true) : guarded.compareAndDelete(key, raw)));
+      const removed = await replacing(guarded, schema, key, async (raw, kept) => {
+        if (raw === null) return ok(true);
+        const next = kept.filter((message) => !matches(message));
+        if (next.length === kept.length) return ok(true);
+        return next.length === 0
+          ? guarded.compareAndDelete(key, raw)
+          : guarded.setIfValue(key, raw, key, JSON.stringify(next), { expiresInSec: ttlSec });
+      });
+      if (!removed.ok) return err(removed.error);
+      return ok(undefined);
     },
   };
 };

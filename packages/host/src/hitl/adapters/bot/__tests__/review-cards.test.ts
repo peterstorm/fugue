@@ -12,7 +12,7 @@ import type { HostError } from "../../../../domain/host-error.js";
 import type { RedisPort } from "../../../../ports.js";
 import { buildDecidedCard } from "../card.js";
 import type { ReviewGate, ShownDecision } from "../../review-outcome.js";
-import type { PostedMessage, ReviewCardStorePort } from "../ports.js";
+import type { MessageEditPort, PostedMessage, ReviewCardStorePort } from "../ports.js";
 import { createRedisReviewCardStore } from "../review-card-store.js";
 import { createReviewCards } from "../review-cards.js";
 import { postedMessage, recordingEdits, reviewCardsOver, tenantOf, warningLogger } from "./fixtures/review-cards.js";
@@ -29,13 +29,18 @@ const down = async () => err(DOWN);
 const storeOver = (redis = createMemoryRedis(), tenant = "tenant-a") => createRedisReviewCardStore(redis.port, tenantOf(tenant), { ttlSec: 600 });
 
 describe("the review card store", () => {
-  it("takes back every message kept for a gate, in order, once", async () => {
+  it("lists every message kept for a gate, in order, and removes only the ones a filter names", async () => {
     const store = storeOver();
-    expect(await store.take(GATE)).toEqual(ok([]));
+    expect(await store.list(GATE)).toEqual(ok([]));
     await store.add(GATE, FIRST);
     await store.add(GATE, SECOND);
-    expect(await store.take(GATE)).toEqual(ok([FIRST, SECOND]));
-    expect(await store.take(GATE)).toEqual(ok([]));
+    expect(await store.list(GATE)).toEqual(ok([FIRST, SECOND]));
+    expect(await store.remove(GATE, (message) => message.messageId === FIRST.messageId)).toEqual(ok(undefined));
+    expect(await store.list(GATE)).toEqual(ok([SECOND]));
+    expect(await store.remove(GATE, (message) => message.messageId === FIRST.messageId)).toEqual(ok(undefined));
+    expect(await store.list(GATE)).toEqual(ok([SECOND]));
+    expect(await store.remove(GATE, (message) => message.messageId === SECOND.messageId)).toEqual(ok(undefined));
+    expect(await store.list(GATE)).toEqual(ok([]));
   });
 
   it("keeps each gate, run and tenant apart, and expires with the run", async () => {
@@ -44,9 +49,9 @@ describe("the review card store", () => {
     await store.add(GATE, FIRST);
     expect(redis.keys()).toEqual([KEY]);
     expect(redis.ttlSecOf(KEY)).toBe(600);
-    for (const other of [gateOf("run-1", "review-2"), gateOf("run-2", "review")]) expect(await store.take(other)).toEqual(ok([]));
-    expect(await storeOver(redis, "tenant-b").take(GATE)).toEqual(ok([]));
-    expect(await store.take(GATE)).toEqual(ok([FIRST]));
+    for (const other of [gateOf("run-1", "review-2"), gateOf("run-2", "review")]) expect(await store.list(other)).toEqual(ok([]));
+    expect(await storeOver(redis, "tenant-b").list(GATE)).toEqual(ok([]));
+    expect(await store.list(GATE)).toEqual(ok([FIRST]));
   });
 
   /** A store whose first `times` reads of `redis` are each followed by another caller, before it uses the answer. */
@@ -60,23 +65,26 @@ describe("the review card store", () => {
     return createRedisReviewCardStore({ ...redis.port, get }, tenantOf("tenant-a"), { ttlSec: 600 });
   };
 
-  it("a card kept while the gate's cards are being taken is taken with them, once", async () => {
+  it("a card kept while the gate's cards are being removed is kept, and the removal leaves it", async () => {
     const redis = createMemoryRedis();
     const other = storeOver(redis);
     await other.add(GATE, FIRST);
-    expect(await interruptedStore(redis, () => other.add(GATE, SECOND)).take(GATE)).toEqual(ok([FIRST, SECOND]));
-    expect(await other.take(GATE)).toEqual(ok([]));
+    expect(await interruptedStore(redis, () => other.add(GATE, SECOND)).remove(GATE, (message) => message.messageId === FIRST.messageId)).toEqual(ok(undefined));
+    expect(await other.list(GATE)).toEqual(ok([SECOND]));
   });
 
-  it("two takers at once: one gets the messages, the other none", async () => {
+  it("two removers at once: both messages are removed and neither removal is lost", async () => {
     const redis = createMemoryRedis();
     const other = storeOver(redis);
     await other.add(GATE, FIRST);
-    expect(await interruptedStore(redis, async () => expect(await other.take(GATE)).toEqual(ok([FIRST]))).take(GATE)).toEqual(ok([]));
+    await other.add(GATE, SECOND);
+    expect(await interruptedStore(redis, async () => expect(await other.remove(GATE, (message) => message.messageId === SECOND.messageId)).toEqual(ok(undefined)))
+      .remove(GATE, (message) => message.messageId === FIRST.messageId)).toEqual(ok(undefined));
+    expect(await other.list(GATE)).toEqual(ok([]));
   });
 
   it.each([
-    ["taken", [FIRST], (other: ReviewCardStorePort) => other.take(GATE), [SECOND]],
+    ["removed", [FIRST], (other: ReviewCardStorePort) => other.remove(GATE, (message) => message.messageId === FIRST.messageId), [SECOND]],
     ["first kept", [], (other: ReviewCardStorePort) => other.add(GATE, FIRST), [FIRST, SECOND]],
     ["added to", [FIRST], (other: ReviewCardStorePort) => other.add(GATE, THIRD), [FIRST, THIRD, SECOND]],
   ])("an add whose gate's cards are %s meanwhile starts over, bringing back none and losing none", async (_label, before, meanwhile, after) => {
@@ -85,16 +93,16 @@ describe("the review card store", () => {
     for (const message of before) await other.add(GATE, message);
     expect(await interruptedStore(redis, () => meanwhile(other)).add(GATE, SECOND)).toEqual(ok(undefined));
     expect(redis.ttlSecOf(KEY)).toBe(600);
-    expect(await other.take(GATE)).toEqual(ok(after));
+    expect(await other.list(GATE)).toEqual(ok(after));
   });
 
   it("gives up as an error, having written nothing, when the gate's cards keep changing", async () => {
     const redis = createMemoryRedis();
     const other = storeOver(redis);
     await other.add(GATE, SECOND);
-    const taken = await interruptedStore(redis, () => other.add(GATE, FIRST), Infinity).take(GATE);
-    expect(!taken.ok && taken.error.kind).toBe("redis-unavailable");
-    expect(await other.take(GATE)).toEqual(ok([SECOND, FIRST, FIRST, FIRST]));
+    const removed = await interruptedStore(redis, () => other.add(GATE, FIRST), Infinity).remove(GATE, (message) => message.messageId === SECOND.messageId);
+    expect(!removed.ok && removed.error.kind).toBe("redis-unavailable");
+    expect(await other.list(GATE)).toEqual(ok([SECOND, FIRST, FIRST, FIRST]));
   });
 
   it.each([
@@ -108,20 +116,30 @@ describe("the review card store", () => {
     const added = await storeOver(redis).add(GATE, SECOND);
     expect(!added.ok && added.error.kind).toBe("internal-invariant-violated");
     expect(redis.value(KEY)).toBe(stored);
-    const taken = await storeOver(redis).take(GATE);
-    expect(!taken.ok && taken.error.kind).toBe("internal-invariant-violated");
+    const listed = await storeOver(redis).list(GATE);
+    expect(!listed.ok && listed.error.kind).toBe("internal-invariant-violated");
+    const removed = await storeOver(redis).remove(GATE, () => true);
+    expect(!removed.ok && removed.error.kind).toBe("internal-invariant-violated");
+    expect(redis.value(KEY)).toBe(stored);
   });
 
   it.each([
     ["an add's read", { get: down }, "add"],
     ["an add's write", { setIfValue: down }, "add"],
-    ["a take's read", { get: down }, "take"],
-    ["a take's delete", { compareAndDelete: down }, "take"],
-  ] as const)("a Redis failure of %s is the store's error", async (_label, broken, act) => {
+    ["a list's read", { get: down }, "list"],
+    ["a remove's read", { get: down }, "remove"],
+    ["a remove's delete", { compareAndDelete: down }, "remove"],
+    ["a remove's write", { setIfValue: down }, "remove"],
+  ] as const)("a Redis failure of %s is the store's error", async (label, broken, act) => {
     const redis = createMemoryRedis();
     await storeOver(redis).add(GATE, FIRST);
+    if (label === "a remove's write") await storeOver(redis).add(GATE, SECOND);
     const store = createRedisReviewCardStore({ ...redis.port, ...broken }, tenantOf("tenant-a"), { ttlSec: 600 });
-    expect<unknown>(act === "add" ? await store.add(GATE, SECOND) : await store.take(GATE)).toEqual(err(DOWN));
+    let result: unknown;
+    if (act === "add") result = await store.add(GATE, SECOND);
+    else if (act === "list") result = await store.list(GATE);
+    else result = await store.remove(GATE, (message) => message.messageId === FIRST.messageId);
+    expect<unknown>(result).toEqual(err(DOWN));
   });
 });
 
@@ -132,6 +150,8 @@ const cardMessageOf = (decision: ShownDecision) => ({
 });
 const STILL_OPEN = "hitl/bot: a finished review's card still looks open in Teams";
 const NOT_KEPT = "hitl/bot: the review card was posted, but only a click on it will update it";
+const STILL_KEPT = "hitl/bot: a finished review's card was updated, but it is still kept for a later update";
+const DOWN_STORE: ReviewCardStorePort = { add: down, list: down, remove: down };
 
 describe("showing a decision on its review cards", () => {
   it("replaces every card posted for the gate, a notification sent twice included, and leaves other gates' alone", async () => {
@@ -177,6 +197,47 @@ describe("showing a decision on its review cards", () => {
     const card = JSON.stringify(buildDecidedCard({ ...GATE, action, by: "Alice" }));
     expect(card).toContain(JSON.stringify(outcome));
     expect(card).not.toContain("secret");
+  });
+
+  it("keeps a card whose edit failed, so the next pass changes it, and forgets the ones that succeeded", async () => {
+    const { logger, warnings } = warningLogger();
+    const redis = createMemoryRedis();
+    const store = createRedisReviewCardStore(redis.port, tenantOf("tenant-a"), { ttlSec: 600 });
+    let failFirst = true;
+    const edited: PostedMessage[] = [];
+    const messages: MessageEditPort = {
+      editMessage: async (message: PostedMessage) => {
+        edited.push(message);
+        if (failFirst && message.messageId === FIRST.messageId) {
+          failFirst = false;
+          return err({ kind: "notification-failed", operation: "bot edit HTTP 429" });
+        }
+        return ok(undefined);
+      },
+    };
+    const cards = createReviewCards({ store, messages, logger });
+    await cards.keep(GATE, FIRST);
+    await cards.keep(GATE, SECOND);
+    await cards.showDecision(DECISION);
+    expect(edited).toEqual([FIRST, SECOND]);
+    expect(warnings).toEqual([{ message: STILL_OPEN, data: { ...GATE, cause: expect.stringContaining("429") } }]);
+    expect(await store.list(GATE)).toEqual(ok([FIRST]));
+
+    await cards.showDecision(DECISION);
+    expect(edited).toEqual([FIRST, SECOND, FIRST]);
+    expect(await store.list(GATE)).toEqual(ok([]));
+  });
+
+  it("logs a card it changed but could not forget, and keeps it for a later update", async () => {
+    const { logger, warnings } = warningLogger();
+    const { edits, messages } = recordingEdits();
+    const store = { ...createRedisReviewCardStore(createMemoryRedis().port, tenantOf("tenant-a"), { ttlSec: 600 }), remove: down };
+    const cards = createReviewCards({ store, messages, logger });
+    await cards.keep(GATE, FIRST);
+    await cards.showDecision(DECISION);
+    expect(edits.map((edit) => edit.message)).toEqual([FIRST]);
+    expect(warnings).toEqual([{ message: STILL_KEPT, data: { ...GATE, cause: expect.stringContaining("test") } }]);
+    expect(await store.list(GATE)).toEqual(ok([FIRST]));
   });
 
   it("logs each card it could not change, and still changes the others", async () => {
@@ -228,14 +289,14 @@ describe("showing a decision on its review cards", () => {
 
   it("logs a click it could not finish", async () => {
     const { logger, warnings } = warningLogger();
-    await createReviewCards({ store: { add: down, take: down }, messages: recordingEdits().messages, logger }).finishClick(DECISION);
+    await createReviewCards({ store: DOWN_STORE, messages: recordingEdits().messages, logger }).finishClick(DECISION);
     expect(warnings).toEqual([{ message: STILL_OPEN, data: { ...GATE, cause: expect.stringContaining("test") } }]);
   });
 
   it("changes the clicked card even when the kept ones cannot be read, and logs that", async () => {
     const { logger, warnings } = warningLogger();
     const { edits, messages } = recordingEdits();
-    const cards = createReviewCards({ store: { add: down, take: down }, messages, logger });
+    const cards = createReviewCards({ store: DOWN_STORE, messages, logger });
     await cards.showDecision(DECISION, FIRST);
     expect(edits.map((e) => e.message)).toEqual([FIRST]);
     expect(warnings).toEqual([{ message: STILL_OPEN, data: { ...GATE, cause: expect.stringContaining("test") } }]);
@@ -243,7 +304,7 @@ describe("showing a decision on its review cards", () => {
 
   it("logs a posted card it could not keep: Teams named no message, or the store failed", async () => {
     const { logger, warnings } = warningLogger();
-    const cards = createReviewCards({ store: { add: down, take: down }, messages: recordingEdits().messages, logger });
+    const cards = createReviewCards({ store: DOWN_STORE, messages: recordingEdits().messages, logger });
     await cards.keep(GATE, undefined);
     await cards.keep(GATE, FIRST);
     expect(warnings).toEqual([

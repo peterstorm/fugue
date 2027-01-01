@@ -10,11 +10,14 @@ in how the review is delivered and how the decision comes back.
 
 | Transport | Delivery | Decision | Setup |
 |---|---|---|---|
-| **Webhook** (smoke-test) | Incoming Webhook posts an Adaptive Card | Card **deep-links out** to the run's review endpoint; approval is `POST /runs/<id>/approve` | Just a webhook URL |
+| **Webhook** (smoke-test) | Incoming Webhook posts an Adaptive Card | Card **deep-links out** to the run's review endpoint; approval is `POST /runs/<id>/approve` | A webhook URL and its owning team |
 | **Bot Framework** (in-Teams) | Bot posts a card proactively | **Approve/Reject buttons inside Teams** | Azure Bot + app manifest |
 
 The Bot Framework transport is selected when `BOT_APP_ID` and its credential
 (`BOT_APP_CERTIFICATE_PATH` or `BOT_APP_PASSWORD`) are set; it takes precedence over `TEAMS_WEBHOOK_URL`.
+A webhook channel belongs to one team: `TEAMS_WEBHOOK_TEAM` is required with
+`TEAMS_WEBHOOK_URL`, and a card for any other team is refused rather than posted
+to the same channel (#232).
 
 ## Run lifecycle
 
@@ -50,7 +53,8 @@ Three ways a reviewed run can end without completing:
   shorter time its gate asks for (`decideWithinMs`, ADR-0144). Its card says how long. Then the run ends: the status is `failed` with kind `review-expired`, the team's review
   channel gets a message, and a bot's card loses its buttons (ADR-0137). Nothing after the review
   has run. Start the run again if it is still wanted. The host ends it at its next sweep, so up to
-  `HITL_RECONCILE_INTERVAL_MS` late, and a decision made before that still counts.
+  `HITL_RECONCILE_INTERVAL_MS` late; a decision made before `openUntil` still counts however late
+  the sweep, and one made at or after it is refused as not pending (#232).
 
 An approval can come days after the output was made. If a later step acts on something that may have
 changed since, let that step check it.
@@ -104,6 +108,7 @@ gate, and with neither to the current gate.
 | Env var | Required | Purpose |
 |---|---|---|
 | `TEAMS_WEBHOOK_URL` | webhook transport | Incoming Webhook (Workflows) URL |
+| `TEAMS_WEBHOOK_TEAM` | webhook transport | The one owning team this channel posts for; another team's cards are refused. Required with `TEAMS_WEBHOOK_URL` |
 | `HITL_APPROVAL_BASE_URL` | webhook transport | Public host URL for the card's deep-link to the run's review endpoint (`<base>/runs/<id>/review`; a re-authorization or failure notice links to `<base>/runs/<id>`); approval is `POST <base>/runs/<id>/approve` |
 | `REVIEW_PAGE_CLIENT_ID` | optional | The realm client of the [review page](#the-review-page). Requires `REALM_JWT_ISSUER` and `HITL_APPROVAL_BASE_URL`, both https (http only on localhost). Single-tenant hosts only |
 | `BOT_APP_ID` | bot transport | Azure Bot / Entra app (client) id |
@@ -252,8 +257,11 @@ A team has one review channel: the first one the bot is added to.
   through a webhook does not change. One made in Teams shows the clicker's name, or their
   Entra object id if the host stopped before the click had changed the card. One made over HTTP or on the review page shows the approver's verified
   identity, such as `realm user <subject>`, once the run resumes.
-- If the edit fails, the decision stands, the card looks open, and the host logs why. A
-  click on such a card says that the review is over.
+- If the edit fails, the decision stands, the card looks open, the host logs why, and the
+  card stays known so a later pass tries again. A click on such a card says that the review
+  is over.
+- Text a DAG or a downstream error supplies is escaped for Adaptive Card Markdown: it renders
+  as written, never as a link or formatting (#232).
 - **After upgrading,** a card the old version posted keeps its buttons when it is decided
   outside Teams: the host does not know which message it is.
 - A double-click / double-approval cannot double-run side-effecting nodes — a

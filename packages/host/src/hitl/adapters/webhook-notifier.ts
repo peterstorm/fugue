@@ -11,6 +11,7 @@
 import { ok, err, safeErrorMessage } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import { match } from "ts-pattern";
+import type { Team } from "../../domain/auth.js";
 import type { HostError } from "../../domain/host-error.js";
 import type { HumanReviewNotifierPort } from "../ports.js";
 import type { RunNotification } from "../types.js";
@@ -25,6 +26,8 @@ export interface WebhookHttp {
 
 interface WebhookNotifierConfig {
   readonly webhookUrl: string;
+  /** The one owning team this channel belongs to; another team's cards are refused before they are built or posted (#232). */
+  readonly team: Team;
   /** Base URL of the host, e.g. `https://fugue.example.com`; a review card links to `<approvalBaseUrl>/runs/<runId>/review`, a notice to `<approvalBaseUrl>/runs/<runId>`. */
   readonly approvalBaseUrl: string;
   /** When present, a review card links there instead. */
@@ -58,6 +61,13 @@ export const createWebhookNotifier = (
   http: WebhookHttp,
 ): HumanReviewNotifierPort => ({
   async notify(notification): Promise<Result<void, HostError>> {
+    // Fail closed: one Incoming Webhook reaches one channel, never another team's (#232).
+    if (notification.ownerTeam !== config.team) {
+      return err({
+        kind: "notification-failed",
+        operation: `Teams webhook: owning team '${notification.ownerTeam}' is not the team this webhook belongs to`,
+      });
+    }
     // Card build inside the try: a hostile output that still throws maps to `notification-failed`.
     let body: string;
     try {

@@ -37,6 +37,16 @@ describe("the review window (ADR-0137)", () => {
     }));
   });
 
+  it("a stored effective window is the one enforced, whatever host window is configured now (ADR-0144, amended)", async () => {
+    await fc.assert(fc.property(parkedAt, windowSec, gateWindow, (updatedAtMs, sec, reviewWindowMs) => {
+      const status = { ...SUSPENDED, reviewWindowMs };
+      const host = durationOfSeconds(sec);
+      expect<number>(reviewClosesAt({ status, updatedAtMs }, host)).toBe(updatedAtMs + reviewWindowMs);
+      expect(reviewWindowClosed({ status, updatedAtMs }, host, epochMsOf(updatedAtMs + reviewWindowMs - 1))).toBe(false);
+      expect(reviewWindowClosed({ status, updatedAtMs }, host, epochMsOf(updatedAtMs + reviewWindowMs))).toBe(true);
+    }));
+  });
+
   it("concerns only a run waiting for a review", async () => {
     const others: readonly RunStatus[] = [
       { kind: "queued" }, { kind: "running" }, { kind: "completed", output: null },

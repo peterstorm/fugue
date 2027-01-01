@@ -236,6 +236,14 @@ describe("HostConfigSchema", () => {
     expect(result.ok).toBe(true);
   });
 
+  it("reads TEAMS_WEBHOOK_TEAM canonically and rejects TEAMS_WEBHOOK_URL without it (#232)", () => {
+    const withTeam = parseHostConfig({ ...validEnv, TEAMS_WEBHOOK_URL: "https://hook.example/x", TEAMS_WEBHOOK_TEAM: "Sales" });
+    if (!withTeam.ok) throw new Error(JSON.stringify(withTeam.error));
+    expect(withTeam.value.TEAMS_WEBHOOK_TEAM).toBe(markTeam("sales"));
+    const refused = parseHostConfig({ ...validEnv, TEAMS_WEBHOOK_URL: "https://hook.example/x" });
+    expect(refused.ok ? "" : hostErrorMessage(refused.error)).toContain("TEAMS_WEBHOOK_TEAM: Required when TEAMS_WEBHOOK_URL is set");
+  });
+
   it("rejects an http BOT_TOKEN_URL (the app password is POSTed there)", () => {
     const result = parseHostConfig({ ...validEnv, BOT_TOKEN_URL: "http://login.example.com/token" });
     expect(result.ok).toBe(false);
@@ -772,7 +780,7 @@ describe("HostConfigSchema", () => {
     ["a token that is none", { HITL_TELEGRAM_BOT_TOKEN: "AAsecret" }, "HITL_TELEGRAM_BOT_TOKEN: must be the token BotFather gave"],
     ["a chat id as text", { HITL_TELEGRAM_CHATS: '{"sales": "42"}' }, "HITL_TELEGRAM_CHATS: HITL_TELEGRAM_CHATS must be a JSON object of team id → numeric chat id"],
     ["no approvers", { HITL_TELEGRAM_APPROVERS: undefined }, "HITL_TELEGRAM_APPROVERS: Required for reviews in Telegram"],
-    ["a Teams webhook too", { TEAMS_WEBHOOK_URL: "https://hook.example/x" }, "HITL_TELEGRAM_BOT_TOKEN: Must not be set together with BOT_APP_ID or TEAMS_WEBHOOK_URL"],
+    ["a Teams webhook too", { TEAMS_WEBHOOK_URL: "https://hook.example/x", TEAMS_WEBHOOK_TEAM: "sales" }, "HITL_TELEGRAM_BOT_TOKEN: Must not be set together with BOT_APP_ID or TEAMS_WEBHOOK_URL"],
     ["a tenant's worker", { TENANT_ID: "acme", FUGUE_SECRETS_REF: "x" }, "HITL_TELEGRAM_BOT_TOKEN: reviews in Telegram work on a single-tenant host only"],
   ])("REJECTS at boot Telegram settings with %s, never echoing the token", (_case, env, message) => {
     const refused = parseHostConfig({ ...validEnv, ...TELEGRAM_ENV, ...env });
@@ -789,7 +797,7 @@ describe("HostConfigSchema", () => {
 
   it.each([
     ["a Teams bot", { BOT_APP_ID: "aaaaaaaa-0000-4000-8000-00000000000b", BOT_APP_PASSWORD: "pw" }],
-    ["a Teams webhook", { TEAMS_WEBHOOK_URL: "https://hook.example/x" }],
+    ["a Teams webhook", { TEAMS_WEBHOOK_URL: "https://hook.example/x", TEAMS_WEBHOOK_TEAM: "sales" }],
     ["Telegram", TELEGRAM_ENV],
   ])("REJECTS at boot HITL_REVIEWS_VIA_API beside %s, which is accepted without it", (_case, env) => {
     const refused = parseHostConfig({ ...validEnv, ...env, HITL_REVIEWS_VIA_API: "true" });

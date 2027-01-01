@@ -55,6 +55,7 @@ const decideAtRun = async (
   decidedAtMs: EpochMs,
 ): Promise<Result<AttemptResolution, HostError>> => {
   if (attempt.kind === "unauthorized") return ok({ outcome: "unauthorized", attempt, view });
+  if ("openUntil" in view && decidedAtMs >= view.openUntil) return ok({ outcome: "not-pending", attempt, view });
   const nodeId = gateNodeOf(attempt.gate, view);
   if (nodeId === undefined) return ok({ outcome: "not-pending", attempt, view });
   const resolved = await ctx.decisions.resolvePending(runId, nodeId, decisionOf(attempt, decidedAtMs), attempt.gate.kind === "opening" ? attempt.gate.opening : undefined);

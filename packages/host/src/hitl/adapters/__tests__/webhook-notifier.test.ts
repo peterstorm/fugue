@@ -4,7 +4,7 @@
 // notice card (AD-13) built from the same shared body as the bot transport.
 
 import { describe, it, expect } from "bun:test";
-import type { AgentClientId } from "../../../domain/auth.js";
+import { markTeam, type AgentClientId } from "../../../domain/auth.js";
 import type { DelegatedAudienceAnswer } from "../../../domain/delegated-custody-contract.js";
 import type { DelegatedScope, EntraClientId, EntraObjectId, EntraTenantId, RealmSubject } from "../../../domain/run-authority-contract.js";
 import type { ReauthorizationNotice, ReviewNotification, RunFailedNotice } from "../../types.js";
@@ -77,7 +77,7 @@ describe("webhook notifier — card payload", () => {
 });
 
 describe("webhook notifier — POST + status mapping", () => {
-  const cfg = { webhookUrl: "https://teams.example.com/hook", approvalBaseUrl: "https://fugue.example.com" };
+  const cfg = { webhookUrl: "https://teams.example.com/hook", team: markTeam("sales"), approvalBaseUrl: "https://fugue.example.com" };
 
   it("POSTs the card to the webhook URL and returns ok on 2xx", async () => {
     const calls: { url: string; body: string }[] = [];
@@ -99,6 +99,17 @@ describe("webhook notifier — POST + status mapping", () => {
       expect(res.error.kind).toBe("notification-failed");
       expect("operation" in res.error && res.error.operation).toContain("429");
     }
+  });
+
+  it("refuses another team's card before building or posting it (fail closed)", async () => {
+    const calls: string[] = [];
+    const http: WebhookHttp = { post: async (url) => { calls.push(url); return { status: 200 }; } };
+    const res = await createWebhookNotifier(cfg, http).notify({ ...notification, ownerTeam: markTeam("ops") });
+    expect(res).toEqual({
+      ok: false,
+      error: { kind: "notification-failed", operation: "Teams webhook: owning team 'ops' is not the team this webhook belongs to" },
+    });
+    expect(calls).toEqual([]);
   });
 
   it("maps a transport rejection to notification-failed (never throws)", async () => {
@@ -182,7 +193,7 @@ describe("webhook notifier — the re-authorization notice (AS-034)", () => {
     const bodies: string[] = [];
     const http: WebhookHttp = { post: async (_url, body) => { bodies.push(body); return { status: 200 }; } };
     const res = await createWebhookNotifier(
-      { webhookUrl: "https://teams.example.com/hook", approvalBaseUrl: "https://fugue.example.com" },
+      { webhookUrl: "https://teams.example.com/hook", team: markTeam("sales"), approvalBaseUrl: "https://fugue.example.com" },
       http,
     ).notify(reauthorizationNoticeOf(NAMED_AUDIENCE));
     expect(res.ok).toBe(true);

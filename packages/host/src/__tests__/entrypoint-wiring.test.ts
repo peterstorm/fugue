@@ -501,7 +501,7 @@ describe("createHost broker-LLM composition", () => {
     const logger = testLogger();
     socketPath = join(tmpdir(), `fugue-hitl-noqueue-${crypto.randomUUID()}.sock`);
     const booted = await createHost({
-      config: makeConfig({ TEAMS_WEBHOOK_URL: "https://example.invalid/hook" }),
+      config: makeConfig({ TEAMS_WEBHOOK_URL: "https://example.invalid/hook", TEAMS_WEBHOOK_TEAM: "acme" }),
       git: fakeGit(),
       loader: fakeLoader(),
       redis: redis.port,

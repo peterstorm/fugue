@@ -1888,7 +1888,7 @@ describe("HITL run service — a review nobody decides in time (ADR-0137)", () =
   it("closes at the deadline its gate asked for, which the status and the reviewer's read name (ADR-0144)", async () => {
     const decideWithinMs = asReviewWindowMs(60_000)!;
     const { runId, status, sweepAt, service } = await parked({ executor: realExecutor(twoWaveDag(), { decideWithinMs }) });
-    expect(status()).toMatchObject({ kind: "suspended", decideWithinMs });
+    expect(status()).toMatchObject({ kind: "suspended", decideWithinMs, reviewWindowMs: decideWithinMs });
     expect(await service.getRun(runId)).toMatchObject({ ok: true, value: { openUntil: 61_000 } });
     expect(await service.readReview(runId, ADMIN_IDENTITY)).toMatchObject({ value: { review: { openUntil: 61_000 } } });
     expect(await service.listOpenReviews(ADMIN_IDENTITY)).toMatchObject({ value: [{ openUntil: 61_000 }] });
@@ -1914,17 +1914,31 @@ describe("HITL run service — a review nobody decides in time (ADR-0137)", () =
     expect(await late.service.decide(late.runId, REVIEW, { kind: "approve" })).toMatchObject({ value: { outcome: "not-pending" } });
   });
 
-  it.each([
-    ["while the review was open", 1_000],
-    ["after its window passed, but before the host closed it", CLOSES_AT + 1],
-  ])("a decision made %s still counts, however late the run gets to it", async (_when, decidedAt) => {
+  it("a decision made while the review was open still counts, however late the run gets to it", async () => {
     const { runId, status, setNow, sweepAt, service, queue, notif } = await parked();
-    setNow(decidedAt);
+    setNow(1_000);
     expect(await service.decide(runId, REVIEW, { kind: "approve" })).toMatchObject({ value: { outcome: "accepted" } });
     queue.pending.length = 0; // its wakeup is lost
     await sweepAt(CLOSES_AT * 2);
     expect(status()?.kind).toBe("completed");
     expect(notif.failed).toEqual([]);
+  });
+
+  it("a decision at or after its window's end is not-pending, even before the sweep, and changes nothing (#232)", async () => {
+    for (const at of [CLOSES_AT, CLOSES_AT + 1]) {
+      const { runId, status, setNow, service, queue, notif } = await parked();
+      setNow(at);
+      expect(await service.decide(runId, REVIEW, { kind: "approve" })).toMatchObject({ ok: true, value: { outcome: "not-pending" } });
+      expect(status()?.kind).toBe("suspended");
+      expect(queue.pending).toEqual([]);
+      expect(notif.failed).toEqual([]);
+    }
+  });
+
+  it("reading the review at or after its window's end is not-pending, and audits no read (#232)", async () => {
+    const { runId, setNow, service } = await parked();
+    setNow(CLOSES_AT);
+    expect(await service.readReview(runId, ADMIN_IDENTITY)).toMatchObject({ ok: true, value: { outcome: "not-pending" } });
   });
 
   it("a gate that cannot be closed, and a run that cannot be settled, are left for the next pass, which ends it", async () => {
