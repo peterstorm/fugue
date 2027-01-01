@@ -37,7 +37,7 @@ import type { Result } from "@fuguejs/framework";
 import { createSupervisor } from "../../supervisor/supervisor.js";
 import type { AuthDeps, AdmissionPort, SupervisorDeps } from "../../supervisor/supervisor.js";
 import type { UdsTransport } from "../../supervisor/uds-proxy.js";
-import { TENANT_HEADER_NAME } from "../../domain/tenant-header.js";
+import { deriveWorkerHmacKey, TENANT_HEADER_NAME } from "../../domain/tenant-header.js";
 import { verifyTenantHeader } from "../../domain/tenant-header.js";
 import { markTenant } from "../../domain/tenant.js";
 import type { TenantId, TenantRegistryView } from "../../domain/tenant.js";
@@ -129,7 +129,7 @@ describe("Integration — runtime onboarding e2e (SC-004, FR-036, US1)", () => {
       const tenant = socketPath.slice(`${UDS_DIR}/`.length, -".sock".length);
       const header = req.headers.get(TENANT_HEADER_NAME);
       stampedTenant = tenant;
-      stampedHeaderValid = !!header && verifyTenantHeader(KEY, tid(tenant), header).kind === "ok";
+      stampedHeaderValid = !!header && verifyTenantHeader(deriveWorkerHmacKey(KEY, tid(tenant)), tid(tenant), header).kind === "ok";
       return ok(new Response(JSON.stringify({ runId: `run-${tenant}` }), {
         status: 200,
         headers: { "Content-Type": "application/json" },

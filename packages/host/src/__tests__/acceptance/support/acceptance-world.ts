@@ -52,7 +52,7 @@ import { KEYED_TOKEN_POSTURE } from "../../fixtures/team-token.js";
 import { markTenant } from "../../../domain/tenant.js";
 import type { Tenant, TenantId } from "../../../domain/tenant.js";
 import { tenantId as parseTenantId } from "../../../domain/tenant-id.js";
-import { TENANT_HEADER_NAME, verifyTenantHeader } from "../../../domain/tenant-header.js";
+import { deriveWorkerHmacKey, TENANT_HEADER_NAME, verifyTenantHeader } from "../../../domain/tenant-header.js";
 import { canonicalTeam, formatToken } from "../../../domain/auth.js";
 import type { AuthenticatedUser, Team } from "../../../domain/auth.js";
 import { epochMsOf } from "../../../domain/duration.js";
@@ -600,7 +600,9 @@ export const workerHarness = ({ seams, hostState, logger, auth, routes }: Worker
 export const tenantCheckedWorker =
   (app: { readonly fetch: (req: Request) => Response | Promise<Response> }) =>
   (req: Request): Response | Promise<Response> => {
-    const outcome = verifyTenantHeader(SUPERVISOR_HMAC_KEY, TENANT_ID, req.headers.get(TENANT_HEADER_NAME) ?? undefined);
+    // The worker holds the key derived for its tenant, never the supervisor's master key (#229).
+    const workerKey = deriveWorkerHmacKey(SUPERVISOR_HMAC_KEY, TENANT_ID);
+    const outcome = verifyTenantHeader(workerKey, TENANT_ID, req.headers.get(TENANT_HEADER_NAME) ?? undefined);
     if (outcome.kind === "ok") return app.fetch(req);
     const status = outcome.kind === "absent" || outcome.kind === "malformed" ? 401 : 403;
     return new Response(JSON.stringify({ error: "tenant principal verification failed", reason: outcome.kind }), {

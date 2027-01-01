@@ -52,16 +52,98 @@ describe("buildWorkerSpawn — mandatory per-worker bindings", () => {
   });
 });
 
-describe("buildWorkerSpawn — inherited env", () => {
-  test("forwards inherited platform config and drops undefined values", () => {
+describe("buildWorkerSpawn — inherited env & secret isolation (#229)", () => {
+  test("strips supervisor-only secrets (ADMIN_TOKEN, bootstrap rosters/tokens, SUPERVISOR_*) while forwarding safe platform config", () => {
     const plan = buildWorkerSpawn(spec(), {
       REDIS_URL: "redis://localhost:6379",
-      ADMIN_TOKEN: "tok",
+      REALM_JWT_ISSUER: "https://idp.example.com/realms/main",
+      ADMIN_TOKEN: "super-secret-admin-token",
+      TENANTS_BOOTSTRAP: '[{"id":"victim"}]',
+      TENANTS_BOOTSTRAP_PATH: "/etc/fugue/tenants.json",
+      TEAM_TOKENS_BOOTSTRAP: '[{"team":"victim","token":"fug_secret"}]',
+      TEAM_TOKENS_BOOTSTRAP_PATH: "/etc/fugue/tokens.json",
+      SUPERVISOR_REDIS_ACL_ENABLED: "true",
+      SUPERVISOR_MAX_LIVE_WORKERS: "10",
       UNSET: undefined,
     });
     expect(plan.env.REDIS_URL).toBe("redis://localhost:6379");
-    expect(plan.env.ADMIN_TOKEN).toBe("tok");
+    expect(plan.env.REALM_JWT_ISSUER).toBe("https://idp.example.com/realms/main");
+    expect("ADMIN_TOKEN" in plan.env).toBe(false);
+    expect("TENANTS_BOOTSTRAP" in plan.env).toBe(false);
+    expect("TENANTS_BOOTSTRAP_PATH" in plan.env).toBe(false);
+    expect("TEAM_TOKENS_BOOTSTRAP" in plan.env).toBe(false);
+    expect("TEAM_TOKENS_BOOTSTRAP_PATH" in plan.env).toBe(false);
+    expect("SUPERVISOR_REDIS_ACL_ENABLED" in plan.env).toBe(false);
+    expect("SUPERVISOR_MAX_LIVE_WORKERS" in plan.env).toBe(false);
     expect("UNSET" in plan.env).toBe(false);
+  });
+
+  test("strips supervisor Redis credentials from REDIS_URL when per-tenant ACL is active", () => {
+    const plan = buildWorkerSpawn(
+      spec({
+        extraEnv: {
+          FUGUE_REDIS_ACL_USERNAME: "fugue-tenant-acme",
+          FUGUE_REDIS_ACL_PASSWORD: "minted-secret-256",
+        },
+      }),
+      {
+        REDIS_URL: "rediss://admin:top-secret-redis-pw@redis.internal:6380/2?password=query-pw&family=4",
+      },
+    );
+    expect(plan.env.REDIS_URL).toBe("rediss://redis.internal:6380/2?family=4");
+    expect(plan.env.REDIS_URL).not.toContain("admin");
+    expect(plan.env.REDIS_URL).not.toContain("top-secret-redis-pw");
+    expect(plan.env.REDIS_URL).not.toContain("query-pw");
+  });
+
+  test("drops an unparseable REDIS_URL rather than leaking raw credentials when ACL is active", () => {
+    const plan = buildWorkerSpawn(
+      spec({
+        extraEnv: {
+          FUGUE_REDIS_ACL_USERNAME: "fugue-tenant-acme",
+          FUGUE_REDIS_ACL_PASSWORD: "minted-secret-256",
+        },
+      }),
+      {
+        REDIS_URL: "not-a-valid-url-with-admin:secret",
+      },
+    );
+    expect("REDIS_URL" in plan.env).toBe(false);
+  });
+
+  test("derives a per-tenant FUGUE_SUPERVISOR_HMAC_KEY instead of forwarding the master key", () => {
+    const masterKey = "master-supervisor-hmac-key";
+    const acmePlan = buildWorkerSpawn(spec({ tenant: tid("acme") }), { FUGUE_SUPERVISOR_HMAC_KEY: masterKey });
+    const globexPlan = buildWorkerSpawn(spec({ tenant: tid("globex") }), { FUGUE_SUPERVISOR_HMAC_KEY: masterKey });
+    expect(acmePlan.env.FUGUE_SUPERVISOR_HMAC_KEY).toBeDefined();
+    expect(acmePlan.env.FUGUE_SUPERVISOR_HMAC_KEY).not.toBe(masterKey);
+    expect(acmePlan.env.FUGUE_SUPERVISOR_HMAC_KEY).not.toBe(globexPlan.env.FUGUE_SUPERVISOR_HMAC_KEY);
+  });
+
+  test("derives a per-tenant scoped FUGUE_TOKEN_STORE_KEYS instead of forwarding the master keyring", () => {
+    const masterB64 = Buffer.alloc(32, 7).toString("base64");
+    const masterJson = JSON.stringify({ active: "k1", keys: { k1: masterB64 } });
+    const acmePlan = buildWorkerSpawn(spec({ tenant: tid("acme") }), { FUGUE_TOKEN_STORE_KEYS: masterJson });
+    const globexPlan = buildWorkerSpawn(spec({ tenant: tid("globex") }), { FUGUE_TOKEN_STORE_KEYS: masterJson });
+    expect(acmePlan.env.FUGUE_TOKEN_STORE_KEYS).toBeDefined();
+    expect(acmePlan.env.FUGUE_TOKEN_STORE_KEYS).not.toContain(masterB64);
+    expect(acmePlan.env.FUGUE_TOKEN_STORE_KEYS).not.toBe(globexPlan.env.FUGUE_TOKEN_STORE_KEYS);
+    const parsed = JSON.parse(acmePlan.env.FUGUE_TOKEN_STORE_KEYS!) as { active: string; scope: string; keys: Record<string, string> };
+    expect(parsed.active).toBe("k1");
+    expect(parsed.scope).toBe("tenant");
+    expect(parsed.keys.k1).toBeDefined();
+  });
+
+  test("strips an inherited ACL credential unless this spawn injects its own", () => {
+    const plan = buildWorkerSpawn(spec(), {
+      FUGUE_REDIS_ACL_USERNAME: "fugue-tenant-victim",
+      FUGUE_REDIS_ACL_PASSWORD: "victim-secret",
+      REDIS_URL: "redis://admin:master@localhost:6379",
+    });
+    expect("FUGUE_REDIS_ACL_USERNAME" in plan.env).toBe(false);
+    expect("FUGUE_REDIS_ACL_PASSWORD" in plan.env).toBe(false);
+    // Without an injected credential the URL is not treated as ACL-bound.
+    expect(plan.env.REDIS_URL).toBe("redis://admin:master@localhost:6379");
   });
 
   test("mandatory bindings OVERRIDE a stale inherited TENANT_ID", () => {

@@ -4,7 +4,12 @@
  * import these functions so they cannot drift.
  *
  *   header value : `<tenantId>.<hmacHex>`
- *   hmacHex      : hex( HMAC-SHA256( key = FUGUE_SUPERVISOR_HMAC_KEY, message = tenantId ) )
+ *   hmacHex      : hex( HMAC-SHA256( key = workerKey, message = tenantId ) )
+ *   workerKey    : hex( HMAC-SHA256( key = FUGUE_SUPERVISOR_HMAC_KEY, message = "fugue-worker-hmac|" + tenantId ) )
+ *
+ * The supervisor holds `FUGUE_SUPERVISOR_HMAC_KEY` and gives each worker only
+ * its own `workerKey` (`deriveWorkerHmacKey`), so a worker that is taken over
+ * cannot sign a header another tenant's worker accepts (#229).
  *
  * Security (FR-007, defense-in-depth): the primary per-tenant boundary is the
  * worker's 0600 Unix socket. This header is a secondary check — fail-closed on
@@ -16,6 +21,10 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type { TenantId } from "./tenant.js";
 
 export const TENANT_HEADER_NAME = "X-Fugue-Tenant" as const;
+
+/** The key one tenant's worker verifies with, derived from the supervisor's. */
+export const deriveWorkerHmacKey = (supervisorKey: string, tenantId: TenantId): string =>
+  createHmac("sha256", supervisorKey).update(`fugue-worker-hmac|${tenantId}`, "utf8").digest("hex");
 
 const tenantHmacHex = (hmacKey: string, tenantId: TenantId): string =>
   createHmac("sha256", hmacKey).update(tenantId, "utf8").digest("hex");

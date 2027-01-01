@@ -8,6 +8,7 @@
 import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
 import {
+  deriveWorkerHmacKey,
   TENANT_HEADER_NAME,
   signTenantHeader,
   verifyTenantHeader,
@@ -172,6 +173,30 @@ describe("tenant-header — HMAC properties (fast-check)", () => {
         const result = verifyTenantHeader(keyB, tenant, header);
         expect(result.kind).not.toBe("ok");
         expect(result.kind).toBe("bad-signature");
+      }),
+    );
+  });
+});
+
+describe("tenant-header — worker key derivation (#229)", () => {
+  it("gives each tenant its own key, never the supervisor's master key", async () => {
+    await fc.assert(
+      fc.property(keyArb, tenantIdArb, (key, tenant) => {
+        const workerKey = deriveWorkerHmacKey(key, tenant);
+        expect(workerKey).not.toBe(key);
+        const header = signTenantHeader(workerKey, tenant);
+        expect(verifyTenantHeader(workerKey, tenant, header)).toEqual({ kind: "ok" });
+        // A worker that found the supervisor's key instead could not verify what the supervisor signed.
+        expect(verifyTenantHeader(key, tenant, header)).toEqual({ kind: "bad-signature" });
+      }),
+    );
+  });
+
+  it("two tenants never share a worker key", async () => {
+    await fc.assert(
+      fc.property(keyArb, tenantIdArb, tenantIdArb, (key, a, b) => {
+        fc.pre(a !== b);
+        expect(deriveWorkerHmacKey(key, a)).not.toBe(deriveWorkerHmacKey(key, b));
       }),
     );
   });

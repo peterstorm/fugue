@@ -26,7 +26,7 @@ import type { Result } from "@fuguejs/framework";
 import { createSupervisor } from "../../supervisor/supervisor.js";
 import type { AuthDeps, AdmissionPort, SupervisorDeps } from "../../supervisor/supervisor.js";
 import type { UdsTransport } from "../../supervisor/uds-proxy.js";
-import { TENANT_HEADER_NAME } from "../../domain/tenant-header.js";
+import { deriveWorkerHmacKey, TENANT_HEADER_NAME } from "../../domain/tenant-header.js";
 import { verifyTenantHeader } from "../../domain/tenant-header.js";
 import { markSecretsRef } from "../../domain/tenant.js";
 import type { Tenant, TenantRegistryView } from "../../domain/tenant.js";
@@ -112,7 +112,7 @@ const makeTransport = (liveSockets: Set<string>): UdsTransport => async (socketP
   // a cross-tenant routing bug would stamp the wrong tenant here.
   const header = req.headers.get(TENANT_HEADER_NAME);
   const tenantFromSocket = socketPath.slice(`${UDS_DIR}/`.length, -".sock".length);
-  if (!header || verifyTenantHeader(KEY, tid(tenantFromSocket), header).kind !== "ok") {
+  if (!header || verifyTenantHeader(deriveWorkerHmacKey(KEY, tid(tenantFromSocket)), tid(tenantFromSocket), header).kind !== "ok") {
     return ok(new Response(JSON.stringify({ error: "bad-header" }), { status: 421 }));
   }
   if (!liveSockets.has(socketPath)) {

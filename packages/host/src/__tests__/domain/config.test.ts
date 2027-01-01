@@ -39,6 +39,35 @@ describe("HostConfig — worker mode (TENANT_ID / FUGUE_SECRETS_REF pairing)", (
     expect(result.value.FUGUE_SECRETS_REF).toBe("/run/secrets/acme-corp.env");
   });
 
+  it("accepts a worker config without ADMIN_TOKEN (supervisor strips ADMIN_TOKEN from workers, #229)", () => {
+    const { ADMIN_TOKEN: _omitted, ...workerEnv } = baseEnv;
+    const result = parseHostConfig({
+      ...workerEnv,
+      TENANT_ID: "acme-corp",
+      FUGUE_SECRETS_REF: "/run/secrets/acme-corp.env",
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.ADMIN_TOKEN).toBeUndefined();
+  });
+
+  it("still requires ADMIN_TOKEN in single-tenant / supervisor mode (TENANT_ID unset)", () => {
+    const { ADMIN_TOKEN: _omitted, ...singleEnv } = baseEnv;
+    const result = parseHostConfig(singleEnv);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.kind).toBe("config-invalid");
+    expect((result.error as { message: string }).message).toContain("ADMIN_TOKEN");
+  });
+
+  it("rejects tenant-scoped FUGUE_TOKEN_STORE_KEYS in single-tenant / supervisor mode", () => {
+    const keyring = JSON.stringify({ active: "k1", scope: "tenant", keys: { k1: Buffer.alloc(32, 1).toString("base64") } });
+    const result = parseHostConfig({ ...baseEnv, FUGUE_TOKEN_STORE_KEYS: keyring });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect((result.error as { message: string }).message).toContain("FUGUE_TOKEN_STORE_KEYS");
+  });
+
   it("rejects TENANT_ID without FUGUE_SECRETS_REF (half-wired worker fails closed)", () => {
     const result = parseHostConfig({ ...baseEnv, TENANT_ID: "acme-corp" });
     expect(result.ok).toBe(false);

@@ -31,14 +31,29 @@ export const parseTokenStoreKid = (raw: string): Result<TokenStoreKid, string> =
 
 declare const __keyringBrand: unique symbol;
 
+/**
+ * `master`: the supervisor's keys, from which each tenant's key is derived.
+ * `tenant`: keys already derived for one tenant, which a worker is given in
+ * place of the master keys (#229); digested under as they are.
+ */
+export const TOKEN_STORE_KEYRING_SCOPES = ["master", "tenant"] as const;
+
+export type TokenStoreKeyringScope = (typeof TOKEN_STORE_KEYRING_SCOPES)[number];
+
 /** `activeKey` is carried beside the active kid so no reader looks it up in `keys`. */
 export type TokenStoreKeyring = {
   readonly active: TokenStoreKid;
+  readonly scope: TokenStoreKeyringScope;
   readonly activeKey: Uint8Array;
   readonly keys: ReadonlyMap<TokenStoreKid, Uint8Array>;
 } & { readonly [__keyringBrand]: "TokenStoreKeyring" };
 
-export type TokenStoreKeyringShape = { readonly active: string; readonly keys: Readonly<Record<string, string>> };
+/** An absent scope is `master`, as every keyring written before scopes was. */
+export type TokenStoreKeyringShape = {
+  readonly active: string;
+  readonly scope?: TokenStoreKeyringScope | undefined;
+  readonly keys: Readonly<Record<string, string>>;
+};
 
 export const parseTokenStoreKeyring = (shape: TokenStoreKeyringShape): Result<TokenStoreKeyring, string> => {
   const keys = new Map<TokenStoreKid, Uint8Array>();
@@ -64,6 +79,7 @@ export const parseTokenStoreKeyring = (shape: TokenStoreKeyringShape): Result<To
   const view = copyingMapOf(keys, copyKeyBytes);
   const keyring: Omit<TokenStoreKeyring, typeof __keyringBrand> = Object.freeze({
     active: activeKid,
+    scope: shape.scope ?? "master",
     get activeKey(): Uint8Array {
       return copyKeyBytes(activeKey);
     },

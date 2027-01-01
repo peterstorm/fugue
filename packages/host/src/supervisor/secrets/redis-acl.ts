@@ -55,6 +55,28 @@ export interface AclCredential {
   readonly password: string;
 }
 
+/** Query parameters a Redis driver may read a credential from; compared without case. */
+const CREDENTIAL_QUERY_PARAMS: ReadonlySet<string> = new Set(["username", "password"]);
+
+/**
+ * `redisUrl` without the supervisor's own credential: userinfo and any
+ * credential query parameter removed, the rest kept. A worker given a scoped
+ * ACL credential gets this, so the admin credential never reaches its env
+ * (#229). `undefined` for anything but a `redis:` or `rediss:` URL: a value this
+ * cannot read must not be forwarded as it is.
+ */
+export const stripRedisUrlCredentials = (redisUrl: string): string | undefined => {
+  if (!URL.canParse(redisUrl)) return undefined;
+  const url = new URL(redisUrl);
+  if (url.protocol !== "redis:" && url.protocol !== "rediss:") return undefined;
+  url.username = "";
+  url.password = "";
+  for (const name of [...url.searchParams.keys()]) {
+    if (CREDENTIAL_QUERY_PARAMS.has(name.toLowerCase())) url.searchParams.delete(name);
+  }
+  return url.toString();
+};
+
 /**
  * The supervisor injects both env vars or neither. Both non-blank → the scoped
  * credential; neither → ACL disabled. Anything else (one set, or a blank value)

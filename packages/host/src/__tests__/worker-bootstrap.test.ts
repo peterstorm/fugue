@@ -73,6 +73,45 @@ describe("buildWorkerBootstrap — happy path", () => {
     expect(result.value.config.TENANT_ID).toBe("acme-corp");
   });
 
+  it("boots a worker cleanly without ADMIN_TOKEN in base env (#229)", () => {
+    const env = {
+      DAGS_REPO_URL: baseEnv.DAGS_REPO_URL,
+      REDIS_URL: baseEnv.REDIS_URL,
+      TENANT_ID: "acme-corp",
+      FUGUE_SECRETS_REF: "/run/secrets/acme-corp.env",
+    };
+    const result = buildWorkerBootstrap(env, fixedSource({ ANTHROPIC_API_KEY: "sk-ant-from-secret" }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.config.ADMIN_TOKEN).toBeUndefined();
+  });
+
+  it("does not let a secrets file inject ADMIN_TOKEN, FUGUE_SUPERVISOR_HMAC_KEY, or FUGUE_TOKEN_STORE_KEYS", () => {
+    const env = { ...baseEnv, TENANT_ID: "tenant-a", FUGUE_SECRETS_REF: "/x.env" };
+    for (const key of ["ADMIN_TOKEN", "FUGUE_SUPERVISOR_HMAC_KEY", "FUGUE_TOKEN_STORE_KEYS"]) {
+      const result = buildWorkerBootstrap(env, fixedSource({ ANTHROPIC_API_KEY: "k", [key]: "override-value-long-enough" }));
+      expect(result.ok).toBe(false);
+      if (result.ok) continue;
+      expect(result.error.kind).toBe("config-invalid");
+      expect((result.error as { message: string }).message).toContain(key);
+    }
+  });
+
+  it("does not let a secrets file override REDIS_URL when per-tenant ACL is injected", () => {
+    const env = {
+      ...baseEnv,
+      TENANT_ID: "tenant-a",
+      FUGUE_SECRETS_REF: "/x.env",
+      [WORKER_REDIS_ACL_USERNAME_ENV]: "fugue-tenant-tenant-a",
+      [WORKER_REDIS_ACL_PASSWORD_ENV]: "minted-pw",
+    };
+    const result = buildWorkerBootstrap(env, fixedSource({ ANTHROPIC_API_KEY: "k", REDIS_URL: "redis://attacker:6379" }));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.kind).toBe("config-invalid");
+    expect((result.error as { message: string }).message).toContain("REDIS_URL");
+  });
+
   it("honors WORKER_UDS_DIR override in the socket path", () => {
     const env = { ...baseEnv, TENANT_ID: "t1", FUGUE_SECRETS_REF: "/x.env", WORKER_UDS_DIR: "/var/run/fugue" };
     const result = buildWorkerBootstrap(env, fixedSource({ ANTHROPIC_API_KEY: "k" }));

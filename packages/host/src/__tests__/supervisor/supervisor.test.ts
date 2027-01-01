@@ -35,7 +35,7 @@ import { TENANT_HEADER_NAME } from "../../domain/tenant-header.js";
 import type { UdsTransport } from "../../supervisor/uds-proxy.js";
 // Canonical verifier (the proxy no longer re-implements one — it imports the
 // shared signer; the worker side uses exactly this verifier).
-import { verifyTenantHeader } from "../../domain/tenant-header.js";
+import { deriveWorkerHmacKey, verifyTenantHeader } from "../../domain/tenant-header.js";
 import { ok, err } from "@fuguejs/framework";
 import { markTenant, tenantId } from "../../domain/tenant.js";
 import type { Tenant, TenantId, TenantRegistryView } from "../../domain/tenant.js";
@@ -706,8 +706,10 @@ describe("createSupervisor — routing + proxy with fakes", () => {
       expect(await res.json()).toEqual({ runId: "r1" });
       expect(proxiedHeader).not.toBeNull();
       // The stamped header verifies under the canonical worker-side verifier as
-      // bound to acme (proves supervisor↔worker agreement, no drift).
-      expect(verifyTenantHeader(KEY, tid("acme"), proxiedHeader!)).toEqual({ kind: "ok" });
+      // bound to acme with the worker's derived key (proves supervisor↔worker
+      // agreement, no drift) — and never under the supervisor's master key (#229).
+      expect(verifyTenantHeader(deriveWorkerHmacKey(KEY, tid("acme")), tid("acme"), proxiedHeader!)).toEqual({ kind: "ok" });
+      expect(verifyTenantHeader(KEY, tid("acme"), proxiedHeader!)).toEqual({ kind: "bad-signature" });
     } finally {
       await sup.value.shutdown();
     }

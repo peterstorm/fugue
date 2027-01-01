@@ -23,7 +23,7 @@ import {
 import type { UdsTransport } from "../../supervisor/uds-proxy.js";
 // CANONICAL verifier — the worker side uses exactly this. The proxy stamps with
 // the canonical signer; verifying here proves byte-for-byte agreement.
-import { verifyTenantHeader, TENANT_HEADER_NAME } from "../../domain/tenant-header.js";
+import { deriveWorkerHmacKey, verifyTenantHeader, TENANT_HEADER_NAME } from "../../domain/tenant-header.js";
 import { ok, err } from "@fuguejs/framework";
 import { markTenant } from "../../domain/tenant.js";
 import type { Tenant } from "../../domain/tenant.js";
@@ -47,8 +47,9 @@ describe("buildProbeRequest — UDS liveness probe (path + signed header)", () =
     const t = tid("acme");
     const req = buildProbeRequest(KEY, t);
     const header = req.headers.get(TENANT_HEADER_NAME) ?? undefined;
-    // The SAME canonical verifier the worker runs in its Bun.serve wrapper.
-    expect(verifyTenantHeader(KEY, t, header)).toEqual({ kind: "ok" });
+    // The worker verifies with the key derived for its tenant, never the master key.
+    expect(verifyTenantHeader(deriveWorkerHmacKey(KEY, t), t, header)).toEqual({ kind: "ok" });
+    expect(verifyTenantHeader(KEY, t, header)).toEqual({ kind: "bad-signature" });
   });
 
   it("omits the header when no HMAC key is configured (worker then skips verification)", () => {
@@ -72,9 +73,13 @@ describe("buildForwardRequest — header signing + stripping", () => {
     const fwd = buildForwardRequest(inbound, tenant, KEY);
     // The forged header is replaced with a value the WORKER's canonical verifier
     // accepts as bound to acme — proving supervisor/worker agreement.
-    expect(verifyTenantHeader(KEY, tid("acme"), fwd.headers.get(TENANT_HEADER_NAME)!)).toEqual({ kind: "ok" });
+    const acmeKey = deriveWorkerHmacKey(KEY, tid("acme"));
+    expect(verifyTenantHeader(acmeKey, tid("acme"), fwd.headers.get(TENANT_HEADER_NAME)!)).toEqual({ kind: "ok" });
+    // The master key the supervisor derived from does not verify it: a taken-over
+    // worker that found it somewhere else could not sign for itself.
+    expect(verifyTenantHeader(KEY, tid("acme"), fwd.headers.get(TENANT_HEADER_NAME)!)).toEqual({ kind: "bad-signature" });
     // A DIFFERENT tenant's worker rejects the same stamped header (tenant-mismatch).
-    expect(verifyTenantHeader(KEY, tid("evil"), fwd.headers.get(TENANT_HEADER_NAME)!)).toEqual({
+    expect(verifyTenantHeader(deriveWorkerHmacKey(KEY, tid("evil")), tid("evil"), fwd.headers.get(TENANT_HEADER_NAME)!)).toEqual({
       kind: "tenant-mismatch",
     });
     // Authorization is forwarded unchanged (the worker re-validates the bearer).
@@ -90,7 +95,7 @@ describe("buildForwardRequest — header signing + stripping", () => {
     });
     const fwd = buildForwardRequest(inbound, tenant, KEY);
     // Exactly one header value remains, and it verifies as acme (not evil).
-    expect(verifyTenantHeader(KEY, tid("acme"), fwd.headers.get(TENANT_HEADER_NAME)!)).toEqual({ kind: "ok" });
+    expect(verifyTenantHeader(deriveWorkerHmacKey(KEY, tid("acme")), tid("acme"), fwd.headers.get(TENANT_HEADER_NAME)!)).toEqual({ kind: "ok" });
   });
 
   it("adds NO tenant header when the HMAC key is unset, but STILL strips the client's", () => {
@@ -112,7 +117,7 @@ describe("proxyToWorker — 200 contract preservation + fail-closed", () => {
       // assert the signed header reached the transport and verifies as acme
       const seen = req.headers.get(TENANT_HEADER_NAME);
       expect(seen).not.toBeNull();
-      expect(verifyTenantHeader(KEY, tid("acme"), seen!)).toEqual({ kind: "ok" });
+      expect(verifyTenantHeader(deriveWorkerHmacKey(KEY, tid("acme")), tid("acme"), seen!)).toEqual({ kind: "ok" });
       return ok(
         new Response(JSON.stringify({ runId: "r1" }), {
           status: 200,
@@ -193,7 +198,7 @@ describe("proxyToWorker — real fetch-over-UDS round trip (Bun transport)", () 
       }
       // the worker observed a signed tenant header that its CANONICAL verifier accepts
       expect(seenHeader).not.toBeNull();
-      expect(verifyTenantHeader(KEY, tid("acme"), seenHeader!)).toEqual({ kind: "ok" });
+      expect(verifyTenantHeader(deriveWorkerHmacKey(KEY, tid("acme")), tid("acme"), seenHeader!)).toEqual({ kind: "ok" });
     } finally {
       worker.stop(true);
     }

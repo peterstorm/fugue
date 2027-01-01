@@ -15,6 +15,11 @@
  * store) give one token different digests, so a Redis dump cannot match
  * records across them.
  *
+ * A `tenant`-scoped keyring holds the tenantKeys of one tenant already
+ * (`tenantTokenStoreKeyringShape`): a worker is given that one instead of the
+ * master keys (#229) and digests under its keys as they are, so both give one
+ * token the same digest.
+ *
  * Each digest has one Redis key suffix (`digestKeySuffix`), and
  * `parseDigestKeySuffix` is its inverse:
  *
@@ -31,7 +36,7 @@ import { createHash, createHmac, hkdfSync } from "node:crypto";
 import type { TeamTokenShaped } from "./auth.js";
 import type { TenantId } from "./tenant.js";
 import { parseTokenStoreKid } from "./token-store-keyring.js";
-import type { TokenStoreKeyring, TokenStoreKid } from "./token-store-keyring.js";
+import type { TokenStoreKeyring, TokenStoreKeyringShape, TokenStoreKid } from "./token-store-keyring.js";
 
 declare const __digestHexBrand: unique symbol;
 
@@ -69,20 +74,35 @@ const sha256Digest = (token: string): TokenDigest => ({
 const tenantKeyOf = (key: Uint8Array, tenant: TenantId): Uint8Array =>
   new Uint8Array(hkdfSync("sha256", key, new Uint8Array(0), `fugue-token-store|${tenant}`, 32));
 
-const hmacDigest = (kid: TokenStoreKid, key: Uint8Array, tenant: TenantId, token: string): TokenDigest => ({
+/** The key a digest is made under: derived for `tenant`, unless the keyring holds one tenant's keys already. */
+const digestKeyOf = (keyring: TokenStoreKeyring, key: Uint8Array, tenant: TenantId): Uint8Array =>
+  keyring.scope === "tenant" ? key : tenantKeyOf(key, tenant);
+
+const hmacDigest = (kid: TokenStoreKid, digestKey: Uint8Array, token: string): TokenDigest => ({
   scheme: "hmac-sha256",
   kid,
-  hex: createHmac("sha256", tenantKeyOf(key, tenant)).update(token, "utf8").digest("hex") as DigestHex,
+  hex: createHmac("sha256", digestKey).update(token, "utf8").digest("hex") as DigestHex,
 });
 
 /** Keyed: the active kid's digest, every other kid's, then SHA-256 while legacy records are read. */
 export const tokenDigestsOf = (posture: TokenDigestPosture, tenant: TenantId, token: TeamTokenShaped): TokenDigests => {
   if (posture.kind === "unkeyed") return [sha256Digest(token)];
   const { keyring, legacyRead } = posture;
-  const others = [...keyring.keys]
-    .filter(([kid]) => kid !== keyring.active)
-    .map(([kid, key]) => hmacDigest(kid, key, tenant, token));
-  return [hmacDigest(keyring.active, keyring.activeKey, tenant, token), ...others, ...(legacyRead ? [sha256Digest(token)] : [])];
+  const digestOf = (kid: TokenStoreKid, key: Uint8Array) => hmacDigest(kid, digestKeyOf(keyring, key, tenant), token);
+  const others = [...keyring.keys].filter(([kid]) => kid !== keyring.active).map(([kid, key]) => digestOf(kid, key));
+  return [digestOf(keyring.active, keyring.activeKey), ...others, ...(legacyRead ? [sha256Digest(token)] : [])];
+};
+
+/**
+ * The keyring one tenant's worker is given in place of `keyring` (#229): every
+ * kid's tenantKey, scoped `tenant`, in the grammar `parseTokenStoreKeyring`
+ * reads. `undefined` when `keyring` is tenant-scoped already: its keys cannot
+ * be derived again.
+ */
+export const tenantTokenStoreKeyringShape = (keyring: TokenStoreKeyring, tenant: TenantId): TokenStoreKeyringShape | undefined => {
+  if (keyring.scope === "tenant") return undefined;
+  const keys = Object.fromEntries([...keyring.keys].map(([kid, key]) => [kid, Buffer.from(tenantKeyOf(key, tenant)).toString("base64")]));
+  return { active: keyring.active, scope: "tenant", keys };
 };
 
 /**
