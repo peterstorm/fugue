@@ -5,7 +5,7 @@ import type {
   EdgeDefRawInput,
 } from "../types/dag.js";
 import type { NodesRecord, MapNodeDef } from "../types/dag.js";
-import { MAP_FAN_RESOURCE, isAuthoredCollectGather, isConditionalEdge, isDefaultEdge } from "../types/dag.js";
+import { MAP_FAN_RESOURCE, isAuthoredCollectGather, isConditionalEdge, isDefaultEdge, isUnconditionalEdge } from "../types/dag.js";
 import { asMaxWidth, asWidthFrom } from "../types/map-width.js";
 import { asReviewWindowMs } from "../types/review-window.js";
 import { parseFanScheduling } from "../types/fan-scheduling.js";
@@ -18,6 +18,13 @@ import { nodeId, tryNodeId, tryDagId, DAG_INPUT, isDagInput } from "../types/ids
 import { type Result, ok, err } from "../types/result.js";
 import { declaresNoRepeat, isReason, repeatProblem } from "./repeat-declaration.js";
 import { checkEdgeSchemas, describeEdgeSchemaMismatch, isEdgeSchemaMismatch } from "./edge-schemas.js";
+import { topoSort } from "./topo.js";
+import {
+  computeOutgoingByNode,
+  computeUnconditionalAdj,
+  possibleActiveSets,
+  seedInitialActiveSet,
+} from "./topology.js";
 import { CONFIDENCE_ORDER, type ConfidenceBucket } from "../types/confidence.js";
 
 type NodeDefOf = DagDef["nodes"][number];
@@ -506,27 +513,55 @@ const checkFreshnessExtractors = (node: NodeDefOf): Violation => {
 };
 
 /**
- * The output must be reachable along unconditional + default edges only:
- * predicates may bypass nodes, never the output. `$input` edges impose no
- * ordering, so a node fed only by `$input` is an entry.
+ * Whether every possible route activates the output. Used when there are too
+ * many routes to enumerate: a node can be avoided when its unconditional
+ * descendants can, and a router (a node with conditional/default branches) can
+ * be avoided only when some branch can. A route avoids the output when every
+ * initially active node can be avoided.
+ */
+const outputAlwaysActiveOnEveryRoute = (
+  outputNodeId: NodeId,
+  nodes: readonly NodeDefOf[],
+  edges: readonly EdgeDef[],
+  waves: readonly (readonly NodeId[])[],
+): boolean => {
+  const graph = { nodes, edges };
+  const unconditional = computeUnconditionalAdj(graph);
+  const outgoing = computeOutgoingByNode(graph);
+  const avoidable = new Map<NodeId, boolean>();
+  for (let w = waves.length - 1; w >= 0; w--) {
+    for (const id of waves[w] ?? []) {
+      if (id === outputNodeId) {
+        avoidable.set(id, false);
+        continue;
+      }
+      const unconditionalSafe = (unconditional.get(id) ?? []).every((to) => avoidable.get(to) === true);
+      const branches = (outgoing.get(id) ?? []).filter((edge) => !isUnconditionalEdge(edge));
+      const oneBranchSafe = branches.length === 0 || branches.some((edge) => avoidable.get(edge.to) === true);
+      avoidable.set(id, unconditionalSafe && oneBranchSafe);
+    }
+  }
+  const initial = seedInitialActiveSet({ nodes, edges });
+  return [...initial].some((id) => avoidable.get(id) === false);
+};
+
+/**
+ * The output must be activated on every possible route: every conditional and
+ * default branch must either contain it or rejoin a path that does. `$input`
+ * edges impose no ordering, so a node fed only by `$input` is an entry.
  */
 const checkOutputReachable = (
   outputNodeId: NodeId,
-  nodeIds: ReadonlySet<NodeId>,
+  nodes: readonly NodeDefOf[],
   edges: readonly EdgeDef[],
-  outgoingByNode: ReadonlyMap<string, readonly EdgeDef[]>,
+  waves: readonly (readonly NodeId[])[],
 ): Violation => {
-  const incomingAny = bucketEdgesBy(nodeIds, edges, (e) => e.to, (e) => !isDagInput(e.from));
-  const reachable = new Set<NodeId>([...nodeIds].filter((id) => (incomingAny.get(id)?.length ?? 0) === 0));
-  const stack = [...reachable];
-  while (stack.length > 0) {
-    for (const e of outgoingByNode.get(stack.pop()!) ?? []) {
-      if (isConditionalEdge(e) || reachable.has(e.to)) continue;
-      reachable.add(e.to);
-      stack.push(e.to);
-    }
-  }
-  if (reachable.has(outputNodeId)) return undefined;
+  const activeSets = possibleActiveSets({ nodes, edges });
+  const guaranteed = activeSets === undefined
+    ? outputAlwaysActiveOnEveryRoute(outputNodeId, nodes, edges, waves)
+    : activeSets.every((active) => active.has(outputNodeId));
+  if (guaranteed) return undefined;
+  const nodeIds = new Set(nodes.map(({ id }) => id));
   return {
     kind: "output-unreachable-under-routing",
     outputNodeId,
@@ -580,7 +615,7 @@ const checkGraph = (
   for (const e of edges) incomingCount.set(e.to, (incomingCount.get(e.to) ?? 0) + 1);
   const outgoingByNode = bucketEdgesBy(nodeIds, edges, (e) => e.from);
 
-  return (
+  const structural =
     checkEdgeEndpoints(edges, nodeIds) ??
     checkEdgeUniqueness(edges) ??
     firstViolation(edges, checkPredicate) ??
@@ -590,9 +625,15 @@ const checkGraph = (
       ? validationErr(outputNodeId, `outputNodeId '${outputNodeId}' is not a node in DAG '${dagId}'`)
       : undefined) ??
     firstViolation(nodes, checkRepeatDeclared) ??
-    firstViolation(nodes, checkFreshnessExtractors) ??
-    (outputNodeId !== undefined ? checkOutputReachable(outputNodeId, nodeIds, edges, outgoingByNode) : undefined)
-  );
+    firstViolation(nodes, checkFreshnessExtractors);
+  if (structural !== undefined) return structural;
+
+  const sorted = topoSort({ nodes, edges });
+  if (!sorted.ok) return sorted.error;
+
+  return outputNodeId === undefined
+    ? undefined
+    : checkOutputReachable(outputNodeId, nodes, edges, sorted.value);
 };
 
 /**

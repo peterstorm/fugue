@@ -4,6 +4,9 @@ import type { NodeId } from "../types/ids.js";
 import { isDagInput } from "../types/ids.js";
 import { type Result, ok, err } from "../types/result.js";
 
+/** The graph facts a topology analysis reads; a validated `DagDef` is one. */
+export type TopologyInput = Pick<DagDef, "nodes" | "edges">;
+
 /** Kahn's-algorithm bookkeeping: unmet-predecessor counts and the forward adjacency. */
 interface Graph {
   readonly inDegree: Map<NodeId, number>;
@@ -18,7 +21,7 @@ const unknownEndpoint = (role: "source" | "target", id: NodeId): FrameworkError 
 
 // Fold the dag's edges into in-degree counts and successor lists, rejecting an
 // edge whose endpoint is not a node of the dag.
-const buildGraph = (dag: DagDef, nodeIds: ReadonlySet<NodeId>): Result<Graph, FrameworkError> => {
+const buildGraph = (dag: TopologyInput, nodeIds: ReadonlySet<NodeId>): Result<Graph, FrameworkError> => {
   const inDegree = new Map<NodeId, number>();
   const successors = new Map<NodeId, NodeId[]>();
 
@@ -79,7 +82,7 @@ const peelWaves = (
 };
 
 /** Kahn's algorithm: waves of node ids that can execute in parallel. */
-export const topoSort = (dag: DagDef): Result<NodeId[][], FrameworkError> => {
+export const topoSort = (dag: TopologyInput): Result<NodeId[][], FrameworkError> => {
   const nodeIds = new Set(dag.nodes.map((n) => n.id));
   const graph = buildGraph(dag, nodeIds);
   if (!graph.ok) return graph;

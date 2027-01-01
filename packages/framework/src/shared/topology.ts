@@ -9,7 +9,7 @@ import {
 import type { NodeId } from "../types/ids.js";
 import { isDagInput } from "../types/ids.js";
 import type { IncomingSources } from "./incoming.js";
-import { topoSort } from "./topo.js";
+import { topoSort, type TopologyInput } from "./topo.js";
 import type { NonEmptyString } from "../types/non-empty-string.js";
 
 /**
@@ -20,7 +20,7 @@ import type { NonEmptyString } from "../types/non-empty-string.js";
  * Wave-0 entry points are nodes with no incoming edges from real nodes;
  * virtual `DAG_INPUT` edges are already satisfied and do not count.
  */
-export function seedInitialActiveSet(dag: DagDef): ReadonlySet<NodeId> {
+export function seedInitialActiveSet(dag: TopologyInput): ReadonlySet<NodeId> {
   const edges = dag.edges;
   const outgoing = computeOutgoingByNode(dag);
   const nodeIds = dag.nodes.map(n => n.id);
@@ -81,7 +81,7 @@ export const reviewPromptsOf = (dag: DagDef): ReadonlyMap<NodeId, NonEmptyString
 
 /** Out-edges bucketed by `from`; sink nodes and the `$input` source are absent (consumers guard with `?? []`). */
 export const computeOutgoingByNode = (
-  dag: DagDef,
+  dag: TopologyInput,
 ): ReadonlyMap<NodeId, readonly EdgeDef[]> => {
   const map = new Map<NodeId, EdgeDef[]>();
   for (const e of dag.edges) {
@@ -95,7 +95,7 @@ export const computeOutgoingByNode = (
 
 /** Closure-free, serializable targets of unconditional out-edges by `from`, for `expandActive`. */
 export const computeUnconditionalAdj = (
-  dag: DagDef,
+  dag: TopologyInput,
 ): ReadonlyMap<NodeId, readonly NodeId[]> => {
   const map = new Map<NodeId, NodeId[]>();
   for (const e of dag.edges) {
@@ -149,8 +149,9 @@ const MAX_ACTIVE_SETS = 4096;
  * of its branches: `decideRoute` picks exactly one guarded or default target.
  * `undefined` when there are too many to list.
  */
-export const possibleActiveSets = (dag: DagDef): readonly ReadonlySet<NodeId>[] | undefined => {
+export const possibleActiveSets = (dag: TopologyInput): readonly ReadonlySet<NodeId>[] | undefined => {
   const waves = topoSort(dag);
+  // unread-failure: a cyclic graph has no enumerated active sets and is rejected by validation
   if (!waves.ok) return undefined;
   const outgoing = computeOutgoingByNode(dag);
   const unconditionalAdj = computeUnconditionalAdj(dag);

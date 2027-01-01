@@ -22,7 +22,7 @@ describe("formatFrameworkError", () => {
     {
       name: "output-unreachable-under-routing",
       error: { kind: "output-unreachable-under-routing", outputNodeId: N("out"), missedFromNode: N("mid") },
-      contains: ["out", "mid", "reachable"],
+      contains: ["out", "mid", "active", "route"],
     },
     {
       name: "duplicate-edge",

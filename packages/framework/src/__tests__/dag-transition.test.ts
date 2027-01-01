@@ -1031,14 +1031,20 @@ describe("waveNodes / waveIndexOf", () => {
 
 describe("compileDagToMachine", () => {
   it("returns err on cyclic DAG", () => {
-    const cyclicDag = defineDagFromArray({
+    const base = defineDagFromArray({
       id: "cycle",
       nodes: [makeNode("a"), makeNode("b")],
-      edges: [
-        { from: "a", to: "b" },
-        { from: "b", to: "a" },
-      ],
+      edges: [{ from: DAG_INPUT, to: "a" }, { from: "a", to: "b" }],
+      outputNodeId: "b",
     });
+    // Forged past `defineDag`'s cycle rejection: the compiler still refuses it.
+    const cyclicDag: DagDef = {
+      ...base,
+      edges: [
+        { from: N("a"), to: N("b"), kind: "unconditional" },
+        { from: N("b"), to: N("a"), kind: "unconditional" },
+      ],
+    };
     const r = compileDagToMachine(cyclicDag, null);
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error.kind).toBe("cycle-detected");

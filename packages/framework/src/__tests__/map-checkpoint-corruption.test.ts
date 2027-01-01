@@ -6,6 +6,7 @@ import Redis from "ioredis";
 import { z } from "zod";
 import type { Checkpointer, CorruptCheckpointAddress, RunState } from "../checkpoint/checkpointer.js";
 import { InMemoryCheckpointer } from "../checkpoint/checkpointer.js";
+import { dagFingerprint } from "../checkpoint/fingerprint.js";
 import { RedisCheckpointer } from "../checkpoint/redis-checkpointer.js";
 import { defineDag, runDag } from "../executor/index.js";
 import { createFileCheckpointer } from "../file/checkpointer.js";
@@ -23,7 +24,20 @@ import type { Result } from "../types/result.js";
 const RUN = runId("map-checkpoint-refusal");
 const FAN = nodeId("fan");
 const PREFIX = "dag@fan@0@0";
-const meta = { dagId: dagId("outer"), startedAt: new Date("2026-01-01T00:00:00.000Z"), nodeCount: 3 };
+const childShape = defineDag({
+  id: "child",
+  nodes: {
+    work: createFetchNode({ id: "work", inputSchema: z.number(), outputSchema: z.number(), fetch: async n => ok(n * 2) }),
+  },
+  edges: [{ from: DAG_INPUT, to: "work" }],
+  outputNodeId: "work",
+});
+const meta = {
+  dagId: dagId("outer"),
+  startedAt: new Date("2026-01-01T00:00:00.000Z"),
+  nodeCount: 3,
+  dagFingerprint: dagFingerprint(childShape),
+};
 
 const fixture = (childOutputSchema = z.number()) => {
   const children: number[] = [];

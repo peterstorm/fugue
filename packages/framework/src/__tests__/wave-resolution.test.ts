@@ -9,6 +9,7 @@ import {
 } from "../dag-runtime/wave-resolution.js";
 import type { Decision } from "../dag-runtime/routing.js";
 import type { DagDef, EdgeDef } from "../types/dag.js";
+import type { NodeId } from "../types/ids.js";
 import type { NodeDef } from "../types/node.js";
 import { nonEmptyString } from "../types/non-empty-string.js";
 import { N, D, nodeMap, nodeSet } from "./_id-helpers.js";
@@ -355,5 +356,21 @@ describe("advanceToNextWave", () => {
         expect(result.state.error.message).toContain("output-missing");
       }
     }
+  });
+
+  it("chooses the same output for a tie in the boundary wave whatever the wave order", () => {
+    const outputFor = (wave: readonly NodeId[]) => {
+      const ctx = mkCtx({
+        waves: [wave],
+        outputs: nodeMap([["a", "A"], ["b", "B"]]),
+        activeNodeIds: nodeSet(["a", "b"]),
+        dag: { id: D("test"), nodes: [], edges: [] } as unknown as DagDef,
+      });
+      const result = advanceToNextWave(0, ctx);
+      expect(result.state.kind).toBe("succeeded");
+      return result.state.kind === "succeeded" ? result.state.output : undefined;
+    };
+    expect(outputFor([N("a"), N("b")])).toBe("B");
+    expect(outputFor([N("b"), N("a")])).toBe("B");
   });
 });

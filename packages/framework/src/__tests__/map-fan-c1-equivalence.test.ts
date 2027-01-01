@@ -40,6 +40,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { InMemoryCheckpointer, type Checkpointer, type SaveNodeOpts } from "../checkpoint/checkpointer.js";
+import { dagFingerprint } from "../checkpoint/fingerprint.js";
 import { createMapNode } from "../nodes/map.js";
 import { compositeNodeKey } from "../shared/composite-node-key.js";
 import { makeNodeContext } from "../shared/make-node-context.js";
@@ -226,7 +227,10 @@ const recordingCheckpointer = (delegate: Checkpointer, trace: TraceEntry[], faul
 const presaved = async (s: Scenario): Promise<InMemoryCheckpointer> => {
   const cp = new InMemoryCheckpointer({ now: () => START_MS });
   if (s.presaved.length === 0 && s.fault.kind !== "corrupt") return cp;
-  const meta = await cp.setMeta(RUN, { dagId: dagId("outer"), startedAt: new Date(START_MS), nodeCount: 5 });
+  const meta = await cp.setMeta(RUN, {
+    dagId: dagId("outer"), startedAt: new Date(START_MS), nodeCount: 5,
+    dagFingerprint: dagFingerprint(childDag),
+  });
   if (!meta.ok) throw new Error("c1 equivalence: presave setMeta failed");
   for (const [index, output, epoch] of s.presaved) {
     const saved = await cp.saveNode(RUN, { nodeId: FAN, output, completedAt: new Date(START_MS) }, { index, attempt: epoch });

@@ -72,11 +72,11 @@ export const summaryDag = defineDag({
 Calling `defineDag` does three things:
 
 1. **Validates structural soundness** — edge endpoints reference known
-   nodes, edge uniqueness per `(from, to)`, else-totality for conditional
-   edges, predicate shape, output reachability under unconditional +
-   default edges, record-key-vs-`node.id` consistency. Cycles are caught
-   later by `topoSort`. (Per-node `deps`/optionalDeps no longer exist —
-   ADR 0017 — so there is no deps↔edges symmetry to check.)
+   nodes, acyclicity (`topoSort`, including mapped children), edge
+   uniqueness per `(from, to)`, else-totality for conditional edges,
+   predicate shape, explicit output activation on every possible route,
+   record-key-vs-`node.id` consistency. (Per-node `deps`/optionalDeps no
+   longer exist — ADR 0017 — so there is no deps↔edges symmetry to check.)
 2. **Throws `DagDefinitionError`** on invalid input — like `zod.parse`. The
    error stack points at the DAG file, surfacing the problem at *module
    load*, not on the first production request. Importing the module runs
@@ -138,10 +138,9 @@ tracer, and an `AbortSignal`.
 | Stage | What surfaces |
 | --- | --- |
 | Edit time / `tsc` | Edge endpoint typos, `outputNodeId` typos, `retryLimits` key typos, hand-rolled `DagDef` literals. |
-| Module load (import) | Everything `validateDagShape` checks: unknown edge endpoints, missing default edges, unreachable output, duplicate edges, a non-source root with no `$input` edge (`root-expects-input`), key/id mismatch. `defineDag` throws. |
+| Module load (import) | Everything `validateDagShape` checks: unknown edge endpoints, cycles, missing default edges, an explicit output that some route bypasses, duplicate edges, a non-source root with no `$input` edge (`root-expects-input`), key/id mismatch. `defineDag` throws. |
 | Test run | Same as module load — importing the DAG into a test imports through `defineDag`. CI catches it before merge. |
 | App boot | Same as module load — your wiring code calls `defineDag` at startup, the process fails fast with a stack pointing at the DAG file. |
-| First request | Cycle detection (`topoSort` runs at compile, before the first wave). |
 | Branch fire | `predicate-malformed` (defense-in-depth for `as`-cast predicates, see §8). Well-typed predicates can't reach this state. |
 
 The previous "first production request" failure mode is gone for every
@@ -198,7 +197,8 @@ The legacy loop was:
      nodeId, value)` — a **hint**, used only for resume, not for retry.
 4. Emit observer events: `run-start`, `node-start`, `node-end`, `node-error`,
    `node-skipped`, `run-end`.
-5. After the last wave: pick `outputNodeId` (or last node in the last wave),
+5. After the last wave: pick `outputNodeId` (or, when unset, the last
+   output-bearing active node in the boundary wave, ties broken by node id),
    return its output.
 6. **Eval-judges** (LLM-as-judge) run *after* the result is resolved to the
    caller — "background" work that finalizes the root span asynchronously.
@@ -1554,9 +1554,12 @@ The runtime stashes the derived `{ required, optional }` per node on
 
 ### 8.4 Output reachability
 
-`outputNodeId` must be reachable from a wave-0 entry along **unconditional
-+ default edges only** — guards may bypass nodes, never the output. If
-your branches need to produce different outputs, **rejoin** at a merge
+An explicit `outputNodeId` must be activated on **every possible route**:
+every conditional/default branch either contains it or rejoins a path
+that does. A default-only or conditional-only branch target is rejected
+when another branch bypasses it. If your branches need to produce
+different outputs, omit `outputNodeId` (the boundary wave's active
+output-bearing node is chosen deterministically) or **rejoin** at a merge
 node and pick the produced value there:
 
 ```ts
@@ -1580,8 +1583,8 @@ const merge: NodeDef = {
 Conditional edges introduce four `FrameworkError` kinds:
 
 - `missing-default-edge` — a node has conditional out-edges but no default.
-- `output-unreachable-under-routing` — `outputNodeId` not reachable along
-  unconditional + default edges.
+- `output-unreachable-under-routing` — `outputNodeId` is not activated on
+  every possible conditional/default route.
 - `duplicate-edge` — multiple edges with the same `(from, to)`.
 - `predicate-malformed` — raised when a predicate is structurally broken or
   its `check` function **throws**. Two sub-cases: (a) defense-in-depth for

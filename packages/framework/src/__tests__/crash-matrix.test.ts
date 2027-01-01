@@ -506,10 +506,19 @@ describe("a DAG that does not", () => {
 
   it("cannot run, from the start or in one run only", async () => {
     const nodes = { a: step("a"), b: step("b"), out: step("out") };
-    const cycle = defineDag({
+    const base = defineDag({
       id: "cycle", nodes, outputNodeId: "out",
-      edges: [{ from: DAG_INPUT, to: "out" }, { from: "a", to: "b" }, { from: "b", to: "a" }],
+      edges: [{ from: DAG_INPUT, to: "out" }, { from: DAG_INPUT, to: "a" }, { from: "a", to: "b" }],
     });
+    // Forged past `defineDag`'s cycle rejection: the runtime still refuses it.
+    const cycle: DagDef = {
+      ...base,
+      edges: [
+        { from: DAG_INPUT, to: N("out"), kind: "unconditional" },
+        { from: N("a"), to: N("b"), kind: "unconditional" },
+        { from: N("b"), to: N("a"), kind: "unconditional" },
+      ],
+    };
     const message = expect.stringMatching(/cycl/i);
     expect(await crashMatrix(() => ({ dag: cycle, input: INVOICE }))).toEqual({ crashes: 0, failures: [{ kind: "run-failed", message }] });
     let runs = 0;

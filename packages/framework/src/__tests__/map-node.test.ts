@@ -15,6 +15,7 @@ import { z } from "zod";
 import { defineDag, runDag } from "../executor/index.js";
 import { makeNodeContext } from "../shared/index.js";
 import { InMemoryCheckpointer } from "../checkpoint/checkpointer.js";
+import { dagFingerprint } from "../checkpoint/fingerprint.js";
 import { compositeNodeKey } from "../shared/composite-node-key.js";
 import { createMapNode, createCollectMapNode } from "../nodes/map.js";
 import { childConcurrency } from "../types/fan-scheduling.js";
@@ -270,18 +271,18 @@ describe("createMapNode — per-index durability (FR-F1-006/007)", () => {
     const flaky = defineDag({
       id: "child",
       nodes: {
-        step: createTransformNode({
-          id: "step",
+        double: createTransformNode({
+          id: "double",
           inputSchema: z.number(),
           outputSchema: z.number(),
           transform: (n) => {
             firstCalls.push(n);
-            return n === 30 ? err({ kind: "rejected", nodeId: nodeId("step"), reason: "boom" }) : ok(n * 2);
+            return n === 30 ? err({ kind: "rejected", nodeId: nodeId("double"), reason: "boom" }) : ok(n * 2);
           },
         }),
       },
-      edges: [{ from: DAG_INPUT, to: "step" }],
-      outputNodeId: "step",
+      edges: [{ from: DAG_INPUT, to: "double" }],
+      outputNodeId: "double",
     });
     const firstNode = fanNode([], { child: flaky });
 
@@ -306,14 +307,18 @@ describe("createMapNode — per-index durability (FR-F1-006/007)", () => {
     // written. Gathering a stored value that no longer parses would launder
     // stale data into a fresh result.
     const cp = new InMemoryCheckpointer();
-    await cp.setMeta(RUN, { dagId: dagId("outer"), startedAt: new Date(), nodeCount: 1 });
+    const child = childDag([]);
+    await cp.setMeta(RUN, {
+      dagId: dagId("outer"), startedAt: new Date(), nodeCount: 1,
+      dagFingerprint: dagFingerprint(child),
+    });
     await cp.saveNode(
       RUN,
       { nodeId: FAN, output: "not a number", completedAt: new Date() },
       { index: mapIndex(0) },
     );
 
-    const result = await runFan(fanNode([]), { items: [1] }, ctxWith(cp));
+    const result = await runFan(fanNode([], { child }), { items: [1] }, ctxWith(cp));
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error.kind).toBe("validation");
@@ -369,9 +374,13 @@ describe("createMapNode — per-index durability (FR-F1-006/007)", () => {
     // other consumer of that record.
     const cp = new InMemoryCheckpointer();
     const startedAt = new Date("2020-01-01T00:00:00Z");
-    await cp.setMeta(RUN, { dagId: dagId("outer"), startedAt, nodeCount: 99 });
+    const child = childDag([]);
+    await cp.setMeta(RUN, {
+      dagId: dagId("outer"), startedAt, nodeCount: 99,
+      dagFingerprint: dagFingerprint(child),
+    });
 
-    const result = await runFan(fanNode([]), { items: [1, 2] }, ctxWith(cp));
+    const result = await runFan(fanNode([], { child }), { items: [1, 2] }, ctxWith(cp));
     expect(result.ok).toBe(true);
 
     const loaded = await cp.load(RUN);

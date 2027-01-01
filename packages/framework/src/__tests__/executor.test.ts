@@ -90,6 +90,26 @@ const linearDag = (id: string, log: string[]): DagDef =>
     ],
   });
 
+/** A forged cyclic DAG: built valid, then given A↔B edges past `defineDag`'s rejection. */
+const cycleDag = (): DagDef => {
+  const base = defineDagFromArray({
+    id: "cycle",
+    nodes: [
+      createTransformNode({ id: N("A"), inputSchema: z.any(), outputSchema: z.any(), transform: (i) => ok(i) }),
+      createTransformNode({ id: N("B"), inputSchema: z.any(), outputSchema: z.any(), transform: (i) => ok(i) }),
+    ],
+    edges: [{ from: DAG_INPUT, to: "A" }, { from: "A", to: "B" }],
+    outputNodeId: "B",
+  });
+  return {
+    ...base,
+    edges: [
+      { from: N("A"), to: N("B"), kind: "unconditional" },
+      { from: N("B"), to: N("A"), kind: "unconditional" },
+    ],
+  };
+};
+
 describe("topoSort", () => {
   it("sorts linear DAG into sequential waves", () => {
     const dag = defineDagFromArray({
@@ -137,18 +157,7 @@ describe("topoSort", () => {
   });
 
   it("detects cycles", () => {
-    const dag = defineDagFromArray({
-      id: "cycle",
-      nodes: [
-        createTransformNode({ id: N("A"), inputSchema: z.any(), outputSchema: z.any(), transform: (i) => ok(i) }),
-        createTransformNode({ id: N("B"), inputSchema: z.any(), outputSchema: z.any(), transform: (i) => ok(i) }),
-      ],
-      edges: [
-        { from: "A", to: "B" },
-        { from: "B", to: "A" },
-      ],
-    });
-    const result = topoSort(dag);
+    const result = topoSort(cycleDag());
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error.kind).toBe("cycle-detected");
@@ -433,18 +442,7 @@ describe("runDag", () => {
   });
 
   it("cycle detection returns Err(cycle-detected)", async () => {
-    const dag = defineDagFromArray({
-      id: "cycle",
-      nodes: [
-        createTransformNode({ id: N("A"), inputSchema: z.any(), outputSchema: z.any(), transform: (i) => ok(i) }),
-        createTransformNode({ id: N("B"), inputSchema: z.any(), outputSchema: z.any(), transform: (i) => ok(i) }),
-      ],
-      edges: [
-        { from: "A", to: "B" },
-        { from: "B", to: "A" },
-      ],
-    });
-    const result = await runDag(dag, {}, mkCtx());
+    const result = await runDag(cycleDag(), {}, mkCtx());
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error.kind).toBe("cycle-detected");
@@ -672,13 +670,15 @@ describe("runDag routing (single-path — Wave 7 §7.3)", () => {
       const node = (id: string) => createTransformNode({ id: N(id), inputSchema: z.any(), outputSchema: z.any(), transform: (i) => ok(i) });
       const dag = defineDagFromArray({
         id: "advisory-routing",
-        nodes: [node("A"), node("B"), node("C")],
+        nodes: [node("A"), node("B"), node("C"), node("join")],
         edges: [
           { from: DAG_INPUT, to: "A" },
           { from: "A", to: "B", kind: "conditional", when: { label: "never", version: 1, check: () => false } },
           { from: "A", to: "C", kind: "default" },
+          { from: "B", to: "join" },
+          { from: "C", to: "join" },
         ],
-        outputNodeId: "C",
+        outputNodeId: "join",
       });
       expect(await warningsOf(dag)).toHaveLength(1);
     });

@@ -26,6 +26,7 @@
 
 import { z } from "zod";
 import { InMemoryCheckpointer, type Checkpointer, type SaveNodeOpts } from "../checkpoint/checkpointer.js";
+import { dagFingerprint } from "../checkpoint/fingerprint.js";
 import { defineDag } from "../executor/index.js";
 import { createFetchNode } from "../nodes/fetch.js";
 import { createMapNode } from "../nodes/map.js";
@@ -397,7 +398,10 @@ export const presave = async (
   value: (i: number) => unknown,
   epoch = 0,
 ): Promise<void> => {
-  const meta = await cp.setMeta(RUN, { dagId: dagId("outer"), startedAt: new Date(START_MS), nodeCount: indices.length });
+  const meta = await cp.setMeta(RUN, {
+    dagId: dagId("outer"), startedAt: new Date(START_MS), nodeCount: indices.length,
+    dagFingerprint: dagFingerprint(childDag),
+  });
   if (!meta.ok) throw new Error("fan harness: presave setMeta failed");
   for (const i of indices) {
     const saved = await cp.saveNode(RUN, { nodeId: FAN, output: value(i), completedAt: new Date(START_MS) },

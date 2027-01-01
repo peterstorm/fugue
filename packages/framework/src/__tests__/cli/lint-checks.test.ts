@@ -190,6 +190,7 @@ describe("B3 — shape-helper-hint", () => {
         classifier: n("classifier", z.unknown(), A),
         simple: n("simple", A, Out),
         complex: n("complex", A, Out),
+        join: n("join", z.unknown(), Out),
       },
       edges: [
         { from: DAG_INPUT, to: "classifier" },
@@ -199,10 +200,12 @@ describe("B3 — shape-helper-hint", () => {
           when: { label: "a-is-small", version: 1, check: (v) => (v as { a: number }).a < 10 },
         },
         { from: "classifier", to: "complex", kind: "default" },
+        { from: "simple", to: "join" },
+        { from: "complex", to: "join" },
       ],
-      // The default edge is the unconditional-reachable path, so the output
-      // must sit on it for the DAG to be sound.
-      outputNodeId: "complex",
+      // Both routes reconverge at the join, so the join is active on every
+      // possible route and sound as the explicit output.
+      outputNodeId: "join",
     });
     expect(
       analyzeDag(dag).advisories.filter((a) => a.kind === "shape-helper-hint"),

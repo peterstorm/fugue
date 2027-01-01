@@ -1050,16 +1050,24 @@ describe("runDagStateful — sequential human reviews (FR-028)", () => {
 // ---------------------------------------------------------------------------
 
 describe("runDagStateful — cycle detection", () => {
-  it("cyclic DAG returns FrameworkError without throwing", async () => {
-    const dag = makeDag({
+  /** Forged past `defineDag`'s cycle rejection: the runtime still refuses it. */
+  const cyclicDag = (): DagDef => {
+    const base = makeDag({
       nodes: [makeNode("a"), makeNode("b")],
-      edges: [
-        { from: "a", to: "b" },
-        { from: "b", to: "a" },
-      ],
+      edges: [{ from: DAG_INPUT, to: "a" }, { from: "a", to: "b" }],
+      outputNodeId: "b",
     });
+    return {
+      ...base,
+      edges: [
+        { from: N("a"), to: N("b"), kind: "unconditional" },
+        { from: N("b"), to: N("a"), kind: "unconditional" },
+      ],
+    };
+  };
 
-    const result = await runDagStateful(dag, null, makeCtx());
+  it("cyclic DAG returns FrameworkError without throwing", async () => {
+    const result = await runDagStateful(cyclicDag(), null, makeCtx());
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error.kind).toBe("cycle-detected");
@@ -1070,15 +1078,7 @@ describe("runDagStateful — cycle detection", () => {
     const observer = new RecordingObserver();
     const ctx = { ...makeCtx(), observer };
 
-    const dag = makeDag({
-      nodes: [makeNode("a"), makeNode("b")],
-      edges: [
-        { from: "a", to: "b" },
-        { from: "b", to: "a" },
-      ],
-    });
-
-    const result = await runDagStateful(dag, null, ctx);
+    const result = await runDagStateful(cyclicDag(), null, ctx);
     expect(result.ok).toBe(false);
 
     const types = observer.events.map((e) => e.type);
