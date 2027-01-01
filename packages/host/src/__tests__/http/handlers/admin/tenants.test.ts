@@ -183,6 +183,42 @@ describe("audit emission (FR-028)", () => {
     await handleAdminTenants(h.deps, r);
     expect(h.audit.records[0]!.actor.label).toBe("alice@ops");
   });
+
+  it("bounds and sanitizes an authenticated admin's X-Fugue-Actor label", async () => {
+    const h = await harness();
+    const r = new Request("http://supervisor/admin/tenants/acme", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${ADMIN_TOKEN}`, "X-Fugue-Actor": `ops\u001bINJECT${'x'.repeat(400)}` },
+      body: JSON.stringify(validTenantBody("acme")),
+    });
+    await handleAdminTenants(h.deps, r);
+    const label = h.audit.records[0]!.actor.label;
+    expect(label).toBeDefined();
+    expect(label?.length).toBe(128);
+    expect(label).not.toContain("\u001b");
+    expect(label?.startsWith("ops")).toBe(true);
+  });
+
+  it("does not take a caller-supplied actor label from an unauthenticated or non-admin caller", async () => {
+    const h = await harness();
+    const unauth = new Request("http://supervisor/admin/tenants/acme", {
+      method: "POST",
+      headers: { "X-Fugue-Actor": "attacker" },
+      body: JSON.stringify(validTenantBody("acme")),
+    });
+    expect((await handleAdminTenants(h.deps, unauth))!.status).toBe(401);
+    const nonAdmin = new Request("http://supervisor/admin/tenants/acme", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${TEAM_TOKEN}`, "X-Fugue-Actor": "intruder" },
+      body: JSON.stringify(validTenantBody("acme")),
+    });
+    expect((await handleAdminTenants(h.deps, nonAdmin))!.status).toBe(403);
+    expect(h.audit.records).toHaveLength(2);
+    for (const record of h.audit.records) {
+      expect(record.outcome).toBe("refused");
+      expect("label" in record.actor).toBe(false);
+    }
+  });
 });
 
 // ── Idempotency (SC-009) ─────────────────────────────────────────────────────────

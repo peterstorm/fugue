@@ -15,7 +15,7 @@
 import { describe, it, expect } from "bun:test";
 import { isOk, isErr } from "@fuguejs/framework";
 import type { Redis as IoRedis } from "ioredis";
-import { createRedisBundle } from "../redis-bundle.js";
+import { AUDIT_STREAM_MAXLEN_DEFAULT, createRedisBundle } from "../redis-bundle.js";
 import { REDIS_COMMAND_OPTIONS } from "../redis-connectivity.js";
 import type { RedisClientFactory } from "../redis-connectivity.js";
 import type { LogPort } from "../../ports.js";
@@ -289,7 +289,7 @@ describe("createRedisBundle — aclAdmin", () => {
 // ── Audit stream ─────────────────────────────────────────────────────────────
 
 describe("createRedisBundle — auditStream", () => {
-  it("issues XADD <key> * <field/value…> and returns the server-assigned id", async () => {
+  it("issues XADD <key> MAXLEN ~ <cap> * <field/value…> and returns the server-assigned id", async () => {
     const command = new FakeClient();
     const { bundle } = await wire(command, new FakeClient());
 
@@ -302,10 +302,31 @@ describe("createRedisBundle — auditStream", () => {
     expect(command.calls).toEqual([
       {
         m: "xadd",
+        // `MAXLEN ~` keeps the stream bounded without an exact trim per write;
         // `*` is the literal XADD argument asking the SERVER to assign the id.
-        args: ["fugue:supervisor:audit", "*", "actor", "admin", "action", "register"],
+        args: [
+          "fugue:supervisor:audit",
+          "MAXLEN",
+          "~",
+          String(AUDIT_STREAM_MAXLEN_DEFAULT),
+          "*",
+          "actor",
+          "admin",
+          "action",
+          "register",
+        ],
       },
     ]);
+  });
+
+  it("uses the configured audit-stream cap", async () => {
+    const command = new FakeClient();
+    const { factory } = factoryFor([command, new FakeClient()]);
+    const result = await createRedisBundle(URL, silentLogger(), factory, { auditStreamMaxLen: 250 });
+    if (!isOk(result)) throw new Error("expected createRedisBundle to succeed");
+
+    await result.value.auditStream.xAdd("fugue:supervisor:audit", { a: "b" });
+    expect(command.calls[0]?.args).toEqual(["fugue:supervisor:audit", "MAXLEN", "~", "250", "*", "a", "b"]);
   });
 
   it("rejects rather than swallowing, because the audit sink owns the catch", async () => {

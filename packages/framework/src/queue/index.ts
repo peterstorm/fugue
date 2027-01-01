@@ -9,6 +9,7 @@ export type {
   DeadLetterOpts,
   EnqueueOpts,
   EventLogReader,
+  JobRetention,
   QueueOpts,
   WorkerOpts,
   EventLogOpts,

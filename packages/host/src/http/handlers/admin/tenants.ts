@@ -213,21 +213,23 @@ export const handleAdminTenants = async (
     return json(405, { ok: false, error: "method not allowed" });
   }
 
-  const actor = actorFrom(request);
-
   // Authenticate before touching the body: a pre-auth body parse would be an
   // attack surface and could record an attacker-chosen id. A pre-auth refusal
-  // audits only the path id segment ("<none>" on the collection route).
+  // audits only the path id segment ("<none>" on the collection route), and
+  // takes no caller-supplied actor label: only an authenticated admin may name
+  // the operator (the label is sanitized and bounded by `auditRecord`).
+  const unlabeledAdmin: AuditActor = { kind: "admin" };
   const identityResult = await authenticateIdentity(deps.auth, request.headers.get("Authorization") ?? undefined);
   if (!identityResult.ok) {
-    await auditRefusal(deps, actor, route.idSegment, action, "unauthenticated");
+    await auditRefusal(deps, unlabeledAdmin, route.idSegment, action, "unauthenticated");
     return errorResp(identityResult.error);
   }
   const identity: AuthIdentity = identityResult.value;
   if (identity.kind !== "admin") {
-    await auditRefusal(deps, actor, route.idSegment, action, "non-admin token");
+    await auditRefusal(deps, unlabeledAdmin, route.idSegment, action, "non-admin token");
     return json(403, { ok: false, error: "admin access required" });
   }
+  const actor = actorFrom(request);
 
   // After authz, so non-admins never probe id validity. The path id wins; for
   // register/reconfigure it may ride in the body instead.
@@ -281,7 +283,7 @@ const safeReadIdFromBody = async (request: Request): Promise<string | undefined>
     if (typeof b === "object" && b !== null && typeof (b as Record<string, unknown>).id === "string") {
       return (b as Record<string, string>).id;
     }
-  } catch {
+  } catch { // unread-failure: a body with no readable id returns undefined; the caller 400s
     // The caller 400s on a missing id.
   }
   return undefined;

@@ -15,9 +15,24 @@ export interface EnqueueOpts {
   readonly jobId?: string;
 }
 
+/**
+ * How many finished jobs a backend keeps: `true` removes at once, `false` keeps
+ * all (an explicit opt-out), a number keeps that many, and an object bounds by
+ * age in seconds and/or count.
+ */
+export type JobRetention =
+  | boolean
+  | number
+  | { readonly age: number; readonly count?: number }
+  | { readonly count: number; readonly age?: number };
+
 export interface QueueOpts {
   /** Default max attempts per job, overridable per enqueue; omitted ⇒ 1 (no retry). */
   readonly defaultAttempts?: number;
+  /** Completed-job retention for BullMQ; omitted ⇒ its bounded default (#230). */
+  readonly removeOnComplete?: JobRetention;
+  /** Failed-job retention for BullMQ; omitted ⇒ its bounded default (#230). */
+  readonly removeOnFail?: JobRetention;
 }
 
 export interface WorkerOpts {

@@ -12,7 +12,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import { auditRecord, rawAttemptedTenantId } from "../../../supervisor/audit/audit-port.js";
+import { auditActorLabelOf, auditRecord, rawAttemptedTenantId } from "../../../supervisor/audit/audit-port.js";
 import type { AuditRecord } from "../../../supervisor/audit/audit-port.js";
 import {
   createLogAuditSink,
@@ -136,6 +136,62 @@ describe("rawAttemptedTenantId (bounded, attacker-influenced refusal id)", () =>
     expect(out.length).toBe(MAX);
     expect(out.endsWith("…")).toBe(true);
     expect(out).not.toContain("\n");
+  });
+});
+
+describe("auditActorLabelOf (bounded, attacker-influenced X-Fugue-Actor label)", () => {
+  const MAX = 128;
+
+  it("keeps a short label verbatim and treats an absent or empty header as no label", () => {
+    expect(auditActorLabelOf("alice@ops")).toBe("alice@ops");
+    expect(auditActorLabelOf(undefined)).toBeUndefined();
+    expect(auditActorLabelOf("")).toBeUndefined();
+  });
+
+  it("sanitizes control characters and bounds a hostile label to MAX code units", () => {
+    const raw = `alice\r\nINJECT\u001b[31m${'x'.repeat(400)}`;
+    const out = auditActorLabelOf(raw);
+    expect(out).toBeDefined();
+    if (out === undefined) return;
+    expect(out.length).toBe(MAX);
+    expect(out.endsWith("…")).toBe(true);
+    expect(out).not.toContain("\n");
+    expect(out).not.toContain("\r");
+    expect(out).not.toContain("\u001b");
+    expect(out.startsWith("alice")).toBe(true);
+  });
+
+  it("drops a split surrogate pair at the cut", () => {
+    const raw = `${'a'.repeat(MAX - 2)}😀${'b'.repeat(20)}`;
+    const out = auditActorLabelOf(raw);
+    expect(out).toBe(`${'a'.repeat(MAX - 2)}…`);
+  });
+});
+
+describe("auditRecord smart constructor — actor label sanitization", () => {
+  it("bounds and sanitizes a label before any sink receives it", () => {
+    const raw = `ops\u0000\n${'z'.repeat(500)}`;
+    const r = auditRecord({
+      actor: { kind: "admin", label: raw },
+      timestamp: 1,
+      tenant: tid("acme"),
+      action: "register",
+      outcome: "succeeded",
+    });
+    expect(r.actor.label?.length).toBe(128);
+    expect(r.actor.label).not.toContain("\u0000");
+    expect(r.actor.label).not.toContain("\n");
+  });
+
+  it("omits the label when the header was empty", () => {
+    const r = auditRecord({
+      actor: { kind: "admin", label: "" },
+      timestamp: 1,
+      tenant: tid("acme"),
+      action: "register",
+      outcome: "succeeded",
+    });
+    expect("label" in r.actor).toBe(false);
   });
 });
 

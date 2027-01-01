@@ -64,6 +64,7 @@ describe("buildWorkerSpawn — inherited env & secret isolation (#229)", () => {
       TEAM_TOKENS_BOOTSTRAP_PATH: "/etc/fugue/tokens.json",
       SUPERVISOR_REDIS_ACL_ENABLED: "true",
       SUPERVISOR_MAX_LIVE_WORKERS: "10",
+      SUPERVISOR_AUDIT_STREAM_MAXLEN: "250",
       UNSET: undefined,
     });
     expect(plan.env.REDIS_URL).toBe("redis://localhost:6379");
@@ -75,6 +76,7 @@ describe("buildWorkerSpawn — inherited env & secret isolation (#229)", () => {
     expect("TEAM_TOKENS_BOOTSTRAP_PATH" in plan.env).toBe(false);
     expect("SUPERVISOR_REDIS_ACL_ENABLED" in plan.env).toBe(false);
     expect("SUPERVISOR_MAX_LIVE_WORKERS" in plan.env).toBe(false);
+    expect("SUPERVISOR_AUDIT_STREAM_MAXLEN" in plan.env).toBe(false);
     expect("UNSET" in plan.env).toBe(false);
   });
 

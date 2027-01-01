@@ -141,7 +141,8 @@ The keyring keys the digests of every team-token store: the supervisor's
 platform store and each tenant's. Each store derives its own key from the
 keyring and its tenant id, so one token's records in two stores cannot be
 matched, and a Redis reader without the keyring cannot match a token they hold.
-Every worker inherits it from the supervisor's env. Without it the stores keep
+The supervisor gives each worker its own tenant-scoped keyring derived from it;
+the master keys never leave the supervisor. Without it the stores keep
 unkeyed SHA-256 digests and every supervisor and worker boot logs a warning.
 Enabling it on a pod that already has tokens, and rotating it, are in
 [`deployment.md`](./deployment.md#token-store-keyring): existing tokens keep
@@ -447,6 +448,7 @@ override applies). Defaults shown where the schema has one.
 | `THIN_INIT_SHUTDOWN_GRACE_MS` | `DRAIN_TIMEOUT_MS` + 15 s | Longest wait of PID 1 after SIGTERM. It exits earlier, as soon as the supervisor and all workers have. A value below the default can kill workers before they are done and is warned about at boot. Keep it `< terminationGracePeriodSeconds`. |
 | `THIN_INIT_MAX_SUPERVISOR_RESTARTS` | `5` | Supervisor crash-loop budget. |
 | `SUPERVISOR_GRACE_WINDOW_MS` | `604800000` (7d) | Deregistered-tenant footprint retention before purge. |
+| `SUPERVISOR_AUDIT_STREAM_MAXLEN` | `10000` | Approximate `MAXLEN` on every `XADD` to the supervisor audit stream (`fugue:supervisor:audit`), bounding Redis growth under refused-request floods. |
 | `MAX_GLOBAL_CONCURRENCY` / `DEFAULT_DAG_CONCURRENCY` / `*_TIMEOUT_MS` | see config | Per-worker run limits (inherited; per-DAG `fugue.yaml` can override). |
 
 Per-tenant values (NOT set pod-wide — injected by the supervisor from the
