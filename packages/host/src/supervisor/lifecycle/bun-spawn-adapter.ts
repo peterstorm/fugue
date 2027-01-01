@@ -10,9 +10,14 @@
 import { dirname } from "node:path";
 import { ok, err, safeErrorMessage, probeErrorCode } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
+import { parseTokenStoreKeysEnv } from "../../domain/config.js";
 import type { HostError } from "../../domain/host-error.js";
 import { internalInvariantViolated } from "../../domain/host-error.js";
+import { deriveWorkerHmacKey } from "../../domain/tenant-header.js";
+import type { TenantId } from "../../domain/tenant.js";
+import { tenantTokenStoreKeyringShape } from "../../domain/token-digest.js";
 import type { LogPort } from "../../ports.js";
+import { stripRedisUrlCredentials, WORKER_REDIS_ACL_PASSWORD_ENV, WORKER_REDIS_ACL_USERNAME_ENV } from "../secrets/redis-acl.js";
 import type { SpawnPort, ProcManagePort, WorkerSpawnSpec, WorkerHandle } from "./spawn-port.js";
 import { cleanEnvRecord } from "./spawn-port.js";
 
@@ -22,6 +27,64 @@ interface WorkerSpawnPlan {
 }
 
 /**
+ * The supervisor's own settings, never inherited by a worker (#229): the admin
+ * token, the bootstrap rosters and team tokens, and the supervisor's tuning. A
+ * worker that is taken over finds none of them in its environment.
+ */
+const SUPERVISOR_ONLY_ENV_KEYS = [
+  "ADMIN_TOKEN",
+  "TENANTS_BOOTSTRAP",
+  "TENANTS_BOOTSTRAP_PATH",
+  "TEAM_TOKENS_BOOTSTRAP",
+  "TEAM_TOKENS_BOOTSTRAP_PATH",
+  "SUPERVISOR_MAX_LIVE_WORKERS",
+  "SUPERVISOR_REDIS_ACL_ENABLED",
+  "SUPERVISOR_MAX_WORKER_RESTARTS",
+  "SUPERVISOR_WORKER_RESTART_WINDOW_MS",
+  "SUPERVISOR_GRACE_WINDOW_MS",
+  "SUPERVISOR_GRACE_PURGE_INTERVAL_MS",
+  "WORKER_IDLE_EVICT_MS",
+  "WORKER_LIVENESS_SWEEP_MS",
+] as const;
+
+/** Set `key` to `value`, or remove it when there is no value to give. */
+const setOrRemove = (env: Record<string, string>, key: string, value: string | undefined): void => {
+  if (value === undefined) delete env[key];
+  else env[key] = value;
+};
+
+/**
+ * With a scoped ACL credential the worker needs only Redis's address: the
+ * supervisor's credential is taken out of REDIS_URL, and a URL that cannot be
+ * read is dropped rather than forwarded with it.
+ */
+const unbindSupervisorRedisCredential = (env: Record<string, string>): void => {
+  const aclInjected = env[WORKER_REDIS_ACL_USERNAME_ENV] !== undefined || env[WORKER_REDIS_ACL_PASSWORD_ENV] !== undefined;
+  const redisUrl = env.REDIS_URL;
+  if (aclInjected && redisUrl !== undefined) setOrRemove(env, "REDIS_URL", stripRedisUrlCredentials(redisUrl));
+};
+
+/** The worker's keyring: the master keys derived for its tenant, or none when they cannot be read. */
+const tenantKeyringEnv = (raw: string, tenant: TenantId): string | undefined => {
+  const master = parseTokenStoreKeysEnv(raw);
+  // unread-failure: the supervisor's own boot refused a malformed keyring already
+  const shape = master.ok ? tenantTokenStoreKeyringShape(master.value, tenant) : undefined;
+  return shape === undefined ? undefined : JSON.stringify(shape);
+};
+
+/**
+ * The supervisor's keys, derived for one tenant: the key its worker verifies
+ * the tenant header with, and its token-store keyring. Neither opens another
+ * tenant's worker or token store.
+ */
+const scopeSupervisorKeys = (env: Record<string, string>, tenant: TenantId): void => {
+  const hmacKey = env.FUGUE_SUPERVISOR_HMAC_KEY;
+  if (hmacKey !== undefined) env.FUGUE_SUPERVISOR_HMAC_KEY = deriveWorkerHmacKey(hmacKey, tenant);
+  const keyring = env.FUGUE_TOKEN_STORE_KEYS;
+  if (keyring !== undefined) setOrRemove(env, "FUGUE_TOKEN_STORE_KEYS", tenantKeyringEnv(keyring, tenant));
+};
+
+/**
  * Precedence: inherited env < `extraEnv` < the mandatory per-worker bindings, so
  * neither a stale inherited TENANT_ID nor `extraEnv` can rebind the tenant.
  */
@@ -29,16 +92,21 @@ export const buildWorkerSpawn = (
   spec: WorkerSpawnSpec,
   inheritedEnv: Readonly<Record<string, string | undefined>>,
 ): WorkerSpawnPlan => {
-  // Whole-env inheritance is deliberate (A1): the worker parses the same host
-  // config schema and consumes platform config (REDIS_URL, ADMIN_TOKEN, issuer).
-  // Supervisor and workers share a trust domain (AD-2/AD-9); tenant isolation rests
-  // on the Redis ACL key scope and the signed tenant header.
+  // The worker parses the same host config schema and consumes platform config
+  // (REDIS_URL, issuer), but none of the supervisor's own secrets (#229): tenant
+  // isolation rests on the Redis ACL key scope, the signed tenant header, and a
+  // worker holding only keys derived for its tenant.
   const env: Record<string, string> = cleanEnvRecord(inheritedEnv);
+  for (const key of SUPERVISOR_ONLY_ENV_KEYS) delete env[key];
+  // An ACL credential belongs to one tenant and is injected per spawn; never inherit another's.
+  delete env[WORKER_REDIS_ACL_USERNAME_ENV];
+  delete env[WORKER_REDIS_ACL_PASSWORD_ENV];
 
   if (spec.extraEnv) {
     for (const [k, v] of Object.entries(spec.extraEnv)) env[k] = v;
   }
-
+  unbindSupervisorRedisCredential(env);
+  scopeSupervisorKeys(env, spec.tenant);
   env.TENANT_ID = spec.tenant;
   env.FUGUE_SECRETS_REF = spec.secretsRef; // REFERENCE only — never resolved here.
   // C7: guarantees `workerSocketPath(WORKER_UDS_DIR, tenant) === spec.udsPath`, so

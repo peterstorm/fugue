@@ -19,12 +19,14 @@ import {
   retiredDigestsBesides,
   retiredDigestsOf,
   sameDigest,
+  tenantTokenStoreKeyringShape,
   tokenDigestPostureReportOf,
   tokenDigestsOf,
   UNKEYED_POSTURE,
   type TokenDigest,
   type TokenDigestPosture,
 } from "../../domain/token-digest.js";
+import { parseTokenStoreKeyring } from "../../domain/token-store-keyring.js";
 import { testKeyring } from "../fixtures/team-token.js";
 
 const RUNS = { numRuns: 200 };
@@ -86,6 +88,50 @@ describe("tokenDigestsOf", () => {
           expect(digest.hex).not.toBe(unkeyed.hex);
           expect(digestKeySuffix(digest)).not.toBe(digestKeySuffix(unkeyed));
         }
+      }),
+      RUNS,
+    );
+  });
+
+  it("a worker's tenant-scoped keyring gives the same digests as the supervisor's master keys for that tenant", async () => {
+    await fc.assert(
+      fc.property(keyring, tenant, fc.boolean(), token, (ring, t, legacyRead, tok) => {
+        const shape = tenantTokenStoreKeyringShape(ring, t);
+        expect(shape).toBeDefined();
+        if (shape === undefined) return;
+        const parsed = parseTokenStoreKeyring(shape);
+        expect(parsed.ok).toBe(true);
+        if (!parsed.ok) return;
+        expect(parsed.value.scope).toBe("tenant");
+        const master = suffixes(tokenDigestsOf({ kind: "keyed", keyring: ring, legacyRead }, t, tok));
+        const worker = suffixes(tokenDigestsOf({ kind: "keyed", keyring: parsed.value, legacyRead }, t, tok));
+        expect(worker).toEqual(master);
+        expect(tenantTokenStoreKeyringShape(parsed.value, t)).toBeUndefined();
+      }),
+      RUNS,
+    );
+  });
+
+  it("tenant-scoped keyrings open their own tenant's digests and no other tenant's", async () => {
+    await fc.assert(
+      fc.property(keyring, tenant, tenant, token, (ring, a, b, tok) => {
+        fc.pre(a !== b);
+        const parseScoped = (t: TenantId) => {
+          const shape = tenantTokenStoreKeyringShape(ring, t);
+          if (shape === undefined) throw new Error("a master keyring derives a tenant keyring");
+          const parsed = parseTokenStoreKeyring(shape);
+          if (!parsed.ok) throw new Error(parsed.error);
+          return parsed.value;
+        };
+        const underA = suffixes(tokenDigestsOf({ kind: "keyed", keyring: parseScoped(a), legacyRead: false }, a, tok));
+        const underB = suffixes(tokenDigestsOf({ kind: "keyed", keyring: parseScoped(b), legacyRead: false }, b, tok));
+        const master = (t: TenantId) => suffixes(tokenDigestsOf({ kind: "keyed", keyring: ring, legacyRead: false }, t, tok));
+        expect(underA).toEqual(master(a));
+        expect(underB).toEqual(master(b));
+        expect(underA).not.toEqual(underB);
+        // A's scoped keys, used for B, do not open B's digests either.
+        const aKeysForB = suffixes(tokenDigestsOf({ kind: "keyed", keyring: parseScoped(a), legacyRead: false }, b, tok));
+        expect(aKeysForB).not.toEqual(master(b));
       }),
       RUNS,
     );

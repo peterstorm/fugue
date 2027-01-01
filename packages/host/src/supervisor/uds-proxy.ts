@@ -19,15 +19,17 @@ import type { Tenant, TenantId } from "../domain/tenant.js";
 import type { HostError } from "../domain/host-error.js";
 import { workerUnavailable } from "../domain/host-error.js";
 // The worker's `verifyTenantHeader` uses the same module; do not re-implement here.
-import { signTenantHeader, TENANT_HEADER_NAME } from "../domain/tenant-header.js";
+import { deriveWorkerHmacKey, signTenantHeader, TENANT_HEADER_NAME } from "../domain/tenant-header.js";
 
 /**
  * Sign iff a key is configured; shared by the data path and the probe so they
- * cannot drift. Without a key the worker skips verification. Mutates `headers`.
+ * cannot drift. `hmacKey` is the supervisor's key: the header is signed with the
+ * worker's own key derived from it (`deriveWorkerHmacKey`), the only key that
+ * worker holds (#229). Without a key the worker skips verification. Mutates `headers`.
  */
 const applySignedTenantHeader = (headers: Headers, hmacKey: string | undefined, tenant: TenantId): Headers => {
   if (hmacKey !== undefined) {
-    headers.set(TENANT_HEADER_NAME, signTenantHeader(hmacKey, tenant));
+    headers.set(TENANT_HEADER_NAME, signTenantHeader(deriveWorkerHmacKey(hmacKey, tenant), tenant));
   }
   return headers;
 };

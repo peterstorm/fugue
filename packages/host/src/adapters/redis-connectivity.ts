@@ -561,9 +561,10 @@ export const quitOrDrop = async (client: Pick<IoRedis, "status" | "quit" | "disc
 /**
  * ioredis gives URL credentials precedence over `RedisOptions`, so the scoped
  * identity must replace the URL userinfo; otherwise inherited admin userinfo
- * would silently authenticate the worker as admin.
+ * would silently authenticate the worker as admin. Every connection a worker
+ * opens with its scoped credential is built here.
  */
-const bindRedisAclCredential = (
+export const bindRedisAclCredential = (
   redisUrl: string,
   credential: RedisAclCredential,
 ): string => {

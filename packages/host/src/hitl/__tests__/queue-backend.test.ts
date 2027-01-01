@@ -2,9 +2,12 @@ import { describe, expect, it } from "bun:test";
 import type { QueueBackend } from "@fuguejs/framework";
 import { A_BOT } from "../../domain/__tests__/fixtures/bot-app-id.js";
 import { parseTelegramApprovers, parseTelegramBotToken, parseTelegramChats } from "../../domain/telegram-settings.js";
+import { tenantId } from "../../domain/tenant.js";
 import { unwrap } from "./fixtures/identity-generators.js";
-import { closeHitlQueueBackend, createHitlQueueBackend } from "../queue-backend.js";
-import type { HitlQueueConfig } from "../queue-backend.js";
+
+const tid = (raw: string) => unwrap(tenantId(raw));
+import { closeHitlQueueBackend, createHitlQueueBackend, createWorkerHitlQueueBackend } from "../queue-backend.js";
+import type { HitlQueueConfig, WorkerHitlQueueDeps } from "../queue-backend.js";
 
 const fakeBackend = (close: () => Promise<void> = async () => {}): QueueBackend =>
   ({ close }) as unknown as QueueBackend;
@@ -91,4 +94,55 @@ describe("HITL queue backend wiring", () => {
       { error: () => { throw new Error("logger trap"); } },
     )).resolves.toBeUndefined();
   });
+});
+
+describe("worker HITL queue backend wiring (ADR-0145)", () => {
+  const loggerWith = (logs: Array<{ message: string; data?: Record<string, unknown> | undefined }>) => ({
+    info: (message: string, data?: Record<string, unknown>) => { logs.push({ message, ...(data === undefined ? {} : { data }) }); },
+    warn: () => {},
+    error: () => {},
+  });
+
+  it.each([
+    ["no review transport is configured", {}],
+    ["the bot has no credential, so its transport is off", { BOT_APP_ID: A_BOT }],
+  ])("constructs no backend when %s", async (_why, settings) => {
+    let constructions = 0;
+    const deps: WorkerHitlQueueDeps = {
+      tenant: tid("acme"),
+      aclCredential: undefined,
+      logger: loggerWith([]),
+      createWakeupBackend: async () => {
+        constructions += 1;
+        return fakeBackend();
+      },
+    };
+    const result = await createWorkerHitlQueueBackend(configWith(settings), deps);
+    expect(result).toBeUndefined();
+    expect(constructions).toBe(0);
+  });
+
+  for (const [transport, settings] of Object.entries(TRANSPORTS)) {
+    it(`constructs the tenant wakeup backend when ${transport} is configured`, async () => {
+      const logs: Array<{ message: string; data?: Record<string, unknown> | undefined }> = [];
+      const seen: Array<Parameters<NonNullable<WorkerHitlQueueDeps["createWakeupBackend"]>>[0]> = [];
+      const backend = fakeBackend();
+      const credential = { username: "fugue-tenant-acme", password: "minted-password" };
+      const result = await createWorkerHitlQueueBackend(configWith(settings), {
+        tenant: tid("acme"),
+        aclCredential: credential,
+        logger: loggerWith(logs),
+        createWakeupBackend: async (deps) => {
+          seen.push(deps);
+          return backend;
+        },
+      });
+      expect(result).toBe(backend);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toMatchObject({ redisUrl: "redis://queue", aclCredential: credential, tenant: tid("acme") });
+      expect(logs).toEqual([
+        { message: "HITL queue backend (tenant wakeup queue) constructed", data: { tenant: "acme" } },
+      ]);
+    });
+  }
 });

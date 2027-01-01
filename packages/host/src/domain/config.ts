@@ -26,7 +26,7 @@ import { FOUNDRY_AUTH_MODES, TRACE_CONTENT_MODES, observabilityPlanOf, type Obse
 import { parseEntraClientId, parseEntraTenantId } from "./entra-guid.js";
 import { parseCapabilityName, type AssignedScopes, type AuthorityOverridesSource, type CapabilityName } from "./capability-catalog.js";
 import { parseCustodyKeyring } from "./custody-keyring.js";
-import { parseTokenStoreKeyring } from "./token-store-keyring.js";
+import { parseTokenStoreKeyring, TOKEN_STORE_KEYRING_SCOPES, type TokenStoreKeyring } from "./token-store-keyring.js";
 import { UNKEYED_POSTURE, type TokenDigestPosture } from "./token-digest.js";
 import {
   parseCustodyMaxSeconds,
@@ -126,6 +126,23 @@ const optionalEntraId = <B>(
   if (raw === undefined) return undefined;
   return valueOrIssue(mapErr(parse(raw), () => "must be an Entra GUID (8-4-4-4-12 hex)"), ctx);
 });
+
+/** FUGUE_TOKEN_STORE_KEYS as written: the keyring grammar before its keys are decoded. */
+const TokenStoreKeysShapeSchema = z
+  .object({ active: z.string().min(1), scope: z.enum(TOKEN_STORE_KEYRING_SCOPES).optional(), keys: z.record(z.string(), z.string()) })
+  .strict();
+const TOKEN_STORE_KEYS_NOT_JSON = "FUGUE_TOKEN_STORE_KEYS must be valid JSON";
+const TOKEN_STORE_KEYS_NOT_SHAPE = "FUGUE_TOKEN_STORE_KEYS must be a JSON object { active, scope?, keys: { kid: base64 key } }";
+
+/**
+ * A FUGUE_TOKEN_STORE_KEYS value, parsed as the config parses it: for the
+ * supervisor, which derives each worker's keyring from its own (#229). No
+ * diagnostic echoes a key.
+ */
+export const parseTokenStoreKeysEnv = (raw: string): Result<TokenStoreKeyring, string> => {
+  const shape = jsonOfShape(readJson(raw), TokenStoreKeysShapeSchema, TOKEN_STORE_KEYS_NOT_JSON, TOKEN_STORE_KEYS_NOT_SHAPE);
+  return shape.ok ? parseTokenStoreKeyring(shape.value) : shape;
+};
 
 // ---------------------------------------------------------------------------
 // Identity topology keys (AD-3, D4)
@@ -272,7 +289,8 @@ const HostConfigFieldsSchema = z.object({
   /** The underlying model SKU, used for pricing and request authority. */
   AZURE_OPENAI_MODEL: z.string().optional(),
   AZURE_OPENAI_API_VERSION: z.string().default("2025-03-01-preview"),
-  ADMIN_TOKEN: z.string().min(16),
+  /** Required on every host but a worker (`adminTokenIssues`): the supervisor gives a worker none (#229). */
+  ADMIN_TOKEN: z.string().min(16).optional(),
   /**
    * Issuer of the realm whose OIDC JWTs the host accepts (FR-306). Set, it enables
    * the user JWT path and makes the host brokered (per-node capabilities minted
@@ -685,12 +703,14 @@ const HostConfigFieldsSchema = z.object({
    * The team-token store keyring (ADR-0113),
    * `{ "active": "<kid>", "keys": { "<kid>": "<base64 of 32 bytes>" } }`. Sensitive.
    * Set, digests are HMAC-SHA256 under the active kid (derived per tenant) and
-   * every kid is read; unset, the store stays unkeyed SHA-256.
+   * every kid is read; unset, the store stays unkeyed SHA-256. `"scope": "tenant"`
+   * marks keys already derived for one tenant: what the supervisor gives a worker
+   * (#229), refused anywhere else.
    */
   FUGUE_TOKEN_STORE_KEYS: presentJsonEnv(
-    z.object({ active: z.string().min(1), keys: z.record(z.string(), z.string()) }).strict(),
-    "FUGUE_TOKEN_STORE_KEYS must be valid JSON",
-    "FUGUE_TOKEN_STORE_KEYS must be a JSON object { active, keys: { kid: base64 key } }",
+    TokenStoreKeysShapeSchema,
+    TOKEN_STORE_KEYS_NOT_JSON,
+    TOKEN_STORE_KEYS_NOT_SHAPE,
     parseTokenStoreKeyring,
   ),
   /**
@@ -985,15 +1005,34 @@ export const workerModeIssues = (c: Pick<HostConfigFields, "TENANT_ID" | "FUGUE_
     "TENANT_ID and FUGUE_SECRETS_REF must be set together (worker mode requires both: the bound tenant and where to resolve its secrets)",
   );
 
-/** An unkeyed store reads only SHA-256 records, so legacy read off would authenticate no token. */
+/**
+ * An unkeyed store reads only SHA-256 records, so legacy read off would
+ * authenticate no token. A tenant-scoped keyring holds one tenant's keys, so
+ * only that tenant's worker may carry it.
+ */
 const tokenStoreIssues = (
-  c: Pick<HostConfigFields, "FUGUE_TOKEN_STORE_KEYS" | "FUGUE_TOKEN_STORE_LEGACY_READ">,
-): readonly ConfigIssue[] =>
-  issueWhen(
+  c: Pick<HostConfigFields, "FUGUE_TOKEN_STORE_KEYS" | "FUGUE_TOKEN_STORE_LEGACY_READ" | "TENANT_ID">,
+): readonly ConfigIssue[] => [
+  ...issueWhen(
     c.FUGUE_TOKEN_STORE_KEYS === undefined && !c.FUGUE_TOKEN_STORE_LEGACY_READ,
     "FUGUE_TOKEN_STORE_LEGACY_READ",
     "FUGUE_TOKEN_STORE_LEGACY_READ=false needs FUGUE_TOKEN_STORE_KEYS: an unkeyed token store reads only SHA-256 records",
-  );
+  ),
+  ...issueWhen(
+    c.FUGUE_TOKEN_STORE_KEYS?.scope === "tenant" && c.TENANT_ID === undefined,
+    "FUGUE_TOKEN_STORE_KEYS",
+    "a keyring with scope 'tenant' holds one tenant's keys and is for that tenant's worker only; give this host the master keys",
+  ),
+];
+
+/** Only a worker (TENANT_ID set) serves without an admin token: it is never an admin endpoint. */
+const ADMIN_TOKEN_REQUIRED: ConfigIssue = {
+  field: "ADMIN_TOKEN",
+  message: "Required unless TENANT_ID is set (only a worker serves without an admin token)",
+};
+
+export const adminTokenIssues = (c: Pick<HostConfigFields, "ADMIN_TOKEN" | "TENANT_ID">): readonly ConfigIssue[] =>
+  c.ADMIN_TOKEN === undefined && c.TENANT_ID === undefined ? [ADMIN_TOKEN_REQUIRED] : [];
 
 /** The team-token digest posture (ADR-0113): keyed when FUGUE_TOKEN_STORE_KEYS is set. */
 export const tokenDigestPostureOf = (
@@ -1028,6 +1067,7 @@ const HOST_CONFIG_CHECKS: readonly ((c: HostConfigFields) => readonly ConfigIssu
   realmIssuerIssues,
   reviewPageIssues,
   workerModeIssues,
+  adminTokenIssues,
   tokenStoreIssues,
 ];
 
@@ -1144,15 +1184,20 @@ export const parseHostConfig = (env: Record<string, string | undefined>): Result
     : refusedFor([...(plan.ok ? [] : plan.error), ...(approvers.ok ? [] : approvers.error), ...(telegram.ok ? [] : telegram.error)]);
 };
 
-/** The multi-tenant supervisor's config: the host's, without what only a single-tenant host can serve. */
-export const parseSupervisorConfig = (env: Record<string, string | undefined>): Result<HostConfig, HostError> => {
+/** The multi-tenant supervisor's config: the host's, with an admin token, without what only a single-tenant host can serve. */
+export type SupervisorConfig = HostConfig & { readonly ADMIN_TOKEN: string };
+
+export const parseSupervisorConfig = (env: Record<string, string | undefined>): Result<SupervisorConfig, HostError> => {
   const parsed = parseHostConfig(env);
   if (!parsed.ok) return parsed;
+  const config = parsed.value;
+  const adminToken = config.ADMIN_TOKEN;
   const refused = [
-    ...(parsed.value.REVIEW_PAGE_CLIENT_ID === undefined ? [] : [REVIEW_PAGE_NEEDS_ONE_TENANT]),
-    ...(parsed.value.HITL_TELEGRAM_BOT_TOKEN === undefined ? [] : [TELEGRAM_NEEDS_ONE_TENANT]),
+    ...(config.REVIEW_PAGE_CLIENT_ID === undefined ? [] : [REVIEW_PAGE_NEEDS_ONE_TENANT]),
+    ...(config.HITL_TELEGRAM_BOT_TOKEN === undefined ? [] : [TELEGRAM_NEEDS_ONE_TENANT]),
+    ...(adminToken === undefined ? [ADMIN_TOKEN_REQUIRED] : []),
   ];
-  return refused.length === 0 ? parsed : refusedFor(refused);
+  return refused.length === 0 && adminToken !== undefined ? ok({ ...config, ADMIN_TOKEN: adminToken }) : refusedFor(refused);
 };
 
 /** The one rendering every config refusal uses. No issue echoes a value. */

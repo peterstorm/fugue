@@ -33,7 +33,7 @@ import { join } from "node:path";
 import { chmodSync, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import type { HostInstance } from "../host.js";
 import { createHost, stopBoundServerAfterBindFailure } from "../host.js";
-import { signTenantHeader, TENANT_HEADER_NAME } from "../domain/tenant-header.js";
+import { deriveWorkerHmacKey, signTenantHeader, TENANT_HEADER_NAME } from "../domain/tenant-header.js";
 import { TEST_TOKEN_STORE_KEYS } from "./fixtures/team-token.js";
 import {
   makeConfig,
@@ -50,6 +50,8 @@ import { tid } from "./fixtures/tenant-id.js";
 import { leaveDeadSocket } from "./fixtures/dead-socket.js";
 
 const HMAC_KEY = "internal-platform-hmac-key-not-a-tenant-secret";
+/** The supervisor derives this for the acme worker; the worker never sees HMAC_KEY (#229). */
+const WORKER_KEY = deriveWorkerHmacKey(HMAC_KEY, tid("acme"));
 
 // ── Tests ──────────────────────────────────────────────────────────────────
 
@@ -119,7 +121,7 @@ describe("createHost — UDS bind + chmod 0600 (FR-007)", () => {
     const { port, redis } = fakeRedis();
     const logger = testLogger();
     const result = await createHost({
-      config: makeConfig({ FUGUE_SUPERVISOR_HMAC_KEY: HMAC_KEY }),
+      config: makeConfig({ FUGUE_SUPERVISOR_HMAC_KEY: WORKER_KEY }),
       git: fakeGit(),
       loader: fakeLoader(),
       redis: port,
@@ -145,7 +147,7 @@ describe("createHost — UDS bind + chmod 0600 (FR-007)", () => {
 
     // Valid signature but a DIFFERENT tenant → 403 (tenant-mismatch).
     const otherTenant = await fetchOverUds(sock, "/health", {
-      [TENANT_HEADER_NAME]: signTenantHeader(HMAC_KEY, tid("evil")),
+      [TENANT_HEADER_NAME]: signTenantHeader(deriveWorkerHmacKey(HMAC_KEY, tid("evil")), tid("evil")),
     });
     expect(otherTenant.status).toBe(403);
 
@@ -155,9 +157,15 @@ describe("createHost — UDS bind + chmod 0600 (FR-007)", () => {
     });
     expect(forged.status).toBe(403);
 
+    // The master key the supervisor derived from does not verify: a worker never holds it (#229).
+    const masterSigned = await fetchOverUds(sock, "/health", {
+      [TENANT_HEADER_NAME]: signTenantHeader(HMAC_KEY, tid("acme")),
+    });
+    expect(masterSigned.status).toBe(403);
+
     // Correct supervisor-signed header for THIS tenant → reaches app.fetch (200).
     const good = await fetchOverUds(sock, "/health", {
-      [TENANT_HEADER_NAME]: signTenantHeader(HMAC_KEY, tid("acme")),
+      [TENANT_HEADER_NAME]: signTenantHeader(WORKER_KEY, tid("acme")),
     });
     expect(good.status).toBe(200);
   });

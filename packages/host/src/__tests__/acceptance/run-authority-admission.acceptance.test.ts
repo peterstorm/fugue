@@ -42,7 +42,7 @@ import { parseEntraClientId } from "../../domain/entra-guid.js";
 import { canonicalTeam, formatToken, parseAgentClientId } from "../../domain/auth.js";
 import { createRedisTokenStore, tokenStoreRedisOf } from "../../adapters/token-store.js";
 import { UNKEYED_POSTURE } from "../../domain/token-digest.js";
-import { TENANT_HEADER_NAME, signTenantHeader } from "../../domain/tenant-header.js";
+import { TENANT_HEADER_NAME, deriveWorkerHmacKey, signTenantHeader } from "../../domain/tenant-header.js";
 import type { AdmittedRun, RunAuthority, RunAuthorityRefusal } from "../../domain/run-authority-contract.js";
 import { assertNoCredentialMaterial, capturedSurfaces } from "./support/credential-sentinel.js";
 import { parseOrFail, unwrap } from "./support/parse.js";
@@ -658,7 +658,7 @@ describe("CT-1 through proxyToWorker", () => {
     });
     expect(res.status).toBe(202);
     expect(world.uds.exchanges[0]?.headers[TENANT_HEADER_NAME.toLowerCase()]).toBe(
-      signTenantHeader(SUPERVISOR_HMAC_KEY, TENANT_ID),
+      signTenantHeader(deriveWorkerHmacKey(SUPERVISOR_HMAC_KEY, TENANT_ID), TENANT_ID),
     );
   });
 

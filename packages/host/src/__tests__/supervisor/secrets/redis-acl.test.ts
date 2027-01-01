@@ -24,7 +24,7 @@
 import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
 import { TENANT_ID_REGEX, type TenantId } from "../../../domain/tenant.js";
-import { buildAclSpec, aclUsername } from "../../../supervisor/secrets/redis-acl.js";
+import { buildAclSpec, aclUsername, stripRedisUrlCredentials } from "../../../supervisor/secrets/redis-acl.js";
 import {
   apply,
   revoke,
@@ -159,6 +159,26 @@ describe("buildAclSpec — least-privilege command scoping", () => {
     const denyIdx = spec.rules.indexOf("-@admin");
     expect(grantIdx).toBeGreaterThanOrEqual(0);
     expect(denyIdx).toBeGreaterThan(grantIdx);
+  });
+});
+
+// ── PURE: stripping the supervisor's Redis credential from a worker URL ─────
+
+describe("stripRedisUrlCredentials — only the address survives (#229)", () => {
+  it("removes userinfo and password/username query parameters while keeping host, port, db and options", () => {
+    expect(stripRedisUrlCredentials("redis://admin:secret@localhost:6379/0?password=x&username=y&family=4")).toBe(
+      "redis://localhost:6379/0?family=4",
+    );
+    expect(stripRedisUrlCredentials("rediss://user:p@host:6380/2?password=query-pw&family=4")).toBe(
+      "rediss://host:6380/2?family=4",
+    );
+    expect(stripRedisUrlCredentials("redis://u:p@[::1]:6379/1")).toBe("redis://[::1]:6379/1");
+    expect(stripRedisUrlCredentials("redis://localhost:6379")).toBe("redis://localhost:6379");
+  });
+
+  it("returns undefined for a malformed URL or a non-redis scheme", () => {
+    expect(stripRedisUrlCredentials("not a url")).toBeUndefined();
+    expect(stripRedisUrlCredentials("http://user:pass@host/0")).toBeUndefined();
   });
 });
 

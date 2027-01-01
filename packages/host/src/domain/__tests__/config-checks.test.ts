@@ -88,8 +88,16 @@ describe("parseSupervisorConfig (ADR-0124)", () => {
   });
 
   it("is the host's config otherwise, refusals included", () => {
-    expect(parseSupervisorConfig(ENV)).toEqual(parseHostConfig(ENV));
-    expect(parseSupervisorConfig({})).toEqual(parseHostConfig({}));
+    expect(parseSupervisorConfig(ENV) as unknown).toEqual(parseHostConfig(ENV));
+    expect(parseSupervisorConfig({}) as unknown).toEqual(parseHostConfig({}));
+  });
+
+  it("refuses a worker's config without an admin token: the supervisor is the admin endpoint (#229)", () => {
+    const { ADMIN_TOKEN: _omitted, ...worker } = ENV;
+    const env = { ...worker, TENANT_ID: "acme", FUGUE_SECRETS_REF: "/run/secrets/acme.env" };
+    expect(parseHostConfig(env).ok).toBe(true);
+    const refused = parseSupervisorConfig(env);
+    expect(refused.ok ? "accepted" : JSON.stringify(refused.error)).toContain("ADMIN_TOKEN: Required unless TENANT_ID is set");
   });
 });
 

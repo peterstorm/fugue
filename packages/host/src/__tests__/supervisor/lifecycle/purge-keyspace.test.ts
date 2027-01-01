@@ -61,35 +61,36 @@ const fakeRedis = (
 };
 
 describe("purgeTenantKeyspace", () => {
-  test("scans the tenant-scoped pattern with cursor '0' first", async () => {
-    const redis = fakeRedis([ok({ cursor: "0", keys: [] })]);
+  test("scans the tenant-scoped pattern and legacy BullMQ pattern with cursor '0'", async () => {
+    const redis = fakeRedis([ok({ cursor: "0", keys: [] }), ok({ cursor: "0", keys: [] })]);
     await purgeTenantKeyspace(redis, tid("acme"));
-    expect(redis.scanPatterns[0]).toBe("fugue:acme:*");
-    expect(redis.scanCursors[0]).toBe("0");
+    expect(redis.scanPatterns).toEqual(["fugue:acme:*", "bull:fugue-acme-hitl-runs:*"]);
+    expect(redis.scanCursors).toEqual(["0", "0"]);
   });
 
   test("empty keyspace is a no-op success returning 0", async () => {
-    const redis = fakeRedis([ok({ cursor: "0", keys: [] })]);
+    const redis = fakeRedis([ok({ cursor: "0", keys: [] }), ok({ cursor: "0", keys: [] })]);
     const r = await purgeTenantKeyspace(redis, tid("acme"));
     expect(r).toEqual(ok(0));
     expect(redis.deleted).toEqual([]);
   });
 
-  test("deletes every key across paginated cursors and sums the deleted count", async () => {
+  test("deletes every key across paginated cursors and both patterns, summing the deleted count", async () => {
     const redis = fakeRedis([
       ok({ cursor: "42", keys: ["fugue:acme:a", "fugue:acme:b"] }),
       ok({ cursor: "0", keys: ["fugue:acme:c"] }),
+      ok({ cursor: "0", keys: ["bull:fugue-acme-hitl-runs:id"] }),
     ]);
     const r = await purgeTenantKeyspace(redis, tid("acme"));
-    expect(r).toEqual(ok(3));
-    expect(redis.deleted).toEqual(["fugue:acme:a", "fugue:acme:b", "fugue:acme:c"]);
-    // Second scan continues from the cursor the first page returned.
-    expect(redis.scanCursors).toEqual(["0", "42"]);
+    expect(r).toEqual(ok(4));
+    expect(redis.deleted).toEqual(["fugue:acme:a", "fugue:acme:b", "fugue:acme:c", "bull:fugue-acme-hitl-runs:id"]);
+    // Second scan continues from the cursor the first page returned, then resets for legacy pattern.
+    expect(redis.scanCursors).toEqual(["0", "42", "0"]);
   });
 
   test("accumulates per-del counts (a del returning 0 contributes nothing)", async () => {
     const redis = fakeRedis(
-      [ok({ cursor: "0", keys: ["a", "b", "gone"] })],
+      [ok({ cursor: "0", keys: ["a", "b", "gone"] }), ok({ cursor: "0", keys: [] })],
       (key) => (key === "gone" ? ok(0) : ok(1)),
     );
     const r = await purgeTenantKeyspace(redis, tid("acme"));
@@ -118,7 +119,7 @@ describe("purgeTenantKeyspace", () => {
   test("a failing del does NOT abort enumeration — every key is still attempted", async () => {
     const delBoom = hostErr("del boom");
     const redis = fakeRedis(
-      [ok({ cursor: "0", keys: ["a", "b", "c"] })],
+      [ok({ cursor: "0", keys: ["a", "b", "c"] }), ok({ cursor: "0", keys: [] })],
       (key) => (key === "b" ? err(delBoom) : ok(1)),
     );
     const r = await purgeTenantKeyspace(redis, tid("acme"));
@@ -131,7 +132,7 @@ describe("purgeTenantKeyspace", () => {
     const first = hostErr("first del failure");
     const second = hostErr("second del failure");
     const redis = fakeRedis(
-      [ok({ cursor: "0", keys: ["a", "b", "c"] })],
+      [ok({ cursor: "0", keys: ["a", "b", "c"] }), ok({ cursor: "0", keys: [] })],
       (key) => (key === "a" ? err(first) : key === "c" ? err(second) : ok(1)),
     );
     const r = await purgeTenantKeyspace(redis, tid("acme"));

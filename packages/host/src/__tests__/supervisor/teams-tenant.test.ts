@@ -16,7 +16,7 @@ import { deregister, emptyRegistry, register } from "../../supervisor/registry/t
 import type { TenantRegistry } from "../../supervisor/registry/tenant-registry.js";
 import { parseTenantConfigBody } from "../../supervisor/registry/parse-tenant-config.js";
 import { workerSocketPath } from "../../domain/config.js";
-import { TENANT_HEADER_NAME, signTenantHeader } from "../../domain/tenant-header.js";
+import { deriveWorkerHmacKey, TENANT_HEADER_NAME, signTenantHeader } from "../../domain/tenant-header.js";
 import { createInMemoryTokenStore } from "../../adapters/token-store.js";
 import { KEY, UDS_DIR, aliveRedis, baseConfig } from "../fixtures/supervisor-world.js";
 import { fakeWorkerLifecycle } from "../fixtures/worker-lifecycle-fake.js";
@@ -104,7 +104,9 @@ describe("a message from Teams on a multi-tenant host", () => {
       const last = w.forwarded.at(-1);
       expect(last?.socket).toBe(workerSocketPath(UDS_DIR, tid(id)));
       expect(last?.request.headers.get("authorization")).toBe(bearer);
-      expect(last?.request.headers.get(TENANT_HEADER_NAME)).toBe(signTenantHeader(KEY, tid(id)));
+      expect(last?.request.headers.get(TENANT_HEADER_NAME)).toBe(
+        signTenantHeader(deriveWorkerHmacKey(KEY, tid(id)), tid(id)),
+      );
       expect(new URL(last?.request.url ?? "").pathname).toBe("/teams/messages");
       expect(await last?.request.text()).toBe('{"type":"invoke"}');
     }

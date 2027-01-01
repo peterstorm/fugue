@@ -119,4 +119,14 @@ describe("parseTokenStoreKeyring", () => {
     expect(ring.keys.get(ring.active)).toEqual(bytes);
     expect(ring.activeKey).toEqual(bytes);
   });
+
+  it("defaults its scope to master and keeps an explicit tenant scope (#229)", () => {
+    const key = base64(new Uint8Array(32).fill(5));
+    const master = parseTokenStoreKeyring({ active: "k1", keys: { k1: key } });
+    const tenant = parseTokenStoreKeyring({ active: "k1", scope: "tenant", keys: { k1: key } });
+    expect(master.ok).toBe(true);
+    expect(tenant.ok).toBe(true);
+    if (master.ok) expect(master.value.scope).toBe("master");
+    if (tenant.ok) expect(tenant.value.scope).toBe("tenant");
+  });
 });

@@ -31,8 +31,8 @@ export type { RealmJwtDeps } from "../../domain/jwt-validation.js";
 export type { AuthEnv } from "../env.js";
 
 export interface AuthMiddlewareDeps {
-  /** ADMIN_TOKEN */
-  readonly adminToken: string;
+  /** ADMIN_TOKEN. Unset on a worker, which grants admin to no bearer (#229). */
+  readonly adminToken?: string | undefined;
   readonly tokenStore: TokenStorePort;
   readonly logger?: import("../../ports.js").LogPort | undefined;
   /** Omitted: a JWT-shaped token falls through to a 401 (fail closed). */
@@ -114,7 +114,7 @@ const resolveIdentity = async (
   deps: AuthMiddlewareDeps,
   token: string,
 ): Promise<Result<AuthIdentity, Response>> => {
-  if (constantTimeEqual(token, deps.adminToken)) {
+  if (deps.adminToken !== undefined && constantTimeEqual(token, deps.adminToken)) {
     return ok({ kind: "admin" } satisfies AuthIdentity);
   }
   const realmJwt = jwtPathFor(deps, token);

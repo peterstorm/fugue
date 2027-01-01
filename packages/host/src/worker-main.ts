@@ -33,7 +33,7 @@ import {
 } from "./supervisor/secrets/redis-acl.js";
 import { createRedisConnectivity, disconnectRedisQuietly } from "./adapters/redis-connectivity.js";
 import type { RedisAclCredential, RedisConnectivityBundle } from "./adapters/redis-connectivity.js";
-import { createHitlQueueBackend } from "./hitl/queue-backend.js";
+import { createWorkerHitlQueueBackend } from "./hitl/queue-backend.js";
 import { ok, err, setFrameworkLogger } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import {
@@ -57,23 +57,37 @@ interface WorkerBootstrap {
 }
 
 /**
- * Supervisor-injected spawn env a secrets file must not override (secrets win
- * the merge): `WORKER_UDS_DIR` would move the socket off the supervisor's target
- * (self-DoS), and the ACL credential (ADR-0067) could connect the worker as a
- * different or unscoped user.
+ * Spawn env a secrets file must not override (secrets win the merge):
+ * `WORKER_UDS_DIR` would move the socket off the supervisor's target
+ * (self-DoS), the ACL credential (ADR-0067) could connect the worker as a
+ * different or unscoped user, and the supervisor's own settings (#229) are
+ * never a tenant's: `ADMIN_TOKEN` would make a worker an admin endpoint, and the
+ * header key and token-store keyring are the supervisor's, derived per tenant.
  */
 const FORBIDDEN_SECRET_OVERRIDES = [
   "WORKER_UDS_DIR",
   WORKER_REDIS_ACL_USERNAME_ENV,
   WORKER_REDIS_ACL_PASSWORD_ENV,
+  "ADMIN_TOKEN",
+  "FUGUE_SUPERVISOR_HMAC_KEY",
+  "FUGUE_TOKEN_STORE_KEYS",
 ] as const;
 
-const rejectForbiddenSecretOverrides = (resolved: ResolvedSecrets): Result<void, HostError> => {
-  for (const forbidden of FORBIDDEN_SECRET_OVERRIDES) {
+/** With a scoped ACL credential, REDIS_URL is the supervisor's address too: a tenant's secrets must not point it elsewhere. */
+const forbiddenSecretOverrides = (env: Record<string, string | undefined>): readonly string[] =>
+  env[WORKER_REDIS_ACL_USERNAME_ENV] !== undefined || env[WORKER_REDIS_ACL_PASSWORD_ENV] !== undefined
+    ? [...FORBIDDEN_SECRET_OVERRIDES, "REDIS_URL"]
+    : FORBIDDEN_SECRET_OVERRIDES;
+
+const rejectForbiddenSecretOverrides = (
+  resolved: ResolvedSecrets,
+  env: Record<string, string | undefined>,
+): Result<void, HostError> => {
+  for (const forbidden of forbiddenSecretOverrides(env)) {
     if (Object.prototype.hasOwnProperty.call(resolved, forbidden)) {
       return err({
         kind: "config-invalid",
-        message: `worker bootstrap: a secrets source must not set ${forbidden} (it is a supervisor-injected spawn-env binding and must not be overridden by a tenant's secrets)`,
+        message: `worker bootstrap: a secrets source must not set ${forbidden} (it is supervisor-owned spawn env and must not be overridden by a tenant's secrets)`,
       });
     }
   }
@@ -106,7 +120,7 @@ export const buildWorkerBootstrap = (
   const resolved = secrets(secretsRef);
   if (!resolved.ok) return resolved;
 
-  const overrideCheck = rejectForbiddenSecretOverrides(resolved.value);
+  const overrideCheck = rejectForbiddenSecretOverrides(resolved.value, env);
   if (!overrideCheck.ok) return overrideCheck;
 
   // `parseHostConfig` errors name the key, never the value.
@@ -188,10 +202,10 @@ const resolveAclCredentialOrExit = (
 
 const connectWorkerRedisOrExit = async (
   config: HostConfig,
+  aclCredential: RedisAclCredential | undefined,
   tenant: TenantId,
   logger: LogPort,
 ): Promise<RedisConnectivityBundle> => {
-  const aclCredential = resolveAclCredentialOrExit(config, tenant, logger);
   const redisResult = await createRedisConnectivity(config.REDIS_URL, aclCredential);
   if (!redisResult.ok) {
     logger.error(`Redis connectivity failed: ${formatHostError(redisResult.error)}`, { tenant });
@@ -202,13 +216,19 @@ const connectWorkerRedisOrExit = async (
 
 // Tracing and domain events first, the same as the single-tenant entry, with
 // this worker's tenant on every span; drained on every exit path.
-const bootWorkerHost = (bootstrap: WorkerBootstrap, redis: RedisConnectivityBundle, logger: LogPort): Promise<void> =>
+const bootWorkerHost = (
+  bootstrap: WorkerBootstrap,
+  redis: RedisConnectivityBundle,
+  aclCredential: RedisAclCredential | undefined,
+  logger: LogPort,
+): Promise<void> =>
   withObservability(bootstrap.config, logger, observabilityResource(bootstrap.tenant), (observability) =>
-    serveWorkerHost(bootstrap, redis, logger, observability));
+    serveWorkerHost(bootstrap, redis, aclCredential, logger, observability));
 
 const serveWorkerHost = async (
   bootstrap: WorkerBootstrap,
   redis: RedisConnectivityBundle,
+  aclCredential: RedisAclCredential | undefined,
   logger: LogPort,
   observability: ObservabilityRuntime,
 ): Promise<void> => {
@@ -216,7 +236,7 @@ const serveWorkerHost = async (
   // The same runtime wiring as `main.ts`, with the tenant on its log lines.
   const { sharedInfra, git, loader } = await buildRuntimeDeps(config, redis.redis, logger, observability, { tenant });
 
-  const queueBackend = await createHitlQueueBackend(config, logger);
+  const queueBackend = await createWorkerHitlQueueBackend(config, { tenant, aclCredential, logger });
 
   // Once booted this binary owns the process: SIGTERM/SIGINT (eviction, pod
   // shutdown) drain then exit (FR-060); an uncaught exception exits 1.
@@ -252,10 +272,11 @@ const main = async () => {
   const logger = createJsonConsoleLogger();
   setFrameworkLogger(frameworkLoggerOver(logger));
   const bootstrap = bootstrapOrExit(logger);
-  const redis = await connectWorkerRedisOrExit(bootstrap.config, bootstrap.tenant, logger);
+  const aclCredential = resolveAclCredentialOrExit(bootstrap.config, bootstrap.tenant, logger);
+  const redis = await connectWorkerRedisOrExit(bootstrap.config, aclCredential, bootstrap.tenant, logger);
 
   try {
-    await bootWorkerHost(bootstrap, redis, logger);
+    await bootWorkerHost(bootstrap, redis, aclCredential, logger);
   } catch (e) {
     await disconnectRedisQuietly(redis.disconnect);
     throw e;
