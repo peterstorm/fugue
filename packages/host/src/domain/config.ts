@@ -34,7 +34,7 @@ import {
   type CustodyMaxSeconds,
   type RecordTtlSeconds,
 } from "./delegated-custody.js";
-import { parseAgentClientId, type AgentClientId } from "./auth.js";
+import { canonicalTeam, parseAgentClientId, type AgentClientId } from "./auth.js";
 import { parseDelegatedScope } from "./delegated-scope.js";
 import { parseDynamicsOrgHost, type DynamicsOrgHost } from "./dynamics-org-host.js";
 import { parsePostgresUrl, type PostgresUrl } from "./postgres-url.js";
@@ -446,6 +446,12 @@ const HostConfigFieldsSchema = z.object({
    * (`wireHitlRunEngine`); without both, a `humanReview` DAG is refused with 501.
    */
   TEAMS_WEBHOOK_URL: z.string().url().optional(),
+  /**
+   * The one owning team `TEAMS_WEBHOOK_URL` posts for (#232). Required with the
+   * URL: an Incoming Webhook reaches one channel, so another team's cards are
+   * refused rather than leaked into it. Canonicalized.
+   */
+  TEAMS_WEBHOOK_TEAM: z.string().min(1).transform(canonicalTeam).optional(),
   /** Base of the card's link (a review's is `<base>/review?run=<runId>` with the review page, else `<base>/runs/<runId>/review`); falls back to `http://localhost:<PORT>`, or to BIND_ADDRESS when that is one address. */
   HITL_APPROVAL_BASE_URL: z.string().url().optional(),
   /**
@@ -910,6 +916,16 @@ export const cdratorBasicClientIssues = (
     "CDRATOR_CLIENT_ID and CDRATOR_CLIENT_SECRET must be set together (HTTP Basic on the token request needs both)",
   );
 
+/** One webhook channel belongs to one team: a single URL with no team would send every team's cards there (#232). */
+export const webhookTeamIssues = (
+  c: Pick<HostConfigFields, "TEAMS_WEBHOOK_URL" | "TEAMS_WEBHOOK_TEAM">,
+): readonly ConfigIssue[] =>
+  issueWhen(
+    c.TEAMS_WEBHOOK_URL !== undefined && c.TEAMS_WEBHOOK_TEAM === undefined,
+    "TEAMS_WEBHOOK_TEAM",
+    "Required when TEAMS_WEBHOOK_URL is set: one webhook channel belongs to one team",
+  );
+
 /** A credential without a bot is unused, but two are refused even so. */
 export const botTransportIssues = (
   c: Pick<HostConfigFields, "BOT_APP_ID" | "BOT_APP_CERTIFICATE_PATH" | "BOT_APP_PASSWORD">,
@@ -1063,6 +1079,7 @@ const HOST_CONFIG_CHECKS: readonly ((c: HostConfigFields) => readonly ConfigIssu
   oracleCapabilityIssues,
   cdratorBasicClientIssues,
   botTransportIssues,
+  webhookTeamIssues,
   approverSourceIssues,
   telegramIssues,
   reviewsViaApiIssues,

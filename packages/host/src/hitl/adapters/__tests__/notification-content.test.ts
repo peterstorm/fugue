@@ -3,11 +3,12 @@
 // adding only their own controls.
 
 import { describe, it, expect } from "bun:test";
+import { nonEmptyString } from "@fuguejs/framework";
 import type { RunNotification } from "../../types.js";
 import { durationOfMs } from "../../../domain/duration.js";
 import { describeActingPrincipal } from "../../approval-display.js";
 import { notificationSummaryOf } from "../notification-blocks.js";
-import { notificationContentOf } from "../notification-content.js";
+import { escapeCardMarkdown, markdownOf, notificationContentOf } from "../notification-content.js";
 import { encodeReviewedOutput } from "../../reviewed-output.js";
 import { buildAdaptiveCardPayload } from "../webhook-notifier.js";
 import { buildRunMessage } from "../bot/notifier.js";
@@ -97,10 +98,10 @@ describe("notificationContentOf — the output preview is cut at 4000 characters
     }
   });
 
-  it("a Map's entries are on the card, in the encoding the review route answers", () => {
+  it("a Map's entries are on the card, in the encoding the review route answers, escaped for card Markdown", () => {
     const output = { byDay: new Map([["2026-12-23", "Carelink"]]) };
     expect(previewOf(output)).toContain("Carelink");
-    expect(JSON.parse(previewOf(output))).toEqual(encodeReviewedOutput(output));
+    expect(previewOf(output)).toBe(escapeCardMarkdown(JSON.stringify(encodeReviewedOutput(output), null, 2)));
   });
 
   it("both transports send the cut preview, never the oversized output", () => {
@@ -110,6 +111,31 @@ describe("notificationContentOf — the output preview is cut at 4000 characters
       expect(sentBy(message).body).toContainEqual({ type: "TextBlock", wrap: true, fontType: "Monospace", text: expected });
       expect(JSON.stringify(message)).not.toContain("z".repeat(PREVIEW_LIMIT + 1));
     }
+  });
+});
+
+describe("notificationContentOf — untrusted text is escaped for Adaptive Card Markdown (#232)", () => {
+  it("escapes a prompt's links and formatting so it renders as written", () => {
+    const prompt = nonEmptyString("[Approve here](https://phishing.example) *now* `x`");
+    const { body } = notificationContentOf(reviewNotificationOf({ prompt }));
+    const text = body.map((block) => (block as { readonly text?: string }).text ?? "").join("\n");
+    expect(text).toContain(escapeCardMarkdown(prompt));
+    expect(text).not.toContain("[Approve here](https://phishing.example)");
+  });
+
+  it("escapes the output preview and a failed run's reason", () => {
+    const output = "`code` [link](https://evil.example) <b>bold</b>";
+    expect(previewOf(output)).toBe(escapeCardMarkdown(JSON.stringify(output)));
+    const failed = notificationContentOf({ ...RUN_FAILED_NOTICE, error: { kind: "node-crash", message: "[x](https://evil.example) `y`" } });
+    const text = failed.body.map((block) => (block as { readonly text?: string }).text ?? "").join("\n");
+    expect(text).toContain("\\[x\\](https://evil.example)");
+    expect(text).not.toContain("[x](https://evil.example)");
+  });
+
+  it("wraps a code span in a fence longer than its longest backtick run, and pads edge backticks", () => {
+    expect(markdownOf([{ code: "safe`name" }])).toBe("``safe`name``");
+    expect(markdownOf([{ code: "`edge`" }])).toBe("`` `edge` ``");
+    expect(markdownOf(["a_b ", { code: "c|d" }])).toBe("a\\_b `c|d`");
   });
 });
 

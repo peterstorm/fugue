@@ -298,7 +298,9 @@ and who may approve is in [`hitl-teams.md`](./hitl-teams.md). On this host:
    bot it is for, so two tenants cannot share one. The registry refuses the second.
 2. Put the settings in **the tenant's secrets file**, not in the pod's environment: `BOT_APP_ID`,
    its credential, `BOT_TOKEN_URL`, `HITL_TEAM_CHANNELS` and `HITL_APPROVER_GROUPS`. In the pod's
-   environment every tenant would get this bot.
+   environment every tenant would get this bot. A tenant using the webhook transport puts
+   `TEAMS_WEBHOOK_URL` and its owning `TEAMS_WEBHOOK_TEAM` in its secrets file too: one webhook
+   reaches one team's channel, and the supervisor strips both from the pod's environment (#232).
 3. Register the tenant with the same id as `teamsBotAppId`.
 4. Point the bot's messaging endpoint at `https://<public address>/teams/messages`. It is one address
    for all tenants, and it must be reachable from Microsoft. No other route has to be.

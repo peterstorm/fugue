@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { QueueBackend } from "@fuguejs/framework";
+import { markTeam } from "../../domain/auth.js";
 import { A_BOT } from "../../domain/__tests__/fixtures/bot-app-id.js";
 import { parseTelegramApprovers, parseTelegramBotToken, parseTelegramChats } from "../../domain/telegram-settings.js";
 import { tenantId } from "../../domain/tenant.js";
@@ -18,7 +19,7 @@ const configWith = (settings: Partial<HitlQueueConfig> = {}): HitlQueueConfig =>
 
 const TRANSPORTS: Readonly<Record<string, Partial<HitlQueueConfig>>> = {
   "an app that asks for the reviews": { HITL_REVIEWS_VIA_API: true },
-  "the Teams webhook": { TEAMS_WEBHOOK_URL: "https://hook.example.com/hook" },
+  "the Teams webhook": { TEAMS_WEBHOOK_URL: "https://hook.example.com/hook", TEAMS_WEBHOOK_TEAM: markTeam("sales") },
   "the Teams bot": { BOT_APP_ID: A_BOT, BOT_APP_PASSWORD: "pw" },
   Telegram: {
     telegram: {

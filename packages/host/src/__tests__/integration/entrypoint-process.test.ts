@@ -267,7 +267,7 @@ describe.skipIf(redisUrl === undefined)("the host binaries as processes", () => 
     const { env, request } = start();
     const full = openSync(FULL_DEVICE, "w");
     cleanups.push(() => closeSync(full));
-    const child = spawnBinary(entrypoint, { ...env, TEAMS_WEBHOOK_URL: "https://teams.example.test/hook" }, full);
+    const child = spawnBinary(entrypoint, { ...env, TEAMS_WEBHOOK_URL: "https://teams.example.test/hook", TEAMS_WEBHOOK_TEAM: "entrytest" }, full);
     const { seen } = linesOf(child, [child.stderr]);
     expect(await (await answered(child, () => request("/health"))).json()).toMatchObject({ status: "ok", failedAuditWrites: 0 });
 

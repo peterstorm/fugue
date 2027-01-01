@@ -44,6 +44,9 @@ const SUPERVISOR_ONLY_ENV_KEYS = [
   "SUPERVISOR_GRACE_WINDOW_MS",
   "SUPERVISOR_GRACE_PURGE_INTERVAL_MS",
   "SUPERVISOR_AUDIT_STREAM_MAXLEN",
+  // A Teams webhook reaches one channel: each worker gets its tenant's from its secrets file, never the supervisor's (#232).
+  "TEAMS_WEBHOOK_URL",
+  "TEAMS_WEBHOOK_TEAM",
   "WORKER_IDLE_EVICT_MS",
   "WORKER_LIVENESS_SWEEP_MS",
 ] as const;

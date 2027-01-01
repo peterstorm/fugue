@@ -1,6 +1,7 @@
 /** Where a host asks for its reviews, decided once from its settings: every module that depends on the choice asks here. Pure. */
 
 import type { EntraClientId } from "../domain/run-authority-contract.js";
+import type { Team } from "../domain/auth.js";
 import { botCredentialOf } from "../domain/bot-credential.js";
 import type { BotCredential } from "../domain/bot-credential.js";
 import type { HostConfig } from "../domain/config.js";
@@ -11,8 +12,9 @@ import { tcpListenerOf } from "../domain/tcp-listener.js";
  * HITL notifier transport (ADR-0060, ADR-0138, ADR-0142). Telegram, and an app
  * that asks for the reviews, are never configured beside another. Of the Teams
  * ones, precedence: a Bot Framework id with its credential, then
- * `TEAMS_WEBHOOK_URL` (so a webhook beats a bot with none), then a lone
- * `BOT_APP_ID` (disabled, warned once), then unconfigured.
+ * `TEAMS_WEBHOOK_URL` with its owning `TEAMS_WEBHOOK_TEAM` (so a webhook beats a
+ * bot with none), then a lone `BOT_APP_ID` (disabled, warned once), then
+ * unconfigured.
  */
 export type HitlNotifierSelection =
   | {
@@ -24,6 +26,8 @@ export type HitlNotifierSelection =
   | {
       readonly kind: "webhook";
       readonly webhookUrl: string;
+      /** The one owning team this channel belongs to; another team's cards are refused. */
+      readonly team: Team;
       /** `HITL_APPROVAL_BASE_URL`, else the host's own port: `http://localhost:<PORT>`, or at BIND_ADDRESS. */
       readonly approvalBaseUrl: string;
     }
@@ -32,13 +36,13 @@ export type HitlNotifierSelection =
   | { readonly kind: "api" }
   | {
       readonly kind: "disabled";
-      readonly reason: "bot-credential-missing" | "unconfigured";
+      readonly reason: "bot-credential-missing" | "webhook-team-missing" | "unconfigured";
     };
 
 export type HitlTransportConfig = Pick<
   HostConfig,
   | "BOT_APP_ID" | "BOT_APP_CERTIFICATE_PATH" | "BOT_APP_PASSWORD" | "BOT_TOKEN_URL"
-  | "TEAMS_WEBHOOK_URL" | "HITL_APPROVAL_BASE_URL" | "PORT" | "BIND_ADDRESS" | "telegram" | "HITL_REVIEWS_VIA_API"
+  | "TEAMS_WEBHOOK_URL" | "TEAMS_WEBHOOK_TEAM" | "HITL_APPROVAL_BASE_URL" | "PORT" | "BIND_ADDRESS" | "telegram" | "HITL_REVIEWS_VIA_API"
 >;
 
 export const selectHitlNotifierTransport = (config: HitlTransportConfig): HitlNotifierSelection => {
@@ -54,9 +58,11 @@ export const selectHitlNotifierTransport = (config: HitlTransportConfig): HitlNo
     };
   }
   if (config.TEAMS_WEBHOOK_URL !== undefined) {
+    if (config.TEAMS_WEBHOOK_TEAM === undefined) return { kind: "disabled", reason: "webhook-team-missing" };
     return {
       kind: "webhook",
       webhookUrl: config.TEAMS_WEBHOOK_URL,
+      team: config.TEAMS_WEBHOOK_TEAM,
       approvalBaseUrl: config.HITL_APPROVAL_BASE_URL ?? tcpListenerOf(config).selfUrl,
     };
   }

@@ -27,16 +27,29 @@ export const cardMessage = (card: unknown): { readonly type: "message"; readonly
 
 const PREVIEW_CHARS = 4000;
 
+/** Adaptive Card Markdown syntax characters. Untrusted text is escaped so it renders as written, never as links or formatting (#232). */
+const CARD_MARKDOWN_SPECIAL = /[\\`*_~\[\]<>#|]/g;
+
 /** A card's Review link: to the review page, or to the review route when the host serves no page. */
 export const openReviewAction = (url: string): unknown => ({ type: "Action.OpenUrl", title: "Review", url });
+
+export const escapeCardMarkdown = (text: string): string => text.replace(CARD_MARKDOWN_SPECIAL, "\\$&");
+
+/** A code span whose fence cannot be closed by a backtick inside `code` (CommonMark code spans ignore backslash escapes). */
+const codeSpanOf = (code: string): string => {
+  const longest = Math.max(0, ...(code.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(longest + 1);
+  const pad = code.startsWith("`") || code.endsWith("`") || (code.startsWith(" ") && code.endsWith(" ")) ? " " : "";
+  return `${fence}${pad}${code}${pad}${fence}`;
+};
 
 /** The output's preview and, when it is cut, where to read the rest before deciding. */
 const outputElements = (
   { runId, whole }: Extract<NotificationBlock, { readonly kind: "output" }>,
   page: ReviewPageLink | undefined,
 ): readonly unknown[] => {
-  const rest = page === undefined ? `GET \`${reviewPath(runId)}\`` : "choose Review below";
-  const preview = (text: string): unknown => ({ type: "TextBlock", wrap: true, fontType: "Monospace", text });
+  const rest = page === undefined ? `GET ${codeSpanOf(reviewPath(runId))}` : "choose Review below";
+  const preview = (text: string): unknown => ({ type: "TextBlock", wrap: true, fontType: "Monospace", text: escapeCardMarkdown(text) });
   return whole.length <= PREVIEW_CHARS
     ? [preview(whole)]
     : [
@@ -52,15 +65,15 @@ const outputElements = (
 };
 
 /** A line as a card's Markdown. */
-export const markdownOf = (spans: readonly Span[]): string => spans.map((span) => (typeof span === "string" ? span : `\`${span.code}\``)).join("");
+export const markdownOf = (spans: readonly Span[]): string => spans.map((span) => (typeof span === "string" ? escapeCardMarkdown(span) : codeSpanOf(span.code))).join("");
 
 const elementsOf = (block: NotificationBlock, page: ReviewPageLink | undefined): readonly unknown[] =>
   match(block)
     .returnType<readonly unknown[]>()
     .with({ kind: "title" }, ({ text, tone }) => [
-      { type: "TextBlock", size: "Large", weight: "Bolder", ...(tone === "attention" ? { color: "Attention" } : {}), text },
+      { type: "TextBlock", size: "Large", weight: "Bolder", ...(tone === "attention" ? { color: "Attention" } : {}), text: escapeCardMarkdown(text) },
     ])
-    .with({ kind: "label" }, ({ text }) => [{ type: "TextBlock", weight: "Bolder", text }])
+    .with({ kind: "label" }, ({ text }) => [{ type: "TextBlock", weight: "Bolder", text: escapeCardMarkdown(text) }])
     .with({ kind: "line" }, ({ spans, weight }) => [
       { type: "TextBlock", ...(weight === "subtle" ? { isSubtle: true } : {}), wrap: true, text: markdownOf(spans) },
     ])

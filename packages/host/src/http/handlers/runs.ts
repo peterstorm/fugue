@@ -17,7 +17,7 @@ import { requireAuthIdentity, callerTeamLabel } from "./dag-access.js";
 import { match, P } from "ts-pattern";
 import type { Context } from "hono";
 import type { ClaimsChallenge, HumanAction, Result, RunId } from "@fuguejs/framework";
-import { claimsField, err, ok, tryRunId, tryNodeId } from "@fuguejs/framework";
+import { claimsField, err, ok, safeErrorMessage, tryRunId, tryNodeId } from "@fuguejs/framework";
 import type { HostEnv } from "../env.js";
 import { canAccessDag } from "../../domain/auth.js";
 import type { AuthIdentity } from "../../domain/auth.js";
@@ -252,10 +252,19 @@ const noPendingReview = (c: Context<HostEnv>, runId: RunId, { record: { status }
     details: { status: status.kind },
   });
 
+/** Total for the response: an output the encoder cannot represent is shown as its safe message, never a 500. */
+const reviewedOutputOf = (output: unknown): unknown => {
+  try {
+    return encodeReviewedOutput(output);
+  } catch { // unread-failure: the output itself is shown instead
+    return safeErrorMessage(output);
+  }
+};
+
 const reviewBody = ({ output, ...review }: GateReview): Readonly<Record<string, unknown>> => ({
   ...review,
   actsAs: describeActingPrincipal(review.executesAs),
-  output: encodeReviewedOutput(output),
+  output: reviewedOutputOf(output),
 });
 
 const reviewResponse = (c: Context<HostEnv>, runId: RunId, identity: AuthIdentity, answer: ReviewAnswer): Response =>

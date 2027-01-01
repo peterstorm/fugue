@@ -17,9 +17,11 @@ import {
   parseSupervisorConfig,
   realmIssuerIssues,
   reviewPageIssues,
+  webhookTeamIssues,
   workerModeIssues,
   type ConfigIssue,
 } from "../config.js";
+import { markTeam } from "../auth.js";
 import { A_BOT } from "./fixtures/bot-app-id.js";
 
 const CREDENTIALS = { "fugue-agent-mail": { clientId: "fugue-agent-mail", clientSecret: "s3cret" } };
@@ -133,6 +135,18 @@ describe("botTransportIssues", () => {
   });
 });
 
+describe("webhookTeamIssues (#232)", () => {
+  const MISSING: ConfigIssue = { field: "TEAMS_WEBHOOK_TEAM", message: "Required when TEAMS_WEBHOOK_URL is set: one webhook channel belongs to one team" };
+  it.each([
+    ["no webhook", { TEAMS_WEBHOOK_URL: undefined, TEAMS_WEBHOOK_TEAM: undefined }, []],
+    ["a webhook with its team", { TEAMS_WEBHOOK_URL: "https://hook.example/x", TEAMS_WEBHOOK_TEAM: markTeam("sales") }, []],
+    ["a team with no webhook", { TEAMS_WEBHOOK_URL: undefined, TEAMS_WEBHOOK_TEAM: markTeam("sales") }, []],
+    ["a webhook with no team", { TEAMS_WEBHOOK_URL: "https://hook.example/x", TEAMS_WEBHOOK_TEAM: undefined }, [MISSING]],
+  ] as const)("%s", (_case, fields, issues) => {
+    expect(webhookTeamIssues(fields)).toEqual(issues);
+  });
+});
+
 describe("documentsAdapterIssues", () => {
   const NONE = { DOCUMENTS_FS_ROOT: undefined, MSGRAPH_TENANT_ID: undefined, MSGRAPH_CLIENT_ID: undefined, MSGRAPH_CLIENT_SECRET: undefined };
   const GRAPH = { MSGRAPH_TENANT_ID: "t", MSGRAPH_CLIENT_ID: "c", MSGRAPH_CLIENT_SECRET: "s" };
@@ -165,6 +179,7 @@ describe("HostConfigSchema — the checks' issues in HOST_CONFIG_CHECKS order", 
       REVIEW_PAGE_CLIENT_ID: "page",
       REALM_JWKS_URL: "https://kc/certs",
       BOT_APP_ID: A_BOT,
+      TEAMS_WEBHOOK_URL: "https://hook.example/x",
       CDRATOR_CLIENT_ID: "client",
       ORACLE_CONNECT_STRING: "db:1521/P",
       ORACLE_USER: "u",
@@ -189,6 +204,7 @@ describe("HostConfigSchema — the checks' issues in HOST_CONFIG_CHECKS order", 
       "ORACLE_POOL_MIN",
       "CDRATOR_CLIENT_SECRET",
       "BOT_APP_PASSWORD",
+      "TEAMS_WEBHOOK_TEAM",
       "REALM_JWKS_URL",
       "REVIEW_PAGE_CLIENT_ID",
       "FUGUE_SECRETS_REF",

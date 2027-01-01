@@ -87,6 +87,7 @@ const answerReview = async (
   if (!authorizeApproval(identity, view.record.ownerTeam).ok) return ok({ outcome: "unauthorized", view });
   const gate = suspendedAt(view);
   if (gate === undefined) return ok({ outcome: "not-pending", view });
+  if (nowMs >= gate.openUntil) return ok({ outcome: "not-pending", view });
   const { nodeId } = gate;
   const unchanged = earlier !== undefined && sameSuspension(earlier.record, view.record);
 

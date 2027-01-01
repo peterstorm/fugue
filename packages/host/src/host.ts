@@ -352,7 +352,7 @@ export const buildHitlNotifier = (
     .with({ kind: "webhook" }, (webhook): NotifierWiring => ({
       kind: "wired",
       notifier: createWebhookNotifier(
-        { webhookUrl: webhook.webhookUrl, approvalBaseUrl: webhook.approvalBaseUrl, reviewPage },
+        { webhookUrl: webhook.webhookUrl, team: webhook.team, approvalBaseUrl: webhook.approvalBaseUrl, reviewPage },
         fetchWebhookHttp(),
       ),
       inbound: { kind: "webhook", approvalBaseUrl: webhook.approvalBaseUrl },
@@ -368,6 +368,10 @@ export const buildHitlNotifier = (
     })
     .with({ kind: "disabled", reason: "bot-credential-missing" }, (): NotifierWiring => {
       args.logger.warn("BOT_APP_ID is set without exactly one of BOT_APP_CERTIFICATE_PATH and BOT_APP_PASSWORD — Bot Framework transport disabled");
+      return { kind: "disabled" };
+    })
+    .with({ kind: "disabled", reason: "webhook-team-missing" }, (): NotifierWiring => {
+      args.logger.warn("TEAMS_WEBHOOK_TEAM is required with TEAMS_WEBHOOK_URL — Teams webhook transport disabled");
       return { kind: "disabled" };
     })
     // Silent: HITL is opt-in.

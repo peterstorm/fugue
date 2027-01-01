@@ -33,12 +33,13 @@ it.each(["{", '{"runId":"run-1"}', '{"runId":"run-1","nodeId":"review"}', '{"run
   expect(await store.reviewOf(token)).toMatchObject({ ok: false, error: { kind: "internal-invariant-violated" } });
 });
 
-it("a posted review reads back as it was kept, once", async () => {
+it("a posted review reads back as it was kept, and is removed only when its edit succeeds", async () => {
   const redis = createMemoryRedis({ now: () => 0 });
   const store = createRedisPostedReviewStore(redis.port, tenantOf("tenant-a"), { ttlSec: 600 });
   const posted = { chat: unwrap(parseTelegramChatId(-100)), message: unwrap(parseTelegramMessageId(7)) };
   await store.add(GATE, posted);
   expect(redis.ttlSecOf("fugue:tenant-a:hitl:telegram:messages:run-1\x1freview")).toBe(600);
-  expect(await store.take(GATE)).toEqual(ok([posted]));
-  expect(await store.take(GATE)).toEqual(ok([]));
+  expect(await store.list(GATE)).toEqual(ok([posted]));
+  expect(await store.remove(GATE, (kept) => kept.chat === posted.chat && kept.message === posted.message)).toEqual(ok(undefined));
+  expect(await store.list(GATE)).toEqual(ok([]));
 });

@@ -99,29 +99,36 @@ describe("selectHitlNotifierTransport (boot wiring, ADR-0060)", () => {
     // incomplete bot pair (and no warning is due: HITL is functional via
     // the webhook). The extraction must not reorder this.
     const selection = selectHitlNotifierTransport(
-      base({ BOT_APP_ID: A_BOT, TEAMS_WEBHOOK_URL: "https://hook.example.com/hook" }),
+      base({ BOT_APP_ID: A_BOT, TEAMS_WEBHOOK_URL: "https://hook.example.com/hook", TEAMS_WEBHOOK_TEAM: markTeam("sales") }),
     );
     expect(selection).toEqual({
       kind: "webhook",
       webhookUrl: "https://hook.example.com/hook",
+      team: markTeam("sales"),
       approvalBaseUrl: "http://localhost:8080",
     });
   });
 
-  it("TEAMS_WEBHOOK_URL alone selects the webhook with the http://localhost:<PORT> default approval base", () => {
+  it("TEAMS_WEBHOOK_URL with its owning team selects the webhook with the http://localhost:<PORT> default approval base", () => {
     const selection = selectHitlNotifierTransport(
-      base({ PORT: 9999, TEAMS_WEBHOOK_URL: "https://hook.example.com/hook" }),
+      base({ PORT: 9999, TEAMS_WEBHOOK_URL: "https://hook.example.com/hook", TEAMS_WEBHOOK_TEAM: markTeam("sales") }),
     );
     expect(selection).toEqual({
       kind: "webhook",
       webhookUrl: "https://hook.example.com/hook",
+      team: markTeam("sales"),
       approvalBaseUrl: "http://localhost:9999",
     });
   });
 
+  it("TEAMS_WEBHOOK_URL without its owning team is disabled, never shared across teams", () => {
+    expect(selectHitlNotifierTransport(base({ TEAMS_WEBHOOK_URL: "https://hook.example.com/hook" })))
+      .toEqual({ kind: "disabled", reason: "webhook-team-missing" });
+  });
+
   it("the derived default follows BIND_ADDRESS, where localhost need not answer", () => {
-    expect(selectHitlNotifierTransport(base({ PORT: 9999, BIND_ADDRESS: "192.0.2.1", TEAMS_WEBHOOK_URL: "https://hook.example.com/hook" })))
-      .toMatchObject({ kind: "webhook", approvalBaseUrl: "http://192.0.2.1:9999" });
+    expect(selectHitlNotifierTransport(base({ PORT: 9999, BIND_ADDRESS: "192.0.2.1", TEAMS_WEBHOOK_URL: "https://hook.example.com/hook", TEAMS_WEBHOOK_TEAM: markTeam("sales") })))
+      .toMatchObject({ kind: "webhook", team: markTeam("sales"), approvalBaseUrl: "http://192.0.2.1:9999" });
   });
 
   it("an explicit HITL_APPROVAL_BASE_URL overrides the derived default", () => {
@@ -129,12 +136,14 @@ describe("selectHitlNotifierTransport (boot wiring, ADR-0060)", () => {
       base({
         PORT: 9999,
         TEAMS_WEBHOOK_URL: "https://hook.example.com/hook",
+        TEAMS_WEBHOOK_TEAM: markTeam("sales"),
         HITL_APPROVAL_BASE_URL: "https://approve.example.com",
       }),
     );
     expect(selection).toEqual({
       kind: "webhook",
       webhookUrl: "https://hook.example.com/hook",
+      team: markTeam("sales"),
       approvalBaseUrl: "https://approve.example.com",
     });
   });

@@ -46,6 +46,8 @@ export type RunStatus =
       readonly prompt: NonEmptyString;
       /** The gate's own deadline (ADR-0144), stored because whoever closes the review may not have the DAG. Absent: the host's window. */
       readonly decideWithinMs?: ReviewWindowMs;
+      /** The effective window this park got: the shorter of the worker's host window and the gate's. Absent on a record from an older host: the host's window. */
+      readonly reviewWindowMs?: ReviewWindowMs;
     }
   | AwaitingReauthorizationStatus
   | { readonly kind: "reauthorized"; readonly nodeId: NodeId }

@@ -95,6 +95,19 @@ describe("createTenantRunWork (ADR-0135)", () => {
     }
   });
 
+  test("a review's stored window closes it at the tenant's deadline, not the supervisor's host window (ADR-0144, amended)", async () => {
+    for (const [window, now, expected] of [
+      [5_000, 5_000, false],
+      [5_000, 5_001, true],
+      [120_000, 60_001, false],
+      [120_000, 120_001, true],
+    ] as const) {
+      const { run, hasWork } = world(now);
+      await run("r", RUNNING, { ...SUSPENDED, reviewWindowMs: asReviewWindowMs(window)! });
+      expect(await hasWork()).toEqual(ok(expected));
+    }
+  });
+
   test("one run with work is enough, whatever the others do; an unreadable record is none, and is reported", async () => {
     const { memory, run, hasWork, logged } = world();
     const corrupt = await run("a-corrupt");

@@ -58,7 +58,7 @@ const corruptAuthorityPartOf = (raw: unknown): string => {
 /** A run's stored authority, through its one parser (`parseRunAuthority`, IN-40). */
 const StoredAuthoritySchema: z.ZodType<RunAuthority> = z.unknown().transform((raw, context) => {
   const authority = parseRunAuthority(raw);
-  if (authority.ok) return authority.value;
+  if (authority.ok) return authority.value; // unread-failure: corruptAuthorityPartOf names the refusal without echoing a value
   context.addIssue({ code: "custom", message: `authority-corrupt at ${corruptAuthorityPartOf(raw)}` });
   return z.NEVER;
 });
@@ -98,6 +98,7 @@ const RunStatusSchema = z.discriminatedUnion("kind", [
     nodeId: NodeIdSchema,
     prompt: NonEmptyStringSchema,
     decideWithinMs: ReviewWindowMsSchema.exactOptional(),
+    reviewWindowMs: ReviewWindowMsSchema.exactOptional(),
   }),
   AwaitingReauthorizationSchema,
   z.object({ kind: z.literal("reauthorized"), nodeId: NodeIdSchema }),

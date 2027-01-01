@@ -16,8 +16,10 @@ import type { ReviewGate, ReviewOutcome, ShownDecision } from "./review-outcome.
 /** The messages showing each gate's open review. */
 export interface ReviewMessageStorePort<M> {
   add(gate: ReviewGate, message: M): Promise<Result<void, HostError>>;
-  /** The gate's messages, each given to one taker and no longer kept: a decision is shown once, and a reroute can post the gate's next message meanwhile. */
-  take(gate: ReviewGate): Promise<Result<readonly M[], HostError>>;
+  /** The gate's messages still kept; each stays until its edit succeeds and `remove` drops it. */
+  list(gate: ReviewGate): Promise<Result<readonly M[], HostError>>;
+  /** Drops every kept message `matches` names after its card was replaced; absent is ok. */
+  remove(gate: ReviewGate, matches: (message: M) => boolean): Promise<Result<void, HostError>>;
 }
 
 export interface ReviewMessages<M> {
@@ -59,29 +61,62 @@ const warningsOf = ({ logger, words: { prefix, place, message } }: Pick<ReviewMe
     stillOpen: (gate: ReviewGate, cause: string): void => warn(`a finished review's ${message} still looks open in ${place}`, gate, cause),
     notKept: (gate: ReviewGate, cause: string): void =>
       warn(`the review ${message} was posted, but only a click on it will update it`, gate, cause),
+    notForgotten: (gate: ReviewGate, cause: string): void =>
+      warn(`a finished review's ${message} was updated, but it is still kept for a later update`, gate, cause),
     noneKnown: (gate: ReviewGate): void => warn(`no review ${message} is known to show the outcome on`, gate),
   };
 };
 
+const gateKeyOf = (gate: ReviewGate): string => `${gate.runId}\x1f${gate.nodeId}`;
+
 export const createReviewMessages = <M>(deps: ReviewMessagesDeps<M>): ReviewMessages<M> => {
   const { store, show, sameMessage, words } = deps;
   const warnings = warningsOf(deps);
+  /** Messages a pass is already editing: a reroute's newer pass leaves the earlier card to its own outcome. */
+  const inFlight = new Map<string, readonly M[]>();
+  const inFlightAt = (gate: ReviewGate): readonly M[] => inFlight.get(gateKeyOf(gate)) ?? [];
+  const isInFlight = (gate: ReviewGate, message: M): boolean => inFlightAt(gate).some((kept) => sameMessage(kept, message));
+  const claim = (gate: ReviewGate, messages: readonly M[]): void => {
+    if (messages.length === 0) return;
+    inFlight.set(gateKeyOf(gate), [...inFlightAt(gate), ...messages]);
+  };
+  const release = (gate: ReviewGate, messages: readonly M[]): void => {
+    const key = gateKeyOf(gate);
+    const left = inFlightAt(gate).filter((kept) => !messages.some((message) => sameMessage(kept, message)));
+    if (left.length === 0) inFlight.delete(key);
+    else inFlight.set(key, left);
+  };
 
-  const showOnEach = async (outcome: ReviewOutcome, targets: readonly M[]): Promise<void> => {
-    const shown = await Promise.all(targets.map((message) => show(message, outcome)));
-    for (const edited of shown) if (!edited.ok) warnings.stillOpen(gateOf(outcome), formatHostError(edited.error));
+  const showOnEach = async (gate: ReviewGate, outcome: ReviewOutcome, targets: readonly M[], forget: boolean): Promise<void> => {
+    const shown = await Promise.all(targets.map(async (message) => ({ message, edited: await show(message, outcome) })));
+    for (const { message, edited } of shown) {
+      if (!edited.ok) {
+        warnings.stillOpen(gate, formatHostError(edited.error));
+        continue;
+      }
+      if (!forget) continue;
+      const removed = await store.remove(gate, (kept) => sameMessage(kept, message));
+      if (!removed.ok) warnings.notForgotten(gate, formatHostError(removed.error));
+    }
   };
 
   /** On every message kept for the gate, and on `clicked`; there should be one. */
   const showOn = async (outcome: ReviewOutcome, clicked?: M): Promise<void> => {
     const gate = gateOf(outcome);
-    const taken = await store.take(gate);
-    if (!taken.ok) warnings.stillOpen(gate, formatHostError(taken.error));
-    const kept = taken.ok ? taken.value : [];
+    const listed = await store.list(gate);
+    if (!listed.ok) warnings.stillOpen(gate, formatHostError(listed.error));
+    const kept = listed.ok ? listed.value : [];
     // A clicked message is usually a kept one too; the click names it more exactly, so it is the one edited.
-    const targets = clicked === undefined ? kept : [clicked, ...kept.filter((message) => !sameMessage(message, clicked))];
-    if (taken.ok && targets.length === 0) return warnings.noneKnown(gate);
-    await showOnEach(outcome, targets);
+    const candidates = clicked === undefined ? kept : [clicked, ...kept.filter((message) => !sameMessage(message, clicked))];
+    const targets = candidates.filter((message) => !isInFlight(gate, message));
+    if (listed.ok && candidates.length === 0) return warnings.noneKnown(gate);
+    if (targets.length === 0) return;
+    claim(gate, targets);
+    try {
+      await showOnEach(gate, outcome, targets, listed.ok);
+    } finally {
+      release(gate, targets);
+    }
   };
 
   return {
@@ -93,9 +128,16 @@ export const createReviewMessages = <M>(deps: ReviewMessagesDeps<M>): ReviewMess
     showDecision: (decision, clicked) => showOn({ kind: "decided", decision }, clicked),
     showExpired: (gate) => showOn({ kind: "expired", gate }),
     finishClick: async (decision) => {
-      const left = await store.take(decision);
+      const left = await store.list(decision);
       if (!left.ok) return warnings.stillOpen(decision, formatHostError(left.error));
-      await showOnEach({ kind: "decided", decision }, left.value);
+      const targets = left.value.filter((message) => !isInFlight(decision, message));
+      if (targets.length === 0) return;
+      claim(decision, targets);
+      try {
+        await showOnEach(decision, { kind: "decided", decision }, targets, true);
+      } finally {
+        release(decision, targets);
+      }
     },
   };
 };

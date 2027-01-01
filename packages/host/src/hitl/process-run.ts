@@ -25,7 +25,7 @@
  */
 
 import { match } from "ts-pattern";
-import { err, EXECUTOR_NODE_ID, frameworkError, ok, safeErrorMessage } from "@fuguejs/framework";
+import { asReviewWindowMs, err, EXECUTOR_NODE_ID, frameworkError, ok, safeErrorMessage } from "@fuguejs/framework";
 import type { FrameworkError, NodeId, Result, RunId } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
 import type {
@@ -37,8 +37,9 @@ import type { UserDelegatedAuthority } from "../domain/run-authority-contract.js
 import { boundFromRecord } from "../domain/bound-authority.js";
 import type { RunExecOutcome, RunLease, RunStorePort, SettledRunOutcome } from "./ports.js";
 import type { RunMetadata, RunRecord } from "./types.js";
+import type { SuspendedStatus } from "./run-status.js";
 import { actingPrincipalOf, delegatedRunOf, reauthorizationViewOf, reauthorizationWindowOpen } from "./run-view.js";
-import { reviewWindowClosed } from "./review-window.js";
+import { reviewWindowClosed, reviewWindowOf } from "./review-window.js";
 import { notifyFailedRun, notifyReauthorization } from "./run-notices.js";
 import { runHasWork } from "./run-work.js";
 import { makeRunStoreJobLike } from "./run-store-job.js";
@@ -220,6 +221,12 @@ const settlePark = async (
   return ok(processOutcomeOf(status));
 };
 
+/** The window this park actually gets, stored so the supervisor closes at the tenant's deadline (ADR-0144, amended). */
+const parkedWithWindow = (status: SuspendedStatus, hostWindow: DurationMs): SuspendedStatus => {
+  const reviewWindowMs = asReviewWindowMs(reviewWindowOf(hostWindow, status.decideWithinMs));
+  return reviewWindowMs === undefined ? status : { ...status, reviewWindowMs };
+};
+
 /** Persist what a slice settled as: a rejected gate's `ApprovalRecord` first, then the status, then the reject's decision cleared. */
 const settleSlice = async (
   ctx: ExecuteCtx,
@@ -237,12 +244,13 @@ const settleSlice = async (
     const recorded = await job.recordRejection(rejectedAt);
     if (!recorded.ok) return recorded;
   }
-  const settled = await settleRunOutcome(ctx.runStore, lease, outcome);
+  const settledOutcome = outcome.kind === "suspended" ? parkedWithWindow(outcome, ctx.runTtl) : outcome;
+  const settled = await settleRunOutcome(ctx.runStore, lease, settledOutcome);
   if (!settled.ok) return settled;
   // A status poll discloses only what `discloseFrameworkError` allows (#59): the detail is logged here, once.
-  if (outcome.kind === "failed") discloseAndLogFrameworkError(ctx.logger, "hitl: run failed", record, outcome.error);
+  if (settledOutcome.kind === "failed") discloseAndLogFrameworkError(ctx.logger, "hitl: run failed", record, settledOutcome.error);
   if (rejectedAt !== undefined) await clearRejectedDecision(ctx, lease.runId, rejectedAt);
-  return ok(processOutcomeOf(outcome));
+  return ok(processOutcomeOf(settledOutcome));
 };
 
 const rejectedGateOf = (outcome: SettledRunOutcome): NodeId | undefined =>

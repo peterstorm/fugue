@@ -247,6 +247,7 @@ with its credential, the three Telegram settings or `HITL_REVIEWS_VIA_API` enabl
 | Env var | Required | Purpose |
 |---------|----------|---------|
 | `TEAMS_WEBHOOK_URL` | webhook transport | Teams Incoming Webhook (Workflows) URL — must be `https://` |
+| `TEAMS_WEBHOOK_TEAM` | webhook transport | The one owning team this webhook channel belongs to; cards for another team are refused. Required with `TEAMS_WEBHOOK_URL` (#232) |
 | `HITL_APPROVAL_BASE_URL` | webhook transport | Public host URL for the card's link: a review opens `<base>/runs/<id>/review`, a re-authorization or failure notice `<base>/runs/<id>` |
 | `REVIEW_PAGE_CLIENT_ID` | optional | Public realm client of the review page at `<base>/review`, which cards then link to. Single-tenant hosts only: the supervisor refuses to boot with it. Requires `REALM_JWT_ISSUER` and `HITL_APPROVAL_BASE_URL`, both https; see [`hitl-teams.md`](./hitl-teams.md#the-review-page) |
 | `BOT_APP_ID` | bot transport | Bot Framework / Entra app (client) id — takes precedence over the webhook |
