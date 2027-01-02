@@ -21,15 +21,15 @@
 #  that's expected and is NOT a failure of the identity/permission model.)
 #
 # ── Run it from anywhere that can reach the realm (VPN, or an in-cluster jump
-#    pod). This laptop CANNOT reach keycloak.onr.oister.dk (HTTP 000) — you need
-#    the corporate VPN or a `oc rsh` jump box on the cluster.
+#    pod). Set KC_HOST to the realm's public route; from an operator laptop you
+#    need the private network or an `oc rsh` jump box on the cluster.
 #
 # Prereqs:  bash, curl, jq.
 # Required env:
 #   AGENT_CLIENT_SECRET   client secret of the agent client (read from Keycloak
 #                         admin console / sealed secret AFTER the realm is applied).
 # Optional env (with defaults):
-#   KC_HOST               default: keycloak.onr.oister.dk   (stage/ONR public route)
+#   KC_HOST               default: keycloak.example.com   (the realm's public route)
 #   KC_REALM              default: fugue-platform
 #   AGENT_CLIENT_ID       default: fugue-host-direct-sales   (the per-team identity)
 #   GRANTED_SCOPE         default: msgraph:mail.send          (this client HAS it)
@@ -39,7 +39,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
-KC_HOST="${KC_HOST:-keycloak.onr.oister.dk}"
+KC_HOST="${KC_HOST:-keycloak.example.com}"
 KC_REALM="${KC_REALM:-fugue-platform}"
 AGENT_CLIENT_ID="${AGENT_CLIENT_ID:-fugue-host-direct-sales}"
 GRANTED_SCOPE="${GRANTED_SCOPE:-msgraph:mail.send}"
