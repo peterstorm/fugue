@@ -65,11 +65,14 @@ export const llmModelId = (value: string): LlmModelId => {
 /**
  * Which model identity an LLM binding authorizes for pricing and egress.
  * Dynamic providers use the request model; fixed deployments bind one model
- * during composition and reject conflicting requests before provider egress.
+ * during composition and reject conflicting requests before provider egress;
+ * `unpriced` marks providers (such as local CLI subprocesses) whose calls
+ * cannot be priced against `PRICE_TABLE`, so USD-budgeted runs fail closed.
  */
 export type LlmPricingModel =
   | { readonly kind: "request" }
-  | { readonly kind: "fixed"; readonly model: LlmModelId };
+  | { readonly kind: "fixed"; readonly model: LlmModelId }
+  | { readonly kind: "unpriced" };
 
 
 export interface LlmRequest<O> {
@@ -197,7 +200,7 @@ export interface SendWithToolsRequest<O> {
  * (`gen_ai.provider.name`). Azure OpenAI is its own provider, not `openai`:
  * a trace must say which endpoint was billed.
  */
-export type GenAiProvider = "anthropic" | "openai" | "azure.ai.openai";
+export type GenAiProvider = "anthropic" | "openai" | "azure.ai.openai" | "cli";
 
 export interface LlmClient {
   /**

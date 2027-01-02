@@ -16,6 +16,19 @@ import { parseApproverGroups } from "./approver-groups.js";
 import { approverSourceOf } from "./approver-source.js";
 import { TELEGRAM_NEEDS_ONE_TENANT, parseTelegramApprovers, parseTelegramBotToken, parseTelegramChats, telegramSettingsOf } from "./telegram-settings.js";
 import type { TelegramBotToken, TelegramSettings } from "./telegram-settings.js";
+import {
+  CLI_LLM_NEEDS_ONE_TENANT,
+  DEFAULT_CLI_LLM_TIMEOUT_MS,
+  MAX_CLI_LLM_TIMEOUT_MS,
+  MIN_CLI_LLM_TIMEOUT_MS,
+  cliLlmIssues,
+} from "./cli-llm-config.js";
+import {
+  CLI_LLM_BACKENDS,
+  parseCliLlmFallbackList,
+  type CliLlmBackend,
+  type CliLlmTarget,
+} from "./cli-llm-target.js";
 import type { ApproverSource } from "./approver-source.js";
 import { botCredentialOf } from "./bot-credential.js";
 import type { HostError } from "./host-error.js";
@@ -280,8 +293,8 @@ const HostConfigFieldsSchema = z.object({
   DEFAULT_DAG_TIMEOUT_MS: z.coerce.number().int().min(1000).default(60_000),
   MAX_DAG_TIMEOUT_MS: z.coerce.number().int().min(1000).default(120_000),
   DRAIN_TIMEOUT_MS: z.coerce.number().int().min(MIN_DRAIN_TIMEOUT_MS).max(MAX_DRAIN_TIMEOUT_MS).default(DEFAULT_DRAIN_TIMEOUT_MS),
-  /** `none`: no LLM is configured; `stub`: a deterministic, offline stand-in that synthesizes schema-valid answers. */
-  LLM_PROVIDER: z.enum(["anthropic", "openai", "azure", "none", "stub"]).default("anthropic"),
+  /** `none`: no LLM is configured; `stub`: a deterministic, offline stand-in that synthesizes schema-valid answers; `cli`: local CLI subprocess provider (single-tenant only). */
+  LLM_PROVIDER: z.enum(["anthropic", "openai", "azure", "cli", "none", "stub"]).default("anthropic"),
   ANTHROPIC_API_KEY: z.string().optional(),
   OPENAI_API_KEY: z.string().optional(),
   AZURE_OPENAI_ENDPOINT: z.string().optional(),
@@ -291,6 +304,22 @@ const HostConfigFieldsSchema = z.object({
   /** The underlying model SKU, used for pricing and request authority. */
   AZURE_OPENAI_MODEL: z.string().optional(),
   AZURE_OPENAI_API_VERSION: z.string().default("2025-03-01-preview"),
+  /** Required when `LLM_PROVIDER=cli`: default CLI backend for unprefixed node model strings. */
+  CLI_LLM_DEFAULT_BACKEND: z.enum(CLI_LLM_BACKENDS).optional(),
+  /** Comma-separated explicit fallback CLI targets (e.g. `agy:gemini-2.5-pro,pi:openai/gpt-4o`). */
+  CLI_LLM_FALLBACK: z
+    .string()
+    .optional()
+    .transform((raw, ctx): readonly CliLlmTarget[] =>
+      valueOrIssue(parseCliLlmFallbackList(raw), ctx),
+    ),
+  /** Per-attempt subprocess timeout for `LLM_PROVIDER=cli` (ms). */
+  CLI_LLM_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(MIN_CLI_LLM_TIMEOUT_MS)
+    .max(MAX_CLI_LLM_TIMEOUT_MS)
+    .default(DEFAULT_CLI_LLM_TIMEOUT_MS),
   /** Required on every host but a worker (`adminTokenIssues`): the supervisor gives a worker none (#229). */
   ADMIN_TOKEN: z.string().min(16).optional(),
   /**
@@ -802,7 +831,7 @@ export const llmProviderIssues = (
     HostConfigFields,
     | "LLM_PROVIDER" | "ANTHROPIC_API_KEY" | "OPENAI_API_KEY"
     | "AZURE_OPENAI_ENDPOINT" | "AZURE_OPENAI_API_KEY" | "AZURE_OPENAI_DEPLOYMENT" | "AZURE_OPENAI_MODEL"
-  >,
+  > & Partial<Pick<HostConfigFields, "CLI_LLM_DEFAULT_BACKEND" | "TENANT_ID">>,
 ): readonly ConfigIssue[] =>
   match(c.LLM_PROVIDER)
     .with("anthropic", () =>
@@ -814,6 +843,7 @@ export const llmProviderIssues = (
         c.AZURE_OPENAI_ENDPOINT && c.AZURE_OPENAI_API_KEY && c.AZURE_OPENAI_DEPLOYMENT && c.AZURE_OPENAI_MODEL,
         "AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_API_KEY, AZURE_OPENAI_DEPLOYMENT, and AZURE_OPENAI_MODEL required when LLM_PROVIDER is 'azure'",
       ]]))
+    .with("cli", () => cliLlmIssues(c))
     .with("none", "stub", () => [])
     .exhaustive();
 
@@ -1129,6 +1159,13 @@ type HostLlmConfig =
       readonly AZURE_OPENAI_DEPLOYMENT: string;
       readonly AZURE_OPENAI_MODEL: string;
     }
+  | {
+      readonly LLM_PROVIDER: "cli";
+      readonly TENANT_ID?: undefined;
+      readonly CLI_LLM_DEFAULT_BACKEND: CliLlmBackend;
+      readonly CLI_LLM_FALLBACK: readonly CliLlmTarget[];
+      readonly CLI_LLM_TIMEOUT_MS: number;
+    }
   | { readonly LLM_PROVIDER: "none" }
   | { readonly LLM_PROVIDER: "stub" };
 
@@ -1138,36 +1175,49 @@ export type HostConfig = ParsedHostConfig & HostLlmConfig & Readonly<{ observabi
 const isSupplied = (value: string | undefined): value is string =>
   value !== undefined && value.length > 0;
 
-const withLlmPostcondition = (config: ParsedHostConfig): (ParsedHostConfig & HostLlmConfig) | undefined => {
-  if (config.LLM_PROVIDER === "none") return { ...config, LLM_PROVIDER: "none" };
-  if (config.LLM_PROVIDER === "stub") return { ...config, LLM_PROVIDER: "stub" };
-  if (config.LLM_PROVIDER === "anthropic") {
-    return isSupplied(config.ANTHROPIC_API_KEY)
-      ? { ...config, LLM_PROVIDER: "anthropic", ANTHROPIC_API_KEY: config.ANTHROPIC_API_KEY }
-      : undefined;
-  }
-  if (config.LLM_PROVIDER === "openai") {
-    return isSupplied(config.OPENAI_API_KEY)
-      ? { ...config, LLM_PROVIDER: "openai", OPENAI_API_KEY: config.OPENAI_API_KEY }
-      : undefined;
-  }
-
-  const endpoint = config.AZURE_OPENAI_ENDPOINT;
-  const apiKey = config.AZURE_OPENAI_API_KEY;
-  const deployment = config.AZURE_OPENAI_DEPLOYMENT;
-  const model = config.AZURE_OPENAI_MODEL;
-  return isSupplied(endpoint) && isSupplied(apiKey) &&
-      isSupplied(deployment) && isSupplied(model)
-    ? {
-        ...config,
-        LLM_PROVIDER: "azure",
-        AZURE_OPENAI_ENDPOINT: endpoint,
-        AZURE_OPENAI_API_KEY: apiKey,
-        AZURE_OPENAI_DEPLOYMENT: deployment,
-        AZURE_OPENAI_MODEL: model,
-      }
-    : undefined;
-};
+const withLlmPostcondition = (config: ParsedHostConfig): (ParsedHostConfig & HostLlmConfig) | undefined =>
+  match(config.LLM_PROVIDER)
+    .with("none", (): ParsedHostConfig & HostLlmConfig => ({ ...config, LLM_PROVIDER: "none" }))
+    .with("stub", (): ParsedHostConfig & HostLlmConfig => ({ ...config, LLM_PROVIDER: "stub" }))
+    .with("anthropic", () =>
+      isSupplied(config.ANTHROPIC_API_KEY)
+        ? { ...config, LLM_PROVIDER: "anthropic" as const, ANTHROPIC_API_KEY: config.ANTHROPIC_API_KEY }
+        : undefined,
+    )
+    .with("openai", () =>
+      isSupplied(config.OPENAI_API_KEY)
+        ? { ...config, LLM_PROVIDER: "openai" as const, OPENAI_API_KEY: config.OPENAI_API_KEY }
+        : undefined,
+    )
+    .with("cli", () =>
+      config.TENANT_ID === undefined && config.CLI_LLM_DEFAULT_BACKEND !== undefined
+        ? {
+            ...config,
+            LLM_PROVIDER: "cli" as const,
+            TENANT_ID: undefined,
+            CLI_LLM_DEFAULT_BACKEND: config.CLI_LLM_DEFAULT_BACKEND,
+            CLI_LLM_FALLBACK: config.CLI_LLM_FALLBACK,
+            CLI_LLM_TIMEOUT_MS: config.CLI_LLM_TIMEOUT_MS,
+          }
+        : undefined,
+    )
+    .with("azure", () => {
+      const endpoint = config.AZURE_OPENAI_ENDPOINT;
+      const apiKey = config.AZURE_OPENAI_API_KEY;
+      const deployment = config.AZURE_OPENAI_DEPLOYMENT;
+      const model = config.AZURE_OPENAI_MODEL;
+      return isSupplied(endpoint) && isSupplied(apiKey) && isSupplied(deployment) && isSupplied(model)
+        ? {
+            ...config,
+            LLM_PROVIDER: "azure" as const,
+            AZURE_OPENAI_ENDPOINT: endpoint,
+            AZURE_OPENAI_API_KEY: apiKey,
+            AZURE_OPENAI_DEPLOYMENT: deployment,
+            AZURE_OPENAI_MODEL: model,
+          }
+        : undefined;
+    })
+    .exhaustive();
 
 // ---------------------------------------------------------------------------
 // Per-DAG config — parsed from fugue.yaml (FR-100, FR-041)
@@ -1214,18 +1264,20 @@ export const parseHostConfig = (env: Record<string, string | undefined>): Result
     : refusedFor([...(plan.ok ? [] : plan.error), ...(approvers.ok ? [] : approvers.error), ...(telegram.ok ? [] : telegram.error)]);
 };
 
-/** The multi-tenant supervisor's config: the host's, with an admin token, without Telegram reviews (single-tenant only). */
-export type SupervisorConfig = HostConfig & { readonly ADMIN_TOKEN: string };
+/** The multi-tenant supervisor's config: the host's, with an admin token, without Telegram reviews or CLI LLM (single-tenant only). */
+export type SupervisorConfig = Exclude<HostConfig, { readonly LLM_PROVIDER: "cli" }> & { readonly ADMIN_TOKEN: string };
 
 export const parseSupervisorConfig = (env: Record<string, string | undefined>): Result<SupervisorConfig, HostError> => {
   const parsed = parseHostConfig(env);
   if (!parsed.ok) return parsed;
   const config = parsed.value;
   const adminToken = config.ADMIN_TOKEN;
-  const refused = [
-    ...(config.HITL_TELEGRAM_BOT_TOKEN === undefined ? [] : [TELEGRAM_NEEDS_ONE_TENANT]),
-    ...(adminToken === undefined ? [ADMIN_TOKEN_REQUIRED] : []),
-  ];
+  const telegramRefused = config.HITL_TELEGRAM_BOT_TOKEN === undefined ? [] : [TELEGRAM_NEEDS_ONE_TENANT];
+  const adminRefused = adminToken === undefined ? [ADMIN_TOKEN_REQUIRED] : [];
+  if (config.LLM_PROVIDER === "cli") {
+    return refusedFor([...telegramRefused, CLI_LLM_NEEDS_ONE_TENANT, ...adminRefused]);
+  }
+  const refused = [...telegramRefused, ...adminRefused];
   return refused.length === 0 && adminToken !== undefined ? ok({ ...config, ADMIN_TOKEN: adminToken }) : refusedFor(refused);
 };
 

@@ -628,6 +628,99 @@ describe("HostConfig cross-field check — llmProviderIssues", () => {
       ]);
     }
   });
+  it("cli requires CLI_LLM_DEFAULT_BACKEND and refuses TENANT_ID", () => {
+    expect(hostConfig.llmProviderIssues({ LLM_PROVIDER: "cli" })).toEqual([
+      { field: "CLI_LLM_DEFAULT_BACKEND", message: "Required when LLM_PROVIDER is 'cli' (one of: claude, agy, pi)" },
+    ]);
+    expect(hostConfig.llmProviderIssues({ LLM_PROVIDER: "cli", CLI_LLM_DEFAULT_BACKEND: "claude" })).toEqual([]);
+    expect(hostConfig.llmProviderIssues({ LLM_PROVIDER: "cli", CLI_LLM_DEFAULT_BACKEND: "claude", TENANT_ID: "acme" })).toEqual([
+      {
+        field: "LLM_PROVIDER",
+        message: "LLM_PROVIDER='cli' works on a single-tenant host only: local CLI subprocesses cannot be isolated per tenant",
+      },
+    ]);
+  });
+});
+
+describe("HostConfig — LLM_PROVIDER=cli (single-tenant only)", () => {
+  const cliEnv = (extra: Record<string, string | undefined> = {}): Record<string, string | undefined> => ({
+    ...baseEnv(),
+    LLM_PROVIDER: "cli",
+    CLI_LLM_DEFAULT_BACKEND: "claude",
+    ...extra,
+  });
+
+  it("parses default backend, fallback CSV, and timeout with defaults and exact boundaries", () => {
+    const defaults = parseHostConfig(cliEnv());
+    expect(defaults.ok).toBe(true);
+    if (!defaults.ok) return;
+    expect(defaults.value.LLM_PROVIDER).toBe("cli");
+    if (defaults.value.LLM_PROVIDER === "cli") {
+      expect(defaults.value.CLI_LLM_DEFAULT_BACKEND).toBe("claude");
+      expect(defaults.value.CLI_LLM_FALLBACK).toEqual([]);
+      expect(defaults.value.CLI_LLM_TIMEOUT_MS).toBe(120_000);
+    }
+
+    const custom = parseHostConfig(cliEnv({
+      CLI_LLM_DEFAULT_BACKEND: "agy",
+      CLI_LLM_FALLBACK: "claude:sonnet,pi:openai/gpt-4o:low",
+      CLI_LLM_TIMEOUT_MS: "1000",
+    }));
+    expect(custom.ok).toBe(true);
+    if (!custom.ok) return;
+    expect(custom.value.LLM_PROVIDER).toBe("cli");
+    if (custom.value.LLM_PROVIDER === "cli") {
+      expect(custom.value.CLI_LLM_DEFAULT_BACKEND).toBe("agy");
+      expect(custom.value.CLI_LLM_FALLBACK).toEqual([
+        { backend: "claude", model: "sonnet" },
+        { backend: "pi", provider: "openai", model: "gpt-4o", thinking: "low" },
+      ]);
+      expect(custom.value.CLI_LLM_TIMEOUT_MS).toBe(1_000);
+    }
+
+    const maxTimeout = parseHostConfig(cliEnv({ CLI_LLM_TIMEOUT_MS: "600000" }));
+    expect(maxTimeout.ok).toBe(true);
+    if (maxTimeout.ok && maxTimeout.value.LLM_PROVIDER === "cli") {
+      expect(maxTimeout.value.CLI_LLM_TIMEOUT_MS).toBe(600_000);
+    }
+  });
+
+  it("requires CLI_LLM_DEFAULT_BACKEND and refuses TENANT_ID (worker mode)", () => {
+    refusedNaming({ LLM_PROVIDER: "cli" }, "CLI_LLM_DEFAULT_BACKEND");
+    refusedNaming(
+      { LLM_PROVIDER: "cli", CLI_LLM_DEFAULT_BACKEND: "claude", TENANT_ID: "acme", FUGUE_SECRETS_REF: "vault://acme" },
+      "LLM_PROVIDER",
+    );
+  });
+
+  it.each([
+    ["unknown default backend", { CLI_LLM_DEFAULT_BACKEND: "gemini" }, "CLI_LLM_DEFAULT_BACKEND"],
+    ["bare fallback entry", { CLI_LLM_FALLBACK: "sonnet" }, "CLI_LLM_FALLBACK"],
+    ["trailing comma in fallback", { CLI_LLM_FALLBACK: "claude:sonnet," }, "CLI_LLM_FALLBACK"],
+    ["duplicate fallback entry", { CLI_LLM_FALLBACK: "claude:sonnet,claude:sonnet" }, "CLI_LLM_FALLBACK"],
+    [
+      "more than 8 fallback entries",
+      { CLI_LLM_FALLBACK: Array.from({ length: 9 }, (_, i) => `claude:m${i}`).join(",") },
+      "CLI_LLM_FALLBACK",
+    ],
+    ["timeout below minimum", { CLI_LLM_TIMEOUT_MS: "999" }, "CLI_LLM_TIMEOUT_MS"],
+    ["timeout above maximum", { CLI_LLM_TIMEOUT_MS: "600001" }, "CLI_LLM_TIMEOUT_MS"],
+    ["non-integer timeout", { CLI_LLM_TIMEOUT_MS: "1500.5" }, "CLI_LLM_TIMEOUT_MS"],
+    ["non-numeric timeout", { CLI_LLM_TIMEOUT_MS: "abc" }, "CLI_LLM_TIMEOUT_MS"],
+  ])("rejects %s", (_label, extra, field) => {
+    refusedNaming({ LLM_PROVIDER: "cli", CLI_LLM_DEFAULT_BACKEND: "claude", ...extra }, field);
+  });
+
+  it("parseSupervisorConfig refuses LLM_PROVIDER=cli even when single-tenant parseHostConfig accepts it", () => {
+    const env = cliEnv();
+    expect(parseHostConfig(env).ok).toBe(true);
+    const sup = hostConfig.parseSupervisorConfig(env);
+    expect(sup.ok).toBe(false);
+    if (!sup.ok && sup.error.kind === "config-invalid") {
+      expect(sup.error.message).toContain("LLM_PROVIDER");
+      expect(sup.error.message).toContain("single-tenant host only");
+    }
+  });
 });
 
 describe("HostConfig cross-field check — secretBearingEndpointIssues", () => {

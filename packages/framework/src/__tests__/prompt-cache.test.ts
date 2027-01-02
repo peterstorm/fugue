@@ -14,6 +14,7 @@ import {
   planPromptCache,
   planRequestsCaching,
   plannedBreakpointCount,
+  providerReportsPromptCache,
 } from "../llm/prompt-cache.js";
 import type { CacheTtl, ConversationCachePolicy } from "../types/llm.js";
 
@@ -96,5 +97,15 @@ describe("cachePolicyLabel", () => {
   it("renders the declared discriminant otherwise", () => {
     expect(cachePolicyLabel({ kind: "static-prefix", ttl: "5m" })).toBe("static-prefix");
     expect(cachePolicyLabel({ kind: "conversation", ttl: "1h" })).toBe("conversation");
+  });
+});
+
+describe("providerReportsPromptCache", () => {
+  it("reports true for undefined and anthropic, and false for openai, azure.ai.openai, and cli", () => {
+    expect(providerReportsPromptCache(undefined)).toBe(true);
+    expect(providerReportsPromptCache("anthropic")).toBe(true);
+    expect(providerReportsPromptCache("openai")).toBe(false);
+    expect(providerReportsPromptCache("azure.ai.openai")).toBe(false);
+    expect(providerReportsPromptCache("cli")).toBe(false);
   });
 });

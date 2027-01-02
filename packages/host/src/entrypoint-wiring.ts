@@ -9,6 +9,7 @@ import {
 } from "@fuguejs/framework";
 import type { FrameworkLogger, LlmClient, LlmPricingModel, QueueBackend, TracingResource } from "@fuguejs/framework";
 import { match } from "ts-pattern";
+import type { CliLlmConfig } from "./domain/cli-llm-config.js";
 import type { HostConfig } from "./domain/config.js";
 import type { HostError } from "./domain/host-error.js";
 import { redisCredentialWarning } from "./domain/redis-credential-posture.js";
@@ -18,6 +19,7 @@ import type { ProcessSignalPort } from "./lifecycle/signals.js";
 import type { TenantId } from "./domain/tenant.js";
 import { closeHitlQueueBackend } from "./hitl/queue-backend.js";
 import { readRedisTarget } from "./adapters/redis-connectivity.js";
+import { createCliLlmClient } from "./adapters/cli-llm-client.js";
 import { createNoneLlmClient, createStubLlmClient } from "./adapters/stub-llm-client.js";
 import { startObservability, type ObservabilityRuntime, type ObservabilitySeams } from "./adapters/observability.js";
 
@@ -270,41 +272,52 @@ export type HostLlmPlan =
       readonly deployment: string;
       readonly model: string;
     }
+  | { readonly provider: "cli"; readonly config: CliLlmConfig }
   | { readonly provider: "none" }
   | { readonly provider: "stub" };
 
 /** Pure provider selection; `parseHostConfig` has already enforced required keys. */
-export const planHostLlm = (config: HostConfig): HostLlmPlan => {
-  if (config.LLM_PROVIDER === "none") return { provider: "none" };
-  if (config.LLM_PROVIDER === "stub") return { provider: "stub" };
-  if (config.LLM_PROVIDER === "anthropic") {
-    return { provider: "anthropic", apiKey: config.ANTHROPIC_API_KEY };
-  }
-  if (config.LLM_PROVIDER === "azure") {
-    const endpoint = config.AZURE_OPENAI_ENDPOINT.replace(/\/$/, "");
-    const deployment = config.AZURE_OPENAI_DEPLOYMENT;
-    return {
-      provider: "azure",
-      apiKey: config.AZURE_OPENAI_API_KEY,
-      baseUrl: `${endpoint}/openai/deployments/${deployment}`,
-      apiVersion: config.AZURE_OPENAI_API_VERSION,
-      deployment,
-      model: config.AZURE_OPENAI_MODEL,
-    };
-  }
-  return {
-    provider: "openai",
-    apiKey: config.OPENAI_API_KEY,
-    baseUrl: "https://api.openai.com/v1",
-  };
-};
+export const planHostLlm = (config: HostConfig): HostLlmPlan =>
+  match(config)
+    .with({ LLM_PROVIDER: "none" }, (): HostLlmPlan => ({ provider: "none" }))
+    .with({ LLM_PROVIDER: "stub" }, (): HostLlmPlan => ({ provider: "stub" }))
+    .with({ LLM_PROVIDER: "anthropic" }, (c): HostLlmPlan => ({
+      provider: "anthropic",
+      apiKey: c.ANTHROPIC_API_KEY,
+    }))
+    .with({ LLM_PROVIDER: "openai" }, (c): HostLlmPlan => ({
+      provider: "openai",
+      apiKey: c.OPENAI_API_KEY,
+      baseUrl: "https://api.openai.com/v1",
+    }))
+    .with({ LLM_PROVIDER: "cli" }, (c): HostLlmPlan => ({
+      provider: "cli",
+      config: {
+        defaultBackend: c.CLI_LLM_DEFAULT_BACKEND,
+        fallback: c.CLI_LLM_FALLBACK,
+        timeoutMs: c.CLI_LLM_TIMEOUT_MS,
+      },
+    }))
+    .with({ LLM_PROVIDER: "azure" }, (c): HostLlmPlan => {
+      const endpoint = c.AZURE_OPENAI_ENDPOINT.replace(/\/$/, "");
+      const deployment = c.AZURE_OPENAI_DEPLOYMENT;
+      return {
+        provider: "azure",
+        apiKey: c.AZURE_OPENAI_API_KEY,
+        baseUrl: `${endpoint}/openai/deployments/${deployment}`,
+        apiVersion: c.AZURE_OPENAI_API_VERSION,
+        deployment,
+        model: c.AZURE_OPENAI_MODEL,
+      };
+    })
+    .exhaustive();
 
 /** Bind the provider's effective model policy at host composition. */
 export const hostLlmPricingModel = (config: HostConfig): LlmPricingModel => {
   const plan = planHostLlm(config);
-  return plan.provider === "azure"
-    ? { kind: "fixed", model: llmModelId(plan.model) }
-    : { kind: "request" };
+  if (plan.provider === "azure") return { kind: "fixed", model: llmModelId(plan.model) };
+  if (plan.provider === "cli") return { kind: "unpriced" };
+  return { kind: "request" };
 };
 
 type LoadAnthropicClient = (apiKey: string) => Promise<LlmClient>;
@@ -331,6 +344,8 @@ export const createHostLlmClient = async (
       }))
     .with({ provider: "openai" }, ({ apiKey, baseUrl }) =>
       new OpenAILlmClient({ apiKey, baseUrl }))
+    .with({ provider: "cli" }, ({ config: cliConfig }) =>
+      createCliLlmClient({ config: cliConfig }))
     .with({ provider: "none" }, () => createNoneLlmClient())
     .with({ provider: "stub" }, () => createStubLlmClient())
     .exhaustive();

@@ -226,6 +226,36 @@ describe("RunSpendAuthority", () => {
     expect(authority.budget.spent()).toEqual(NO_SPEND);
   });
 
+  it("refuses a USD-budgeted call under pricingModel { kind: 'unpriced' } even for a PRICE_TABLE model", async () => {
+    const usdLimits = ceilings([{ kind: "usd", limit: 10_000 as never }]);
+    if (usdLimits === undefined) throw new Error("expected non-empty ceilings");
+    const authority = testAuthority({
+      run: "unpriced-policy-run",
+      limits: usdLimits,
+    });
+    let providerCalls = 0;
+
+    const result = await authority.execute({
+      clientKey: "llm",
+      operation: "sendStructured",
+      pricingModel: { kind: "unpriced" },
+      request: { ...request, model: "gpt-4o-mini" },
+      call: async () => {
+        providerCalls += 1;
+        return response();
+      },
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok && result.error.kind === "llm-budget-exceeded") {
+      expect(result.error.cause.kind).toBe("unpriced");
+    } else {
+      throw new Error("expected llm-budget-exceeded with unpriced cause");
+    }
+    expect(providerCalls).toBe(0);
+    expect(authority.budget.spent()).toEqual(NO_SPEND);
+  });
+
   it("counts a typed failure without usage and refuses the next calls-limited attempt", async () => {
     const ledger = createInMemorySpendLedger();
     const authorityRunId = runId("calls-only-run");

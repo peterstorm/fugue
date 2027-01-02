@@ -6,7 +6,7 @@ import type { NodeId } from "../types/ids.js";
 import type { ConversationCachePolicy, LlmResponse } from "../types/llm.js";
 import { NO_TOKENS, addUsage, isCacheInert, pickUsage } from "../types/token-usage.js";
 import type { TokenUsage } from "../types/token-usage.js";
-import { cachePolicyLabel, planPromptCache } from "../llm/prompt-cache.js";
+import { cachePolicyLabel, planPromptCache, providerReportsPromptCache } from "../llm/prompt-cache.js";
 import type { NodeContext } from "../types/node.js";
 import { type Result, ok, err } from "../types/result.js";
 import { enrichLlmSpan } from "../tracing/index.js";
@@ -163,9 +163,10 @@ export const runLlmCallPipeline = async <O>(
 
   // A declared policy that neither wrote nor read did nothing, and the provider
   // says so only by omission (prefix below the model's minimum, or a volatile
-  // byte broke the prefix match). Announce it. OpenAI caches automatically and
-  // reports no cache writes, so its zero write figure is not an inert policy.
-  const providerReportCache = provider !== "openai" && provider !== "azure.ai.openai";
+  // byte broke the prefix match). Announce it. OpenAI and CLI providers cache
+  // automatically or outside framework control, so a zero write figure is not
+  // an inert policy.
+  const providerReportCache = providerReportsPromptCache(provider);
   if (cachePolicy !== "none" && providerReportCache && isCacheInert(llmResponse)) {
     ctx.logger.warn(
       `[${config.nodeId}] Prompt cache policy "${cachePolicy}" was declared but the provider ` +

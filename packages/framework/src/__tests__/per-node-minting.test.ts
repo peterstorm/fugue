@@ -1453,6 +1453,22 @@ describe("per-node minting — broker port-contract enforcement", () => {
     }
   });
 
+  it("accepts a broker LLM binding with pricingModel { kind: 'unpriced' } and strips extra keys before handing to the meter", async () => {
+    let seenPricing: unknown;
+    const broker = brokerMinting("brokerLlm", {
+      clientKind: "llm",
+      client: llmBindingClient(() => {}),
+      pricingModel: { kind: "unpriced", model: "gpt-4o" },
+      runScopedOperations: {},
+    });
+    const okRes = await runWithBrokerLlm(broker, (_c, binding) => {
+      seenPricing = binding.pricingModel;
+      return ok(binding.client);
+    });
+    expect(okRes).toEqual(ok({ answer: "fixed" }));
+    expect(seenPricing).toEqual({ kind: "unpriced" });
+  });
+
   it("refuses an alias naming an operation that does not exist", async () => {
     const broker = brokerMinting("brokerLlm", {
       clientKind: "llm",

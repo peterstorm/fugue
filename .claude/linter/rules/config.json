@@ -1041,7 +1041,6 @@
         "names": [
           "end_turn",
           "computer_20241022",
-          "content_filter",
           "max_output_tokens"
         ],
         "reason": "LLM provider wire values (Anthropic stop reasons and tool types, OpenAI incomplete reasons), defined by the vendor APIs"
@@ -1196,10 +1195,8 @@
           "workerData",
           "Hash.update",
           "AsyncIterable",
-          "TZ",
           "fsync",
           "openat",
-          "O_NOFOLLOW",
           "pid_max",
           "ru_maxrss",
           "unshare",

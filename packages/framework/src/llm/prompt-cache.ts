@@ -19,7 +19,7 @@
 // @satisfies FR-PC-003 — `conversation` ⇒ plus one rolling per-turn breakpoint
 
 import { match } from "ts-pattern";
-import type { CacheTtl, ConversationCachePolicy } from "../types/llm.js";
+import type { CacheTtl, ConversationCachePolicy, GenAiProvider } from "../types/llm.js";
 
 /** The provider's hard cap on `cache_control` breakpoints in one request. */
 export const MAX_CACHE_BREAKPOINTS = 4;
@@ -96,3 +96,18 @@ export const planRequestsCaching = (plan: PromptCachePlan): boolean =>
 export const cachePolicyLabel = (
   policy: ConversationCachePolicy | undefined,
 ): ConversationCachePolicy["kind"] => policy?.kind ?? "none";
+
+/**
+ * Whether a provider honours framework prompt-cache directives and reports a
+ * write/read split. OpenAI/Azure cache automatically without reporting writes,
+ * and `cli` delegates caching to external CLI backends outside framework control.
+ */
+export const providerReportsPromptCache = (
+  provider: GenAiProvider | undefined,
+): boolean =>
+  provider === undefined
+    ? true
+    : match(provider)
+        .with("anthropic", () => true)
+        .with("openai", "azure.ai.openai", "cli", () => false)
+        .exhaustive();

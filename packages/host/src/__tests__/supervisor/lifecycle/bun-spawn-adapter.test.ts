@@ -65,6 +65,9 @@ describe("buildWorkerSpawn — inherited env & secret isolation (#229)", () => {
       SUPERVISOR_REDIS_ACL_ENABLED: "true",
       SUPERVISOR_MAX_LIVE_WORKERS: "10",
       SUPERVISOR_AUDIT_STREAM_MAXLEN: "250",
+      CLI_LLM_DEFAULT_BACKEND: "claude",
+      CLI_LLM_FALLBACK: "agy:gemini-2.5-pro",
+      CLI_LLM_TIMEOUT_MS: "30000",
       UNSET: undefined,
     });
     expect(plan.env.REDIS_URL).toBe("redis://localhost:6379");
@@ -77,6 +80,9 @@ describe("buildWorkerSpawn — inherited env & secret isolation (#229)", () => {
     expect("SUPERVISOR_REDIS_ACL_ENABLED" in plan.env).toBe(false);
     expect("SUPERVISOR_MAX_LIVE_WORKERS" in plan.env).toBe(false);
     expect("SUPERVISOR_AUDIT_STREAM_MAXLEN" in plan.env).toBe(false);
+    expect("CLI_LLM_DEFAULT_BACKEND" in plan.env).toBe(false);
+    expect("CLI_LLM_FALLBACK" in plan.env).toBe(false);
+    expect("CLI_LLM_TIMEOUT_MS" in plan.env).toBe(false);
     expect("UNSET" in plan.env).toBe(false);
   });
 

@@ -171,6 +171,7 @@ const parsePricingModel = (
   const pricingKind = ownDataValue(pricing, "kind");
   if (!pricingKind.ok) return err("LLM pricingModel requires an own kind data property");
   if (pricingKind.value === "request") return ok({ kind: "request" });
+  if (pricingKind.value === "unpriced") return ok({ kind: "unpriced" });
   if (pricingKind.value !== "fixed") return err("LLM pricingModel is malformed");
   const model = ownDataValue(pricing, "model");
   if (!model.ok) return err("fixed LLM pricingModel requires an own model data property");
