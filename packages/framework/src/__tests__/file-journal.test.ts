@@ -147,7 +147,7 @@ describe("createFileJournal — closed typed throwing shell", () => {
     // `parseFileFactoryClock`: `null` takes the first-check message ("options
     // must be a plain object, got …"), a class instance the bare branch
     // message — the identical branch the stricter sibling parser pins in
-    // `file-checkpointer.test.ts`.
+    // `file-checkpointer-failure-surface.test.ts`.
     expect(asCacheError(failure, "createFileJournal").message).toBe(
       "createFileJournal failed at factory configuration: options must be a plain object",
     );

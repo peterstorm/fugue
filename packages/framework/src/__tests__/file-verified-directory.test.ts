@@ -30,7 +30,9 @@
  *   sufficient for the adapter's real traversal shape.
  *
  * Atomicity, load-order verdicts, and typed error mapping stay covered by
- * `file-checkpointer.test.ts`; this suite exercises the policy directly.
+ * `file-checkpointer-metadata.test.ts`, `file-checkpointer-containment.test.ts`,
+ * and `file-checkpointer-failure-surface.test.ts`; this suite exercises the
+ * policy directly.
  */
 
 import { afterAll, describe, expect, it } from "bun:test";

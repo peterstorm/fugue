@@ -79,7 +79,7 @@ describe("SC-006 gate integrity pins", () => {
       "checkpoint/redis-checkpointer.ts",
       "file/checkpointer-codec.ts",
       "__tests__/file-boundary.test.ts",
-      "__tests__/file-checkpointer.test.ts",
+      "__tests__/_file-checkpointer-fixtures.ts",
     ]) {
       expect(
         findUncheckedBrandImports(

@@ -259,7 +259,7 @@ describe("createFileFreshnessIndex — public surface and durable singleton", ()
     // `parseFileFactoryClock`: `null` takes the first-check message ("options
     // must be a plain object, got …"), a class instance the bare branch
     // message — the identical branch the stricter sibling parser pins in
-    // `file-checkpointer.test.ts`.
+    // `file-checkpointer-failure-surface.test.ts`.
     expect(isFrameworkError(failure)).toBe(true);
     if (!isFrameworkError(failure) || failure.kind !== "cache-error") {
       throw new Error("expected typed freshness factory failure");

@@ -39,7 +39,9 @@
  *   rules, and fresh frozen canonical option objects.
  *
  * Filesystem behavior (atomic writes, symlink containment, load-order
- * verdicts, error mapping) stays covered by `file-checkpointer.test.ts` and
+ * verdicts, error mapping) stays covered by `file-checkpointer-metadata.test.ts`,
+ * `file-checkpointer-containment.test.ts`,
+ * `file-checkpointer-failure-surface.test.ts`, and
  * `file-verified-directory.test.ts`; this suite needs no temp directories.
  */
 

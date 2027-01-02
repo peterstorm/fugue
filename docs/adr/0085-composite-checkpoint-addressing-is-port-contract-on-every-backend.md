@@ -32,7 +32,7 @@ two of three backends, and a partial fan would silently restart from whichever i
 resume.
 
 The failure would not have been caught by the framework suite, because composite expectations lived
-in `file-checkpointer.test.ts` — the one backend that implemented them. This is the same shape of
+in `file-checkpointer-corruption.test.ts` — the one backend that implemented them. This is the same shape of
 gap ADR-0084 had just closed for the Bun runtime: a green suite that is evidence about a
 configuration other than the one that runs.
 
@@ -62,7 +62,8 @@ Three parts:
    suite because FR-023 made them a fake carve-out; now that all backends honor the address, the
    suite is where the contract belongs, so a fourth backend cannot ship indexed fan-out that
    silently overwrites itself. The file backend's richer cases (digest filenames, the full
-   permutation table) and filesystem atomicity stay in `file-checkpointer.test.ts` — adapter
+   permutation table) and filesystem atomicity stay in `file-checkpointer-corruption.test.ts` and
+   `file-checkpointer-containment.test.ts` — adapter
    properties, not port contract.
 
 **Canonical folding is what makes this non-breaking.** A `saveNode` call with no opts encodes to
