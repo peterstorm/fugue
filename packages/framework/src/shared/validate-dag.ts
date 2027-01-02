@@ -26,6 +26,7 @@ import {
   seedInitialActiveSet,
 } from "./topology.js";
 import { CONFIDENCE_ORDER, type ConfidenceBucket } from "../types/confidence.js";
+import { enumValuesOf } from "./zod-enum.js";
 
 type NodeDefOf = DagDef["nodes"][number];
 
@@ -119,9 +120,28 @@ const captureNodeInput = (node: NodeDefOf): Result<NodeDefOf, FrameworkError> =>
 };
 
 /** Capture the complete raw DAG envelope before any invariant reads. */
+const captureExhaustiveRouters = (
+  raw: unknown,
+): Result<Readonly<Record<string, readonly string[]>> | undefined, FrameworkError> => {
+  if (raw === undefined) return ok(undefined);
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return err(dagErr("exhaustiveRouters must be a record mapping node ids to enum values"));
+  }
+  const entries: [string, readonly string[]][] = [];
+  for (const [key, values] of Object.entries(raw)) {
+    if (!Array.isArray(values) || values.some((value) => typeof value !== "string")) {
+      return err(dagErr(`exhaustiveRouters['${key}'] must list string enum values`));
+    }
+    entries.push([key, Object.freeze([...values])]);
+  }
+  return ok(Object.freeze(Object.fromEntries(entries)));
+};
+
 const captureDagInput = (input: DagDefInput): Result<DagDefInput, FrameworkError> => {
   try {
     const captured = { ...input };
+    const exhaustiveRouters = captureExhaustiveRouters(captured.exhaustiveRouters);
+    if (!exhaustiveRouters.ok) return exhaustiveRouters;
     const nodeEntries: [string, NodeDefOf][] = [];
     for (const [key, node] of Object.entries(captured.nodes)) {
       const nodeCapture = captureNodeInput(node);
@@ -141,6 +161,7 @@ const captureDagInput = (input: DagDefInput): Result<DagDefInput, FrameworkError
       nodes: Object.fromEntries(nodeEntries),
       edges,
       ...(captured.retryLimits !== undefined ? { retryLimits: { ...captured.retryLimits } } : {}),
+      ...(exhaustiveRouters.value !== undefined ? { exhaustiveRouters: exhaustiveRouters.value } : {}),
     });
   } catch (cause) {
     return err(dagErr(`invalid DAG capture: ${safeErrorMessage(cause)}`));
@@ -477,15 +498,82 @@ const checkSourceAndRoot = (node: NodeDefOf, inDeg: number): Violation => {
 };
 
 /** Else-totality: a node with any conditional out-edge has exactly one default out-edge, and only then. */
-const checkElseTotality = (id: NodeId, out: readonly EdgeDef[]): Violation => {
+const checkElseTotality = (id: NodeId, out: readonly EdgeDef[], exhaustive: boolean): Violation => {
   const guarded = out.filter(isConditionalEdge).length;
   const defaults = out.filter(isDefaultEdge).length;
+  if (exhaustive) return undefined;
   if (guarded === 0) {
     return defaults > 0
       ? validationErr(id, `Node '${id}' has a default edge but no conditional out-edges — drop the default`)
       : undefined;
   }
   return defaults === 1 ? undefined : { kind: "missing-default-edge", nodeId: id };
+};
+
+const checkExhaustiveMetadata = (
+  node: NodeDefOf,
+  values: readonly string[],
+  enumValues: readonly string[],
+): Violation => {
+  const expected = new Set(enumValues);
+  const declared = new Set(values);
+  if (values.length !== expected.size || declared.size !== expected.size || values.some((v) => !expected.has(v))) {
+    return validationErr(node.id, `Exhaustive router node '${node.id}' metadata must list exactly its enum values`);
+  }
+  return undefined;
+};
+
+const checkExhaustiveEdges = (
+  node: NodeDefOf,
+  out: readonly EdgeDef[],
+  enumValues: readonly string[],
+): Violation => {
+  if (out.some(isDefaultEdge)) {
+    return validationErr(node.id, `Exhaustive router node '${node.id}' must not have a default edge`);
+  }
+  const guarded = out.filter(isConditionalEdge);
+  if (guarded.length === 0) {
+    return validationErr(node.id, `Exhaustive router node '${node.id}' has no conditional out-edges`);
+  }
+  const seen = new Set<string>();
+  for (const e of guarded) {
+    const label = e.when.label;
+    if (!enumValues.includes(label)) {
+      return validationErr(node.id, `Exhaustive router node '${node.id}' has case '${label}' outside its enum`);
+    }
+    if (seen.has(label)) {
+      return validationErr(node.id, `Exhaustive router node '${node.id}' has duplicate case '${label}'`);
+    }
+    seen.add(label);
+  }
+  const missing = enumValues.filter((value) => !seen.has(value));
+  return missing.length === 0
+    ? undefined
+    : validationErr(node.id, `Exhaustive router node '${node.id}' is missing cases for: ${missing.map((v) => `'${v}'`).join(", ")}`);
+};
+
+const checkExhaustiveRouters = (
+  nodes: readonly NodeDefOf[],
+  outgoingByNode: ReadonlyMap<string, readonly EdgeDef[]>,
+  exhaustiveRouters: Readonly<Record<string, readonly string[]>> | undefined,
+): Violation => {
+  if (exhaustiveRouters === undefined) return undefined;
+  const byId = new Map(nodes.map((node) => [String(node.id), node]));
+  for (const [rawId, values] of Object.entries(exhaustiveRouters)) {
+    const parsedId = tryNodeId(rawId);
+    if (!parsedId.ok) return dagErr(`exhaustiveRouters key '${rawId}' has invalid node id: ${parsedId.error}`);
+    const node = byId.get(rawId);
+    if (node === undefined) return validationErr(parsedId.value, `exhaustiveRouters names unknown node '${rawId}'`);
+    const enumValues = enumValuesOf(node.outputSchema);
+    if (enumValues === undefined) {
+      return validationErr(node.id, `Exhaustive router node '${node.id}' must have a z.enum(...) outputSchema`);
+    }
+    const metadataViolation = checkExhaustiveMetadata(node, values, enumValues);
+    if (metadataViolation !== undefined) return metadataViolation;
+    const edgeViolation = checkExhaustiveEdges(node, outgoingByNode.get(String(node.id)) ?? [], enumValues);
+    if (edgeViolation !== undefined) return edgeViolation;
+  }
+  return undefined;
 };
 
 /**
@@ -609,18 +697,22 @@ const checkGraph = (
   nodes: readonly NodeDefOf[],
   edges: DagDef["edges"],
   outputNodeId: NodeId | undefined,
+  exhaustiveRouters: Readonly<Record<string, readonly string[]>> | undefined,
 ): Violation => {
   const nodeIds = new Set(nodes.map(({ id }) => id));
   const incomingCount = new Map<NodeId, number>();
   for (const e of edges) incomingCount.set(e.to, (incomingCount.get(e.to) ?? 0) + 1);
   const outgoingByNode = bucketEdgesBy(nodeIds, edges, (e) => e.from);
+  const isExhaustive = (id: NodeId): boolean =>
+    exhaustiveRouters !== undefined && Object.hasOwn(exhaustiveRouters, String(id));
 
   const structural =
     checkEdgeEndpoints(edges, nodeIds) ??
     checkEdgeUniqueness(edges) ??
     firstViolation(edges, checkPredicate) ??
     firstViolation(nodes, (node) => checkSourceAndRoot(node, incomingCount.get(node.id) ?? 0)) ??
-    firstViolation(nodeIds, (id) => checkElseTotality(id, outgoingByNode.get(id) ?? [])) ??
+    checkExhaustiveRouters(nodes, outgoingByNode, exhaustiveRouters) ??
+    firstViolation(nodeIds, (id) => checkElseTotality(id, outgoingByNode.get(id) ?? [], isExhaustive(id))) ??
     (outputNodeId !== undefined && !nodeIds.has(outputNodeId)
       ? validationErr(outputNodeId, `outputNodeId '${outputNodeId}' is not a node in DAG '${dagId}'`)
       : undefined) ??
@@ -670,7 +762,7 @@ export const validateDagShape = (
   if (!parsedEdges.ok) return parsedEdges;
   const edges = parsedEdges.value;
 
-  const violation = checkGraph(dag.id, nodes, edges, outputNodeId);
+  const violation = checkGraph(dag.id, nodes, edges, outputNodeId, dag.exhaustiveRouters);
   if (violation !== undefined) return err(violation);
 
   // This parser is the sole brand issuer: snapshot every validated collection so
@@ -691,6 +783,7 @@ export const validateDagShape = (
     ...(judges.value !== undefined ? { evalJudges: judges.value } : {}),
     ...(dag.retryLimits !== undefined ? { retryLimits: Object.freeze({ ...dag.retryLimits }) } : {}),
     ...(dag.defaultRetryLimit !== undefined ? { defaultRetryLimit: dag.defaultRetryLimit } : {}),
+    ...(dag.exhaustiveRouters !== undefined ? { exhaustiveRouters: dag.exhaustiveRouters } : {}),
     ...(provenance !== undefined ? { provenance } : {}),
   }) as DagDef;
   const brokenEdge = checkEdgesCanWork(parsed);
@@ -717,5 +810,6 @@ export const withRetryLimits = (
     ...(dag.evalJudges !== undefined ? { evalJudges: dag.evalJudges } : {}),
     retryLimits: retryLimits.value,
     ...(dag.defaultRetryLimit !== undefined ? { defaultRetryLimit: dag.defaultRetryLimit } : {}),
+    ...(dag.exhaustiveRouters !== undefined ? { exhaustiveRouters: dag.exhaustiveRouters } : {}),
   }, dag.provenance);
 };
