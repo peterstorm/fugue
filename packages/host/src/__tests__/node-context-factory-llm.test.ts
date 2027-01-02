@@ -1,30 +1,28 @@
 /**
- * Unit tests for node-context-factory.ts
- *
- * Tests resolveTtl, createNamespacedCache (error degradation, corrupted JSON),
- * and what a context stores: no node output (ADR-0126), and the run's spend.
+ * Unit tests for node-context-factory.ts — client wiring, the shared metered
+ * LLM authority, and spend durability across park/resume slices.
  */
-
-import { describe, it, expect } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInMemorySpendLedger } from "../adapters/spend-ledger-memory.js";
-import { ok, err, dagId, runId as makeRunId, nodeId as makeNodeId, gitSha, noopTracer, noopObserver, RecordingObserver, otelTracer, piiScrubber, createHttpCapability, systemClock, observedOf, usdToMicros, tokensOnly, NO_SPEND, mapIndex } from "@fuguejs/framework";
+import {
+  ok,
+  err,
+  dagId,
+  tokensOnly,
+  NO_SPEND,
+  observedOf,
+  usdToMicros,
+  createHttpCapability,
+} from "@fuguejs/framework";
 import type {
   Result,
-  RunId,
-  NodeId,
   LlmClient,
-  LlmRequest,
   LlmResponse,
-  SendWithToolsRequest,
   NodeContext,
   FrameworkError,
-  Checkpointer,
-  TypedNodeContext,
 } from "@fuguejs/framework";
-import type { HostError } from "../domain/host-error.js";
 import type {
   RedisPort,
   RedisSpendAppend,
@@ -34,687 +32,29 @@ import type {
   RedisSpendRetention,
 } from "../ports.js";
 import type { RegisteredDag } from "../domain/registry.js";
-import { z } from "zod";
+import { createInMemorySpendLedger } from "../adapters/spend-ledger-memory.js";
 import {
-  resolveTtl,
-  createNamespacedCache,
   createNodeContextForDag,
   type CreateNodeContextOptions,
 } from "../adapters/node-context-factory.js";
-import { buildCacheKey } from "../domain/cache-keys.js";
 import { createFileSpendLedger } from "../adapters/spend-ledger-file.js";
 import { applyRedisSpendAppend } from "./fixtures/redis-spend-fake.js";
 import { collectLogs } from "../adapters/__tests__/fixtures/log-capture.js";
-import { mkTenant } from "./fixtures/host-boot-fakes.js";
-import { markTeam } from "../domain/auth.js";
-
-interface AugmentedLlmClient extends LlmClient {
-  readonly sendAlias: LlmClient["sendStructured"];
-}
-
-declare module "@fuguejs/framework" {
-  interface CapabilityRegistry {
-    criticLlm: LlmClient;
-    augmentedLlm: AugmentedLlmClient;
-  }
-}
-
-// ── Helpers ────────────────────────────────────────────────────────────────
-
-const testDagId = dagId("test-dag");
-/** The TTL of a cache or checkpoint writer whose test is not about expiry. */
-const TTL_SEC = 60;
-const testRunId = makeRunId("run-001");
-const testNodeId = makeNodeId("node-a");
-// Every key builder + namespaced adapter is now tenant-scoped. The unit tests
-// here use a single fixed tenant; setup and assertion both go through the same
-// constant, so the prefix is consistent regardless of its literal value.
-const testTenant = mkTenant("eng");
-
-const memoryLedgerMetadata = Object.freeze({
-  role: "redis-fallback" as const,
-  backend: "memory" as const,
-  durability: "process" as const,
-});
-
-const makeDag = (overrides?: Partial<RegisteredDag["config"]>): RegisteredDag => ({
-  id: testDagId,
-  team: markTeam("eng"),
-  route: "/dags/test-dag/run",
-  dag: { id: "test-dag", nodes: [], edges: [] } as any,
-  inputSchema: z.any(),
-  config: {
-    timeout: 30_000,
-    maxConcurrency: 10,
-    cacheTtlMs: 60_000,
-    checkpointTtlMs: 60_000,
-    ...overrides,
-  },
-  meta: { description: "test", version: "1.0.0" },
-  loadedAt: 1000,
-  sha: gitSha("abc123"),
-  status: { kind: "healthy" },
-  prompts: new Map(),
-  modulePath: "/tmp/dags/eng/test-dag/dag.ts",
-});
-
-const createMockRedis = (store: Map<string, string> = new Map()): {
-  redis: RedisPort;
-  calls: { op: string; key: string }[];
-} => {
-  const calls: { op: string; key: string }[] = [];
-  // Hashes live apart from strings because Redis's do: a GET of a hash key is a
-  // type error there, so a fake that blurred them would hide an adapter
-  // reaching for the wrong one. Present at all because the node context now
-  // wires a `checkpointer` capability over these two primitives (F1 PR-B).
-  const hashes = new Map<string, Map<string, string>>();
-  const redis: RedisPort = {
-    get: async (key) => {
-      calls.push({ op: "get", key });
-      const val = store.get(key);
-      return ok(val ?? null);
-    },
-    set: async (key, value) => {
-      calls.push({ op: "set", key });
-      store.set(key, value);
-      return ok(null);
-    },
-    del: async (key) => {
-      calls.push({ op: "del", key });
-      store.delete(key);
-      return ok(1);
-    },
-    scan: async (pattern, _cursor = "0") => {
-      const prefix = pattern.replace(/\*$/, "");
-      return ok({ cursor: "0", keys: [...store.keys()].filter(k => k.startsWith(prefix)) });
-    },
-    setNx: async (key, value) => {
-      if (store.has(key)) return ok(false);
-      store.set(key, value);
-      return ok(true);
-    },
-    compareAndDelete: async (key, expected) => ok(store.get(key) === expected && store.delete(key)),
-    sAdd: async () => ok(1),
-    sRem: async () => ok(1),
-    sMembers: async () => ok([]),
-    hGetAll: async (key) => {
-      calls.push({ op: "hGetAll", key });
-      return ok(Object.fromEntries(hashes.get(key) ?? new Map<string, string>()));
-    },
-    hSet: async (key, field, value) => {
-      calls.push({ op: "hSet", key });
-      const hash = hashes.get(key) ?? new Map<string, string>();
-      hash.set(field, value);
-      hashes.set(key, hash);
-      return ok(undefined);
-    },
-  };
-  return { redis, calls };
-};
-
-const failingRedis = (): RedisPort => ({
-  get: async () => err({ kind: "redis-unavailable", operation: "get" } as HostError),
-  set: async () => err({ kind: "redis-unavailable", operation: "set" } as HostError),
-  del: async () => err({ kind: "redis-unavailable", operation: "del" } as HostError),
-  compareAndDelete: async () => err({ kind: "redis-unavailable", operation: "compare-and-delete" } as HostError),
-  scan: async () => err({ kind: "redis-unavailable", operation: "scan" } as HostError),
-  setNx: async () => err({ kind: "redis-unavailable", operation: "setnx" } as HostError),
-  sAdd: async () => err({ kind: "redis-unavailable", operation: "sadd" } as HostError),
-  sRem: async () => err({ kind: "redis-unavailable", operation: "srem" } as HostError),
-  sMembers: async () => err({ kind: "redis-unavailable", operation: "smembers" } as HostError),
-});
-
-// ── resolveTtl ─────────────────────────────────────────────────────────────
-
-/**
- * THE one shared-infra fixture. It was redefined verbatim in six places (plus
- * two parameterized-but-identical copies) — every copy carrying the same stub
- * llm/redis/tracer/logger — so a change to what `SharedInfra` requires had to be
- * remembered eight times. `capabilities` defaults to none; the tests that care
- * pass the handles they are actually asserting on.
- */
-const baseSharedInfra = (
-  capabilities: SharedInfra["capabilities"] = [],
-): SharedInfra => ({
-  llm: { chat: async () => ({ content: "", usage: { inputTokens: 0, outputTokens: 0 } }) } as any,
-  llmPricingModel: { kind: "request" },
-  redis: createMockRedis().redis,
-  spendLedger: createInMemorySpendLedger(),
-  tracer: noopTracer,
-  observer: noopObserver,
-  contentFilter: null,
-  prompts: null,
-  logger: { info: () => {}, warn: () => {}, error: () => {} },
-  capabilities,
-});
-
-type TestContextOptions = {
-  readonly shared?: SharedInfra;
-  readonly dag?: RegisteredDag;
-  readonly run?: RunId;
-  readonly signal?: AbortSignal;
-};
-
-/** The `checkpointer` a node that requires it reads off the context, absent when it is not wired. */
-const checkpointerOf = (ctx: NodeContext): Checkpointer | null | undefined =>
-  (ctx as TypedNodeContext<["checkpointer"]>).checkpointer;
-
-/** Defaults the run identity and wiring; focused cases vary only their seam. */
-const createTestContext = (opts: TestContextOptions = {}) =>
-  createNodeContextForDag(
-    opts.shared ?? baseSharedInfra(),
-    opts.dag ?? makeDag(),
-    opts.run ?? testRunId,
-    opts.signal ?? new AbortController().signal,
-  );
-
-/**
- * ONE client fake and ONE request shape for the file.
- *
- * These were defined three times in three describe blocks — the third copy
- * added while closing a round-2 finding, in a file whose own fixture comment
- * already flagged the duplication once. Nothing about them is block-specific.
- */
-const fakeLlm = (tokensIn: number, tokensOut: number) => {
-  const calls: NodeId[] = [];
-  const llm: LlmClient = {
-    sendStructured: async <O>(req: LlmRequest<O>): Promise<Result<LlmResponse<O>, FrameworkError>> => {
-      calls.push(req.nodeId);
-      return ok({ output: {} as O, ...tokensOnly(tokensIn, tokensOut), rawText: "" });
-    },
-    sendWithTools: async <O>(req: SendWithToolsRequest<O>, _ctx: NodeContext): Promise<Result<LlmResponse<O>, FrameworkError>> => {
-      calls.push(req.nodeId);
-      return ok({ output: {} as O, ...tokensOnly(tokensIn, tokensOut), rawText: "" });
-    },
-  };
-  return { llm, calls };
-};
-
-const structuredReq = (): LlmRequest<unknown> => ({
-  system: "s",
-  user: "u",
-  model: "m",
-  schema: z.unknown(),
-  nodeId: testNodeId,
-});
-
-/** Same request on a PRICED model, so a usd ceiling compares a real cost. */
-const pricedReq = (): LlmRequest<unknown> => ({ ...structuredReq(), model: "gpt-4o" });
-
-describe("resolveTtl", () => {
-  it("converts cacheTtlMs to seconds using Math.ceil", () => {
-    const dag = makeDag({ cacheTtlMs: 1500 });
-    const ttl = resolveTtl(dag);
-    expect(ttl.cacheTtlSec).toBe(2); // ceil(1500/1000) = 2
-  });
-
-  it("converts checkpointTtlMs to seconds using Math.ceil", () => {
-    const dag = makeDag({ checkpointTtlMs: 999 });
-    const ttl = resolveTtl(dag);
-    expect(ttl.checkpointTtlSec).toBe(1); // ceil(999/1000) = 1
-  });
-
-  it("handles exact second values without rounding up", () => {
-    const dag = makeDag({ cacheTtlMs: 5000 });
-    const ttl = resolveTtl(dag);
-    expect(ttl.cacheTtlSec).toBe(5);
-  });
-
-  it("handles zero ms", () => {
-    const dag = makeDag({ cacheTtlMs: 0 });
-    const ttl = resolveTtl(dag);
-    expect(ttl.cacheTtlSec).toBe(0);
-  });
-});
-
-// ── createNamespacedCache ──────────────────────────────────────────────────
-
-describe("createNamespacedCache", () => {
-  it("returns cache miss when key not found", async () => {
-    const { redis } = createMockRedis();
-    const { logger } = collectLogs();
-    const cache = createNamespacedCache(redis, testTenant, testDagId, TTL_SEC, logger);
-
-    const result = await cache.get("my-key");
-    expect(result).toEqual({ hit: false });
-  });
-
-  it("returns cache hit with deserialized value", async () => {
-    const store = new Map([
-      [buildCacheKey(testTenant, testDagId, "my-key"), JSON.stringify({ data: 42 })],
-    ]);
-    const { redis } = createMockRedis(store);
-    const { logger } = collectLogs();
-    const cache = createNamespacedCache(redis, testTenant, testDagId, TTL_SEC, logger);
-
-    const result = await cache.get("my-key");
-    expect(result).toEqual({ hit: true, value: { data: 42 } });
-  });
-
-  it("gracefully degrades to miss on Redis get failure", async () => {
-    const { logger, logs } = collectLogs();
-    const cache = createNamespacedCache(failingRedis(), testTenant, testDagId, TTL_SEC, logger);
-
-    const result = await cache.get("any-key");
-    expect(result).toEqual({ hit: false });
-    expect(logs.some(l => l.level === "warn" && l.msg.includes("Cache get failed"))).toBe(true);
-  });
-
-  it.each(["throw", "reject"] as const)(
-    "gracefully degrades to miss when Redis get %ss",
-    async (mode) => {
-      const base = createMockRedis().redis;
-      const redis: RedisPort = {
-        ...base,
-        get: mode === "throw"
-          ? () => { throw new Error("get invocation escaped"); }
-          : async () => Promise.reject(new Error("get await escaped")),
-      };
-      const { logger, logs } = collectLogs();
-      const cache = createNamespacedCache(redis, testTenant, testDagId, TTL_SEC, logger);
-
-      expect(await cache.get("hostile-get")).toEqual({ hit: false });
-      const line = logs.find((entry) => entry.msg.includes("Cache get failed"));
-      expect(line?.level).toBe("warn");
-      expect(String(line?.data?.["error"])).toContain(mode === "throw" ? "invocation" : "await");
-    },
-  );
-
-  it("treats corrupted JSON as cache miss", async () => {
-    const store = new Map([
-      [buildCacheKey(testTenant, testDagId, "bad"), "not-json{{{"],
-    ]);
-    const { redis } = createMockRedis(store);
-    const { logger, logs } = collectLogs();
-    const cache = createNamespacedCache(redis, testTenant, testDagId, TTL_SEC, logger);
-
-    const result = await cache.get("bad");
-    expect(result).toEqual({ hit: false });
-    expect(logs.some(l => l.msg.includes("corrupted"))).toBe(true);
-  });
-
-  it("set writes serialized value to Redis", async () => {
-    const store = new Map<string, string>();
-    const { redis } = createMockRedis(store);
-    const { logger } = collectLogs();
-    const cache = createNamespacedCache(redis, testTenant, testDagId, TTL_SEC, logger);
-
-    await cache.set("k", { value: "hello" });
-    const expectedKey = buildCacheKey(testTenant, testDagId, "k");
-    expect(store.get(expectedKey)).toBe(JSON.stringify({ value: "hello" }));
-  });
-
-  it("set is best-effort — returns ok on Redis failure", async () => {
-    const { logger, logs } = collectLogs();
-    const cache = createNamespacedCache(failingRedis(), testTenant, testDagId, TTL_SEC, logger);
-
-    const result = await cache.set("k", "v");
-    expect(result.ok).toBe(true);
-    expect(logs.some(l => l.level === "warn" && l.msg.includes("Cache set failed"))).toBe(true);
-  });
-
-  it.each(["throw", "reject"] as const)(
-    "keeps cache writes best-effort when Redis set %ss",
-    async (mode) => {
-      const base = createMockRedis().redis;
-      const redis: RedisPort = {
-        ...base,
-        set: mode === "throw"
-          ? () => { throw new Error("set invocation escaped"); }
-          : async () => Promise.reject(new Error("set await escaped")),
-      };
-      const { logger, logs } = collectLogs();
-      const cache = createNamespacedCache(redis, testTenant, testDagId, TTL_SEC, logger);
-
-      expect(await cache.set("hostile-set", { safe: true })).toEqual(ok(undefined));
-      const line = logs.find((entry) => entry.msg.includes("Cache set failed"));
-      expect(line?.level).toBe("warn");
-      expect(String(line?.data?.["error"])).toContain(mode === "throw" ? "invocation" : "await");
-    },
-  );
-
-  it("cache fallback outcomes survive a throwing logger and report through guarded stderr", async () => {
-    const diagnostics: string[] = [];
-    const originalWrite = process.stderr.write;
-    process.stderr.write = ((chunk: unknown): boolean => {
-      diagnostics.push(String(chunk));
-      return true;
-    }) as typeof process.stderr.write;
-    try {
-      const throwingLogger: LogPort = {
-        info: () => {},
-        warn: () => { throw new Error("logger failed"); },
-        error: () => { throw new Error("logger failed"); },
-      };
-      const failed = createNamespacedCache(
-        failingRedis(), testTenant, testDagId, TTL_SEC, throwingLogger,
-      );
-      expect(await failed.get("missing")).toEqual({ hit: false });
-      expect((await failed.set("key", "value")).ok).toBe(true);
-
-      const corruptedStore = new Map([
-        [buildCacheKey(testTenant, testDagId, "corrupt"), "not-json{{{"],
-      ]);
-      const corrupted = createNamespacedCache(
-        createMockRedis(corruptedStore).redis,
-        testTenant,
-        testDagId,
-        TTL_SEC,
-        throwingLogger,
-      );
-      expect(await corrupted.get("corrupt")).toEqual({ hit: false });
-
-      const cyclic: Record<string, unknown> = {};
-      cyclic.self = cyclic;
-      expect((await corrupted.set("cyclic", cyclic)).ok).toBe(true);
-      expect(diagnostics.some((line) => line.includes("[host diagnostic fallback]"))).toBe(true);
-      expect(diagnostics.some((line) => line.includes("logger failed"))).toBe(true);
-    } finally {
-      process.stderr.write = originalWrite;
-    }
-  });
-
-  it("set handles non-serializable values gracefully", async () => {
-    const { redis } = createMockRedis();
-    const { logger, logs } = collectLogs();
-    const cache = createNamespacedCache(redis, testTenant, testDagId, TTL_SEC, logger);
-
-    const circular: Record<string, unknown> = {};
-    circular.self = circular;
-    const result = await cache.set("k", circular);
-    expect(result.ok).toBe(true);
-    expect(logs.some(l => l.msg.includes("not serializable"))).toBe(true);
-  });
-
-  it("rejects top-level undefined, function, and symbol before calling Redis", async () => {
-    const { redis, calls } = createMockRedis();
-    const { logger, logs } = collectLogs();
-    const cache = createNamespacedCache(redis, testTenant, testDagId, TTL_SEC, logger);
-
-    for (const [key, value] of [
-      ["undefined", undefined],
-      ["function", () => "not-json"],
-      ["symbol", Symbol("not-json")],
-    ] as const) {
-      expect((await cache.set(key, value)).ok).toBe(true);
-    }
-
-    expect(calls.filter((call) => call.op === "set")).toHaveLength(0);
-    const diagnostics = logs.filter((line) => line.msg.includes("not serializable"));
-    expect(diagnostics).toHaveLength(3);
-    expect(diagnostics.every((line) => String(line.data?.["error"]).includes("returned undefined")))
-      .toBe(true);
-  });
-
-  it("escalates to error level after consecutive failures", async () => {
-    const { logger, logs } = collectLogs();
-    const cache = createNamespacedCache(failingRedis(), testTenant, testDagId, TTL_SEC, logger);
-
-    // Trigger 10 failures to exceed threshold
-    for (let i = 0; i < 10; i++) {
-      await cache.set(`k${i}`, "v");
-    }
-
-    const errorLogs = logs.filter(l => l.level === "error");
-    expect(errorLogs.length).toBeGreaterThan(0);
-    expect(errorLogs[0]!.msg).toContain("exceeded threshold");
-  });
-
-  it.each([
-    ["get", "Cache get failed — graceful degradation to miss"],
-    ["set", "Cache set failed — Redis error"],
-  ] as const)("a successful %s ends the failure run, so the next failure warns from 1", async (op, warning) => {
-    const { logger, logs } = collectLogs();
-    const healthy = createMockRedis().redis;
-    let redisDown = true;
-    const down = err<HostError>({ kind: "redis-unavailable", operation: op });
-    const flaky: RedisPort = {
-      ...healthy,
-      get: async (key) => redisDown ? down : healthy.get(key),
-      set: async (key, value, opts) => redisDown ? down : healthy.set(key, value, opts),
-    };
-    const cache = createNamespacedCache(flaky, testTenant, testDagId, TTL_SEC, logger);
-    const call = (key: string) => op === "get" ? cache.get(key) : cache.set(key, "v");
-
-    for (let i = 0; i < 9; i++) await call(`k${i}`);
-    redisDown = false;
-    await call("recovered");
-    redisDown = true;
-    await call("again");
-
-    expect(logs.filter((l) => l.level === "error")).toEqual([]);
-    const last = logs.at(-1);
-    expect(last?.level).toBe("warn");
-    expect(last?.msg).toBe(warning);
-    expect(last?.data?.["consecutiveFailures"]).toBe(1);
-  });
-});
-
-// ── No node output is stored (ADR-0126) ─────────────────────────────────────
-
-describe("createNodeContextForDag — node outputs", () => {
-  it("wires no per-node writer, so an output is never stored where nothing reads it", async () => {
-    const { ctx } = await createNodeContextForDag(
-      baseSharedInfra(), makeDag(), testRunId, new AbortController().signal,
-    );
-    expect(ctx.checkpointWriter).toBeNull();
-  });
-});
-
-// ── Built-in http capability wiring (ADR-0051) ──────────────────────────────
-
-describe("createNodeContextForDag — built-in http capability", () => {
-  // Regression guard: main.ts wires `createHttpCapability()` into
-  // `sharedInfra.capabilities`. If that wiring is dropped, `ctx.http` is null
-  // and any `requires: ["http"]` DAG fails the boot-time capability check.
-  it("surfaces a usable http client when the handle is wired into capabilities", async () => {
-    const shared = baseSharedInfra([createHttpCapability()]);
-    const { ctx } = await createTestContext({ shared });
-
-    expect(ctx.http).not.toBeNull();
-    // The presence check `ctx.http != null` is exactly what
-    // `validateCapabilities` gates a `requires: ["http"]` node on.
-    expect(typeof ctx.http?.get).toBe("function");
-    expect(typeof ctx.http?.post).toBe("function");
-  });
-
-  it("leaves http null when no http handle is wired (documents the gap the wiring closes)", async () => {
-    const shared = baseSharedInfra([]);
-    const { ctx } = await createTestContext({ shared });
-
-    expect(ctx.http).toBeNull();
-  });
-
-  // Regression guard: main.ts wires `{ name: "clock", client: systemClock }`
-  // into `sharedInfra.capabilities`. If that wiring is dropped, `ctx.clock` is
-  // null and any `requires: ["clock"]` DAG (e.g. golden example 09) fails the
-  // boot-time capability check — exactly the gap the prior pass left when it
-  // migrated the clock from a factory seam to a capability without host wiring.
-  it("surfaces a usable clock when the handle is wired into capabilities", async () => {
-    const shared = baseSharedInfra([{ name: "clock", client: systemClock }]);
-    const { ctx } = await createTestContext({ shared });
-
-    expect(ctx.clock).not.toBeNull();
-    // The presence check `ctx.clock != null` is what `validateCapabilities`
-    // gates a `requires: ["clock"]` node on.
-    expect(typeof ctx.clock?.now).toBe("function");
-    expect(ctx.clock?.now()).toBeInstanceOf(Date);
-  });
-
-  it("leaves clock null when no clock handle is wired (documents the gap the wiring closes)", async () => {
-    const shared = baseSharedInfra([]);
-    const { ctx } = await createTestContext({ shared });
-
-    expect(ctx.clock).toBeNull();
-  });
-
-  // Regression guard for round-24 C3, and the one that would have caught it at
-  // the time. `createMapNode` declares `requires: ["checkpointer"]`
-  // unconditionally, so a host that does not wire the capability refuses EVERY
-  // DAG containing a map node at the boot-time capability gate — the feature
-  // shipped unreachable from the only runtime that runs DAGs in production.
-  //
-  // Unlike `http`/`clock`, this one CANNOT come from `sharedInfra.capabilities`:
-  // its key namespace is `fugue:<tenant>:<dagId>:<runId>:…` and none of the
-  // three are known until the run is, so the factory builds it per run.
-  it("surfaces a readable checkpointer, wired per run rather than from boot capabilities", async () => {
-    const shared = baseSharedInfra([]);
-    const { ctx } = await createTestContext({ shared });
-
-    // The presence check `ctx.checkpointer != null` is exactly what
-    // `validateCapabilities` gates a `requires: ["checkpointer"]` node on.
-    expect(checkpointerOf(ctx) ?? null).not.toBeNull();
-    expect(typeof checkpointerOf(ctx)?.load).toBe("function");
-    expect(typeof checkpointerOf(ctx)?.saveNode).toBe("function");
-    expect(typeof checkpointerOf(ctx)?.setMeta).toBe("function");
-  });
-
-  it("round-trips one fan index through the wired checkpointer, under the tenant prefix", async () => {
-    const { redis, calls } = createMockRedis();
-    const shared = { ...baseSharedInfra([]), redis };
-    const { ctx } = await createTestContext({ shared });
-    const checkpointer = checkpointerOf(ctx);
-    if (checkpointer == null) throw new Error("expected a wired checkpointer");
-
-    expect((await checkpointer.setMeta(testRunId, {
-      dagId: testDagId,
-      startedAt: new Date("2026-01-01T00:00:00.000Z"),
-      nodeCount: 1,
-    })).ok).toBe(true);
-    expect((await checkpointer.saveNode(
-      testRunId,
-      { nodeId: testNodeId, output: { v: 7 }, completedAt: new Date("2026-01-01T00:00:01.000Z") },
-      { index: mapIndex(3) },
-    )).ok).toBe(true);
-
-    const loaded = await checkpointer.load(testRunId);
-    if (!loaded.ok || loaded.value === null) throw new Error("expected a loaded run state");
-    expect(Object.values(loaded.value.nodes)[0]?.output).toEqual({ v: 7 });
-    // Every key it reached for is tenant-scoped — the invariant a global
-    // `chkpt:<runId>` backend would break (AD-4 / US2 / SC-001).
-    for (const call of calls) {
-      expect(call.key.startsWith(`fugue:${testTenant}:`)).toBe(true);
-    }
-  });
-
-  // The SAFE branch, stated as behavior rather than left to inference: a port
-  // that cannot back a checkpointer yields no capability at all, so the gate
-  // refuses the run before any node executes instead of a TypeError mid-fan.
-  it("wires no checkpointer when the Redis port lacks hash primitives, and says so", async () => {
-    const { redis } = createMockRedis();
-    const { hGetAll: _hGetAll, hSet: _hSet, ...hashless } = redis;
-    const { logger, logs } = collectLogs();
-    const shared = { ...baseSharedInfra([]), redis: hashless, logger };
-    const { ctx } = await createTestContext({ shared });
-
-    // `undefined`, not `null`: a custom (registry-augmented) capability that was
-    // never wired is simply an absent property, where an unwired BUILT-IN is an
-    // explicit null. `validateCapabilities` gates on `== null`, which is exactly
-    // why it covers both — so the assertion is written the way the gate reads it
-    // rather than pinning one of the two spellings.
-    expect(checkpointerOf(ctx) ?? null).toBeNull();
-    expect(logs.some((l) =>
-      l.level === "warn" && l.msg.includes("checkpointer capability unavailable"))).toBe(true);
-  });
-});
-
-// ── Fail-closed tenant derivation (SECURITY: AD-4 / US2 / SC-001) ────────────
-//
-// createNodeContextForDag derives the tenant for EVERY Redis key from the DAG's
-// owning `team` via the canonical `tenantId` smart constructor. A team that is
-// not a valid tenant id (contains `:`, a glob metacharacter, or is over 64
-// chars) would, if interpolated unchecked, ESCAPE the `fugue:<tenant>:` prefix
-// and defeat the per-tenant Redis ACL. The factory REFUSES (throws) rather than
-// emit an unscoped key — this is THE production seam that prevents an
-// ACL-escaping key, so it must stay fail-closed.
-
-describe("createNodeContextForDag — fail-closed tenant derivation (AD-4 / US2 / SC-001)", () => {
-  it("REFUSES (throws) when the DAG's owning team contains a colon — never emits a key that escapes the tenant prefix", async () => {
-    // A team with a `:` cannot be a TenantId (`:` is the key-segment delimiter);
-    // interpolating it unchecked would forge a sibling namespace
-    // (`fugue:evil:ns:...`). The factory must throw before any key is built.
-    const evilTeamDag: RegisteredDag = { ...makeDag(), team: markTeam("evil:ns") };
-    const promise = createNodeContextForDag(
-      baseSharedInfra(),
-      evilTeamDag,
-      testRunId,
-      new AbortController().signal,
-    );
-    await expect(promise).rejects.toThrow(/invalid owning team/i);
-  });
-});
-
-// ── Routed-tenant key namespacing (ADR-0067 / SC-001) ───────────────────────
-//
-// When the supervisor threads the resolved `Tenant.id` as `routedTenant`, it —
-// NOT the DAG's owning `team` — is the authoritative tenant axis for EVERY Redis
-// key the context produces, so cache/checkpoint keys share the SAME
-// `fugue:<tenant>:` namespace as the token / HITL / run-lock stores (`host.ts`).
-// A tenant whose `id` differs from a DAG's `team` must NOT split its keys across
-// two namespaces. The `dag.team` derivation remains as a fallback for the
-// single-tenant entrypoint that omits `routedTenant`.
-
-describe("createNodeContextForDag — routed-tenant key namespacing (ADR-0067 / SC-001)", () => {
-  const sharedWithStore = (store: Map<string, string>): SharedInfra => ({
-    ...baseSharedInfra(),
-    redis: createMockRedis(store).redis,
-  });
-
-  it("namespaces cache keys under `routedTenant` — never the DAG's owning team (id != team)", async () => {
-    // DAG owned by team "eng"; worker routed for tenant "acme-prod" (id != team).
-    const store = new Map<string, string>();
-    const routed = mkTenant("acme-prod");
-    const dag = makeDag(); // team: "eng"
-    const { ctx } = await createNodeContextForDag(
-      sharedWithStore(store),
-      dag,
-      testRunId,
-      new AbortController().signal,
-      { routedTenant: routed },
-    );
-
-    if (ctx.cache === null) throw new Error("expected a wired cache");
-    const writeResult = await ctx.cache.set("k", { v: 1 });
-    expect(writeResult.ok).toBe(true);
-
-    // The exact key is under the routed tenant; nothing leaks under the team.
-    expect(store.has(buildCacheKey(routed, dag.id, "k"))).toBe(true);
-    expect([...store.keys()].every((key) => key.startsWith(`fugue:${routed}:`))).toBe(true);
-    expect([...store.keys()].some((key) => key.startsWith("fugue:eng:"))).toBe(false);
-  });
-
-  it("keeps the idempotency keys of tenants that share a DAG apart, and a run's own the same on resume", async () => {
-    const namespaceFor = async (tenant: string) =>
-      (await createNodeContextForDag(
-        baseSharedInfra(),
-        makeDag(),
-        testRunId,
-        new AbortController().signal,
-        { routedTenant: mkTenant(tenant) },
-      )).ctx.idempotencyNamespace;
-
-    expect(await namespaceFor("acme-prod")).toBe("acme-prod");
-    expect(await namespaceFor("acme-prod")).toBe(await namespaceFor("acme-prod"));
-    expect(await namespaceFor("globex")).not.toBe(await namespaceFor("acme-prod"));
-  });
-
-  it("falls back to the `dag.team` derivation when `routedTenant` is omitted (single-tenant path)", async () => {
-    const store = new Map<string, string>();
-    const dag = makeDag(); // team: "eng"
-    const { ctx } = await createNodeContextForDag(
-      sharedWithStore(store),
-      dag,
-      testRunId,
-      new AbortController().signal,
-    );
-
-    if (ctx.cache === null) throw new Error("expected a wired cache");
-    await ctx.cache.set("k", { v: 1 });
-    expect([...store.keys()].some((key) => key.startsWith("fugue:eng:"))).toBe(true);
-  });
-});
-
-// ── Static client wiring (SC-005 zero-regression) ───────────────────────────
+import {
+  baseSharedInfra,
+  createMockRedis,
+  createTestContext,
+  fakeLlm,
+  makeDag,
+  memoryLedgerMetadata,
+  pricedReq,
+  structuredReq,
+  testDagId,
+  testNodeId,
+  testRunId,
+  testTenant,
+  type AugmentedLlmClient,
+} from "./_node-context-fixtures.js";
 
 describe("createNodeContextForDag — static client wiring (SC-005)", () => {
   // Regression proof for the base-context wiring: the boot-scoped static client
@@ -743,6 +83,12 @@ describe("createNodeContextForDag — static client wiring (SC-005)", () => {
 describe("createNodeContextForDag — metered LLM wiring (FR-001/FR-101..106)", () => {
   /** A fake inner LlmClient reporting fixed usage per call — call-recording, no mocks. */
   const sharedWithLlm = (llm: LlmClient): SharedInfra => ({ ...baseSharedInfra(), llm });
+
+  const contextFor = async (llm: LlmClient, dag: RegisteredDag) => {
+    const { ctx } = await createTestContext({ shared: sharedWithLlm(llm), dag });
+    if (ctx.llm === null) throw new Error("expected wired llm");
+    return { ...ctx, llm: ctx.llm };
+  };
 
 
   it("wraps the shared LLM client — ctx.llm is the metered decorator, NOT the shared reference", async () => {
@@ -793,11 +139,7 @@ describe("createNodeContextForDag — metered LLM wiring (FR-001/FR-101..106)", 
     // 400k prompt tokens on gpt-4o = $1.00. Budget $1.50: call 1 settles at
     // $1.00, call 2 is the single overshoot at $2.00, call 3 is refused.
     const { llm, calls } = fakeLlm(400_000, 0);
-    const shared = sharedWithLlm(llm);
-    const dag = makeDag({ llmBudget: { usd: 1.5 } });
-
-    const { ctx } = await createTestContext({ shared, dag });
-    if (ctx.llm === null) throw new Error("expected wired llm");
+    const ctx = await contextFor(llm, makeDag({ llmBudget: { usd: 1.5 } }));
 
     expect((await ctx.llm.sendStructured(pricedReq())).ok).toBe(true);
     expect((await ctx.llm.sendStructured(pricedReq())).ok).toBe(true);
@@ -818,11 +160,7 @@ describe("createNodeContextForDag — metered LLM wiring (FR-001/FR-101..106)", 
     // The cheap circuit-breaker axis. Two tiny calls trip it where neither a
     // token nor a dollar ceiling would notice.
     const { llm, calls } = fakeLlm(1, 1);
-    const shared = sharedWithLlm(llm);
-    const dag = makeDag({ llmBudget: { calls: 2 } });
-
-    const { ctx } = await createTestContext({ shared, dag });
-    if (ctx.llm === null) throw new Error("expected wired llm");
+    const ctx = await contextFor(llm, makeDag({ llmBudget: { calls: 2 } }));
 
     expect((await ctx.llm.sendStructured(pricedReq())).ok).toBe(true);
     expect((await ctx.llm.sendStructured(pricedReq())).ok).toBe(true);
@@ -1608,74 +946,3 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
   });
 });
 
-// ── Prompt resolution precedence (round-13 A14) ─────────────────────────────
-// `promptAccess` is a three-way branch: a DAG's own prompts win, else the
-// host-level shared prompts, else an empty accessor. Nothing read
-// `ctx.prompts.get(...)`, so a flipped precedence would have silently served
-// the wrong template to every node of a DAG that shipped its own.
-
-describe("createNodeContextForDag — prompt precedence", () => {
-  const sharedPrompts = { get: (name: string) => (name === "greet" ? "SHARED greet" : null) };
-
-  const dagWithPrompts = (entries: ReadonlyArray<readonly [string, string]>): RegisteredDag => ({
-    ...makeDag(),
-    prompts: new Map(entries),
-  });
-
-  const promptsOf = async (dag: RegisteredDag, shared: SharedInfra) => {
-    const { ctx } = await createNodeContextForDag(
-      shared, dag, testRunId, new AbortController().signal,
-    );
-    if (ctx.prompts === null) throw new Error("expected a prompt accessor");
-    return ctx.prompts;
-  };
-
-  it("serves the DAG's own prompt over a host-level one of the same name", async () => {
-    const prompts = await promptsOf(
-      dagWithPrompts([["greet", "DAG greet"]]),
-      { ...baseSharedInfra(), prompts: sharedPrompts },
-    );
-
-    expect(prompts.get("greet")).toBe("DAG greet");
-  });
-
-  it("does NOT fall through to host prompts for a name the DAG omits", async () => {
-    // Precedence is per-SOURCE, not per-name: a DAG that ships prompts owns the
-    // whole namespace, so a host template cannot leak into it under a new name.
-    const prompts = await promptsOf(
-      dagWithPrompts([["greet", "DAG greet"]]),
-      { ...baseSharedInfra(), prompts: sharedPrompts },
-    );
-
-    expect(prompts.get("farewell")).toBeNull();
-  });
-
-  it("falls back to host-level prompts when the DAG ships none", async () => {
-    const prompts = await promptsOf(
-      makeDag(),
-      { ...baseSharedInfra(), prompts: sharedPrompts },
-    );
-
-    expect(prompts.get("greet")).toBe("SHARED greet");
-    expect(prompts.get("missing")).toBeNull();
-  });
-
-  it("serves an empty accessor when neither the DAG nor the host has prompts", async () => {
-    const prompts = await promptsOf(makeDag(), baseSharedInfra());
-
-    expect(prompts.get("greet")).toBeNull();
-  });
-});
-
-describe("createNodeContextForDag — observability", () => {
-  it("hands every run the host's tracer, domain-event observer and content filter", async () => {
-    const observer = new RecordingObserver();
-    const shared: SharedInfra = { ...baseSharedInfra(), tracer: otelTracer, observer, contentFilter: piiScrubber };
-
-    const { ctx } = await createTestContext({ shared });
-
-    expect(ctx.tracer).toBe(otelTracer);
-    expect(ctx.observer).toBe(observer);
-    expect(ctx.contentFilter).toBe(piiScrubber);
-  });
-});

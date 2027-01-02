@@ -971,7 +971,6 @@
     "packages/framework/src/__tests__/scheduler-cron.test.ts::packages/framework/src/__tests__/scheduler-cron.test.ts@04ebe8a0",
     "packages/framework/src/__tests__/state-machine-runner.test.ts::packages/framework/src/__tests__/state-machine-runner.test.ts@5d099c7c",
     "packages/framework/src/__tests__/wave-resolution.test.ts::packages/framework/src/__tests__/human-resolution.test.ts@0444a231",
-    "packages/host/src/__tests__/node-context-factory.test.ts::packages/host/src/__tests__/node-context-factory.test.ts@2b5a1136",
     "packages/host/src/__tests__/run-spend-authority.test.ts::packages/host/src/__tests__/run-spend-authority.test.ts@5ef54bff",
     "packages/host/src/__tests__/supervisor/lifecycle/grace-window-purge.test.ts::packages/host/src/__tests__/supervisor/lifecycle/grace-window-purge.test.ts@0336db7f",
     "packages/host/src/__tests__/supervisor/registry/redis-registry-adapter.test.ts::packages/host/src/__tests__/supervisor/registry/redis-registry-adapter.test.ts@59312f34",
