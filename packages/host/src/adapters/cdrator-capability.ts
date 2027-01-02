@@ -55,7 +55,7 @@ export const buildCdratorCapability = (
 
   return createHttpAuthAdapter({
     baseUrl: config.CDRATOR_URL,
-    // CDRator matches X-RATOR-brand-key case-sensitively: `oister` 404s, `OISTER`
+    // CDRator matches X-RATOR-brand-key case-sensitively: lowercase 404s, `OISTER`
     // resolves (verified live 2026-06-26). The token's `brand_key` form field is
     // case-insensitive and stays as configured.
     //
