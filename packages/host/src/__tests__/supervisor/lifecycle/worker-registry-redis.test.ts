@@ -426,9 +426,9 @@ describe("buildWorkerSpawn: argv + env + heap cap (AD-9)", () => {
     ...overrides,
   });
 
-  test("argv is `bun run <entry>`", () => {
+  test("argv is `bun --no-env-file run <entry>`", () => {
     const plan = buildWorkerSpawn(baseSpec(), {});
-    expect(plan.cmd).toEqual(["bun", "run", "/app/worker-main.ts"]);
+    expect(plan.cmd).toEqual(["bun", "--no-env-file", "run", "/app/worker-main.ts"]);
   });
 
   test("sets TENANT_ID and FUGUE_SECRETS_REF (reference only)", () => {

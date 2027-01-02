@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file
 /**
  * @fuguejs/host — `fugue-onboard-agent` (ADR-0109): the one admin step that
  * makes Entra hold exactly what this host's configuration delegates for an
@@ -14,7 +14,14 @@
  * an embedder with its own catalog calls instead.
  */
 
+import { envFileGuardFailure } from "./entrypoint-wiring.js";
 import { runFugueOnboardAgent } from "./onboard-agent-wiring.js";
+
+const envGuard = envFileGuardFailure();
+if (envGuard !== undefined) {
+  console.error(`fugue-onboard-agent: ${envGuard}`);
+  process.exit(1);
+}
 
 runFugueOnboardAgent().then(
   (code) => process.exit(code),

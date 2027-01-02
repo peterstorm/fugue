@@ -46,7 +46,7 @@ export const outdatedOutputsAfter = (
   outputs: DagMachineContextPersisted["outputs"],
 ): OutdatedOutputs =>
   changes
-    .filter(({ field, nodeId }) => (field === "output" || field === "input") && outputs.has(nodeId))
+    .filter(({ field, nodeId, widening }) => widening === undefined && (field === "output" || field === "input") && outputs.has(nodeId))
     .reduce<OutdatedOutputs>((outdated, { nodeId, from, to }) => {
       const writtenUnder = outdated.get(nodeId) ?? from;
       const others = [...outdated].filter(([other]) => other !== nodeId);

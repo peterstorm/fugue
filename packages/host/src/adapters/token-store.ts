@@ -58,6 +58,7 @@ import {
   digestKeySuffix,
   digestLabel,
   digestMigrationOf,
+  digestStandingOf,
   parseDigestKeySuffix,
   retiredDigestsBesides,
   retiredDigestsOf,
@@ -146,7 +147,7 @@ const reportTokenStore = (
   try {
     logger?.[level](message, context);
   } catch {
-    // The authorization/persistence failure remains authoritative.
+    // unread-failure: logging must never replace the Result contract
   }
 };
 
@@ -345,6 +346,7 @@ export const createRedisTokenStore = (
     if (first === undefined) return;
     const dropped = await redis.del(first, ...rest);
     if (!dropped.ok) {
+      // unread-failure: best effort only, revoke deletes these older records
       reportTokenStore(logger, "warn", "[token-store] Could not delete a migrated token's older records; revoke deletes them", { team });
     }
   };
@@ -362,7 +364,7 @@ export const createRedisTokenStore = (
   ): Promise<void> => {
     const context = { team: grant.team, from: digestLabel(found.digest), to: digestLabel(active) };
     const read = await readTeamRecord(grant.team);
-    if (!read.ok || read.value.kind === "corrupt") {
+    if (!read.ok || read.value.kind === "corrupt") { // unread-failure: the migration is best effort and logs its failure
       reportTokenStore(logger, "warn", "[token-store] Could not read the team record to migrate a token record; it stays under its older digest", context);
       return;
     }
@@ -408,6 +410,7 @@ export const createRedisTokenStore = (
       ],
     );
     if (!committed.ok) {
+      // unread-failure: the migration is best effort and logs its failure
       reportTokenStore(logger, "warn", "[token-store] Migrating a token record failed; it stays under its older digest", context);
       return;
     }
@@ -463,6 +466,60 @@ export const createRedisTokenStore = (
       .exhaustive();
   };
 
+  /** A complete revoke, retrying while a concurrent move rewrites the record under it. */
+  const revokeTeam = async (team: string): Promise<Result<void, HostError>> => {
+    for (let attempt = 0; attempt < REVOKE_ATTEMPTS; attempt++) {
+      const pass = await revokePass(team);
+      if (!pass.ok) return pass;
+      if (pass.value === "revoked") return ok(undefined);
+    }
+    return err(redisUnavailable(`token-revoke: the record of team '${team}' kept changing`));
+  };
+
+  /** Who holds a token record under `digest`: nobody, this team, or another team. */
+  const digestOwnerOf = async (
+    team: string,
+    digest: TokenDigest,
+  ): Promise<Result<{ readonly kind: "none" } | { readonly kind: "same" } | { readonly kind: "other"; readonly team: string }, HostError>> => {
+    const read = await redis.get(tokenKey(tenant, digest));
+    if (!read.ok) return err(redisUnavailable("token-seed-record-lookup"));
+    const json = presentValue(read.value);
+    if (json === undefined) return ok({ kind: "none" });
+    const parsed = parseStoredTokenGrant(json);
+    if (!parsed.ok) return err(redisUnavailable("token-seed: corrupt token record"));
+    return parsed.value.team === team ? ok({ kind: "same" }) : ok({ kind: "other", team: parsed.value.team });
+  };
+
+  const digestCollision = (team: string, ownerTeam: string): Result<never, HostError> =>
+    err({ kind: "config-invalid", message: `token-seed: team '${team}' cannot take a digest already held by team '${ownerTeam}'` });
+
+  /** Write a team record, its token record and its index entry, rolling back on failure. */
+  const writeDigestRecord = async (team: string, digest: TokenDigest, grant: TokenGrant): Promise<Result<void, HostError>> => {
+    const teamJson = serializeTeamRecord(teamRecordOf(digest, grant));
+    const claim = await redis.setNx(teamKey(tenant, team), teamJson);
+    if (!claim.ok) return err(redisUnavailable("token-seed-claim"));
+    if (!claim.value) return err(teamAlreadyExists(team));
+    const tokenSet = await redis.set(tokenKey(tenant, digest), JSON.stringify(grant));
+    if (!tokenSet.ok) {
+      const rollback = await redis.del(teamKey(tenant, team));
+      if (!rollback.ok) {
+        // unread-failure: the primary write error is the one reported
+        reportTokenStore(logger, "error", "[token-store] CRITICAL: Failed to rollback team claim after a digest seed", { team });
+      }
+      return err(redisUnavailable("token-seed-record"));
+    }
+    const index = await redis.sAdd(teamsIndexKey(tenant), team);
+    if (!index.ok) {
+      const tokenRollback = await redis.del(tokenKey(tenant, digest));
+      const teamRollback = await redis.del(teamKey(tenant, team));
+      if (!tokenRollback.ok || !teamRollback.ok) { // unread-failure: the primary index error is the one reported
+        reportTokenStore(logger, "error", "[token-store] CRITICAL: Failed to rollback after a digest seed index failure", { team });
+      }
+      return err(redisUnavailable("token-seed-index"));
+    }
+    return ok(undefined);
+  };
+
   return {
     posture,
 
@@ -499,6 +556,37 @@ export const createRedisTokenStore = (
       return ok(parsed.value);
     },
 
+    seedDigest: async (team, digest, grant) => {
+      if (digestStandingOf(posture, digest) === "unreadable") {
+        return err({ kind: "config-invalid", message: `token-seed: team '${team}' digest is not readable under this store's posture` });
+      }
+      if (grant.team !== team) {
+        return err({ kind: "config-invalid", message: `token-seed: team '${team}' grant names another team` });
+      }
+      const existing = await readTeamRecord(team);
+      if (!existing.ok) return err(redisUnavailable("token-seed-lookup"));
+      if (existing.value.kind === "corrupt") return err(redisUnavailable(`token-seed: corrupt team record for '${team}'`));
+      if (existing.value.kind === "present" && sameDigest(existing.value.record.digest, digest)) {
+        const owner = await digestOwnerOf(team, digest);
+        if (!owner.ok) return owner;
+        if (owner.value.kind === "other") return digestCollision(team, owner.value.team);
+        if (owner.value.kind === "none") {
+          const written = await redis.set(tokenKey(tenant, digest), JSON.stringify(existing.value.record.grant));
+          if (!written.ok) return err(redisUnavailable("token-seed-record"));
+        }
+        const indexed = await redis.sAdd(teamsIndexKey(tenant), team);
+        return indexed.ok ? ok(undefined) : err(redisUnavailable("token-seed-index"));
+      }
+      const owner = await digestOwnerOf(team, digest);
+      if (!owner.ok) return owner;
+      if (owner.value.kind === "other") return digestCollision(team, owner.value.team);
+      if (existing.value.kind === "present") {
+        const revoked = await revokeTeam(team);
+        if (!revoked.ok) return revoked;
+      }
+      return writeDigestRecord(team, digest, grant);
+    },
+
     store: async (team, token, grant) => {
       const [digest] = tokenDigestsOf(posture, tenant, token);
       // SETNX claims the team: of two concurrent stores exactly one wins.
@@ -516,6 +604,7 @@ export const createRedisTokenStore = (
       if (!tokenSetResult.ok) {
         const rollbackResult = await redis.del(teamKey(tenant, team));
         if (!rollbackResult.ok) {
+          // unread-failure: the primary write error is the one reported
           reportTokenStore(logger, "error", "[token-store] CRITICAL: Failed to rollback team claim — team slot is occupied but token is not stored", {
             team,
             digest: digestLabel(digest),
@@ -530,7 +619,7 @@ export const createRedisTokenStore = (
       if (!indexResult.ok) {
         const tokenRollback = await redis.del(tokenKey(tenant, digest));
         const teamRollback = await redis.del(teamKey(tenant, team));
-        if (!tokenRollback.ok || !teamRollback.ok) {
+        if (!tokenRollback.ok || !teamRollback.ok) { // unread-failure: the primary index error is the one reported
           reportTokenStore(logger, "error", "[token-store] CRITICAL: Failed to rollback after team-index SADD failure — token/team keys may be orphaned", {
             team,
             digest: digestLabel(digest),
@@ -552,14 +641,7 @@ export const createRedisTokenStore = (
       return records.ok ? ok(digestCensusOf(posture, records.value.map((record) => record.digest))) : records;
     },
 
-    revoke: async (team) => {
-      for (let attempt = 0; attempt < REVOKE_ATTEMPTS; attempt++) {
-        const pass = await revokePass(team);
-        if (!pass.ok) return pass;
-        if (pass.value === "revoked") return ok(undefined);
-      }
-      return err(redisUnavailable(`token-revoke: the record of team '${team}' kept changing`));
-    },
+    revoke: revokeTeam,
   };
 };
 

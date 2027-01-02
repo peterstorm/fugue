@@ -1,4 +1,5 @@
 import path from "node:path";
+import { existsSync } from "node:fs";
 import {
   AnthropicLlmClient,
   OpenAILlmClient,
@@ -17,7 +18,39 @@ import type { ProcessSignalPort } from "./lifecycle/signals.js";
 import type { TenantId } from "./domain/tenant.js";
 import { closeHitlQueueBackend } from "./hitl/queue-backend.js";
 import { readRedisTarget } from "./adapters/redis-connectivity.js";
+import { createNoneLlmClient, createStubLlmClient } from "./adapters/stub-llm-client.js";
 import { startObservability, type ObservabilityRuntime, type ObservabilitySeams } from "./adapters/observability.js";
+
+/** The files Bun loads from the working directory before a script runs. */
+export const AUTO_LOADED_ENV_FILES = [
+  ".env",
+  ".env.local",
+  ".env.development",
+  ".env.development.local",
+  ".env.production",
+  ".env.production.local",
+  ".env.test",
+  ".env.test.local",
+] as const;
+
+/**
+ * Bun reads `.env*` from the caller's working directory before the host's own
+ * configuration is parsed, so a caller's unrelated `.env` can silently supply
+ * host secrets and settings (#238). Entrypoints refuse to boot when one is
+ * present and neither `--no-env-file` nor an explicit `--env-file` was given
+ * (`fugue-host`'s shebang passes `--no-env-file`).
+ */
+export const envFileGuardFailure = (
+  cwd: string = process.cwd(),
+  execArgv: readonly string[] = process.execArgv,
+  exists: (file: string) => boolean = existsSync,
+): string | undefined => {
+  if (execArgv.some((arg) => arg === "--no-env-file" || arg.startsWith("--env-file"))) return undefined;
+  const found = AUTO_LOADED_ENV_FILES.filter((name) => exists(path.join(cwd, name)));
+  return found.length === 0
+    ? undefined
+    : `Refusing to start: Bun auto-loads ${found.join(", ")} from ${cwd}. Pass --env-file <file> to load one explicitly, or --no-env-file (fugue-host passes it), or move the file out of the working directory.`;
+};
 
 export interface JsonLogSink {
   readonly info: (line: string) => void;
@@ -236,10 +269,14 @@ export type HostLlmPlan =
       readonly apiVersion: string;
       readonly deployment: string;
       readonly model: string;
-    };
+    }
+  | { readonly provider: "none" }
+  | { readonly provider: "stub" };
 
 /** Pure provider selection; `parseHostConfig` has already enforced required keys. */
 export const planHostLlm = (config: HostConfig): HostLlmPlan => {
+  if (config.LLM_PROVIDER === "none") return { provider: "none" };
+  if (config.LLM_PROVIDER === "stub") return { provider: "stub" };
   if (config.LLM_PROVIDER === "anthropic") {
     return { provider: "anthropic", apiKey: config.ANTHROPIC_API_KEY };
   }
@@ -294,5 +331,7 @@ export const createHostLlmClient = async (
       }))
     .with({ provider: "openai" }, ({ apiKey, baseUrl }) =>
       new OpenAILlmClient({ apiKey, baseUrl }))
+    .with({ provider: "none" }, () => createNoneLlmClient())
+    .with({ provider: "stub" }, () => createStubLlmClient())
     .exhaustive();
 };

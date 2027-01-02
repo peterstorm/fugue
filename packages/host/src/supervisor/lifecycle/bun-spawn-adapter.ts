@@ -125,7 +125,8 @@ export const buildWorkerSpawn = (
   }
 
   return {
-    cmd: ["bun", "run", spec.workerEntry],
+    // A worker's cwd must not silently add a caller's .env: it got its env from the supervisor.
+    cmd: ["bun", "--no-env-file", "run", spec.workerEntry],
     env,
   };
 };

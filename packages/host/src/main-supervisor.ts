@@ -8,12 +8,9 @@
  */
 
 import { rm } from "node:fs/promises";
-import { readFileSync } from "node:fs";
 import { parseSupervisorConfig, tokenDigestPostureOf } from "./domain/config.js";
 import { workerStopBudgetMs } from "./domain/drain-budget.js";
 import { formatHostError, fsPurgeFailed } from "./domain/host-error.js";
-import type { HostError } from "./domain/host-error.js";
-import type { Result } from "@fuguejs/framework";
 import { ok, err, safeErrorMessage } from "@fuguejs/framework";
 import type { LogPort, TokenStorePort } from "./ports.js";
 import { createSupervisor, createTerminationHandler } from "./supervisor/supervisor.js";
@@ -53,12 +50,13 @@ import { openSupervisorTokenStores, type SupervisorTokenStores } from "./supervi
 import { createRedisBundle } from "./adapters/redis-bundle.js";
 import { createTenantRunWork } from "./adapters/tenant-run-work.js";
 import { runBootstrap } from "./supervisor/bootstrap/run-bootstrap.js";
+import { readBootstrapFile } from "./adapters/bootstrap-text.js";
 import { createRealmJwtVerifier } from "./adapters/realm-jwt-verifier.js";
 import type { RealmJwtDeps } from "./domain/jwt-validation.js";
 import type { AuthenticatedUser, Team } from "./domain/auth.js";
 import { createTeamsBotAuthenticator } from "./supervisor/teams-tenant.js";
 import { createVerifiedBotOf } from "./hitl/adapters/bot/verify.js";
-import { createJsonConsoleLogger, resolveSiblingEntrypoint, warnIfRedisUnauthenticated } from "./entrypoint-wiring.js";
+import { createJsonConsoleLogger, envFileGuardFailure, resolveSiblingEntrypoint, warnIfRedisUnauthenticated } from "./entrypoint-wiring.js";
 
 type RedisBundleValue = Extract<Awaited<ReturnType<typeof createRedisBundle>>, { readonly ok: true }>["value"];
 type SupervisorConfig = ReturnType<typeof parseHostConfigOrExit>;
@@ -298,18 +296,6 @@ const openTokenStores = async (
   return openSupervisorTokenStores(tokenDigestPostureOf(config), redis, platformTenant.value, logger);
 };
 
-const readBootstrapFile = (p: string): Result<string, HostError> => {
-  try {
-    return ok(readFileSync(p, "utf8"));
-  } catch (e) {
-    const code =
-      typeof e === "object" && e !== null && "code" in e && typeof (e as { code?: unknown }).code === "string"
-        ? (e as { code: string }).code
-        : "unknown";
-    return err({ kind: "config-invalid", message: `bootstrap file '${p}' unreadable (${code})` });
-  }
-};
-
 /** Declarative bootstrap (ADR-0064): idempotent every boot; a failure exits rather than serve half-seeded. */
 const runBootstrapOrFailClosed = async (
   config: SupervisorConfig,
@@ -533,6 +519,11 @@ const warnIfHmacKeyUnset = (config: SupervisorConfig, logger: LogPort): void => 
 
 const main = async () => {
   const logger = createJsonConsoleLogger();
+  const envGuard = envFileGuardFailure();
+  if (envGuard !== undefined) {
+    logger.error(`[supervisor] ${envGuard}`);
+    process.exit(1);
+  }
   const config = parseHostConfigOrExit(logger);
   await warnIfRedisUnauthenticated(logger, config.REDIS_URL);
   const redisBundle = await connectRedisOrExit(config, logger);

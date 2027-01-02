@@ -38,6 +38,9 @@ import { epochMsOf } from "./domain/duration.js";
 import type { EpochMs } from "./domain/primitives.js";
 import { removeDeadSocket } from "./adapters/dead-socket.js";
 import { createRedisTokenStore, reportTokenStoreAtBoot, tokenStoreRedisOf } from "./adapters/token-store.js";
+import { readBootstrapFile, resolveBootstrapText } from "./adapters/bootstrap-text.js";
+import { parseTeamTokensBootstrap } from "./domain/team-token-seed.js";
+import { seedTeamTokensIntoStore } from "./adapters/team-token-bootstrap.js";
 import { tenantId } from "./domain/tenant.js";
 import type { TenantId } from "./domain/tenant.js";
 import { formatHostError } from "./domain/host-error.js";
@@ -1248,8 +1251,36 @@ const bootReviewSettings = async (config: HostConfig, logger: LogPort): ReturnTy
 };
 
 /**
- * Boot order: review settings → startup → catalog → run-authority wiring →
- * capabilities → ready → HITL → router → server → sync loop → Redis probe. A
+ * Declarative team tokens (#238): idempotently seed the single-tenant host's
+ * store from a mounted path or inline JSON. A worker is seeded by its
+ * supervisor, never from its own environment; its bind is the UDS. A refusal
+ * fails boot before the host serves.
+ */
+const bootDeclarativeTeamTokens = async (deps: HostDeps, routedTenant: TenantId): Promise<Result<number, HostError>> => {
+  if (deps.bind?.unix !== undefined) return ok(0);
+  const { config, logger } = deps;
+  const source = resolveBootstrapText(
+    "TEAM_TOKENS_BOOTSTRAP",
+    config.TEAM_TOKENS_BOOTSTRAP_PATH,
+    config.TEAM_TOKENS_BOOTSTRAP,
+    readBootstrapFile,
+  );
+  if (!source.ok) return source;
+  if (source.value === undefined) return ok(0);
+  const seeds = parseTeamTokensBootstrap(source.value.source, source.value.raw);
+  if (!seeds.ok) return seeds;
+  const seeded = await seedTeamTokensIntoStore(routedTokenStore(deps, routedTenant), seeds.value, Date.now, logger);
+  if (!seeded.ok) return seeded;
+  if (seeded.value > 0) {
+    logger.info("Team tokens seeded from declarative bootstrap", { count: seeded.value, source: source.value.source });
+  }
+  return seeded;
+};
+
+/**
+ * Boot order: review settings → startup → team tokens → catalog → run-authority
+ * wiring → capabilities → ready → HITL → router → server → sync loop → Redis
+ * probe. A
  * settings refusal comes before Redis is asked; a catalog or identity refusal,
  * before a capability connects or a port is bound. One wiring feeds both the
  * router and HITL, so a run's start-time custody is visible on resume.
@@ -1265,6 +1296,8 @@ export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, H
   const startupResult = await executeStartup({ config, redis, git, loader, logger });
   if (!startupResult.ok) return startupResult as Result<never, HostError>;
   const { registry, sha, syncConfig } = startupResult.value;
+  const seededTokens = await bootDeclarativeTeamTokens(deps, routedTenant);
+  if (!seededTokens.ok) return seededTokens;
 
   const wiring = bootRunAuthorityWiring(deps, routedTenant, runtime.audit.log);
   if (!wiring.ok) return wiring;

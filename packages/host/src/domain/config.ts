@@ -244,7 +244,8 @@ const booleanEnvFlag = (whenUnset = false) =>
     .default(whenUnset);
 
 const HostConfigFieldsSchema = z.object({
-  DAGS_REPO_URL: z.string(),
+  /** Git URL of the DAGs repository; required unless `DAGS_LOCAL_PATH` serves the DAGs from disk. */
+  DAGS_REPO_URL: z.string().optional(),
   DAGS_REPO_BRANCH: z.string().default("main"),
   DAGS_POLL_INTERVAL_MS: z.coerce.number().int().min(1000).default(30_000),
   /** Drives degraded/recovered transitions. */
@@ -279,7 +280,8 @@ const HostConfigFieldsSchema = z.object({
   DEFAULT_DAG_TIMEOUT_MS: z.coerce.number().int().min(1000).default(60_000),
   MAX_DAG_TIMEOUT_MS: z.coerce.number().int().min(1000).default(120_000),
   DRAIN_TIMEOUT_MS: z.coerce.number().int().min(MIN_DRAIN_TIMEOUT_MS).max(MAX_DRAIN_TIMEOUT_MS).default(DEFAULT_DRAIN_TIMEOUT_MS),
-  LLM_PROVIDER: z.enum(["anthropic", "openai", "azure"]).default("anthropic"),
+  /** `none`: no LLM is configured; `stub`: a deterministic, offline stand-in that synthesizes schema-valid answers. */
+  LLM_PROVIDER: z.enum(["anthropic", "openai", "azure", "none", "stub"]).default("anthropic"),
   ANTHROPIC_API_KEY: z.string().optional(),
   OPENAI_API_KEY: z.string().optional(),
   AZURE_OPENAI_ENDPOINT: z.string().optional(),
@@ -811,7 +813,17 @@ export const llmProviderIssues = (
         c.AZURE_OPENAI_ENDPOINT && c.AZURE_OPENAI_API_KEY && c.AZURE_OPENAI_DEPLOYMENT && c.AZURE_OPENAI_MODEL,
         "AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_API_KEY, AZURE_OPENAI_DEPLOYMENT, and AZURE_OPENAI_MODEL required when LLM_PROVIDER is 'azure'",
       ]]))
+    .with("none", "stub", () => [])
     .exhaustive();
+
+/** A local DAG directory needs no clone; without one, the repository URL is required. */
+export const dagsRepoIssues = (c: Pick<HostConfigFields, "DAGS_REPO_URL" | "DAGS_LOCAL_PATH">): readonly ConfigIssue[] =>
+  issueWhen(
+    (c.DAGS_LOCAL_PATH === undefined || c.DAGS_LOCAL_PATH.trim() === "") &&
+      (c.DAGS_REPO_URL === undefined || c.DAGS_REPO_URL.trim() === ""),
+    "DAGS_REPO_URL",
+    "Required unless DAGS_LOCAL_PATH is set",
+  );
 
 export const documentsAdapterIssues = (
   c: Pick<
@@ -1071,6 +1083,7 @@ export const observabilityIssues = (c: HostConfigFields): readonly ConfigIssue[]
  * that is `planAuthorityLegs`'s call.
  */
 const HOST_CONFIG_CHECKS: readonly ((c: HostConfigFields) => readonly ConfigIssue[])[] = [
+  dagsRepoIssues,
   llmProviderIssues,
   observabilityIssues,
   documentsAdapterIssues,
@@ -1121,7 +1134,9 @@ type HostLlmConfig =
       readonly AZURE_OPENAI_API_KEY: string;
       readonly AZURE_OPENAI_DEPLOYMENT: string;
       readonly AZURE_OPENAI_MODEL: string;
-    };
+    }
+  | { readonly LLM_PROVIDER: "none" }
+  | { readonly LLM_PROVIDER: "stub" };
 
 /** Parsed host config with the provider's LLM credentials proven present, its Observability Plan decided, the source of its Teams approvers chosen and its Telegram settings put together. */
 export type HostConfig = ParsedHostConfig & HostLlmConfig & Readonly<{ observability: ObservabilityPlan; approvers: ApproverSource; telegram: TelegramSettings | undefined }>;
@@ -1130,6 +1145,8 @@ const isSupplied = (value: string | undefined): value is string =>
   value !== undefined && value.length > 0;
 
 const withLlmPostcondition = (config: ParsedHostConfig): (ParsedHostConfig & HostLlmConfig) | undefined => {
+  if (config.LLM_PROVIDER === "none") return { ...config, LLM_PROVIDER: "none" };
+  if (config.LLM_PROVIDER === "stub") return { ...config, LLM_PROVIDER: "stub" };
   if (config.LLM_PROVIDER === "anthropic") {
     return isSupplied(config.ANTHROPIC_API_KEY)
       ? { ...config, LLM_PROVIDER: "anthropic", ANTHROPIC_API_KEY: config.ANTHROPIC_API_KEY }

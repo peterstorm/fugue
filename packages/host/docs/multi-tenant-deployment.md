@@ -345,11 +345,16 @@ objects the admin API takes (each with a top-level `id`). Mount it and point
 ]
 ```
 
-**2. Team tokens — a SealedSecret.** A JSON **object** mapping `team → token`,
-where each token is a **pre-provided** `fug_` team token you generate once. This
-replaces the one-time "minted token shown once" capture step: you seal the SAME
-token into the host's bootstrap secret **and** into the consuming app's secret
-(e.g. lead-desk's `FUGUE_TEAM_TOKEN`), so both sides agree with no copy-paste.
+**2. Team tokens — a SealedSecret.** A JSON **object** mapping `team → token` or
+`team → { digest, label?, createdAt? }`. A raw value is a **pre-provided** `fug_`
+team token you generate once. This replaces the one-time "minted token shown
+once" capture step: you seal the SAME token into the host's bootstrap secret
+**and** into the consuming app's secret (e.g. lead-desk's `FUGUE_TEAM_TOKEN`), so
+both sides agree with no copy-paste. A digest seed names the stored digest
+instead, so the raw token never has to sit in the host's bootstrap secret
+(ADR-0149): `64` lowercase hex characters for an unkeyed SHA-256 store, or
+`hmac-sha256:<kid>:<64 lowercase hex>` for a keyed store under
+`FUGUE_TOKEN_STORE_KEYS`. The digest must be readable under the store's posture.
 
 ```bash
 # Generate a token with the fug_ shape the auth path requires:
@@ -359,7 +364,7 @@ TOKEN="fug_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
 
 ```yaml
 # Secret fugue-team-tokens-bootstrap → key team-tokens.json
-{ "cx": "fug_…", "leads": "fug_…" }
+{ "cx": "fug_…", "leads": { "digest": "hmac-sha256:2027-01:<64 hex>", "label": "leads production" } }
 ```
 
 Wire both onto the `fugue-host` container:
@@ -384,16 +389,22 @@ Rules the parsers enforce at boot (parse-don't-validate):
   — a malformed config aborts boot exactly as it would 400 the API.
 - A duplicate tenant `id`, or a duplicate `team` in the token file, is rejected
   (ambiguous — never last-writer-wins).
-- A token **must** have the `fug_` shape (prefix + ≥43 chars) or it would never
-  resolve via the team-token auth path — caught at boot, not as a silent 401.
-- Every token's team **must** be owned by an active tenant from the tenants file —
+- A raw token **must** have the `fug_` shape (prefix + ≥43 chars) or it would never
+  resolve via the team-token auth path — caught at boot, not as a silent 401. A digest
+  seed must be `64` lowercase hex characters or `hmac-sha256:<kid>:<64 lowercase hex>`;
+  anything else refuses boot.
+- Every entry's team **must** be owned by an active tenant from the tenants file —
   a token for an unknown team aborts boot rather than 403 the team at runtime.
-- Re-seeding the **same** token for a team is a no-op; a **rotated** token (same
-  team, new value) **upserts** (the stale token stops working).
-- Seeded tokens are stored under the active keyring digest only
-  (`FUGUE_TOKEN_STORE_KEYS`); a token seeded before the keyring was set is read
-  under its SHA-256 digest and moves on its next use.
-- The token value is treated as a secret: it never appears in a log line or error.
+- Re-seeding the **same** token or digest for a team is a no-op; a **rotated** token
+  or digest (same team, new value) revokes the old records and writes the new one
+  (a stale token stops working). A digest already held by another team is refused.
+- A digest seed needs a store that can seed a pre-hashed digest; the Redis store can.
+  A digest unreadable under the store's posture is refused rather than silently dropped.
+- Seeded tokens are stored under the digest the bootstrap names; a raw token seeded
+  before the keyring was set is read under its SHA-256 digest and moves on its next use.
+- Workers never seed from their own environment: the supervisor does it, and
+  `TEAM_TOKENS_BOOTSTRAP` / `TEAM_TOKENS_BOOTSTRAP_PATH` are dropped from a worker's env.
+- The token or digest value is treated as a secret: it never appears in a log line or error.
 
 > Tip for tests/dev: `TENANTS_BOOTSTRAP` / `TEAM_TOKENS_BOOTSTRAP` accept the same
 > JSON **inline** as an env var (the `*_PATH` file wins when both are set).
@@ -434,7 +445,7 @@ override applies). Defaults shown where the schema has one.
 | `REDIS_URL` | — (required) | Redis connection (from `fugue-mt-platform`). |
 | `ADMIN_TOKEN` | — (required, ≥16 chars) | Admin bearer token for `/admin/*`. |
 | `TENANTS_BOOTSTRAP_PATH` | (unset) | Path to a mounted ConfigMap file: JSON array of tenant configs seeded idempotently at boot (GitOps, no admin API). |
-| `TEAM_TOKENS_BOOTSTRAP_PATH` | (unset) | Path to a mounted SealedSecret file: JSON `team → fug_token` map seeded idempotently at boot. |
+| `TEAM_TOKENS_BOOTSTRAP_PATH` | (unset) | Path to a mounted SealedSecret file: JSON map of `team → fug_... token` or `{ digest, label?, createdAt? }`, seeded idempotently at boot (ADR-0149). |
 | `TENANTS_BOOTSTRAP` / `TEAM_TOKENS_BOOTSTRAP` | (unset) | Same JSON inline (dev/test); the `*_PATH` file wins when both set. |
 | `DAGS_REPO_URL` | — (required field) | Unused in the multi-tenant pod (workers run local mode); set `"local"`. |
 | `WORKER_UDS_DIR` | `/run/fugue` | Dir for per-tenant sockets; must match the volume mount. |
@@ -484,4 +495,4 @@ team must not share a kernel/pod with any other.
 | Worker exits 1 with `FUGUE_SECRETS_REF is required` / `env-file secrets source '…': …` | The tenant's secret isn't mounted at its `secretsRef` path, or the env-file is malformed. |
 | `503` with `{"error":"An unexpected error occurred"}` on first request | Usually `worker-unavailable`: the spawn failed (OOM / heap cap too low / ACL provisioning error). The supervisor answers every 500 or 503 of its own with this generic body and logs the kind and detail as `[supervisor] request refused with a server fault`; find that line in `oc logs`. |
 | Probe 401/404 | Probes must hit `/health` + `/readiness` on the supervisor's TCP port — not a worker socket. |
-| Supervisor exits 1 with `declarative bootstrap failed` | A bootstrap file is malformed or inconsistent — read the message: bad JSON, duplicate id/team, a non-`fug_` token, or a token whose team no tenant owns. Fail-closed by design (fix the ConfigMap/Secret and re-sync). |
+| Supervisor exits 1 with `declarative bootstrap failed` | A bootstrap file is malformed or inconsistent — read the message: bad JSON, duplicate id/team or digest, a malformed raw token or digest seed, a digest held by another team, or a token whose team no tenant owns. Fail-closed by design (fix the ConfigMap/Secret and re-sync). |

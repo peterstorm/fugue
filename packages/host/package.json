@@ -9,13 +9,14 @@
   },
   "main": "src/index.ts",
   "bin": {
-    "host": "src/main.ts",
+    "fugue-host": "src/main.ts",
     "fugue-thin-init": "src/main-thin-init.ts",
     "fugue-onboard-agent": "src/main-onboard-agent.ts"
   },
   "exports": {
     ".": "./src/index.ts",
-    "./contract": "./src/contract.ts"
+    "./contract": "./src/contract.ts",
+    "./wire": "./src/wire.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit && tsc --noEmit -p src/review-page && tsc --noEmit -p src/__tests__",

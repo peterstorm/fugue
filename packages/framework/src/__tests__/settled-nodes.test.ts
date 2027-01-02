@@ -121,9 +121,8 @@ const CHAIN: Shape = {
   gates: ["show"],
 };
 
-/** A run of `shape` that waits at its first gate, as a store gives it back. `reads` collects what its nodes were given. */
-const park = async (shape: Shape, reads: Read[] = []): Promise<Job> => {
-  const dag = dagOf(shape, reads);
+/** A run of `dag` that waits at its first gate, as a store gives it back. */
+const parkDag = async (dag: DagDef): Promise<Job> => {
   const compiled = compileDagToMachine(dag, {});
   if (!compiled.ok) throw new Error("compile failed");
   const job = createInMemoryJob<DagPhase, DagMachineContextPersisted>({
@@ -134,6 +133,9 @@ const park = async (shape: Shape, reads: Read[] = []): Promise<Job> => {
   return stored(job);
 };
 
+/** A run of `shape` that waits at its first gate, as a store gives it back. `reads` collects what its nodes were given. */
+const park = (shape: Shape, reads: Read[] = []): Promise<Job> => parkDag(dagOf(shape, reads));
+
 /** Through the serialized form and the parser of the host. */
 const stored = (job: Job): Job => {
   const parsed = parseDagCheckpoint(fromJson(toJson(job.data)));
@@ -142,6 +144,32 @@ const stored = (job: Job): Job => {
 };
 const outdatedIn = (job: Job): readonly string[] => [...((job.data.context as PersistedDagContext).outdatedOutputs ?? new Map()).keys()];
 const refusal = (from: string): string => `what '${from}' returned before its schema changed. Start a new run instead`;
+
+/** read -> show (gate) -> merge, all carrying one enum (the merge desk's repositories, #238). */
+const enumDagOf = (repositories: readonly [string, ...string[]]): DagDef => {
+  const schema = z.object({ repository: z.enum(repositories) });
+  const nodeOf = (id: string, inputSchema: z.ZodType, gate = false): AnyNode => {
+    const node = createTransformNode({
+      id,
+      inputSchema,
+      outputSchema: schema,
+      transform: () => ok({ repository: repositories[0] }),
+    } as never) as unknown as AnyNode;
+    return gate ? withHumanReview(node, { prompt: "Go on?" }) : node;
+  };
+  return defineDagFromArray({
+    id: "steps",
+    nodes: [nodeOf("read", z.object({})), nodeOf("show", schema, true), nodeOf("merge", schema)] as never,
+    edges: [
+      { from: DAG_INPUT, to: "read" },
+      { from: "read", to: "show" },
+      { from: "show", to: "merge" },
+    ] as never,
+    outputNodeId: "merge",
+  } as never);
+};
+
+const parkEnum = (repositories: readonly [string, ...string[]]): Promise<Job> => parkDag(enumDagOf(repositories));
 
 describe("settledNodesOf", () => {
   const context = {
@@ -216,6 +244,33 @@ describe("a parked run whose finished steps changed", () => {
     if (outcome.ok || outcome.error.kind !== "checkpoint-version-mismatch") throw new Error("expected a refusal");
     expect(outcome.error.changes?.map(({ nodeId, field }) => `${nodeId}.${field}`).sort()).toEqual([...fields].sort());
     expect(reads).toEqual([]);
+  });
+
+  it("continues across an enum widened in input and output schemas, and marks nothing outdated", async () => {
+    const job = await parkEnum(["fugue", "loom"]);
+    const widened = enumDagOf(["fugue", "loom", "reclaw"]);
+    const { outcome, recorded } = await drive(widened, job, approve);
+    expect(outcome.ok && outcome.value.kind).toBe("completed");
+    expect(recorded).toEqual([
+      "merge.input", "merge.output", "read.output", "show.input", "show.output",
+    ]);
+    expect(outdatedIn(job)).toEqual([]);
+    expect((job.data.context as PersistedDagContext).__behaviourChanges?.every(({ widening }) => widening === "enum")).toBe(true);
+  });
+
+  it("still refuses an enum narrowed on a parked run", async () => {
+    const { outcome } = await drive(enumDagOf(["fugue"]), await parkEnum(["fugue", "loom"]), approve);
+    if (outcome.ok || outcome.error.kind !== "checkpoint-version-mismatch") throw new Error("expected a refusal");
+    expect(outcome.error.changes?.map(({ nodeId, field }) => `${nodeId}.${field}`).sort()).toEqual([
+      "merge.input", "merge.output", "show.output",
+    ]);
+  });
+
+  it("lets a reroute read a widened enum's stored output", async () => {
+    const job = await parkEnum(["fugue", "loom"]);
+    const { outcome } = await drive(enumDagOf(["fugue", "loom", "reclaw"]), job, rerouteTo(["show"], approve));
+    expect(outcome.ok && outcome.value.kind).toBe("completed");
+    expect(outdatedIn(job)).toEqual([]);
   });
 
   it("is refused for a gate that was removed, although its step ran", async () => {

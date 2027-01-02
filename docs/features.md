@@ -29,6 +29,7 @@ Fugue is a DAG-shaped, durable runtime for LLM-bearing workflows. This document 
 21. [Prompt Caching](#21-prompt-caching)
 22. [Per-Run Spend Budget](#22-per-run-spend-budget)
 23. [Runtime-Width Map Nodes](#23-runtime-width-map-nodes)
+24. [Host DX and Additive Enum Resume](#24-host-dx-and-additive-enum-resume)
 
 ---
 
@@ -498,7 +499,7 @@ After each successful node, the runtime optionally writes a checkpoint (node out
 
 1. Load the checkpoint
 2. Validate each cached output against the **current** output schema
-3. Verify the DAG still matches. A durable `jobLike` run compares the stored behaviour manifest: a changed topology, predicate version, schema or gate refuses, and a model or prompt change continues and is recorded. So does a changed schema that nothing left to run reads ([ADR-0143](adr/0143-a-run-may-continue-past-a-schema-it-no-longer-reads.md)). A caller driving a `Checkpointer` itself compares one hash: `dagFingerprint` for topology only, or `resumeContractHash` for the same refusals without a record ([ADR-0116](adr/0116-one-behaviour-manifest-decides-what-a-changed-dag-may-resume.md)). `fugue diff` tells you before the deploy (ADR-0120).
+3. Verify the DAG still matches. A durable `jobLike` run compares the stored behaviour manifest: a changed topology, predicate version, schema or gate refuses, and a model or prompt change continues and is recorded. So does a changed schema that nothing left to run reads ([ADR-0143](adr/0143-a-run-may-continue-past-a-schema-it-no-longer-reads.md)), and a pure enum widening (at the top level or nested) recorded with `widening: "enum"` ([ADR-0149](adr/0149-host-dx-wire-contract-ceremony-free-boot-and-widened-enums.md)). A caller driving a `Checkpointer` itself compares one hash: `dagFingerprint` for topology only, or `resumeContractHash` for the same refusals without a record ([ADR-0116](adr/0116-one-behaviour-manifest-decides-what-a-changed-dag-may-resume.md)). `fugue diff` tells you before the deploy (ADR-0120).
 4. Verify the framework version matches
 5. Skip validated nodes (emit `node-skipped`), run remaining nodes normally
 
@@ -1215,6 +1216,32 @@ child.
 
 ---
 
+## 24. Host DX and Additive Enum Resume
+
+### What It Does
+
+Five conveniences let a host start with what it needs, let clients bind to one wire contract, and let additive schema changes keep parked runs alive (ADR-0149):
+
+- **Exported wire contract.** `@fuguejs/host/wire` exports the Zod schemas, path builders and a parsing `createHostWireClient` for run status, open reviews, decisions, cancellation and host errors. The client parses every response with those schemas and returns a `Result` whose failure is `http` (code and message), `unreachable` or `invalid-response`. The package bin is `fugue-host`, not `host`.
+- **Zero-ceremony boot.** `DAGS_REPO_URL` is optional when `DAGS_LOCAL_PATH` is set; `LLM_PROVIDER=none` boots without a key and fails an LLM call with a clear non-retriable `node-crash`; `LLM_PROVIDER=stub` synthesizes a deterministic schema-valid value with zero tokens for local harnesses. `fugue check [dir]` lints every `dag.ts` under a directory in one report.
+- **No hidden `.env`.** Every host entrypoint refuses to boot when a `.env*` file sits in its working directory unless `--env-file` or `--no-env-file` was passed, and carries or is spawned with `--no-env-file`. The launcher owns the environment.
+- **Declarative team-token seeds.** `TEAM_TOKENS_BOOTSTRAP` (or `TEAM_TOKENS_BOOTSTRAP_PATH`, which wins) maps each team to a raw `fug_...` token or `{ digest, label?, createdAt? }`. The seeding is shared by the supervisor and a single-tenant host, idempotent, refuses a digest another team holds or a store that cannot seed a digest, rotates a team's digest by revoking the old records, and never echoes a token or digest. Workers never seed from their own environment.
+- **Additive enum widening.** A leaf manifest stores `widenable` trees for its input and output schemas: a `z.enum` becomes its sorted literal set and other constructs keep structural identity. A schema change whose stored and live trees prove every difference is a pure enum growth (at the top level or nested inside an object or array) is recorded with `widening: "enum"` instead of refused, and does not mark stored outputs outdated. Narrowing, a new field or a structural change still refuses; an older manifest without the trees proves nothing.
+
+### What It Catches
+
+- A client that hand-parses responses drifts from the host; the exported schemas make a malformed reply an `invalid-response` failure at the boundary.
+- A local host that needs a real LLM key or a placeholder git URL fails at clone or first model call; `DAGS_LOCAL_PATH` and `none`/`stub` move those failures to boot or to the exact LLM call.
+- Bun silently merging a caller's `.env` can add an admin token, change the token keyring or point the host at another Redis; the entrypoint spells out the refusal instead.
+- Restoring team tokens by hand or shipping raw tokens in configuration is error-prone; a digest seed names the stored digest and is useless without the store keyring.
+- Adding one value to a node's `z.enum` refused every parked run downstream of it; a pure widening now continues and keeps the stored literal valid.
+
+### Why It Matters
+
+Local development and integration tests should not need production credentials to reach a first successful run, and a client should bind to one description of what the host answers. Declarative tokens make recovery and test setup a value rather than a script. The enum rule is the narrowest schema change the manifest can prove safe: an old literal remains valid in a wider enum, while any structural change still needs a fresh run.
+
+---
+
 ## Quick Reference: Error → Feature Mapping
 
 | Failure Mode | Feature That Catches It |
@@ -1246,3 +1273,8 @@ child.
 | Runtime array exceeds its reviewed fan bound | Map `maxWidth` refusal (never truncation) |
 | Crash repeats already-acknowledged fan indices | Composite map/index/epoch completion addressing |
 | Dynamic fan is drawn as guessed runtime boxes | One bounded Mermaid map plate |
+| Client responses drift from the host contract | Exported `@fuguejs/host/wire` schemas and parsing client |
+| Local host needs an LLM key or placeholder git URL | `LLM_PROVIDER=none|stub`, `DAGS_LOCAL_PATH`, `fugue check` |
+| A caller's `.env` silently changes host settings | Entrypoint refusal unless `--env-file` or `--no-env-file` |
+| Team tokens restored by hand | Declarative `TEAM_TOKENS_BOOTSTRAP` raw or digest seeds |
+| Adding an enum literal refuses parked runs | Manifest `widenable` trees → `widening: "enum"` |
