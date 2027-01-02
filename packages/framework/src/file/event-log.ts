@@ -40,6 +40,7 @@ import {
   isMissingPathError,
 } from "../types/safe-error.js";
 import type { RecordedEvent } from "../state-machine/types.js";
+import { recordedEvent } from "../state-machine/recorded-event.js";
 
 type StrictReadFailure = Readonly<{
   readonly message: string;
@@ -204,7 +205,7 @@ export const readFileEvents = (directory: string): Result<readonly RecordedEvent
   try {
     const result = readStrict(directory);
     if (!result.ok) return err(failure("readFileEvents", result.error));
-    const envelopes = result.value.map((r) => ({ recordedAtMs: r.recordedAtMs, event: r.event }));
+    const envelopes = result.value.map((r) => recordedEvent(r.recordedAtMs, r.event));
     return ok(deepFreeze(envelopes));
   } catch (error) {
     return err(fileOperationError("readFileEvents", "event-log directory", error));

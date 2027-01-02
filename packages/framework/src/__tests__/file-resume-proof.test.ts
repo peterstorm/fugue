@@ -51,6 +51,7 @@ import { serializeFileCheckpoint } from "../file/checkpoint-record.js";
 import { rawCheckpointJson } from "../file/event-log.js";
 import type { RawCheckpointJson } from "../file/event-log.js";
 import type { KernelCheckpoint, Machine, RecordedEvent } from "../state-machine/types.js";
+import { recordedEvent } from "../state-machine/recorded-event.js";
 import { GENESIS_TRANSITIONS } from "../state-machine/transition-ordinal.js";
 import { toJson } from "../state-machine/serialize.js";
 import type { Result } from "../types/result.js";
@@ -85,10 +86,8 @@ const parseCheckpoint = (data: unknown): Result<{ state: S; context: C }, string
 };
 
 /** Wrap a raw event in the durable envelope the strict reader produces. */
-const recorded = <T>(event: T, atMs = 1_000): RecordedEvent<unknown> => ({
-  recordedAtMs: atMs,
-  event,
-});
+const recorded = <T>(event: T, atMs = 1_000): RecordedEvent<unknown> =>
+  recordedEvent(atMs, event);
 
 /** A log of `count` STEP events at increasing recordedAtMs (envelope shape
  * exactly as `readFileEvents` returns it). */

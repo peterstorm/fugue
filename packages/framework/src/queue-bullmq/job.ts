@@ -2,7 +2,8 @@
 
 import type { Job } from "bullmq";
 import type Redis from "ioredis";
-import type { JobLike, KernelCheckpoint, RecordedEvent } from "../state-machine/types.js";
+import type { JobLike, KernelCheckpoint } from "../state-machine/types.js";
+import { recordedEvent } from "../state-machine/recorded-event.js";
 import { match } from "ts-pattern";
 import {
   GENESIS_TRANSITIONS,
@@ -287,7 +288,7 @@ export function adaptBullMQJob<S, C>(
     async appendEvent(event: unknown, dedupKey?: string): Promise<void> {
       const type = eventTypeOf(event);
       const recordedAtMs = now();
-      const envelope: RecordedEvent<unknown> = { recordedAtMs, event };
+      const envelope = recordedEvent(recordedAtMs, event);
       const payload = JSON.stringify(serializeValue(envelope));
       // The ID's ms part is pinned to recordedAtMs so readEventsBetween's XRANGE
       // bounds align. IDs must increase: a now() that goes backwards makes Redis

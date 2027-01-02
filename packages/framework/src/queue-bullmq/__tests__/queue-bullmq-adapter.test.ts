@@ -15,6 +15,7 @@ import type { QueueBackend } from "../../queue/types.js";
 import type { JobLike, KernelCheckpoint } from "../../state-machine/types.js";
 import type { Machine } from "../../state-machine/types.js";
 import { replayEvents, replayEventsUntil, replayEventSlice } from "../../state-machine/replay.js";
+import { recordedEvent, isRecordedEvent } from "../../state-machine/recorded-event.js";
 import { createBullMQBackend } from "../adapter.js";
 import { createRedisMarkerStore } from "../markers.js";
 import { createRedisStreamReader, __parseEnvelope, __resetEventLogState } from "../event-log.js";
@@ -232,6 +233,8 @@ describe("Redis Streams event log (XADD/XRANGE)", () => {
     expect(read).toHaveLength(2);
     expect(read[0]!.event).toEqual({ type: "START" });
     expect(read[1]!.event).toEqual({ type: "DONE" });
+    expect(isRecordedEvent(read[0])).toBe(true);
+    expect(isRecordedEvent(read[1])).toBe(true);
     // Synthesized timestamps from entry IDs fall within the test window.
     expect(read[0]!.recordedAtMs).toBeGreaterThanOrEqual(beforeMs);
     expect(read[1]!.recordedAtMs).toBeLessThanOrEqual(afterMs);
@@ -269,8 +272,11 @@ describe("Redis Streams event log (XADD/XRANGE)", () => {
 
     const read = await reader.readEvents(queueName, jobId);
     expect(read).toHaveLength(2);
-    expect(read[0]).toEqual(envelopes[0]);
-    expect(read[1]).toEqual(envelopes[1]);
+    expect(read[0]).toEqual(recordedEvent(1715200000000, { type: "START" }));
+    expect(read[1]).toEqual(recordedEvent(1715200001234, { type: "DONE" }));
+    expect(isRecordedEvent(read[0])).toBe(true);
+    expect(isRecordedEvent(read[1])).toBe(true);
+    expect(Object.keys(read[0]!)).toEqual(["recordedAtMs", "event"]);
 
     await r.del(streamKey);
   });

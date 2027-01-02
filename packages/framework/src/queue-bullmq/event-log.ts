@@ -4,7 +4,7 @@
 import type Redis from "ioredis";
 import type { EventLogOpts, EventLogReader } from "../queue/types.js";
 import type { RecordedEvent } from "../state-machine/types.js";
-import { isRecordedEvent } from "../state-machine/replay.js";
+import { parseRecordedEvent, recordedEvent } from "../state-machine/recorded-event.js";
 import { defaultStreamKey } from "./job.js";
 import { deserializeValue } from "../state-machine/serialize.js";
 import { fwLogger } from "../logger.js";
@@ -61,12 +61,12 @@ export function createRedisStreamReader(
 /** Wrap a legacy bare event in an envelope timed by its stream entry ID. */
 const envelopeFromEntryId = (entryId: string, event: unknown): RecordedEvent<unknown> => {
   const { recordedAtMs, synthetic } = parseEntryIdTimestamp(entryId);
-  return synthetic ? { recordedAtMs, event, synthetic } : { recordedAtMs, event };
+  return recordedEvent(recordedAtMs, event, synthetic ? { synthetic: true } : undefined);
 };
 
 /**
  * Parse one stream entry: a JSON `{ recordedAtMs, event }` envelope, or a
- * legacy bare payload (anything failing `isRecordedEvent`, including a
+ * legacy bare payload (any value failing `parseRecordedEvent`, including a
  * non-boolean `synthetic`) re-enveloped from the entry ID.
  */
 function parseEnvelope(
@@ -108,7 +108,7 @@ function parseEnvelope(
     );
   }
 
-  return isRecordedEvent(parsed) ? parsed : envelopeFromEntryId(entryId, parsed);
+  return parseRecordedEvent(parsed) ?? envelopeFromEntryId(entryId, parsed);
 }
 
 /** Malformed entry IDs seen this process: the first 10 log, then every 100th. */

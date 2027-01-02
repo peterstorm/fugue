@@ -2,13 +2,16 @@
 // re-invoking `node.run` or any side effect.
 
 import type { Machine, RecordedEvent } from "./types.js";
+import { isRecordedEvent } from "./recorded-event.js";
 
 /**
- * One fold step: apply a raw event or a `RecordedEvent` envelope (unwrapped)
- * through the pure transition. The single unwrap and `as E` cast site, shared by
- * `replayEvents` and `proveResumeAgreement` so the two cannot drift. A raw event
- * shaped exactly like an envelope is unwrapped too. Throws only if
- * `machine.transition` does; boundary callers map that to `Result` (FR-040).
+ * One fold step: apply a raw event or a branded `RecordedEvent` envelope
+ * (unwrapped) through the pure transition. The single unwrap and `as E` cast
+ * site, shared by `replayEvents` and `proveResumeAgreement` so the two cannot
+ * drift. Only envelopes minted by `recordedEvent`/`parseRecordedEvent` are
+ * unwrapped; a raw event shaped exactly like an envelope reaches the machine
+ * unchanged. Throws only if `machine.transition` does; boundary callers map
+ * that to `Result` (FR-040).
  */
 export const foldStep = <S, E, C>(
   current: { state: S; context: C },
@@ -84,20 +87,3 @@ export const replayEventSlice = <S, E, C>(
   );
   return replayEvents(filtered, machine, initial);
 };
-
-/**
- * The one structural test for a `{ recordedAtMs, event, synthetic? }` envelope,
- * shared by this fold and the BullMQ stream reader so the two cannot drift.
- */
-export function isRecordedEvent(v: unknown): v is RecordedEvent<unknown> {
-  return (
-    typeof v === "object" &&
-    v !== null &&
-    "recordedAtMs" in v &&
-    typeof (v as { recordedAtMs: unknown }).recordedAtMs === "number" &&
-    "event" in v &&
-    ("synthetic" in v
-      ? typeof (v as { synthetic: unknown }).synthetic === "boolean"
-      : true)
-  );
-}
