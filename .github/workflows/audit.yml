@@ -10,10 +10,12 @@
 # The rest needs a newer direct dependency. An advisory that cannot reach us goes
 # in `--ignore` with the reason beside it.
 #
-# The root package.json has two overrides, which do not reach what we publish:
+# The root package.json overrides do not reach what we publish:
 # - zod: the pinned Loom dev tool asks for exactly 4.3.6. Drop it once Loom does not.
 # - cross-spawn: the @earendil-works/pi-* packages, installed as Loom's peers, ask
 #   for exactly 7.0.6. Drop it once bun.lock holds pi packages that ask for 7.1.1+.
+# - ws: the dev-only tool chain asks for a range whose lockfile pin predates
+#   GHSA-8862-65x6-997w / GHSA-25qv-j4h4-x525; 8.23.4+ fixes both.
 name: audit
 
 on:
