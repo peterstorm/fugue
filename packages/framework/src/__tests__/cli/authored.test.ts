@@ -1644,8 +1644,9 @@ describe("parse problem formatting", () => {
 // must claim every TOP-LEVEL name codegen emits: every top-level const /
 // interface declaration and every import binding in a generated dag.ts.
 // Both are built from the same `identifiers.ts` name constructors; this
-// non-map fixture matrix protects root emission, while `authored-map.test.ts`
-// separately protects map factories and child-local bindings.
+// non-map fixture matrix protects root emission, while
+// `authored-map-codegen.test.ts` separately protects map factories and
+// child-local bindings.
 // ---------------------------------------------------------------------------
 
 describe("identifier accounting covers every emitted name", () => {
