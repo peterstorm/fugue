@@ -31,6 +31,7 @@ COPY packages/adapter-ms-graph/package.json packages/adapter-ms-graph/package.js
 COPY packages/adapter-pg/package.json packages/adapter-pg/package.json
 COPY packages/adapter-oracle/package.json packages/adapter-oracle/package.json
 COPY packages/http-auth/package.json packages/http-auth/package.json
+COPY packages/teams-bot/package.json packages/teams-bot/package.json
 COPY packages/xlsx/package.json packages/xlsx/package.json
 COPY packages/examples/package.json packages/examples/package.json
 COPY examples/hitl-smoke/package.json examples/hitl-smoke/package.json
@@ -45,7 +46,8 @@ RUN bun install --frozen-lockfile --production
 # when configured). @fuguejs/oracle, @fuguejs/pg and @fuguejs/http-auth (the `oracle`,
 # `db` and `authedHttp` capabilities) are static imports of the host, through
 # adapters/runtime-capabilities.ts: without their source the host and its workers
-# do not start, whether or not the capability is configured.
+# do not start, whether or not the capability is configured. @fuguejs/teams-bot
+# is a workspace dependency of the host (bot verification and connector).
 COPY packages/framework/ packages/framework/
 COPY packages/host/ packages/host/
 COPY packages/adapter-fs/ packages/adapter-fs/
@@ -54,6 +56,7 @@ COPY packages/adapter-ms-graph/ packages/adapter-ms-graph/
 COPY packages/adapter-oracle/ packages/adapter-oracle/
 COPY packages/adapter-pg/ packages/adapter-pg/
 COPY packages/http-auth/ packages/http-auth/
+COPY packages/teams-bot/ packages/teams-bot/
 
 # Oracle in-cluster smoke-connect (the real SC-006 check, run by the OpenShift
 # Job in packages/host/deploy as an Argo PostSync hook). It imports the oracle

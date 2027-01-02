@@ -459,8 +459,9 @@ const HostConfigFieldsSchema = z.object({
   /**
    * The realm's public client for the review page (ADR-0124). Set, the host serves
    * `GET /review`, where a reviewer signs in, reads the whole output and decides,
-   * and cards link to it. Needs REALM_JWT_ISSUER and HITL_APPROVAL_BASE_URL; a
-   * multi-tenant host refuses it.
+   * and cards link to it. Needs REALM_JWT_ISSUER and HITL_APPROVAL_BASE_URL. On a
+   * multi-tenant supervisor it is one static page for every tenant, served before
+   * authentication.
    */
   REVIEW_PAGE_CLIENT_ID: z.string().min(1).optional(),
   /** How long a review stays open; its run is kept one day more (ADR-0137). Also bounds the custody max. Default 7 days. */
@@ -1004,18 +1005,11 @@ const isPageAddress = (raw: string): boolean => {
   return secure && !/[?#]/.test(raw);
 };
 
-/** The supervisor resolves a token to a tenant by its team, and a signed-in user has none: every request of the page would be refused. */
-const REVIEW_PAGE_NEEDS_ONE_TENANT: ConfigIssue = {
-  field: "REVIEW_PAGE_CLIENT_ID",
-  message: "the review page works on a single-tenant host only: a multi-tenant host routes no signed-in user to a tenant (ADR-0124)",
-};
-
 /** The review page (ADR-0124) signs in at the realm and returns to the host's public address, so it needs both. */
 export const reviewPageIssues = (
-  c: Pick<HostConfigFields, "REVIEW_PAGE_CLIENT_ID" | "REALM_JWT_ISSUER" | "HITL_APPROVAL_BASE_URL" | "TENANT_ID">,
+  c: Pick<HostConfigFields, "REVIEW_PAGE_CLIENT_ID" | "REALM_JWT_ISSUER" | "HITL_APPROVAL_BASE_URL">,
 ): readonly ConfigIssue[] => {
   if (c.REVIEW_PAGE_CLIENT_ID === undefined) return [];
-  if (c.TENANT_ID !== undefined) return [REVIEW_PAGE_NEEDS_ONE_TENANT];
   return (["REALM_JWT_ISSUER", "HITL_APPROVAL_BASE_URL"] as const).flatMap((field) => {
     const url = c[field];
     return url === undefined
@@ -1220,7 +1214,7 @@ export const parseHostConfig = (env: Record<string, string | undefined>): Result
     : refusedFor([...(plan.ok ? [] : plan.error), ...(approvers.ok ? [] : approvers.error), ...(telegram.ok ? [] : telegram.error)]);
 };
 
-/** The multi-tenant supervisor's config: the host's, with an admin token, without what only a single-tenant host can serve. */
+/** The multi-tenant supervisor's config: the host's, with an admin token, without Telegram reviews (single-tenant only). */
 export type SupervisorConfig = HostConfig & { readonly ADMIN_TOKEN: string };
 
 export const parseSupervisorConfig = (env: Record<string, string | undefined>): Result<SupervisorConfig, HostError> => {
@@ -1229,7 +1223,6 @@ export const parseSupervisorConfig = (env: Record<string, string | undefined>): 
   const config = parsed.value;
   const adminToken = config.ADMIN_TOKEN;
   const refused = [
-    ...(config.REVIEW_PAGE_CLIENT_ID === undefined ? [] : [REVIEW_PAGE_NEEDS_ONE_TENANT]),
     ...(config.HITL_TELEGRAM_BOT_TOKEN === undefined ? [] : [TELEGRAM_NEEDS_ONE_TENANT]),
     ...(adminToken === undefined ? [ADMIN_TOKEN_REQUIRED] : []),
   ];

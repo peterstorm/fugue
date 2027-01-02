@@ -31,6 +31,9 @@ import { getRegistry } from "../domain/host-state.js";
 import type { RegisteredDag } from "../domain/registry.js";
 import { lookupDag } from "../domain/registry.js";
 import type { AuthorizedRun } from "../domain/run-authority-contract.js";
+import type { ConcurrencyState } from "../domain/concurrency.js";
+import type { CircuitConfig, CircuitPort } from "../domain/circuit-guard.js";
+import { effectiveCircuitConfig } from "../domain/circuit-guard.js";
 import type { NodeContextForDag } from "../domain/run-context.js";
 import type { TenantId } from "../domain/tenant.js";
 import { createRedisDecisionStore } from "../hitl/adapters/decision-store.js";
@@ -109,6 +112,14 @@ export interface HitlWiringArgs {
    * so no caller falls back to a log that does not count its refusals (ADR-0129).
    */
   readonly audit: LogPort;
+  /** The host's shared execution limits (FR-050/FR-051), so durable slices count against the same caps. */
+  readonly concurrency?: { readonly get: () => ConcurrencyState; readonly set: (state: ConcurrencyState) => void };
+  /** The host's shared circuit-breaker state, so durable slices resolve a half-open probe. */
+  readonly circuit?: CircuitPort;
+  /** Host-level breaker defaults; per-DAG overrides are read from the current registry. */
+  readonly circuitConfig?: CircuitConfig;
+  /** Base requeue delay when admission defers a slice. */
+  readonly deferDelayMs?: number;
 }
 
 /** `getHostState` is read at run time so DAGs resolve against the current registry. */
@@ -137,6 +148,11 @@ export const composeHitlRunService = (
   notifier: HumanReviewNotifierPort,
 ): { readonly service: HitlRunService; readonly runQueue: ReturnType<typeof createRunQueue> } => {
   const { config, sharedInfra, routedTenant, runAuthority } = args;
+  const hostCircuitConfig: CircuitConfig = args.circuitConfig ?? {
+    threshold: config.CIRCUIT_BREAKER_THRESHOLD,
+    windowMs: config.CIRCUIT_BREAKER_WINDOW_MS,
+    cooldownMs: config.CIRCUIT_BREAKER_COOLDOWN_MS,
+  };
   // Incomplete wiring fails here, before a queue worker can acquire any run.
   const hitlRedis = requireHitlRedisPort(sharedInfra.redis);
   const retention = { ttlSec: runRetentionSecOf(config.HITL_RUN_TTL_SEC) };
@@ -172,6 +188,18 @@ export const composeHitlRunService = (
     ...(config.FUGUE_MAX_QUEUED_RUNS !== undefined ? { maxQueuedRuns: config.FUGUE_MAX_QUEUED_RUNS } : {}),
     logger: sharedInfra.logger,
     audit: args.audit,
+    ...(args.concurrency !== undefined ? { concurrency: args.concurrency } : {}),
+    ...(args.circuit !== undefined
+      ? {
+          circuit: args.circuit,
+          circuitConfigOf: (dagId: DagId): CircuitConfig => {
+            const reg = getRegistry(args.getHostState());
+            const registered = reg ? lookupDag(reg, dagId) : undefined;
+            return effectiveCircuitConfig(registered?.config.circuitBreaker, hostCircuitConfig);
+          },
+        }
+      : {}),
+    ...(args.deferDelayMs !== undefined ? { deferDelayMs: args.deferDelayMs } : {}),
   });
   return { service, runQueue };
 };

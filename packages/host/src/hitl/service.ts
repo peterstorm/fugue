@@ -9,13 +9,15 @@
  * run store's `markReauthorized`.
  */
 
-import type { Result, RunId } from "@fuguejs/framework";
+import type { DagId, Result, RunId } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
 import type { TenantId } from "../domain/tenant.js";
 import type { AuthIdentity } from "../domain/auth.js";
 import type { AdmittedRun } from "../domain/run-authority-contract.js";
 import type { DurationMs } from "../domain/primitives.js";
 import type { LogPort } from "../ports.js";
+import type { ConcurrencyState } from "../domain/concurrency.js";
+import type { CircuitConfig, CircuitPort } from "../domain/circuit-guard.js";
 import type {
   DecisionStorePort,
   HumanReviewNotifierPort,
@@ -66,6 +68,11 @@ interface HitlRunServiceDeps {
   readonly logger?: LogPort;
   /** The audit channel (FR-028). Required: falling back to `logger` would leave a refused write uncounted (ADR-0129). */
   readonly audit: LogPort;
+  /** Host execution limits and breaker state shared with the synchronous route. */
+  readonly concurrency?: { readonly get: () => ConcurrencyState; readonly set: (state: ConcurrencyState) => void };
+  readonly circuit?: CircuitPort;
+  readonly circuitConfigOf?: (dagId: DagId) => CircuitConfig;
+  readonly deferDelayMs?: number;
 }
 
 export interface HitlRunService {
@@ -124,6 +131,10 @@ const resolveContext = (deps: HitlRunServiceDeps): HitlRunContext => ({
   admission: queuedRunAdmission(deps),
   logger: deps.logger,
   audit: deps.audit,
+  concurrency: deps.concurrency,
+  circuit: deps.circuit,
+  circuitConfigOf: deps.circuitConfigOf,
+  deferDelayMs: deps.deferDelayMs,
 });
 
 export const createHitlRunService = (deps: HitlRunServiceDeps): HitlRunService => {

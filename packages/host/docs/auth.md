@@ -91,6 +91,16 @@ What the host stores about a run's initiator and approvers, how long it keeps it
 
 Two listeners run this order: the host's Hono auth middleware (`packages/host/src/http/middleware/auth.ts`) and the supervisor's `Bun.serve` listener (`packages/host/src/http/authenticate-identity.ts`). Each step they share (the admin compare, the JWT-shape pre-filter, realm-JWT authentication and its failure log, the team-token lookup) has one framework-neutral owner in `packages/host/src/http/auth-resolution.ts`, which returns a typed result. Each listener shapes that result into its own answer, a Hono response or a host error.
 
+## Multi-tenant signed-in users
+
+A multi-tenant supervisor finds a team token's tenant from its owning team. A realm user JWT (`kind: "user"`) has no single owning team, so `resolveTenant` resolves it in this order, failing closed to the same non-leaking 404 `tenant-unknown` when no rule matches or several do:
+
+1. **Run target.** For a `/runs/:runId…` request, the supervisor reads each active tenant's run record key (`packages/host/src/adapters/tenant-run-work.ts`) and, when one holds the run, resolves to that tenant if the user's `teams` claim admits its team. An unowned run id does not fall through.
+2. **Unique frontend client.** The active tenant whose `keycloakClientMapping.clientId` equals the token's `azp` uniquely, and whose team the user admits. Two tenants sharing a client id make it ambiguous and it resolves to no tenant.
+3. **Unique team.** The one active tenant whose team the user's `teams` claim admits.
+
+A user with teams in several tenants can therefore use `/runs/:runId` routes, including the review page's reads and decisions, by run target, and other routes when its frontend client id names one tenant. `/dags` and `/reviews` have no run target and need that unique client id or one matching team. The supervisor serves the review page itself before authentication; the page's API calls carry the reviewer's token and are routed by the run target. The tenant decision is pure over the registry view (`packages/host/src/domain/tenant.ts`); only the run-owner lookup touches Redis.
+
 ---
 
 ## Status Matrix
@@ -252,7 +262,7 @@ A HITL decision and its approver are written as one value in one first-writer-wi
 | `REALM_JWT_ISSUER` | Realm | Enables the user JWT path and capability brokering |
 | `REALM_JWT_AUDIENCE` | Realm | Required `aud` of realm user JWTs (default `fugue-host`) |
 | `REALM_JWKS_URL` | Realm | Optional key-fetch URL (split-horizon); requires `REALM_JWT_ISSUER` |
-| `REVIEW_PAGE_CLIENT_ID` | Realm | Optional public client the review page signs reviewers in with; single-tenant hosts only (ADR-0124, [`hitl-teams.md`](./hitl-teams.md#the-review-page)); not a secret |
+| `REVIEW_PAGE_CLIENT_ID` | Realm | Optional public client the review page signs reviewers in with (ADR-0124, [`hitl-teams.md`](./hitl-teams.md#the-review-page)); on a multi-tenant supervisor one static page is served before authentication and signed-in users route as above; not a secret |
 | `KEYCLOAK_AGENT_CLIENT_CREDENTIALS` | Keycloak | Agent client id → `{clientId, clientSecret}` for the assertion mint (sensitive) |
 | `KEYCLOAK_TOKEN_URL` | Keycloak | Optional https token endpoint; else derived from `REALM_JWT_ISSUER` |
 | `AGENT_CLIENT_MAP` | Brokering | DAG id → agent client id; an unmapped DAG is refused |

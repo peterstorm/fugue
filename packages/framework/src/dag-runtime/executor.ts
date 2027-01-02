@@ -30,6 +30,7 @@ import { emitHumanIntervention } from "./human-emission.js";
 import { executeWave, type WaveConfig } from "./wave-execution.js";
 import type { ParkOn } from "./park-verdict.js";
 import { enrichHumanRespondedEvent, type UnenrichedDagEvent } from "./reroute.js";
+import { changedReadOnlyField } from "./human-edit.js";
 import { type FreshnessIndex, InMemoryFreshnessIndex } from "./freshness-check.js";
 import { type NodeSpanOutcome } from "./node-span.js";
 import { safeErrorMessage, safeErrorStack } from "../types/safe-error.js";
@@ -90,7 +91,7 @@ const callHumanReviewHook = async (
   if (outcome.kind === "pending") {
     return { type: "human-suspend", nodeId } satisfies DagEvent;
   }
-  return decidedEvent(outcome, nodeId, nodeMap, emitFailure);
+  return decidedEvent(outcome, nodeId, output, nodeMap, emitFailure);
 };
 
 /** Emits the gate's `node-error` and returns the matching `node-failed` event. */
@@ -145,15 +146,16 @@ const hookCrashEvent = (
 const approveEditFailure = (
   action: HumanAction,
   nodeId: NodeId,
+  originalOutput: unknown,
   nodeMap: Map<NodeId, DagDef["nodes"][number]>,
 ): string | null => {
   if (action.kind !== "approve-with-edit") return null;
   const nodeDef = nodeMap.get(nodeId);
   if (!nodeDef) return `approve-with-edit: node '${nodeId}' not found in DAG`;
   const parsed = nodeDef.outputSchema.safeParse(action.newOutput);
-  return parsed.success
-    ? null
-    : `approve-with-edit output failed schema for node '${nodeId}': ${parsed.error.message}`;
+  if (!parsed.success) return `approve-with-edit output failed schema for node '${nodeId}': ${parsed.error.message}`;
+  const changed = changedReadOnlyField(nodeDef.humanReview?.readOnlyFields, originalOutput, action.newOutput);
+  return changed === undefined ? null : `approve-with-edit cannot change read-only field '${changed}' for node '${nodeId}'`;
 };
 
 /**
@@ -163,10 +165,11 @@ const approveEditFailure = (
 const decidedEvent = (
   action: HumanAction,
   nodeId: NodeId,
+  originalOutput: unknown,
   nodeMap: Map<NodeId, DagDef["nodes"][number]>,
   emitFailure: HookFailureEmitter,
 ): UnenrichedDagEvent => {
-  const failure = approveEditFailure(action, nodeId, nodeMap);
+  const failure = approveEditFailure(action, nodeId, originalOutput, nodeMap);
   if (failure !== null) return emitFailure({ kind: "validation", nodeId, message: failure }, failure);
   return { type: "human-responded", nodeId, action } satisfies UnenrichedDagEvent;
 };

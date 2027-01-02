@@ -26,7 +26,7 @@
 
 import { match } from "ts-pattern";
 import { asReviewWindowMs, err, EXECUTOR_NODE_ID, frameworkError, ok, safeErrorMessage } from "@fuguejs/framework";
-import type { FrameworkError, NodeId, Result, RunId } from "@fuguejs/framework";
+import type { DagId, FrameworkError, NodeId, Result, RunId } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
 import type {
   AwaitingReauthorizationStatus,
@@ -34,6 +34,11 @@ import type {
 } from "../domain/delegated-custody-contract.js";
 import type { DurationMs, EpochMs } from "../domain/primitives.js";
 import type { UserDelegatedAuthority } from "../domain/run-authority-contract.js";
+import { acquire, release } from "../domain/concurrency.js";
+import type { AcquireToken } from "../domain/concurrency.js";
+import { checkCircuit, DEFAULT_CIRCUIT_CONFIG, markFailure, markSuccess } from "../domain/circuit-guard.js";
+import type { CircuitConfig, CircuitPermit } from "../domain/circuit-guard.js";
+import { classifyFrameworkError } from "../domain/framework-error-http.js";
 import { boundFromRecord } from "../domain/bound-authority.js";
 import type { RunExecOutcome, RunLease, RunStorePort, SettledRunOutcome } from "./ports.js";
 import type { RunMetadata, RunRecord } from "./types.js";
@@ -49,7 +54,7 @@ import { discloseAndLogFrameworkError, logWithoutThrowing } from "../diagnostic-
 import { auditReauthorization, AWAITING_WITHOUT_DELEGATION, failureOfCall, presenterAt, readEpochMs } from "./run-service-context.js";
 import type { HitlRunContext } from "./run-service-context.js";
 
-type ExecuteCtx = Pick<HitlRunContext, "runStore" | "decisions" | "notifier" | "executor" | "clock" | "runTtl" | "delegatedAudience" | "audit" | "logger">;
+type ExecuteCtx = Pick<HitlRunContext, "runStore" | "decisions" | "notifier" | "executor" | "clock" | "runTtl" | "delegatedAudience" | "audit" | "logger" | "concurrency" | "circuit" | "circuitConfigOf" | "deferDelayMs">;
 type ProcessCtx = ExecuteCtx & Pick<HitlRunContext, "runAuthority" | "runQueue">;
 
 /**
@@ -109,7 +114,8 @@ const settleRunOutcome = (
 type ProcessRunOutcome =
   | { readonly kind: "continuing" }
   | { readonly kind: "handed-over" }
-  | { readonly kind: "ended"; readonly ending: HitlRunEnding };
+  | { readonly kind: "deferred"; readonly reason: string; readonly delayMs: number }
+  | { readonly kind: "ended"; readonly ending: HitlRunEnding; readonly circuitFailure?: boolean };
 
 const CONTINUING: ProcessRunOutcome = { kind: "continuing" };
 const HANDED_OVER: ProcessRunOutcome = { kind: "handed-over" };
@@ -122,6 +128,16 @@ const processOutcomeOf = (outcome: SettledRunOutcome): ProcessRunOutcome =>
     .with({ kind: "failed" }, () => endedAs("failed"))
     .with({ kind: "suspended" }, { kind: "awaiting-reauthorization" }, () => CONTINUING)
     .exhaustive();
+
+/** A failed settlement carries whether it counts toward the DAG's circuit breaker (ADR-0112). */
+const settledOutcomeOf = (outcome: SettledRunOutcome): ProcessRunOutcome =>
+  outcome.kind === "failed"
+    ? {
+        kind: "ended",
+        ending: { outcome: "failed" },
+        circuitFailure: classifyFrameworkError(outcome.error).countsAsCircuitFailure,
+      }
+    : processOutcomeOf(outcome);
 
 /** Run/resume the DAG for an already-marked-running record under the live lease. */
 const executeRun = async (
@@ -250,7 +266,7 @@ const settleSlice = async (
   // A status poll discloses only what `discloseFrameworkError` allows (#59): the detail is logged here, once.
   if (settledOutcome.kind === "failed") discloseAndLogFrameworkError(ctx.logger, "hitl: run failed", record, settledOutcome.error);
   if (rejectedAt !== undefined) await clearRejectedDecision(ctx, lease.runId, rejectedAt);
-  return ok(processOutcomeOf(settledOutcome));
+  return ok(settledOutcomeOf(settledOutcome));
 };
 
 const rejectedGateOf = (outcome: SettledRunOutcome): NodeId | undefined =>
@@ -295,27 +311,112 @@ const sliceOf = (record: RunMetadata, hostWindow: DurationMs, nowMs: EpochMs): S
     )
     .exhaustive();
 
+interface SliceSlot {
+  readonly token: AcquireToken | undefined;
+  readonly permit: CircuitPermit | undefined;
+  readonly circuitConfig: CircuitConfig | undefined;
+}
+
+type SliceAdmission =
+  | { readonly kind: "admitted"; readonly slot: SliceSlot }
+  | { readonly kind: "deferred"; readonly reason: string; readonly delayMs: number };
+
+const DEFAULT_DEFER_DELAY_MS = 1000;
+const DEFAULT_COOLDOWN_MS = 30_000;
+
+/**
+ * A durable slice takes the same global/per-DAG concurrency slot and circuit
+ * permit as a synchronous run (FR-050/FR-051), so a DAG declaring `maxConcurrent: 1`
+ * cannot run four slices under `HITL_WORKER_CONCURRENCY`.
+ */
+const admitSlice = (ctx: ExecuteCtx, dagId: DagId, now: number): SliceAdmission => {
+  let token: AcquireToken | undefined;
+  if (ctx.concurrency !== undefined) {
+    const taken = acquire(ctx.concurrency.get(), dagId, now);
+    if (!taken.ok) {
+      return {
+        kind: "deferred",
+        reason: taken.error.kind === "global-at-capacity" ? "global concurrency at capacity" : `DAG concurrency at capacity for '${dagId}'`,
+        delayMs: ctx.deferDelayMs ?? DEFAULT_DEFER_DELAY_MS,
+      };
+    }
+    ctx.concurrency.set(taken.value.state);
+    token = taken.value.token;
+  }
+  if (ctx.circuit === undefined) {
+    return { kind: "admitted", slot: { token, permit: undefined, circuitConfig: undefined } };
+  }
+  const circuitConfig = ctx.circuitConfigOf?.(dagId) ?? DEFAULT_CIRCUIT_CONFIG;
+  const checked = checkCircuit(ctx.circuit, dagId, now, circuitConfig);
+  if (!checked.allowed) {
+    if (token !== undefined && ctx.concurrency !== undefined) {
+      ctx.concurrency.set(release(ctx.concurrency.get(), token));
+    }
+    return {
+      kind: "deferred",
+      reason: "circuit open",
+      delayMs: circuitConfig.cooldownMs ?? DEFAULT_COOLDOWN_MS,
+    };
+  }
+  return { kind: "admitted", slot: { token, permit: checked.permit, circuitConfig } };
+};
+
+/** Resolve the breaker permit before freeing the slot, so a waiter sees the updated breaker. */
+const releaseSlot = (ctx: ExecuteCtx, slot: SliceSlot, failed: boolean, now: number): void => {
+  if (slot.permit !== undefined) {
+    if (failed) markFailure(slot.permit, now, slot.circuitConfig ?? DEFAULT_CIRCUIT_CONFIG);
+    else markSuccess(slot.permit, now);
+  }
+  if (slot.token !== undefined && ctx.concurrency !== undefined) {
+    ctx.concurrency.set(release(ctx.concurrency.get(), slot.token));
+  }
+};
+
 /** Mark the run running and execute it from its checkpoint, unless the host is already handing over. */
-const startSlice = async (ctx: ExecuteCtx, lease: RunLease, record: RunRecord): Promise<Result<ProcessRunOutcome, HostError>> => {
+const startSlice = async (
+  ctx: ExecuteCtx,
+  lease: RunLease,
+  record: RunRecord,
+  nowMs: EpochMs,
+): Promise<Result<ProcessRunOutcome, HostError>> => {
   const { runStore, logger } = ctx;
   const { runId } = lease;
   if (lease.handover.aborted) return ok(HANDED_OVER);
+  const admitted = admitSlice(ctx, record.dagId, nowMs);
+  if (admitted.kind === "deferred") return ok(admitted);
+  let failed = false;
+  try {
+    // Fail closed: the running write proves writability and lease ownership before any side effect.
+    const marked = await runStore.setStatus(lease, { kind: "running" });
+    if (!marked.ok) {
+      failed = true;
+      return marked;
+    }
 
-  // Fail closed: the running write proves writability and lease ownership before any side effect.
-  const marked = await runStore.setStatus(lease, { kind: "running" });
-  if (!marked.ok) return marked;
-
-  const jobLikeResult = makeRunStoreJobLike(runStore, lease, record);
-  if (!jobLikeResult.ok) {
-    // A corrupt checkpoint will not heal on retry: settle failed and end it.
-    logWithoutThrowing(logger, "error", "hitl: corrupt checkpoint — settling run failed", {
-      runId,
-      error: jobLikeResult.error.kind,
-    });
-    const settled = await runStore.setStatus(lease, { kind: "failed", error: asRunFailure(jobLikeResult.error) });
-    return settled.ok ? ok(endedAs("corrupt-checkpoint")) : settled;
+    const jobLikeResult = makeRunStoreJobLike(runStore, lease, record);
+    if (!jobLikeResult.ok) {
+      // A corrupt checkpoint will not heal on retry: settle failed and end it.
+      logWithoutThrowing(logger, "error", "hitl: corrupt checkpoint — settling run failed", {
+        runId,
+        error: jobLikeResult.error.kind,
+      });
+      failed = true;
+      const settled = await runStore.setStatus(lease, { kind: "failed", error: asRunFailure(jobLikeResult.error) });
+      return settled.ok ? ok(endedAs("corrupt-checkpoint")) : settled;
+    }
+    const executed = await executeRun(ctx, lease, record, jobLikeResult.value);
+    if (!executed.ok) {
+      failed = true;
+      return executed;
+    }
+    if (executed.value.kind === "ended") failed = executed.value.circuitFailure === true;
+    return executed;
+  } catch (thrown) {
+    failed = true;
+    throw thrown;
+  } finally {
+    releaseSlot(ctx, admitted.slot, failed, nowMs);
   }
-  return executeRun(ctx, lease, record, jobLikeResult.value);
 };
 
 /**
@@ -332,7 +433,7 @@ const resumeReview = async (
 ): Promise<Result<ProcessRunOutcome, HostError>> => {
   const work = await runHasWork(ctx.decisions, record, { nowMs, hostWindow: ctx.runTtl });
   if (!work.ok && work.error.kind !== "internal-invariant-violated") return work;
-  return work.ok && !work.value ? ok(CONTINUING) : startSlice(ctx, lease, record);
+  return work.ok && !work.value ? ok(CONTINUING) : startSlice(ctx, lease, record, nowMs);
 };
 
 /** Closed before it is judged: a decision recorded first is resumed on, and none can be recorded after. */
@@ -341,10 +442,11 @@ const closeReview = async (
   lease: RunLease,
   record: RunRecord,
   nodeId: NodeId,
+  nowMs: EpochMs,
 ): Promise<Result<ProcessRunOutcome, HostError>> => {
   const closed = await ctx.decisions.close(lease.runId, nodeId);
   if (!closed.ok) return closed;
-  return closed.value === "decided" ? startSlice(ctx, lease, record) : expireReview(ctx, lease, record, nodeId);
+  return closed.value === "decided" ? startSlice(ctx, lease, record, nowMs) : expireReview(ctx, lease, record, nodeId);
 };
 
 const processLeasedRun = async (ctx: ExecuteCtx, lease: RunLease): Promise<Result<ProcessRunOutcome, HostError>> => {
@@ -364,14 +466,14 @@ const processLeasedRun = async (ctx: ExecuteCtx, lease: RunLease): Promise<Resul
 
   return match(sliceOf(record, ctx.runTtl, now.value))
     .returnType<Promise<Result<ProcessRunOutcome, HostError>>>()
-    .with({ kind: "execute" }, () => startSlice(ctx, lease, record))
+    .with({ kind: "execute" }, () => startSlice(ctx, lease, record, now.value))
     .with({ kind: "ignore" }, async ({ warning }) => {
       logWithoutThrowing(logger, "warn", warning, { runId, status: record.status.kind });
       return ok(CONTINUING);
     })
     .with({ kind: "expire" }, ({ status }) => expireParkedRun(ctx, lease, record, status))
     .with({ kind: "resume-review" }, () => resumeReview(ctx, lease, record, now.value))
-    .with({ kind: "close-review" }, ({ nodeId }) => closeReview(ctx, lease, record, nodeId))
+    .with({ kind: "close-review" }, ({ nodeId }) => closeReview(ctx, lease, record, nodeId, now.value))
     .exhaustive();
 };
 
@@ -401,6 +503,14 @@ const abandonProcessing = async (ctx: ExecuteCtx, lease: RunLease, thrown: unkno
 export const processRun = async (ctx: ProcessCtx, lease: RunLease): Promise<Result<void, HostError>> => {
   const processed = await processLeasedRun(ctx, lease).catch((thrown: unknown) => abandonProcessing(ctx, lease, thrown));
   if (!processed.ok) return processed;
+  if (processed.value.kind === "deferred") {
+    logWithoutThrowing(ctx.logger, "info", "hitl: run deferred by execution admission", {
+      runId: lease.runId,
+      reason: processed.value.reason,
+      delayMs: processed.value.delayMs,
+    });
+    return ctx.runQueue.enqueue(lease.runId, { delayMs: processed.value.delayMs });
+  }
   if (processed.value.kind === "handed-over") {
     logWithoutThrowing(ctx.logger, "info", "hitl: host stopping — handing the run over to another host", { runId: lease.runId });
     return ctx.runQueue.enqueue(lease.runId);

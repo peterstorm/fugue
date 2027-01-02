@@ -344,7 +344,7 @@ export const createRunQueue = (deps: RunQueueDeps): RunQueueHandle => {
   };
 
   const queue: RunQueuePort = {
-    enqueue: (runId) => enqueue(runId),
+    enqueue: (runId, opts) => enqueue(runId, opts),
     isHeld: async (runId) => {
       const owner = await deps.redis.get(runLeaseKey(tenant, runId));
       return owner.ok ? ok(owner.value !== null) : owner;

@@ -137,7 +137,7 @@ Set these on the host (cross-checked against
 | `BOT_APP_PASSWORD` | the client secret — SENSITIVE | in place of the certificate |
 | `BOT_TOKEN_URL` | `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token` | **required for single-tenant bots**; omit for multi-tenant (defaults to the `botframework.com` login). Must be `https://`. |
 | `HITL_APPROVAL_BASE_URL` | your public host URL (e.g. `https://fugue.example.com`) | recommended; used to build deep-links |
-| `REVIEW_PAGE_CLIENT_ID` | the realm client of the review page | optional, single-tenant hosts only; adds a Review button that opens the whole output. Set up as in `packages/host/docs/hitl-teams.md`, "The review page" |
+| `REVIEW_PAGE_CLIENT_ID` | the realm client of the review page | optional; adds a Review button that opens the whole output. Works on single-tenant and multi-tenant hosts (the supervisor serves the page before auth and routes user calls by run target). Set up as in `packages/host/docs/hitl-teams.md`, "The review page" |
 | `HITL_APPROVER_GROUPS` | JSON `Entra group object id → string[]` (team ids), e.g. `{"<group-id>":["business-sales"]}`; the group's members approve | **this or `HITL_APPROVER_TEAMS` is required for in-Teams approvals**, never both; without either no one can approve. Needs the permissions below |
 | `HITL_APPROVER_TEAMS` | JSON `aadObjectId → string[]` (team ids) for every approver, e.g. `{"<aad-oid>":["business-sales"]}` | in place of the groups; a leaver keeps the right until the entry is removed and the host restarted |
 | `HITL_TEAM_CHANNELS` | JSON `aadGroupId → fugue team id`, e.g. `{"<aad-group-id>":"business-sales"}` | optional; routes each team's cards to its own channel (confidentiality) |

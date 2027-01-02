@@ -1,7 +1,8 @@
 /**
  * The `db` capability (host boot, ADR-0122): `@fuguejs/pg` over POSTGRES_URL, or
- * `undefined` when it is unset. Building it dials nothing; boot awaits the
- * handle's `connect()`, so a wrong URL stops the host before it serves.
+ * `undefined` when it is unset. Built lazy: an unreachable database does not
+ * refuse host boot or take down unrelated DAGs; the first query dials, and a
+ * lost connection is retried when it comes back.
  */
 
 import type { CapabilityHandle } from "@fuguejs/framework";
@@ -18,4 +19,5 @@ export const buildPostgresCapability = (
     : factory({
         connectionString: config.POSTGRES_URL.connectionString,
         ...(config.POSTGRES_POOL_MAX === undefined ? {} : { poolSize: config.POSTGRES_POOL_MAX }),
+        lazy: true,
       });

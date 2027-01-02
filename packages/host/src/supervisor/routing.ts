@@ -61,6 +61,24 @@ export const isRunStartingRequest = (request: Pick<Request, "method" | "url">): 
   return true;
 };
 
+/**
+ * The run id a `/runs/:runId…` request targets, decoded; `undefined` for every
+ * other path or a malformed escape. A signed-in user's tenant is the run's
+ * owner when the supervisor can look it up, so the target disambiguates a user
+ * whose `teams` claim spans several tenants.
+ */
+export const runIdInPath = (pathname: string): string | undefined => {
+  const segments = pathname.split("/");
+  if (segments[1] !== "runs") return undefined;
+  const raw = segments[2];
+  if (raw === undefined || raw.length === 0) return undefined;
+  try {
+    return decodeURIComponent(raw);
+  } catch { // unread-failure: a malformed path escape names no run to route to
+    return undefined;
+  }
+};
+
 /** There is deliberately no fallback arm: a request that cannot reach its own tenant's worker is refused, never re-homed. */
 export type RouteDecision =
   | { readonly kind: "route"; readonly tenant: Tenant; readonly socketPath: string }

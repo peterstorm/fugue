@@ -33,10 +33,22 @@
 
 import { createRequire } from "node:module";
 import type { z } from "zod";
-import type { Result, FrameworkError, CapabilityHandle } from "@fuguejs/framework";
-import { ok, err, nodeId, safeErrorMessage } from "@fuguejs/framework";
+import type { Result, FrameworkError, CapabilityHandle, NodeId } from "@fuguejs/framework";
 
-const ORACLE_NODE_ID = nodeId("oracle-capability");
+const ORACLE_NODE_ID = "oracle-capability" as NodeId;
+
+// The adapter ships without the framework at runtime (ADR-0023): the tiny
+// Result helpers and diagnostics it needs live here, and only the types above
+// are imported (erased at build time).
+const ok = <T,>(value: T): Result<T, never> => ({ ok: true, value });
+const err = <E,>(error: E): Result<never, E> => ({ ok: false, error });
+const safeErrorMessage = (error: unknown): string => {
+  try {
+    return error instanceof Error ? error.message : String(error);
+  } catch {
+    return "unknown error (message unreadable)";
+  }
+};
 
 declare const __oracleReadSqlBrand: unique symbol;
 export type OracleReadSql = string & { readonly [__oracleReadSqlBrand]: void };
@@ -94,6 +106,22 @@ export const parseOracleReadSql = (sql: string): Result<OracleReadSql, Framework
   );
 };
 
+/** Per-query options a caller can pass beside its binds. */
+export interface OracleQueryOptions {
+  /** Run within `SET TRANSACTION READ ONLY` (default: adapter config, default true). */
+  readonly readOnlyTransaction?: boolean;
+  /** Session audit metadata (DBMS_SESSION client identifier) for this call. */
+  readonly clientIdentifier?: string;
+  /** Session audit metadata (Oracle session module) for this call. */
+  readonly module?: string;
+  /** Session audit metadata (Oracle session action) for this call. */
+  readonly action?: string;
+  /** Maximum rows returned; the adapter default applies when omitted. */
+  readonly maxRows?: number;
+  /** Per-statement timeout advertised to the queryable, in milliseconds. */
+  readonly timeoutMs?: number;
+}
+
 /**
  * What nodes see on `ctx.oracle`. Every method returns `Result`; nothing throws.
  * Binds are named (`:name`) as a `Record` — the one API divergence from
@@ -101,17 +129,17 @@ export const parseOracleReadSql = (sql: string): Result<OracleReadSql, Framework
  */
 export interface OracleCapability {
   /** All rows, each validated against the schema. */
-  query<T>(schema: z.ZodType<T>, sql: string, binds?: Record<string, unknown>): Promise<Result<T[], FrameworkError>>;
+  query<T>(schema: z.ZodType<T>, sql: string, binds?: Record<string, unknown>, options?: OracleQueryOptions): Promise<Result<T[], FrameworkError>>;
 
   /** The first row validated against the schema, or `null`; additional rows are ignored. */
-  queryOne<T>(schema: z.ZodType<T>, sql: string, binds?: Record<string, unknown>): Promise<Result<T | null, FrameworkError>>;
+  queryOne<T>(schema: z.ZodType<T>, sql: string, binds?: Record<string, unknown>, options?: OracleQueryOptions): Promise<Result<T | null, FrameworkError>>;
 
   /**
    * Escape hatch: raw rows with no schema validation — every row must be
    * narrowed before use. Prefer `query`; use this only for genuinely dynamic
    * schemas or pass-through tooling.
    */
-  queryRaw(sql: string, binds?: Record<string, unknown>): Promise<Result<unknown[], FrameworkError>>;
+  queryRaw(sql: string, binds?: Record<string, unknown>, options?: OracleQueryOptions): Promise<Result<unknown[], FrameworkError>>;
 }
 
 declare module "@fuguejs/framework" {
@@ -122,7 +150,7 @@ declare module "@fuguejs/framework" {
 }
 
 /** Credentials come from env config only — never hardcoded (FR-040) and never logged (FR-041). */
-interface OracleAdapterConfig {
+export interface OracleAdapterConfig {
   /** Easy-connect string: `HOST:PORT/SERVICE`. */
   readonly connectString: string;
   readonly user: string;
@@ -134,6 +162,16 @@ interface OracleAdapterConfig {
   readonly poolMax?: number;
   /** Per-call timeout in milliseconds; default 30000. */
   readonly callTimeout?: number;
+  /** Default: true — each query runs in `SET TRANSACTION READ ONLY`. */
+  readonly readOnlyTransaction?: boolean;
+  /** Default: 1000 rows per query; 0 removes the cap. */
+  readonly maxRows?: number;
+  /** Default session module recorded in Oracle's audit trail. */
+  readonly module?: string;
+  /** Default session action recorded in Oracle's audit trail. */
+  readonly action?: string;
+  /** Default session client identifier recorded in Oracle's audit trail. */
+  readonly clientIdentifier?: string;
 }
 
 /**
@@ -221,14 +259,29 @@ export const mapOracleError = (error: unknown, _sql: string): FrameworkError => 
   return oracleCrash(`Oracle error: ${message}`);
 };
 
+/** Options passed through to a queryable's `execute`. */
+export interface OracleExecuteOptions extends OracleQueryOptions {
+  readonly outFormat?: unknown;
+}
+
 /** The slice of a pooled `oracledb` connection the capability client uses. */
 export interface OracleQueryable {
   execute(
     sql: string,
     binds?: Record<string, unknown>,
-    opts?: { readonly outFormat?: unknown },
+    opts?: OracleExecuteOptions,
   ): Promise<{ rows?: unknown[] }>;
 }
+
+export const ORACLE_DEFAULT_MAX_ROWS = 1000;
+
+const positiveRowCap = (maxRows: number | undefined): number | undefined =>
+  maxRows === undefined || maxRows <= 0 ? undefined : Math.floor(maxRows);
+
+const cappedRows = (rows: readonly unknown[], maxRows: number | undefined): readonly unknown[] => {
+  const cap = positiveRowCap(maxRows);
+  return cap === undefined ? rows : rows.slice(0, cap);
+};
 
 const parseRow = <T,>(
   schema: z.ZodType<T>,
@@ -267,33 +320,38 @@ const validateFirstRow = <T,>(
  * Build an `OracleCapability` over an injected queryable. Exported for testing;
  * `createOracleAdapter` is the production entry point.
  */
-export const createOracleClient = (queryable: OracleQueryable): OracleCapability => {
+export const createOracleClient = (
+  queryable: OracleQueryable,
+  defaults: OracleQueryOptions = {},
+): OracleCapability => {
   // Every method goes through the read-only parse: a method that skipped it
   // would let a write statement through a read-only capability.
   const run = async <T,>(
     sql: string,
     binds: Record<string, unknown> | undefined,
+    options: OracleQueryOptions | undefined,
     project: (rows: readonly unknown[]) => Result<T, FrameworkError>,
   ): Promise<Result<T, FrameworkError>> => {
     const readSql = parseOracleReadSql(sql);
     if (!readSql.ok) return readSql;
+    const merged: OracleQueryOptions = { ...defaults, ...options };
     try {
-      const result = await queryable.execute(readSql.value, binds ?? {});
-      return project(result.rows ?? []);
+      const result = await queryable.execute(readSql.value, binds ?? {}, merged);
+      return project(cappedRows(result.rows ?? [], merged.maxRows));
     } catch (error) {
       return err(mapOracleError(error, sql));
     }
   };
 
   return {
-    query: <T,>(schema: z.ZodType<T>, sql: string, binds?: Record<string, unknown>): Promise<Result<T[], FrameworkError>> =>
-      run(sql, binds, (rows) => validateRows(schema, rows, "Row validation failed")),
+    query: <T,>(schema: z.ZodType<T>, sql: string, binds?: Record<string, unknown>, options?: OracleQueryOptions): Promise<Result<T[], FrameworkError>> =>
+      run(sql, binds, options, (rows) => validateRows(schema, rows, "Row validation failed")),
 
-    queryOne: <T,>(schema: z.ZodType<T>, sql: string, binds?: Record<string, unknown>): Promise<Result<T | null, FrameworkError>> =>
-      run(sql, binds, (rows) => validateFirstRow(schema, rows, "Row validation failed")),
+    queryOne: <T,>(schema: z.ZodType<T>, sql: string, binds?: Record<string, unknown>, options?: OracleQueryOptions): Promise<Result<T | null, FrameworkError>> =>
+      run(sql, binds, options, (rows) => validateFirstRow(schema, rows, "Row validation failed")),
 
-    queryRaw: (sql: string, binds?: Record<string, unknown>): Promise<Result<unknown[], FrameworkError>> =>
-      run(sql, binds, (rows) => ok([...rows])),
+    queryRaw: (sql: string, binds?: Record<string, unknown>, options?: OracleQueryOptions): Promise<Result<unknown[], FrameworkError>> =>
+      run(sql, binds, options, (rows) => ok([...rows])),
   };
 };
 
@@ -336,7 +394,7 @@ interface OracleConnection {
   execute(
     sql: string,
     binds?: Record<string, unknown>,
-    opts?: { readonly outFormat?: unknown },
+    opts?: { readonly outFormat?: unknown; readonly maxRows?: number; readonly timeout?: number },
   ): Promise<{ rows?: unknown[] }>;
   close(): Promise<void>;
 }
@@ -419,18 +477,62 @@ const releaseQuietly = async (conn: OracleConnection, message: string): Promise<
   }
 };
 
-/** Acquire a pooled connection, execute with OUT_FORMAT_OBJECT, always release. */
-const createPooledQueryable = (oracledb: OracleDbModule, getPool: () => Promise<OraclePool>): OracleQueryable => ({
+/** A single-quoted Oracle literal with embedded quotes doubled. */
+const oracleLiteral = (value: string): string => `'${value.slice(0, 64).replaceAll("'", "''")}'`;
+
+/** Session audit metadata and the read-only transaction statement for one query. */
+const sessionPreludeOf = (options: OracleQueryOptions): readonly string[] => {
+  const statements: string[] = [];
+  if (options.clientIdentifier !== undefined && options.clientIdentifier !== "") {
+    statements.push(`BEGIN DBMS_SESSION.SET_IDENTIFIER(${oracleLiteral(options.clientIdentifier)}); END;`);
+  }
+  if (options.module !== undefined && options.module !== "") {
+    const action = options.action === undefined || options.action === "" ? "" : ` ACTION = ${oracleLiteral(options.action)}`;
+    statements.push(`ALTER SESSION SET MODULE = ${oracleLiteral(options.module)}${action}`);
+  } else if (options.action !== undefined && options.action !== "") {
+    statements.push(`ALTER SESSION SET ACTION = ${oracleLiteral(options.action)}`);
+  }
+  return statements;
+};
+
+/** Ends a read-only transaction quietly; a failure is a warning beside the already-decided result. */
+const rollbackReadOnly = async (conn: OracleConnection): Promise<void> => {
+  try {
+    await conn.execute("ROLLBACK");
+  } catch (rollbackError) {
+    warnOracleWithoutThrowing("read-only transaction rollback failed", rollbackError);
+  }
+};
+
+/** Acquire a pooled connection, apply session policy, execute with OUT_FORMAT_OBJECT, always release. */
+const createPooledQueryable = (
+  oracledb: OracleDbModule,
+  getPool: () => Promise<OraclePool>,
+  defaults: OracleQueryOptions,
+): OracleQueryable => ({
   execute: async (sql, binds, opts) => {
+    const effective: OracleQueryOptions = { ...defaults, ...opts };
     const pool = await getPool();
     const conn = await pool.getConnection();
+    let inReadOnly = false;
     try {
+      for (const statement of sessionPreludeOf(effective)) {
+        await conn.execute(statement);
+      }
+      if (effective.readOnlyTransaction !== false) {
+        await conn.execute("SET TRANSACTION READ ONLY");
+        inReadOnly = true;
+      }
       const result = await conn.execute(sql, binds ?? {}, {
         outFormat: opts?.outFormat ?? oracledb.OUT_FORMAT_OBJECT,
+        ...(effective.maxRows !== undefined && effective.maxRows > 0 ? { maxRows: effective.maxRows } : {}),
+        ...(effective.timeoutMs !== undefined && effective.timeoutMs > 0 ? { timeout: effective.timeoutMs } : {}),
       });
+      if (inReadOnly) await rollbackReadOnly(conn);
       await releaseQuietly(conn, "query succeeded but connection release failed");
       return result;
     } catch (e) {
+      if (inReadOnly) await rollbackReadOnly(conn);
       await releaseQuietly(conn, "query failed and connection release also failed; preserving statement error");
       throw e;
     }
@@ -489,11 +591,18 @@ export const createOracleAdapter = (config: OracleAdapterConfig): CapabilityHand
   const oracledb = requireModule("oracledb") as OracleDbModule;
 
   const { getPool, closePool } = createPoolLifecycle(oracledb, config);
-  const queryable = createPooledQueryable(oracledb, getPool);
+  const defaults: OracleQueryOptions = {
+    readOnlyTransaction: config.readOnlyTransaction ?? true,
+    maxRows: config.maxRows ?? ORACLE_DEFAULT_MAX_ROWS,
+    ...(config.module !== undefined ? { module: config.module } : {}),
+    ...(config.action !== undefined ? { action: config.action } : {}),
+    ...(config.clientIdentifier !== undefined ? { clientIdentifier: config.clientIdentifier } : {}),
+  };
+  const queryable = createPooledQueryable(oracledb, getPool, defaults);
 
   return {
     name: "oracle",
-    client: createOracleClient(queryable),
+    client: createOracleClient(queryable, defaults),
     connect: () => validateConnectivity(oracledb, getPool),
     close: closePool,
     healthCheck: () => healthCheckWithTimeout(queryable, HEALTH_CHECK_TIMEOUT_MS),
@@ -593,14 +702,14 @@ export const createFakeOracleCapability = (
   };
 
   const client: OracleCapability = {
-    query: <T,>(schema: z.ZodType<T>, sql: string, _binds?: Record<string, unknown>): Promise<Result<T[], FrameworkError>> =>
-      run(sql, (rows) => validateRows(schema, rows, "Fake row validation")),
+    query: <T,>(schema: z.ZodType<T>, sql: string, _binds?: Record<string, unknown>, options?: OracleQueryOptions): Promise<Result<T[], FrameworkError>> =>
+      run(sql, (rows) => validateRows(schema, cappedRows(rows, options?.maxRows), "Fake row validation")),
 
     queryOne: <T,>(schema: z.ZodType<T>, sql: string, _binds?: Record<string, unknown>): Promise<Result<T | null, FrameworkError>> =>
       run(sql, (rows) => validateFirstRow(schema, rows, "Fake row validation")),
 
-    queryRaw: (sql: string, _binds?: Record<string, unknown>): Promise<Result<unknown[], FrameworkError>> =>
-      run(sql, (rows) => ok(rows)),
+    queryRaw: (sql: string, _binds?: Record<string, unknown>, options?: OracleQueryOptions): Promise<Result<unknown[], FrameworkError>> =>
+      run(sql, (rows) => ok([...cappedRows(rows, options?.maxRows)])),
   };
 
   return { name: "oracle", client };

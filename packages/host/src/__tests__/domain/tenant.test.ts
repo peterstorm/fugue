@@ -36,6 +36,7 @@ import { initiatorOf } from "../fixtures/delegation-fixtures.js";
 const registryOf = (entries: Record<string, Tenant>): TenantRegistryView => ({
   tenantForTeam: (team) =>
     Object.prototype.hasOwnProperty.call(entries, team) ? entries[team] : undefined,
+  tenants: () => Object.values(entries),
 });
 
 const mkTenant = (id: string, team: string): Tenant =>
@@ -243,13 +244,50 @@ describe("resolveTenant", () => {
     if (isErr(r)) expect(r.error.kind).toBe("tenant-unknown");
   });
 
-  it("returns tenant-unknown for a user identity (resolved from run target, not identity)", () => {
+  it("resolves a user whose teams claim names exactly one active tenant", () => {
     const r = resolveTenant(userIdentity(["acme"]), registry);
+    expect(isOk(r)).toBe(true);
+    if (isOk(r)) expect(r.value.id).toBe("acme" as TenantId);
+  });
+
+  it("returns tenant-unknown for a user whose teams match no active tenant", () => {
+    const r = resolveTenant(userIdentity(["other"]), registry);
     expect(isErr(r)).toBe(true);
     if (isErr(r)) expect(r.error.kind).toBe("tenant-unknown");
   });
 
-  it("NON-LEAKAGE (FR-040): unknown-team, admin, and user all yield the SAME error shape", () => {
+  it("returns tenant-unknown when a user's teams span several active tenants", () => {
+    const multi = registryOf({ acme, beta: mkTenant("beta", "beta") });
+    const r = resolveTenant(userIdentity(["acme", "beta"]), multi);
+    expect(isErr(r)).toBe(true);
+    if (isErr(r)) expect(r.error.kind).toBe("tenant-unknown");
+  });
+
+  it("resolves a multi-team user by the tenant's unique frontend client id (`azp`)", () => {
+    const beta = mkTenant("beta", "beta");
+    const view: TenantRegistryView = {
+      tenantForTeam: (team) => (team === "acme" ? acme : team === "beta" ? beta : undefined),
+      tenants: () => [acme, beta],
+      tenantForClientId: (clientId) => (clientId === "frontend-beta" ? beta : undefined),
+    };
+    const user = { ...userIdentity(["acme", "beta"]), azp: "frontend-beta" };
+    const r = resolveTenant(user, view);
+    expect(isOk(r)).toBe(true);
+    if (isOk(r)) expect(r.value.id).toBe("beta" as TenantId);
+  });
+
+  it("resolves a multi-team user by the run's owning tenant target, refusing a team the user does not admit", () => {
+    const beta = mkTenant("beta", "beta");
+    const multi = registryOf({ acme, beta });
+    const target = resolveTenant(userIdentity(["acme", "beta"]), multi, beta);
+    expect(isOk(target)).toBe(true);
+    if (isOk(target)) expect(target.value.id).toBe("beta" as TenantId);
+    const refused = resolveTenant(userIdentity(["acme"]), multi, beta);
+    expect(isErr(refused)).toBe(true);
+    if (isErr(refused)) expect(refused.error.kind).toBe("tenant-unknown");
+  });
+
+  it("NON-LEAKAGE (FR-040): unknown-team, admin, and user matching no tenant all yield the SAME error shape", () => {
     const errors = [
       resolveTenant(teamIdentity("ghost"), registry),
       resolveTenant(adminIdentity, registry),
@@ -269,6 +307,27 @@ describe("resolveTenant", () => {
     const r = resolveTenant(teamIdentity("toString"), registry);
     expect(isErr(r)).toBe(true);
     if (isErr(r)) expect(r.error.kind).toBe("tenant-unknown");
+  });
+
+  it("property: a user's tenant resolves iff exactly one active tenant's team is admitted", async () => {
+    await fc.assert(
+      fc.property(
+        fc.uniqueArray(fc.stringMatching(/^[a-z][a-z0-9_-]{0,20}$/), { minLength: 1, maxLength: 6 }),
+        fc.uniqueArray(fc.stringMatching(/^[a-z][a-z0-9_-]{0,20}$/), { maxLength: 6 }),
+        (tenants, allowed) => {
+          const reg = registryOf(Object.fromEntries(tenants.map((t) => [t, mkTenant(t, t)])));
+          const r = resolveTenant(userIdentity(allowed), reg);
+          const matched = tenants.filter((t) => allowed.includes(t));
+          if (matched.length === 1) {
+            expect(isOk(r)).toBe(true);
+            if (isOk(r)) expect<string>(r.value.team).toBe(matched[0]!);
+          } else {
+            expect(isErr(r)).toBe(true);
+            if (isErr(r)) expect(r.error).toEqual({ kind: "tenant-unknown" });
+          }
+        },
+      ),
+    );
   });
 
   it("property: a resolved Tenant ALWAYS maps to a registered id, and to the caller's own team", async () => {

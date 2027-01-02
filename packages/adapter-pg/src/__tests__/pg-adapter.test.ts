@@ -9,7 +9,8 @@
 
 import { describe, it, expect } from "bun:test";
 import { z } from "zod";
-import { isOk, isErr } from "@fuguejs/framework";
+import { isOk, isErr, ok, nodeId } from "@fuguejs/framework";
+import type { FrameworkError } from "@fuguejs/framework";
 import {
   createFakePgCapability,
   createPgAdapter,
@@ -17,7 +18,7 @@ import {
   mapPgError,
   healthCheckWithTimeout,
 } from "../index.js";
-import type { PgCapability, PgQueryable } from "../index.js";
+import type { PgCapability, PgConnection, PgPool, PgQueryable } from "../index.js";
 import { startPgWireServer } from "./support/pg-wire-server.js";
 
 const UserSchema = z.object({
@@ -364,6 +365,85 @@ describe("@fuguejs/pg — createPgClient (real client, fake pool)", () => {
   });
 });
 
+describe("@fuguejs/pg — transactions", () => {
+  const recordingPool = (opts: { failOn?: string } = {}) => {
+    const seen: string[] = [];
+    let releases = 0;
+    let releaseError: Error | boolean | undefined;
+    const conn: PgConnection = {
+      query: async (sql: string) => {
+        seen.push(sql);
+        if (opts.failOn !== undefined && sql === opts.failOn) throw pgError("08006", `failed ${sql}`);
+        return { rows: sql === "SELECT * FROM users" ? [{ id: "1", name: "Alice", email: "alice@example.com" }] : [], rowCount: 0 };
+      },
+      release: (error?: Error | boolean) => { releases += 1; releaseError = error; },
+    };
+    const pool: PgPool = {
+      query: async () => ({ rows: [], rowCount: 0 }),
+      connect: async () => conn,
+    };
+    return { pool, seen, releases: () => releases, releaseError: () => releaseError };
+  };
+
+  it("commits when the work returns Ok and releases the connection", async () => {
+    const p = recordingPool();
+    const client = createPgClient(p.pool);
+    const result = await client.transaction(async (tx) => tx.query(UserSchema, "SELECT * FROM users"));
+    expect(isOk(result)).toBe(true);
+    if (result.ok) expect(result.value).toHaveLength(1);
+    expect(p.seen).toEqual(["BEGIN", "SELECT * FROM users", "COMMIT"]);
+    expect(p.releases()).toBe(1);
+  });
+
+  it("rolls back when the work returns Err and preserves that error", async () => {
+    const p = recordingPool();
+    const client = createPgClient(p.pool);
+    const failure = pgCrashTestError();
+    const result = await client.transaction(async () => ({ ok: false as const, error: failure }));
+    expect(result).toEqual({ ok: false, error: failure });
+    expect(p.seen).toEqual(["BEGIN", "ROLLBACK"]);
+    expect(p.releases()).toBe(1);
+  });
+
+  it("rolls back and maps a thrown callback failure", async () => {
+    const p = recordingPool();
+    const client = createPgClient(p.pool);
+    const result = await client.transaction(async () => { throw pgError("23505", "duplicate key"); });
+    expect(isErr(result)).toBe(true);
+    if (!result.ok) expect(result.error.kind).toBe("node-crash");
+    expect(p.seen).toEqual(["BEGIN", "ROLLBACK"]);
+    expect(p.releases()).toBe(1);
+  });
+
+  it("maps a failure to begin or commit and releases the connection", async () => {
+    const begin = recordingPool({ failOn: "BEGIN" });
+    const begun = await createPgClient(begin.pool).transaction(async (tx) => tx.queryRaw("SELECT 1"));
+    expect(isErr(begun)).toBe(true);
+    if (!begun.ok) expect(begun.error.kind).toBe("transient");
+    expect(begin.releases()).toBe(1);
+
+    const commit = recordingPool({ failOn: "COMMIT" });
+    const committed = await createPgClient(commit.pool).transaction(async (tx) => tx.queryRaw("SELECT 1"));
+    expect(isErr(committed)).toBe(true);
+    if (!committed.ok) expect(committed.error.kind).toBe("transient");
+    expect(commit.releases()).toBe(1);
+    expect(commit.releaseError()).toBe(true);
+  });
+
+  it("fails closed when the pool cannot check out a connection", async () => {
+    const result = await createPgClient(poolWithRows([])).transaction(async () => ok(1));
+    expect(isErr(result)).toBe(true);
+    if (!result.ok) expect(result.error.kind).toBe("node-crash");
+  });
+});
+
+const pgCrashTestError = (): FrameworkError => ({
+  kind: "node-crash",
+  nodeId: nodeId("pg-test"),
+  message: "work refused",
+  retriability: "non-retriable",
+});
+
 describe("@fuguejs/pg — healthCheckWithTimeout", () => {
   it("healthy pool → Ok", async () => {
     const result = await healthCheckWithTimeout(poolWithRows([{ "?column?": 1 }]), 1_000);
@@ -423,6 +503,17 @@ describe("@fuguejs/pg — createPgAdapter (real driver)", () => {
     expect(output).toContain("[pg] idle connection lost: terminating connection");
     expect(output).not.toContain("zqpwdzq");
     expect(child.exitCode).toBe(0);
+  });
+
+  it("lazy adapter has no boot probe and tolerates an unreachable server", async () => {
+    const server = await startPgWireServer("answer");
+    const port = server.port;
+    await server.stop();
+    const handle = createPgAdapter({ connectionString: `postgres://u:p@127.0.0.1:${port}/d`, lazy: true, connectionTimeoutMs: 200 });
+    expect(handle.connect).toBeUndefined();
+    const healthy = await handle.healthCheck?.();
+    expect(healthy?.ok).toBe(false);
+    await handle.close?.();
   });
 
   it("connect rejects when the server shuts down during the probe", async () => {

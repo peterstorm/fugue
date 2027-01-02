@@ -110,7 +110,8 @@ as the person who acted; authorization and duplicate checks still use the token'
 
 The Teams card and the review page offer approve and reject only. To approve an edited
 output or to send the run back to another node, use this endpoint: both need more than a
-button can carry, and an edited output is checked against the node's schema.
+button can carry, and an edited output is checked against the node's schema. A gate that
+declares `readOnlyFields` refuses any edit that changes one of them, naming the field and node.
 
 Add the `nodeId` and `opening` that `GET /runs/:runId/review` answered, to say which review
 the decision was made on:
@@ -132,7 +133,7 @@ gate, and with neither to the current gate.
 | `TEAMS_WEBHOOK_URL` | webhook transport | Incoming Webhook (Workflows) URL |
 | `TEAMS_WEBHOOK_TEAM` | webhook transport | The one owning team this channel posts for; another team's cards are refused. Required with `TEAMS_WEBHOOK_URL` |
 | `HITL_APPROVAL_BASE_URL` | webhook transport | Public host URL for the card's deep-link to the run's review endpoint (`<base>/runs/<id>/review`; a re-authorization or failure notice links to `<base>/runs/<id>`); approval is `POST <base>/runs/<id>/approve` |
-| `REVIEW_PAGE_CLIENT_ID` | optional | The realm client of the [review page](#the-review-page). Requires `REALM_JWT_ISSUER` and `HITL_APPROVAL_BASE_URL`, both https (http only on localhost). Single-tenant hosts only |
+| `REVIEW_PAGE_CLIENT_ID` | optional | The realm client of the [review page](#the-review-page). Requires `REALM_JWT_ISSUER` and `HITL_APPROVAL_BASE_URL`, both https (http only on localhost). On a multi-tenant host the supervisor serves it before authentication |
 | `BOT_APP_ID` | bot transport | Azure Bot / Entra app (client) id |
 | `BOT_APP_CERTIFICATE_PATH` | bot transport, or the password | PEM file with the bot's certificate and its private key (ADR-0127). Read at every sign-in |
 | `BOT_APP_PASSWORD` | bot transport, or the certificate | Bot app client secret |
@@ -145,7 +146,10 @@ gate, and with neither to the current gate.
 | `HITL_WORKER_CONCURRENCY` | optional | Concurrent run slices (default 4) |
 
 Setting any HITL transport also requires Redis (already a host dependency) and
-constructs a BullMQ queue backend over `REDIS_URL`.
+constructs the tenant's wakeup queue over Redis. Each durable execution slice is admitted
+through the same global and per-DAG concurrency limit and circuit breaker as a synchronous
+run; when a limit is full or the breaker is open, the run is deferred and re-enqueued with a
+delay instead of failing.
 
 ## The review page
 
@@ -158,9 +162,14 @@ and a Review button on the bot's card.
 The page calls the `/runs` routes with the reviewer's own token, so the same checks
 and audit records apply. It keeps the token in memory only.
 
-**It works on a single-tenant host only.** The multi-tenant supervisor finds the tenant
-from a team token and routes no signed-in user, so it refuses to boot with
-`REVIEW_PAGE_CLIENT_ID` set.
+**It works on a multi-tenant host too.** The supervisor serves the same static page before
+authentication. The page's `/runs/:runId` reads and decisions carry the reviewer's token;
+the supervisor finds the run's owning tenant by its run record, and only when the token's
+`teams` claim admits that tenant's team. Non-run routes such as `/dags` and `/reviews` need
+a unique tenant frontend client id (`keycloakClientMapping.clientId` equal to `azp`) or one
+matching team; an ambiguous user gets the non-leaking 404. See
+[multi-tenant deployment](./multi-tenant-deployment.md#signed-in-users-and-the-review-page) and
+[`auth.md`](./auth.md#multi-tenant-signed-in-users).
 
 **Who may review here is decided by the token's `teams` claim**, not by
 `HITL_APPROVER_GROUPS` or `HITL_APPROVER_TEAMS`, which only cover the buttons in Teams.

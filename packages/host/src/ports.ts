@@ -21,6 +21,7 @@ import type { HostError } from "./domain/host-error.js";
 import type { DagRegistration } from "./domain/dag-registration.js";
 import type { ContentFilter } from "@fuguejs/framework";
 import type { TeamTokenShaped, TokenGrant } from "./domain/auth.js";
+import type { Tenant } from "./domain/tenant.js";
 import type { DigestCensus, TokenDigest, TokenDigestPosture } from "./domain/token-digest.js";
 
 export type LogPort = {
@@ -220,6 +221,15 @@ export type HitlRedisPort = Pick<
 
 export type RedisConnectivityPort = {
   readonly ping: () => Promise<Result<void, HostError>>;
+}
+
+/**
+ * Finds the active tenant whose run store owns a run id, for routing a signed-in
+ * user's `/runs/:runId…` request to that run's tenant. `undefined` means no
+ * active tenant holds the run; an infrastructure failure is an Err.
+ */
+export type RunTenantPort = {
+  readonly tenantOfRun: (runId: string) => Promise<Result<Tenant | undefined, HostError>>;
 }
 
 /**

@@ -7,7 +7,7 @@
 
 import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
-import { isRunStartingRequest, routeRequest, workerSocketForTenant } from "../../supervisor/routing.js";
+import { isRunStartingRequest, routeRequest, runIdInPath, workerSocketForTenant } from "../../supervisor/routing.js";
 import type { AdmissionDecision, WorkerPresence } from "../../supervisor/routing.js";
 import { markTenant } from "../../domain/tenant.js";
 import type { Tenant } from "../../domain/tenant.js";
@@ -97,6 +97,22 @@ describe("isRunStartingRequest — only run-starting POSTs take the admission ga
     ["DELETE", "/dags/acme/run", false],
   ] as const)("%s %s → %s", (method, path, expected) => {
     expect(isRunStartingRequest(req(method, path))).toBe(expected);
+  });
+});
+
+describe("runIdInPath", () => {
+  it.each([
+    ["/runs/r1", "r1"],
+    ["/runs/r1/review", "r1"],
+    ["/runs/r1/approve", "r1"],
+    ["/runs/run%3A1/review", "run:1"],
+    ["/runs/", undefined],
+    ["/runs", undefined],
+    ["/dags/r1/run", undefined],
+    ["/reviews", undefined],
+    ["/runs/%E0%A4%A/review", undefined],
+  ] as const)("%s → %s", (pathname, expected) => {
+    expect(runIdInPath(pathname)).toBe(expected);
   });
 });
 

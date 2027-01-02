@@ -51,11 +51,6 @@ describe("realmIssuerIssues", () => {
   });
 });
 
-const ONE_TENANT: ConfigIssue = {
-  field: "REVIEW_PAGE_CLIENT_ID",
-  message: "the review page works on a single-tenant host only: a multi-tenant host routes no signed-in user to a tenant (ADR-0124)",
-};
-
 describe("reviewPageIssues (ADR-0124)", () => {
   const ISSUER = "https://kc.example/realms/r";
   const BASE = "https://fugue.example";
@@ -73,7 +68,7 @@ describe("reviewPageIssues (ADR-0124)", () => {
     ["an address in clear, named to look local", { TENANT_ID: undefined, REVIEW_PAGE_CLIENT_ID: "page", REALM_JWT_ISSUER: ISSUER, HITL_APPROVAL_BASE_URL: "http://localhost.example" }, [insecure("HITL_APPROVAL_BASE_URL")]],
     ["an address with a query", { TENANT_ID: undefined, REVIEW_PAGE_CLIENT_ID: "page", REALM_JWT_ISSUER: ISSUER, HITL_APPROVAL_BASE_URL: `${BASE}/?x=1` }, [insecure("HITL_APPROVAL_BASE_URL")]],
     ["a realm with a fragment", { TENANT_ID: undefined, REVIEW_PAGE_CLIENT_ID: "page", REALM_JWT_ISSUER: `${ISSUER}#`, HITL_APPROVAL_BASE_URL: BASE }, [insecure("REALM_JWT_ISSUER")]],
-    ["a page on a tenant's worker", { TENANT_ID: "acme", REVIEW_PAGE_CLIENT_ID: "page", REALM_JWT_ISSUER: ISSUER, HITL_APPROVAL_BASE_URL: BASE }, [ONE_TENANT]],
+    ["a page on a tenant's worker", { TENANT_ID: "acme", REVIEW_PAGE_CLIENT_ID: "page", REALM_JWT_ISSUER: ISSUER, HITL_APPROVAL_BASE_URL: BASE }, []],
     ["a tenant's worker with no page", { TENANT_ID: "acme", REVIEW_PAGE_CLIENT_ID: undefined, REALM_JWT_ISSUER: ISSUER, HITL_APPROVAL_BASE_URL: BASE }, []],
   ] as const)("%s", (_case, fields, issues) => {
     expect(reviewPageIssues(fields)).toEqual(issues);
@@ -84,9 +79,9 @@ describe("parseSupervisorConfig (ADR-0124)", () => {
   const ENV = { DAGS_REPO_URL: "https://example.com/dags.git", REDIS_URL: "redis://localhost:6379", ADMIN_TOKEN: "0123456789abcdef-admin-token", LLM_PROVIDER: "openai", OPENAI_API_KEY: "sk-test" };
   const PAGE = { REVIEW_PAGE_CLIENT_ID: "page", REALM_JWT_ISSUER: "https://kc.example/realms/r", HITL_APPROVAL_BASE_URL: "https://fugue.example" };
 
-  it("refuses the review page, which the host's own config accepts: the supervisor would refuse its every request", () => {
+  it("accepts the review page, which the supervisor now serves before authentication for every tenant", () => {
     expect(parseHostConfig({ ...ENV, ...PAGE }).ok).toBe(true);
-    expect(parseSupervisorConfig({ ...ENV, ...PAGE })).toEqual({ ok: false, error: { kind: "config-invalid", message: `${ONE_TENANT.field}: ${ONE_TENANT.message}` } });
+    expect(parseSupervisorConfig({ ...ENV, ...PAGE })).toEqual({ ok: true, value: expect.objectContaining({ REVIEW_PAGE_CLIENT_ID: "page" }) });
   });
 
   it("is the host's config otherwise, refusals included", () => {
@@ -176,7 +171,6 @@ describe("HostConfigSchema — the checks' issues in HOST_CONFIG_CHECKS order", 
       // One break per check, listed in the REVERSE of HOST_CONFIG_CHECKS order,
       // so the env's own key order cannot stand in for the checks' order.
       TENANT_ID: "acme",
-      REVIEW_PAGE_CLIENT_ID: "page",
       REALM_JWKS_URL: "https://kc/certs",
       BOT_APP_ID: A_BOT,
       TEAMS_WEBHOOK_URL: "https://hook.example/x",
@@ -206,7 +200,6 @@ describe("HostConfigSchema — the checks' issues in HOST_CONFIG_CHECKS order", 
       "BOT_APP_PASSWORD",
       "TEAMS_WEBHOOK_TEAM",
       "REALM_JWKS_URL",
-      "REVIEW_PAGE_CLIENT_ID",
       "FUGUE_SECRETS_REF",
     ]);
   });

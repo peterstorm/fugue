@@ -12,6 +12,7 @@ import { decideRoute } from "./routing.js";
 import { expandActive, seedInitialActiveSet } from "../shared/topology.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 import { waveIndexByNodeId, waveIndexOf } from "./wave-resolution.js";
+import { changedReadOnlyField } from "./human-edit.js";
 
 type RerouteResult =
   | { readonly kind: "ok"; readonly activeSet: ReadonlySet<NodeId> }
@@ -138,6 +139,17 @@ const computeEditRouting = (
         kind: "validation",
         nodeId,
         message: `approve-with-edit output failed schema for node '${nodeId}': ${outputCheck.error.message}`,
+      },
+    };
+  }
+  const changed = changedReadOnlyField(nodeDef.humanReview?.readOnlyFields, machineCtx.outputs.get(nodeId), newOutput);
+  if (changed !== undefined) {
+    return {
+      kind: "err",
+      error: {
+        kind: "validation",
+        nodeId,
+        message: `approve-with-edit cannot change read-only field '${changed}' for node '${nodeId}'`,
       },
     };
   }

@@ -20,6 +20,7 @@ import type { Registry } from "./domain/registry.js";
 import { initConcurrency, reconcileDagLimits } from "./domain/concurrency.js";
 import type { CircuitState } from "./domain/circuit-breaker.js";
 import { initCircuit } from "./domain/circuit-breaker.js";
+import type { CircuitPort } from "./domain/circuit-guard.js";
 import type { GitPort } from "./ports.js";
 import type { ModuleLoaderPort } from "./ports.js";
 import type { SharedInfra } from "./ports.js";
@@ -679,6 +680,11 @@ const buildRealmJwtDeps = (config: HostConfig): RealmJwtDeps | undefined =>
       }
     : undefined;
 
+const circuitPortOf = (runtime: HostRuntime): CircuitPort => ({
+  get: (id) => runtime.circuitBreakers.get(id) ?? initCircuit(Date.now()),
+  set: (id, s) => { runtime.circuitBreakers.set(id, s); },
+});
+
 /**
  * The host's one router composition, exported so the acceptance host crosses it
  * rather than a drifting copy. The token store is bound to `routedTenant`, so
@@ -704,10 +710,7 @@ export const buildRouterDeps = (
     failedAuditWrites: runtime.audit.failedWrites,
     getConcurrency: runtime.concurrency.get,
     setConcurrency: runtime.concurrency.set,
-    circuit: {
-      get: (id) => runtime.circuitBreakers.get(id) ?? initCircuit(Date.now()),
-      set: (id, s) => { runtime.circuitBreakers.set(id, s); },
-    },
+    circuit: circuitPortOf(runtime),
     // The same wiring instance the HITL composition holds.
     admitRunAuthority: wiring.admitRunAuthority,
     runAuthority: wiring.lifecycle,
@@ -1277,6 +1280,25 @@ const bootDeclarativeTeamTokens = async (deps: HostDeps, routedTenant: TenantId)
   return seeded;
 };
 
+const wireHostHitl = (
+  deps: HostDeps,
+  runtime: HostRuntime,
+  routedTenant: TenantId,
+  runAuthority: RunAuthorityWiring,
+): Promise<HitlWiring> =>
+  wireHitlRunEngine({
+    config: deps.config,
+    sharedInfra: deps.sharedInfra,
+    routedTenant,
+    logger: deps.logger,
+    runAuthority,
+    queueBackend: deps.queueBackend,
+    getHostState: runtime.hostState.get,
+    audit: runtime.audit.log,
+    concurrency: { get: runtime.concurrency.get, set: runtime.concurrency.set },
+    circuit: circuitPortOf(runtime),
+  });
+
 /**
  * Boot order: review settings → startup → team tokens → catalog → run-authority
  * wiring → capabilities → ready → HITL → router → server → sync loop → Redis
@@ -1310,16 +1332,7 @@ export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, H
 
   foldRegistryConcurrency(runtime.concurrency, registry);
 
-  const hitl = await wireHitlRunEngine({
-    config,
-    sharedInfra,
-    routedTenant,
-    logger,
-    runAuthority: wiring.value,
-    queueBackend: deps.queueBackend,
-    getHostState: runtime.hostState.get,
-    audit: runtime.audit.log,
-  });
+  const hitl = await wireHostHitl(deps, runtime, routedTenant, wiring.value);
   if (hitl.kind === "enabled") resources.hitl.set(hitl.engine);
 
   const getCapabilities = (): readonly CapabilityHandle[] => resources.capabilities.peek() ?? [];

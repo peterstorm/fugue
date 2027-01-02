@@ -450,7 +450,9 @@ const setInMemoryStatus = async (
   return ok(undefined);
 };
 
-const runKey = (tenant: TenantId, runId: RunId): string => `fugue:${tenant}:hitl:run:${runId}`;
+/** The run record's Redis key; the supervisor's run-owner lookup reads the same key. */
+export const runRecordKey = (tenant: TenantId, runId: RunId): string => `fugue:${tenant}:hitl:run:${runId}`;
+const runKey = runRecordKey;
 const ckptKey = (tenant: TenantId, runId: RunId): string => `fugue:${tenant}:hitl:ckpt:${runId}`;
 const executionKey = (tenant: TenantId, runId: RunId): string => `fugue:${tenant}:hitl:exec:${runId}`;
 /**

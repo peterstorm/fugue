@@ -15,6 +15,7 @@ import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
 import type { AwaitingReauthorizationStatus, RecordVersion, Reestablished } from "../domain/delegated-custody-contract.js";
 import type { BoundAuthority, EntraObjectId } from "../domain/run-authority-contract.js";
+import type { BotTokenUnavailable } from "@fuguejs/teams-bot";
 import type { TeamsApprover } from "../domain/auth.js";
 import type {
   CheckpointEnvelope,
@@ -205,13 +206,13 @@ export type RunCancelOutcome =
  * carries only the id.
  */
 export interface RunQueuePort {
-  enqueue(runId: RunId): Promise<Result<void, HostError>>;
+  enqueue(runId: RunId, opts?: { readonly delayMs?: number }): Promise<Result<void, HostError>>;
   /** Whether a worker of any host holds the run's lease now. A worker that died holds it until it expires. */
   isHeld(runId: RunId): Promise<Result<boolean, HostError>>;
 }
 
 /** The bot's app got no token; `reason` holds no credential and none of the endpoint's text. */
-export type BotTokenUnavailable = { readonly kind: "bot-token-unavailable"; readonly reason: string };
+export type { BotTokenUnavailable } from "@fuguejs/teams-bot";
 
 /** Why nobody could say whether a clicker is an approver; none carries a token or the directory's text. */
 export type ApproverUnchecked =

@@ -34,7 +34,29 @@ export interface HumanReviewConfig<O = unknown> {
    * The whole output stays reachable beside the text.
    */
   readonly show?: (output: O) => string;
+  /**
+   * Top-level output fields an `approve-with-edit` may not change (for example
+   * an account manager, call date, or a flag an upstream node decided).
+   */
+  readonly readOnlyFields?: readonly string[];
 }
+
+/** The gate's read-only field list as stored: trimmed, non-empty, deduplicated. */
+const readOnlyFieldsOf = (nodeId: string, fields: readonly string[] | undefined): Pick<NodeHumanReviewConfig, "readOnlyFields"> => {
+  if (fields === undefined) return {};
+  if (!Array.isArray(fields)) {
+    throw new Error(`human-review readOnlyFields must be an array of top-level field names (node '${nodeId}')`);
+  }
+  const cleaned: string[] = [];
+  for (const field of fields) {
+    if (typeof field !== "string" || field.trim() === "") {
+      throw new Error(`human-review readOnlyFields must contain only non-empty field names (node '${nodeId}')`);
+    }
+    const name = field.trim();
+    if (!cleaned.includes(name)) cleaned.push(name);
+  }
+  return cleaned.length === 0 ? {} : { readOnlyFields: cleaned };
+};
 
 /** The deadline as a gate stores it. Throws on one that no reviewer could be held to. */
 const deadlineOf = <O>(nodeId: string, { decideWithinMs }: HumanReviewConfig<O>): Pick<NodeHumanReviewConfig, "decideWithinMs"> => {
@@ -80,7 +102,15 @@ export const withHumanReview = <N extends DagDef["nodes"][number]>(
       `node '${node.id}' already carries a human-review gate (prompt '${node.humanReview.prompt}'): a node can be gated at most once — re-gating would silently drop the first prompt`,
     );
   }
-  return { ...node, humanReview: { prompt, ...deadlineOf(node.id, config), ...showOf(node.id, config.show) } };
+  return {
+    ...node,
+    humanReview: {
+      prompt,
+      ...deadlineOf(node.id, config),
+      ...showOf(node.id, config.show),
+      ...readOnlyFieldsOf(node.id, config.readOnlyFields),
+    },
+  };
 };
 
 export interface HumanReviewNodeConfig<T> extends HumanReviewConfig<T> {

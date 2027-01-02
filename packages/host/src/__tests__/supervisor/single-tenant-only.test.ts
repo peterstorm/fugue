@@ -1,14 +1,9 @@
-/** The real supervisor process, booted with what only a single-tenant host can serve (ADR-0124, ADR-0138). */
+/** The real supervisor process, booted with what only a single-tenant host can serve (ADR-0138). */
 
 import { describe, expect, it } from "bun:test";
 
 describe("the multi-tenant supervisor", () => {
   it.each([
-    [
-      "the review page",
-      { REVIEW_PAGE_CLIENT_ID: "review-page", REALM_JWT_ISSUER: "https://kc.example/realms/r", HITL_APPROVAL_BASE_URL: "https://fugue.example" },
-      "REVIEW_PAGE_CLIENT_ID: the review page works on a single-tenant host only",
-    ],
     [
       "reviews in Telegram",
       { HITL_TELEGRAM_BOT_TOKEN: "123:AAsecret", HITL_TELEGRAM_CHATS: '{"sales": 42}', HITL_TELEGRAM_APPROVERS: '{"7": ["sales"]}' },

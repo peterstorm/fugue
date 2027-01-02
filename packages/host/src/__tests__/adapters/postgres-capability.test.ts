@@ -18,9 +18,15 @@ const configsPassedFor = (overrides: Parameters<typeof makeConfig>[0]): readonly
 };
 
 describe("buildPostgresCapability", () => {
-  it("passes the whole URL to the driver, and a pool size only when set", () => {
-    expect(configsPassedFor({ POSTGRES_URL })).toEqual([{ connectionString: POSTGRES_URL }]);
-    expect(configsPassedFor({ POSTGRES_URL, POSTGRES_POOL_MAX: "3" })).toEqual([{ connectionString: POSTGRES_URL, poolSize: 3 }]);
+  it("passes the whole URL lazily to the driver, and a pool size only when set", () => {
+    expect(configsPassedFor({ POSTGRES_URL })).toEqual([{ connectionString: POSTGRES_URL, lazy: true }]);
+    expect(configsPassedFor({ POSTGRES_URL, POSTGRES_POOL_MAX: "3" })).toEqual([{ connectionString: POSTGRES_URL, poolSize: 3, lazy: true }]);
+  });
+
+  it("never lets an unreachable database refuse host boot", async () => {
+    const handle = buildPostgresCapability(makeConfig({ POSTGRES_URL }));
+    expect(handle?.connect).toBeUndefined();
+    await handle?.close?.();
   });
 
   it("builds nothing when POSTGRES_URL is unset", () => {

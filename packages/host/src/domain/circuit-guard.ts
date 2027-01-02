@@ -36,6 +36,16 @@ export const DEFAULT_CIRCUIT_CONFIG: CircuitConfig = {
   windowMs: DEFAULTS.windowMs,
 };
 
+/** A DAG's circuit override merged field by field over the host default. */
+export const effectiveCircuitConfig = (
+  override: { readonly failureThreshold?: number | undefined; readonly resetTimeoutMs?: number | undefined } | undefined,
+  host: CircuitConfig,
+): CircuitConfig => ({
+  threshold: override?.failureThreshold ?? host.threshold,
+  windowMs: host.windowMs,
+  cooldownMs: override?.resetTimeoutMs ?? host.cooldownMs,
+});
+
 // ── CircuitPermit Token ────────────────────────────────────────────────────
 
 declare const __circuitPermitBrand: unique symbol;
