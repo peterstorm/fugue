@@ -10,16 +10,17 @@
 // they are backend contract, not filesystem mechanics.
 //
 // Composite addressing (ADR-0075) MOVED HERE in F1 PR-A. It used to live only
-// in `file-checkpointer.test.ts` because F6's FR-023 required Redis and
+// in `file-checkpointer-metadata.test.ts` because F6's FR-023 required Redis and
 // in-memory to ignore composite options, so a shared expectation would have
 // been a fake carve-out. All three backends now honor the address, which makes
 // it port contract — and the suite is where contract belongs, so a fourth
 // backend cannot ship indexed fan-out that silently overwrites itself.
 //
 // Deliberate division: filesystem atomicity (rename/tmp) stays in
-// `file-checkpointer.test.ts`, a property of that adapter, not of the port.
-// The file backend's richer composite cases (digest filenames, the full
-// namespace/index/attempt permutation table) also stay there.
+// `file-checkpointer-containment.test.ts`, a property of that adapter, not of
+// the port. The file backend's richer composite cases (digest filenames, the
+// full namespace/index/attempt permutation table) stay in
+// `file-checkpointer-corruption.test.ts`.
 //
 // Not named `*.test.ts` on purpose: it declares no top-level tests, it is a
 // library the real test files call (same convention as `_id-helpers.ts`).

@@ -424,7 +424,7 @@ describe("InMemoryCheckpointer — hostile-value totality", () => {
   // comparison became a NaN comparison that is always `false` — an expired
   // checkpoint was served and never expired, while the file backend's twin
   // rejects the identical input as a `permanent` cache-error (pinned in
-  // `file-checkpointer.test.ts`). Both rejections are deterministic — every
+  // `file-checkpointer-failure-surface.test.ts`). Both rejections are deterministic — every
   // retry reproduces them — so both are pinned permanent.
   test("a non-finite injected clock fails closed with a permanent cache-error on both setMeta and load", async () => {
     const store = new Map<string, InMemoryStoredMeta>();
@@ -537,7 +537,7 @@ describe("InMemoryCheckpointer — hostile-value totality", () => {
   // Round-8 (pr-test-analyzer-4): the shared suite only exercises
   // strictly-past-TTL meta, so a `>` → `>=` regression in the in-memory
   // comparison could not fail any test. Pin the exact boundary the file
-  // backend pins (file-checkpointer.test.ts "lazy TTL (FR-027)"): exactly at
+  // backend pins (`file-checkpointer-metadata.test.ts`, lazy TTL FR-027): exactly at
   // TTL still live, one millisecond past rejected.
   test("the in-memory TTL boundary: exactly 24h accepted, one millisecond past rejected", async () => {
     const created = new Date("2025-01-01T00:00:00.000Z");
@@ -572,7 +572,7 @@ describe("InMemoryCheckpointer — hostile-value totality", () => {
   // interface — for metadata that cannot be stored, in-memory keeps the
   // pre-existing frozen `cache-error` kind while the file backend's ADR-0080
   // row maps the same input class to `checkpoint-write-failed`. Pin the
-  // in-memory row here; the file twin is pinned in file-checkpointer.test.ts.
+  // in-memory row here; the file twin is pinned in `file-checkpointer-metadata.test.ts`.
   test("setMeta with unreadable metadata is a typed cache-error(checkpoint:setMeta), never a raw rejection", async () => {
     const cp = new InMemoryCheckpointer();
     const hostile: Record<string, unknown> = {};
