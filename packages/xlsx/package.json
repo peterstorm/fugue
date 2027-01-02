@@ -37,7 +37,7 @@
     "exceljs": "^4.4.0",
     "fast-check": "^5.0.1",
     "jszip": "^3.10.2",
-    "xlsx": "^0.18.5",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.19.3/xlsx-0.19.3.tgz",
     "zod": "^4.6.6"
   },
   "publishConfig": {

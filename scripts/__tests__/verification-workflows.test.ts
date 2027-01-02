@@ -162,7 +162,6 @@ describe("root verification authority", () => {
 describe("the weekly dependency audit", () => {
   // The audit ignores an advisory everywhere, so its package may not ship.
   const TEST_ONLY_ADVISORIES: Readonly<Record<string, string>> = {
-    "GHSA-4r6h-8v6p-xvw6": "xlsx",
     "GHSA-5pgg-2g8v-p4x9": "xlsx",
     "GHSA-2756-j7rr-9464": "unzipper",
   };

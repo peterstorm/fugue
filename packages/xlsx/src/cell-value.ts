@@ -1,5 +1,5 @@
 /**
- * Pure cell decoding: one raw `<c>` element → the value SheetJS 0.18.5 yields
+ * Pure cell decoding: one raw `<c>` element → the value SheetJS 0.19.3 yields
  * for it under `XLSX.read(buf, { type: "buffer", cellDates: true })`, mapped the
  * way the pre-streaming `parseWorkbook` mapped it (error cells → `null`).
  *
@@ -58,7 +58,7 @@ const DN_THRESH = BASE_DATE.getTime() + (REF_DATE.getTimezoneOffset() - BASE_DAT
 const REF_OFFSET = REF_DATE.getTimezoneOffset();
 
 /**
- * Excel serial → `Date`, exactly as SheetJS 0.18.5 `numdate`. The product is
+ * Excel serial → `Date`, exactly as SheetJS 0.19.3 `numdate`. The product is
  * evaluated left to right as SheetJS writes it (`v * 24 * 60 * 60 * 1000`):
  * folding it into one constant rounds differently and drifts by a millisecond.
  */
@@ -72,9 +72,15 @@ export const serialToDate = (serial: number): Date => {
 
 const ESCAPE = /_x([\da-fA-F]{4})_/gi;
 
-/** Decode OOXML `_xHHHH_` escapes (SheetJS `unescapexml`'s second pass), left to right, case-insensitive. */
-export const decodeXmlEscapes = (s: string): string =>
-  s.indexOf("_") < 0 ? s : s.replace(ESCAPE, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+/**
+ * Decode OOXML `_xHHHH_` escapes (SheetJS `unescapexml`'s second pass), left to
+ * right, case-insensitive. When `xlsx` is true (SheetJS's `unescapexml(text,
+ * true)` for xlsx strings), a CRLF produced by decoding collapses to LF.
+ */
+export const decodeXmlEscapes = (s: string, xlsx = false): string => {
+  const decoded = s.indexOf("_") < 0 ? s : s.replace(ESCAPE, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+  return xlsx ? decoded.replace(/\r\n/g, "\n") : decoded;
+};
 
 /** SheetJS `parsexmlbool`: only `1`/`true`/`TRUE` are true. */
 const parseXmlBool = (v: string | undefined): boolean => v === "1" || v === "true" || v === "TRUE";
@@ -116,5 +122,5 @@ export const decodeCell = (raw: RawCell, ctx: DecodeContext): DecodedCell => {
   if (raw.t === undefined && raw.v === undefined) return SKIP;
   const type = raw.t === undefined || raw.t === "" ? "n" : raw.t;
   const decode = Object.hasOwn(DECODERS, type) ? DECODERS[type]! : decodeUnknownType;
-  return decode(raw.v === undefined ? undefined : decodeXmlEscapes(raw.v), raw, ctx);
+  return decode(raw.v === undefined ? undefined : decodeXmlEscapes(raw.v, type === "str"), raw, ctx);
 };

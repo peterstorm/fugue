@@ -1,7 +1,7 @@
 # ADR-0088: Runtime dependencies fflate and saxes; SheetJS, ExcelJS and JSZip become dev-only
 
 ## Status
-Accepted. Amended 2027-01-02 (#236): the per-entry inflate cap is 64 MiB and shared strings stream through `saxes` instead of arriving inflated whole.
+Accepted. Amended 2027-01-02 (#236): the per-entry inflate cap is 64 MiB and shared strings stream through `saxes` instead of arriving inflated whole. Amended 2027-01-02 (#260): the dev-only SheetJS oracle is the patched 0.19.3 CDN release (ADR-0152).
 
 ## Date
 2026-11-10

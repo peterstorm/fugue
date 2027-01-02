@@ -1,7 +1,7 @@
 # ADR-0087: Streaming xlsx reader with central-directory random access and exact SheetJS semantics
 
 ## Status
-Accepted. Amended 2027-01-02 (#236): the per-entry inflate cap is 64 MiB and shared strings are streamed instead of inflated whole.
+Accepted. Amended 2027-01-02 (#236): the per-entry inflate cap is 64 MiB and shared strings are streamed instead of inflated whole. Amended 2027-01-02 (#260): the SheetJS oracle moves to the patched 0.19.3 CDN release and xlsx strings collapse decoded CRLF to LF (ADR-0152).
 
 ## Context
 

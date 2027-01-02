@@ -13,7 +13,7 @@
  * folded. Peak memory is the shared strings plus one row (a SheetJS full load
  * peaked at ~570 MB on one measured 25k-row export).
  *
- * Cell semantics are SheetJS 0.18.5's (`XLSX.read(buf, { type: "buffer",
+ * Cell semantics are SheetJS 0.19.3's (`XLSX.read(buf, { type: "buffer",
  * cellDates: true })`), held by a differential test suite with SheetJS as a
  * dev-only oracle: formula → cached result, rich text / hyperlink → text, dates
  * (by number format) → `Date`, error cells → `null`.

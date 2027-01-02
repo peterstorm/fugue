@@ -77,13 +77,16 @@ parser into a row assembler. Each completed row is projected
 through the header map, validated, and handed to the fold step. Peak memory is
 the shared-strings table plus one row, not a cell map of the whole sheet.
 
-Cell semantics are those of SheetJS 0.18.5
-(`XLSX.read(buf, { type: "buffer", cellDates: true })`), the previous
-implementation, and a differential test suite holds the reader to them:
+Cell semantics are those of the dev-only SheetJS 0.19.3 oracle
+(`XLSX.read(buf, { type: "buffer", cellDates: true })`), the patched CDN release
+used as the differential reference (ADR-0152; the original port was 0.18.5), and
+a differential test suite holds the reader to them:
 
 - **Formulas** → their cached result; formulas are never evaluated.
 - **Strings**: shared, inline and formula strings; rich-text runs concatenated,
-  phonetic runs dropped, `_xHHHH_` escapes decoded. Hyperlink cells → their text.
+  phonetic runs dropped, `_xHHHH_` escapes decoded. A CRLF produced by decoding
+  collapses to LF on xlsx string paths, as SheetJS 0.19.3 does. Hyperlink
+  cells → their text.
 - **Dates** are detected by number format (built-in ids and custom format codes,
   as SheetJS does) and become `Date`. Like SheetJS, the conversion uses the
   process's local time zone and honours `date1904`, so the same bytes read
@@ -94,8 +97,9 @@ implementation, and a differential test suite holds the reader to them:
 
 Use `z.coerce.*` for numeric or date columns stored as text.
 
-SheetJS is only a development dependency, used as the oracle; it is never
-imported at runtime.
+SheetJS is only a development dependency, taken from the patched 0.19.3 CDN
+tarball (`https://cdn.sheetjs.com/xlsx-0.19.3/xlsx-0.19.3.tgz`) and used as the
+oracle; it is never imported at runtime.
 
 ## Errors
 

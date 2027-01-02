@@ -1,5 +1,5 @@
 /**
- * Cell-value semantics of the streaming reader, proven against SheetJS 0.18.5
+ * Cell-value semantics of the streaming reader, proven against SheetJS 0.19.3
  * (`XLSX.read(buf, { type: "buffer", cellDates: true })`), the frozen reference:
  *
  * - `serialToDate` is the SheetJS `numdate` port (local time zone, the 1900
@@ -180,6 +180,12 @@ describe("decodeXmlEscapes", () => {
     expect(decodeXmlEscapes("a_x000d_b_X0041_")).toBe("a\rbA");
     expect(decodeXmlEscapes("_x00e6_")).toBe("æ");
     expect(decodeXmlEscapes("_x12_ _xZZZZ_")).toBe("_x12_ _xZZZZ_");
+  });
+
+  it("collapses CRLF to LF only on SheetJS's xlsx-string path", () => {
+    expect(decodeXmlEscapes("line_x000D_\nbreak")).toBe("line\r\nbreak");
+    expect(decodeXmlEscapes("line_x000D_\nbreak", true)).toBe("line\nbreak");
+    expect(decodeXmlEscapes("line_x000D_break", true)).toBe("line\rbreak");
   });
 });
 
@@ -399,7 +405,7 @@ describe("AS-014 cell normalization through parseWorkbook", () => {
     expect(four!.date).toEqual(serialToDate(45001.5));
   });
 
-  it("AS-014: every decoded value equals the SheetJS 0.18.5 cell value", async () => {
+  it("AS-014: every decoded value equals the SheetJS 0.19.3 cell value", async () => {
     const cells = sheetjsCells(book);
     const r = await parseWorkbook(book, z.record(z.string(), z.unknown()));
     if (!r.ok) throw new Error(JSON.stringify(r.error));

@@ -1,9 +1,9 @@
 /**
  * The workbook's part graph: `[Content_Types].xml` locates the workbook,
- * shared strings and styles; `workbook.xml` lists the sheets in order; the
+ * shared strings and styles; xl/workbook.xml lists the sheets in order; the
  * workbook rels map each sheet's `r:id` to its part path.
  *
- * Pure: XML strings in, values out. Path resolution follows SheetJS 0.18.5
+ * Pure: XML strings in, values out. Path resolution follows SheetJS 0.19.3
  * `parse_zip` exactly, including its fallbacks, so the same sheet part is read.
  */
 
@@ -155,7 +155,7 @@ const partKind = (type: string): "worksheet" | "cellless" | "unreadable" =>
   type === "" || WORKSHEET_RELS.has(type) ? "worksheet" : CELLLESS_SHEET_RELS.has(type) ? "cellless" : "unreadable";
 
 /**
- * Resolve every sheet to its part, as SheetJS 0.18.5 does: through the rels when
+ * Resolve every sheet to its part, as SheetJS 0.19.3 does: through the rels when
  * EVERY sheet's id resolves, otherwise by the conventional
  * `xl/worksheets/sheet<n>.xml` names for all of them.
  */
