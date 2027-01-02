@@ -132,6 +132,8 @@ interface OracleAdapterConfig {
   readonly poolMin?: number;
   /** Default: 4. */
   readonly poolMax?: number;
+  /** Per-call timeout in milliseconds; default 30000. */
+  readonly callTimeout?: number;
 }
 
 /**
@@ -157,7 +159,7 @@ const oraCodeFromErrorNum = (error: unknown): string | undefined => {
       return undefined;
     }
     return `ORA-${String(errorNum).padStart(5, "0")}`;
-  } catch {
+  } catch { // unread-failure: an unreadable errorNum is not a structured ORA code
     return undefined;
   }
 };
@@ -191,7 +193,7 @@ const warnOracleWithoutThrowing = (context: string, error: unknown): void => {
   const diagnostic = oracleDiagnostic(error);
   try {
     console.warn(`[oracle] ${context}: ${diagnostic}`);
-  } catch {
+  } catch { // unread-failure: diagnostics are secondary to the already-decided query/probe outcome
     // Diagnostics are secondary to the already-decided query/probe outcome.
   }
 };
@@ -201,7 +203,7 @@ const warnOracleWithoutThrowing = (context: string, error: unknown): void => {
  * non-retriable `node-crash`. Credentials are stripped from every message.
  * Exported for testing — this classification drives retry behavior.
  */
-export const mapOracleError = (error: unknown, sql: string): FrameworkError => {
+export const mapOracleError = (error: unknown, _sql: string): FrameworkError => {
   const message = stripCredentials(safeErrorMessage(error));
 
   // Oracle stacks codes (a generic ORA-06512 wrapping a transient ORA-12541),
@@ -215,7 +217,8 @@ export const mapOracleError = (error: unknown, sql: string): FrameworkError => {
     return { kind: "transient", nodeId: ORACLE_NODE_ID, message: `Oracle transient: ${message} (${transientCode})` };
   }
 
-  return oracleCrash(`Oracle error: ${message} [sql: ${stripCredentials(sql).slice(0, 100)}]`);
+  // SQL text may contain credentials or literals; it never enters an error or log line.
+  return oracleCrash(`Oracle error: ${message}`);
 };
 
 /** The slice of a pooled `oracledb` connection the capability client uses. */
@@ -318,6 +321,7 @@ interface OracleDbModule {
     readonly password: string;
     readonly poolMin: number;
     readonly poolMax: number;
+    readonly callTimeout: number;
     // Must be the node-callback form: the promise form hangs under thin mode
     // (getConnection never resolves).
     readonly sessionCallback?: (
@@ -359,9 +363,13 @@ const applySessionNls = (
 };
 
 /** The pool is created lazily so the handle is synchronous to build. */
+export const ORACLE_DEFAULT_CALL_TIMEOUT_MS = 30_000;
+export const ORACLE_POOL_CLOSE_DRAIN_SECONDS = 10;
+
 const createPoolLifecycle = (oracledb: OracleDbModule, config: OracleAdapterConfig): OraclePoolLifecycle => {
   const poolMin = config.poolMin ?? 0;
   const poolMax = config.poolMax ?? 4;
+  const callTimeout = config.callTimeout ?? ORACLE_DEFAULT_CALL_TIMEOUT_MS;
   let poolPromise: Promise<OraclePool> | undefined;
 
   const getPool = (): Promise<OraclePool> => {
@@ -373,6 +381,7 @@ const createPoolLifecycle = (oracledb: OracleDbModule, config: OracleAdapterConf
           password: config.password,
           poolMin,
           poolMax,
+          callTimeout,
           sessionCallback: applySessionNls,
         })
         .catch((e) => {
@@ -389,7 +398,9 @@ const createPoolLifecycle = (oracledb: OracleDbModule, config: OracleAdapterConf
   const closePool = async (): Promise<void> => {
     if (poolPromise == null) return;
     const pool = await poolPromise;
-    await pool.close(0);
+    // Graceful drain: in-flight calls finish (bounded by callTimeout) instead
+    // of being cut off immediately by a zero-second close.
+    await pool.close(ORACLE_POOL_CLOSE_DRAIN_SECONDS);
   };
 
   return { getPool, closePool };
@@ -466,7 +477,7 @@ const validateConnectivity = async (
 
 /**
  * Create an Oracle capability handle: `connect()` validates with
- * `SELECT 1 FROM DUAL`, `close()` closes the pool with zero drain, and
+ * `SELECT 1 FROM DUAL`, `close()` drains the pool, and
  * `healthCheck()` races the probe against a 5s timeout. Each query acquires
  * and releases a pooled connection so a single lookup stays within the p95
  * budget (NFR-001 / SC-004).

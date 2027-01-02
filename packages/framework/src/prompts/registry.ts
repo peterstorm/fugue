@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { type Result, ok, err } from "../types/result.js";
 import type { FrameworkError } from "../types/errors.js";
 import { computePromptHash } from "./hash.js";
@@ -52,6 +52,20 @@ const lookupEntry = (
     : ok(entry);
 };
 
+/** A prompt file is one registered name mapped to one file inside `dir`. */
+const promptFileOf = (dir: string, name: string): Result<string, FrameworkError> => {
+  if (name.length === 0 || name === "." || name === ".." || /[\\/\0]/.test(name)) {
+    return err(promptNotFound(name, "invalid prompt name: must be a single path segment"));
+  }
+  const root = resolve(dir);
+  const absolute = resolve(root, `${name}.txt`);
+  const rel = relative(root, absolute);
+  if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    return err(promptNotFound(name, "invalid prompt name: escapes prompt directory"));
+  }
+  return ok(absolute);
+};
+
 export const FilePromptRegistry = ({
   dir,
   registryPath,
@@ -60,17 +74,8 @@ export const FilePromptRegistry = ({
   readonly registryPath: string;
 }): PromptRegistry => ({
   async load(name) {
-    let text: string;
-    try {
-      text = await readFile(join(dir, `${name}.txt`), "utf-8");
-    } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code;
-      return err(promptNotFound(name, code === "ENOENT" ? "file not found" : `file read failed: ${code ?? (e instanceof Error ? e.message : String(e))}`));
-    }
-
-    const hash = computePromptHash(text);
-
-    // Distinguish "no registry deployed" from "corrupt registry".
+    // Validate the registry entry before touching the prompt directory: an
+    // unregistered or traversal name must never open a file outside it.
     let raw: string;
     try {
       raw = await readFile(registryPath, "utf-8");
@@ -89,10 +94,20 @@ export const FilePromptRegistry = ({
         ),
       );
     }
-
     const entry = lookupEntry(registry, name);
     if (!entry.ok) return entry;
+    const fileOf = promptFileOf(dir, name);
+    if (!fileOf.ok) return fileOf;
 
+    let text: string;
+    try {
+      text = await readFile(fileOf.value, "utf-8");
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      return err(promptNotFound(name, code === "ENOENT" ? "file not found" : `file read failed: ${code ?? (e instanceof Error ? e.message : String(e))}`));
+    }
+
+    const hash = computePromptHash(text);
     if (entry.value.hash !== hash) {
       return err(
         promptNotFound(name, "hash mismatch — prompt edited without version bump"),

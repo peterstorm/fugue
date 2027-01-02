@@ -1,7 +1,7 @@
 # ADR-0112: A run's failure tells its caller only what its class allows; a DAG rejects a request with `request-rejected`
 
 ## Status
-Accepted (2026-12-07). Closes issue #59 items 1 and 2, and records items 3 and 4 and the issue's dev-posture notes as operator documentation. Amends [ADR-0059](0059-capability-failure-taxonomy.md) (a Graph refusal's `reason`, recorded in its 2026-12-07 amendment) and refines the framework-error HTTP mapping of the host (the second layer of [ADR-0036](0036-layered-error-handling.md)'s layered error handling, `packages/host/src/domain/framework-error-http.ts`). Its token-store paragraph is superseded by [ADR-0113](0113-the-team-token-store-keys-its-digests-under-a-host-keyring.md). Leaves the HTTP mapping of [ADR-0101](0101-extend-the-capability-failure-taxonomy-with-authority-unavailable.md)'s `authority-unavailable` causes unchanged.
+Accepted (2026-12-07). Closes issue #59 items 1 and 2, and records items 3 and 4 and the issue's dev-posture notes as operator documentation. Amends [ADR-0059](0059-capability-failure-taxonomy.md) (a Graph refusal's `reason`, recorded in its 2026-12-07 amendment) and refines the framework-error HTTP mapping of the host (the second layer of [ADR-0036](0036-layered-error-handling.md)'s layered error handling, `packages/host/src/domain/framework-error-http.ts`). Its token-store paragraph is superseded by [ADR-0113](0113-the-team-token-store-keys-its-digests-under-a-host-keyring.md). Leaves the HTTP mapping of [ADR-0101](0101-extend-the-capability-failure-taxonomy-with-authority-unavailable.md)'s `authority-unavailable` causes unchanged. Amended 2027-01-02 (#236): the admin-tenants and manifest handlers and the Graph transport's operator log now obey the same disclosure and redaction rules.
 
 ## Context
 
@@ -97,3 +97,28 @@ A curated answer is not logged by these lines: the caller already holds it. The 
 - **The disclosure.** `packages/host/src/__tests__/domain/framework-error-disclosure.property.test.ts`: no caller-facing answer carries a node id or internal text under any stack of fan and retry wrappers; a server fault answers the generic message with no details at a 5xx and its `detail` keeps what it hid; every answer below 500 is client-safe; a fan answers exactly as its primary child; a rejected request answers 422 with the author's message alone and the field; a curated retry names its attempts and root kind only; a usage limit keeps its line, which names the node. `packages/host/src/__tests__/domain/framework-error-http.test.ts` pins a retry-wrapped rejection at 422.
 - **The host path.** `packages/host/src/__tests__/acceptance/run-failure-disclosure.acceptance.test.ts` drives the real host: a sync rejection answers 422 and logs no failure; a sync crash answers 500 with the generic message and logs `host: DAG run failed` with the body's `runId`; a durable run's rejection and crash poll the same answers, and the crash is logged once as `hitl: run failed`.
 - **The supervisor, no-store and the Graph reason** are covered in `supervisor.test.ts`, `router.test.ts`, `fetch-graph-http.test.ts` and `graph-capability.test.ts`.
+
+## Amendment — the remaining 5xx surfaces and log fields (2027-01-02, #236)
+
+**Status:** Accepted. Supersedes the Graph transport's "upstream code and
+message" log fields described above.
+
+- **The admin tenant API and manifest handler read the disclosure authority.**
+  `errorResp` in `packages/host/src/http/handlers/admin/tenants.ts` and the build-failure path in
+  `packages/host/src/http/handlers/manifest.ts` now call `discloseHostError` /
+  `discloseFrameworkError`. A server fault answers the disclosed status and
+  generic message; the formatted detail is logged through `logWithoutThrowing`
+  with the operation context and never returned.
+- **Upstream body text never reaches the operator log.** The Graph transport
+  logs the method, path, status and bounded upstream `code` only; the upstream
+  `message` and response body are dropped. Adapter errors never embed SQL text
+  (`mapPgError` / `mapOracleError`), so literals or credentials cannot leak
+  through an error message. Git URLs are stripped of userinfo in error objects,
+  operations and stderr (`sanitizeGitUrl` / `sanitizeGitText`), and a corrupted
+  cache entry logs its `rawLength` plus `parseError: "invalid JSON"`, never a
+  raw preview or parser message that could echo the payload.
+
+Verified by `packages/host/src/adapters/__tests__/fetch-graph-http.test.ts`,
+`packages/host/src/__tests__/security-adapters-236.test.ts`,
+`packages/adapter-pg/src/__tests__/security-236.test.ts`, and
+`packages/adapter-oracle/src/__tests__/oracle-adapter.test.ts`.

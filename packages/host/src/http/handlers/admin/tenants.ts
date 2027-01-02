@@ -32,7 +32,8 @@ import type { WorkerLifecyclePort } from "../../../supervisor/lifecycle/spawn-po
 import type { TokenStorePort, LogPort } from "../../../ports.js";
 import type { AuditPort, AuditAction, AuditActor, AuditOutcome, AuditTenantRef } from "../../../supervisor/audit/audit-port.js";
 import { auditRecord, rawAttemptedTenantId } from "../../../supervisor/audit/audit-port.js";
-import { httpStatusFor, formatHostError } from "../../../domain/host-error.js";
+import { discloseHostError, formatHostError } from "../../../domain/host-error.js";
+import { logWithoutThrowing } from "../../../diagnostic-logging.js";
 import type { HostError } from "../../../domain/host-error.js";
 
 /**
@@ -57,8 +58,16 @@ export interface AdminTenantsDeps {
 const json = (status: number, body: unknown): Response =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
-const errorResp = (error: HostError): Response =>
-  json(httpStatusFor(error), { ok: false, error: formatHostError(error) });
+const errorResp = (error: HostError, logger: LogPort): Response => {
+  const disclosure = discloseHostError(error);
+  if (disclosure.kind === "server-fault") {
+    logWithoutThrowing(logger, "error", "[admin/tenants] request failed with a redacted server fault", {
+      kind: error.kind,
+      detail: disclosure.detail,
+    });
+  }
+  return json(disclosure.status, { ok: false, error: disclosure.message });
+};
 
 /** The optional non-secret `X-Fugue-Actor` label; never reads the token. */
 const actorFrom = (request: Request): AuditActor => {
@@ -107,12 +116,12 @@ const handleConfigWrite = async (
   const cfgR = parseTenantConfigBody(id, body);
   if (!cfgR.ok) {
     await emitAudit(deps, actor, id, action, "refused", "invalid config");
-    return errorResp(cfgR.error);
+    return errorResp(cfgR.error, deps.logger);
   }
   const result = await write(cfgR.value, deps.now());
   if (!result.ok) {
     await emitAudit(deps, actor, id, action, "refused", formatHostError(result.error));
-    return errorResp(result.error);
+    return errorResp(result.error, deps.logger);
   }
   await emitAudit(deps, actor, id, action, "succeeded");
   return json(200, { ok: true, tenant: id, action });
@@ -140,7 +149,7 @@ const handleDeregister = async (
   const dereg = await deps.registry.deregister(id, deps.now());
   if (!dereg.ok) {
     await emitAudit(deps, actor, id, "deregister", "refused", formatHostError(dereg.error));
-    return errorResp(dereg.error);
+    return errorResp(dereg.error, deps.logger);
   }
 
   const team = deps.registry.snapshot().entries.get(id)?.team;
@@ -239,7 +248,7 @@ export const handleAdminTenants = async (
   const identityResult = await authenticateIdentity(deps.auth, request.headers.get("Authorization") ?? undefined);
   if (!identityResult.ok) {
     await auditRefusal(deps, unlabeledAdmin, route.idSegment, action, "unauthenticated");
-    return errorResp(identityResult.error);
+    return errorResp(identityResult.error, deps.logger);
   }
   const identity: AuthIdentity = identityResult.value;
   if (identity.kind !== "admin") {
@@ -257,7 +266,7 @@ export const handleAdminTenants = async (
   const idR = tenantId(rawId);
   if (!idR.ok) {
     await emitAudit(deps, actor, rawAttemptedTenantId(rawId), action, "refused", "invalid tenant id");
-    return errorResp(idR.error);
+    return errorResp(idR.error, deps.logger);
   }
   const id = idR.value;
 

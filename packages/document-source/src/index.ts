@@ -163,9 +163,11 @@ declare module "@fuguejs/framework" {
  *
  * - `getMetadata` failure fails open to a direct read+parse.
  * - Parse failures are never cached.
- * - Concurrent calls for the same (ref, fingerprint) share one in-flight read+parse.
- * - One entry per `FileRef` (latest fingerprint wins): memory is bounded by
- *   distinct files, not refresh count.
+ * - Concurrent calls for the same (ref, fingerprint) share one in-flight read+parse;
+ *   each caller's own AbortSignal cancels only its wait, never the shared work
+ *   or another caller.
+ * - One entry per `FileRef` (latest fingerprint wins), LRU-bounded to
+ *   `maxEntries` (default 128) so memory cannot grow without limit.
  *
  * Create the parser at module scope so the memo is shared across DAG instances
  * and runs. Under hot reload (only the DAG entry is
@@ -174,9 +176,9 @@ declare module "@fuguejs/framework" {
  * `parse` apply only on worker restart; in the DAG entry module each deploy
  * evaluates a fresh memo and the superseded one is retained until restart.
  *
- * The memo holds the whole parsed value for the process lifetime; for a large
- * workbook, memoize a fold (`openWorkbook`/`foldRows` from `@fuguejs/xlsx`),
- * not the full row array.
+ * The memo holds the whole parsed value until evicted (LRU, capped at
+ * `maxEntries`); for a large workbook, memoize a fold
+ * (`openWorkbook`/`foldRows` from `@fuguejs/xlsx`), not the full row array.
  *
  * @example
  * ```ts
@@ -185,15 +187,76 @@ declare module "@fuguejs/framework" {
  * const rows = await readReport(ctx.documents, localPathRef("report.xlsx"));
  * ```
  */
+export interface CachedDocumentParserOpts {
+  /** Maximum distinct `FileRef` entries retained; default 128. */
+  readonly maxEntries?: number;
+}
+
+const DEFAULT_MEMO_MAX_ENTRIES = 128;
+
+const cachedAbortError = (): FrameworkError => ({
+  kind: "aborted",
+  reason: "cached document read aborted by caller signal",
+});
+
+const cachedThrownError = (error: unknown): FrameworkError => ({
+  kind: "node-crash",
+  nodeId: nodeId("document-source"),
+  message: `cached document read threw: ${error instanceof Error ? error.message : String(error)}`,
+  retriability: "non-retriable",
+});
+
+/** Await shared work without letting one caller's signal cancel it for the others. */
+const awaitWithSignal = <T>(
+  work: Promise<Result<T, FrameworkError>>,
+  signal: AbortSignal | undefined,
+): Promise<Result<T, FrameworkError>> => {
+  if (signal === undefined) return work;
+  if (signal.aborted) return Promise.resolve(err(cachedAbortError()));
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result: Result<T, FrameworkError>): void => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      resolve(result);
+    };
+    const onAbort = (): void => finish(err(cachedAbortError()));
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(finish, (error: unknown) => finish(err({
+      kind: "node-crash",
+      nodeId: nodeId("document-source"),
+      message: `cached document read threw: ${error instanceof Error ? error.message : String(error)}`,
+      retriability: "non-retriable",
+    })));
+  });
+};
+
 export const createCachedDocumentParser = <T>(
   parse: (bytes: Uint8Array) => Promise<Result<T, FrameworkError>>,
+  options?: CachedDocumentParserOpts,
 ): ((
   documents: DocumentSource,
   ref: FileRef,
   opts?: ReadOpts,
 ) => Promise<Result<T, FrameworkError>>) => {
+  const requestedMax = options?.maxEntries;
+  const maxEntries =
+    typeof requestedMax === "number" && Number.isSafeInteger(requestedMax) && requestedMax > 0
+      ? requestedMax
+      : DEFAULT_MEMO_MAX_ENTRIES;
   const memo = new Map<string, { readonly fingerprint: string; readonly value: T }>();
   const inFlight = new Map<string, Promise<Result<T, FrameworkError>>>();
+
+  const remember = (key: string, fingerprint: string, value: T): void => {
+    memo.delete(key);
+    memo.set(key, { fingerprint, value });
+    while (memo.size > maxEntries) {
+      const oldest = memo.keys().next();
+      if (oldest.done) break;
+      memo.delete(oldest.value);
+    }
+  };
 
   const readAndParse = async (
     documents: DocumentSource,
@@ -202,39 +265,54 @@ export const createCachedDocumentParser = <T>(
     fingerprint: string | null,
     opts?: ReadOpts,
   ): Promise<Result<T, FrameworkError>> => {
-    const bytes = await documents.getContent(ref, opts);
-    if (!bytes.ok) return bytes;
-    const parsed = await parse(bytes.value);
-    if (parsed.ok && fingerprint !== null) {
-      memo.set(key, { fingerprint, value: parsed.value });
+    try {
+      const bytes = await documents.getContent(ref, opts);
+      if (!bytes.ok) return bytes;
+      const parsed = await parse(bytes.value);
+      if (parsed.ok && fingerprint !== null) {
+        remember(key, fingerprint, parsed.value);
+      }
+      return parsed;
+    } catch (error) {
+      return err(cachedThrownError(error));
     }
-    return parsed;
   };
 
   return async (documents, ref, opts) => {
+    if (opts?.signal?.aborted) return err(cachedAbortError());
     const key = fileRefKey(ref);
 
-    const meta = await documents.getMetadata(ref, opts);
-    if (!meta.ok) {
+    let meta: Awaited<ReturnType<DocumentSource["getMetadata"]>>;
+    try {
+      meta = await documents.getMetadata(ref, opts);
+    } catch (error) {
+      return err(cachedThrownError(error));
+    }
+    if (!meta.ok) { // unread-failure: fail open — no metadata means no caching, but the read still works
       // Fail open: no metadata → no caching, but the read still works.
       return readAndParse(documents, ref, key, null, opts);
     }
 
+    if (opts?.signal?.aborted) return err(cachedAbortError());
     const m = meta.value;
     const fingerprint = m.eTag ?? `${m.lastModified}:${m.sizeBytes ?? "?"}`;
 
     const hit = memo.get(key);
-    if (hit !== undefined && hit.fingerprint === fingerprint) return ok(hit.value);
+    if (hit !== undefined && hit.fingerprint === fingerprint) {
+      memo.delete(key);
+      memo.set(key, hit);
+      return ok(hit.value);
+    }
 
     const flightKey = `${key}@${fingerprint}`;
-    const pending = inFlight.get(flightKey);
-    if (pending !== undefined) return pending;
-
-    const work = readAndParse(documents, ref, key, fingerprint, opts).finally(() => {
-      inFlight.delete(flightKey);
-    });
-    inFlight.set(flightKey, work);
-    return work;
+    let work = inFlight.get(flightKey);
+    if (work === undefined) {
+      work = readAndParse(documents, ref, key, fingerprint, undefined).finally(() => {
+        inFlight.delete(flightKey);
+      });
+      inFlight.set(flightKey, work);
+    }
+    return awaitWithSignal(work, opts?.signal);
   };
 };
 

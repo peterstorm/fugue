@@ -312,17 +312,14 @@ describe("@fuguejs/oracle — mapOracleError classification", () => {
     }
   });
 
-  it("error without an ORA- code → non-retriable node-crash with truncated sql", () => {
+  it("error without an ORA- code → non-retriable node-crash with no SQL text in the error", () => {
     const longSql = `SELECT ${"x".repeat(200)}`;
     const mapped = mapOracleError(new Error("plain failure"), longSql);
     expect(mapped.kind).toBe("node-crash");
     if (mapped.kind === "node-crash") {
       expect(mapped.retriability).toBe("non-retriable");
-      // Pin the exact slice(0, 100) boundary, not a loose length bound: the first
-      // 100 SQL chars are present, the 101st is truncated away. A regression that
-      // widened truncation (e.g. to 150) would surface char 101 and fail here.
-      expect(mapped.message).toContain(longSql.slice(0, 100));
-      expect(mapped.message).not.toContain(longSql.slice(0, 101));
+      expect(mapped.message).toBe("Oracle error: plain failure");
+      expect(mapped.message).not.toContain(longSql.slice(0, 100));
     }
   });
 
@@ -352,9 +349,11 @@ describe("@fuguejs/oracle — mapOracleError classification", () => {
     expect(message).toContain("password=***");
   });
 
-  it("strips credentials embedded in the sql fragment", () => {
+  it("never includes an sql fragment in the mapped error (so embedded credentials cannot leak)", () => {
     const message = messageOf(mapOracleError(new Error("boom"), "-- pwd=hunter2 SELECT 1 FROM DUAL"));
+    expect(message).toBe("Oracle error: boom");
     expect(message).not.toContain("hunter2");
+    expect(message).not.toContain("SELECT");
   });
 });
 
@@ -1039,10 +1038,9 @@ describe("@fuguejs/oracle — createOracleAdapter() production query/close lifec
     }
   });
 
-  it("close() drains the pool with pool.close(0) after a successful open", async () => {
-    // Only close()-as-no-op-after-failed-open was covered. This asserts the happy
-    // path: once the pool has been opened, close() calls pool.close(0) (zero-drain
-    // window) exactly once.
+  it("close() drains the pool with a positive drain window after a successful open", async () => {
+    // Once the pool has been opened, close() asks the pool to wait for in-flight
+    // calls (bounded by callTimeout) instead of cutting them off with zero drain.
     let poolCloseCalls = 0;
     let poolCloseArg: number | undefined;
     void mock.module("oracledb", () => {
@@ -1072,7 +1070,44 @@ describe("@fuguejs/oracle — createOracleAdapter() production query/close lifec
     await handle.connect?.();
     await handle.close?.();
     expect(poolCloseCalls).toBe(1);
-    expect(poolCloseArg).toBe(0);
+    expect(poolCloseArg).toBe(10);
+  });
+
+  it("passes a deterministic callTimeout to the pool (bounding hung queries that would exhaust poolMax)", async () => {
+    const seen: (number | undefined)[] = [];
+    void mock.module("oracledb", () => {
+      const mod = {
+        OUT_FORMAT_OBJECT: 4002,
+        createPool: async (cfg: { callTimeout?: number }) => {
+          seen.push(cfg.callTimeout);
+          return {
+            getConnection: async () => ({
+              execute: async () => ({ rows: [{ "1": 1 }] }),
+              close: async () => {},
+            }),
+            close: async () => {},
+          };
+        },
+      };
+      return { default: mod, ...mod };
+    });
+
+    const defaultHandle = createOracleAdapter({
+      connectString: "dbhost:1521/PRICING",
+      user: "u",
+      password: "p",
+    });
+    await defaultHandle.connect?.();
+
+    const configuredHandle = createOracleAdapter({
+      connectString: "dbhost:1521/PRICING",
+      user: "u",
+      password: "p",
+      callTimeout: 1234,
+    });
+    await configuredHandle.connect?.();
+
+    expect(seen).toEqual([30_000, 1234]);
   });
 });
 

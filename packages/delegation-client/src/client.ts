@@ -39,6 +39,8 @@ export type FugueDelegationClientDeps = {
   readonly realmToken: () => Promise<string>;
   readonly userTokens: EntraUserTokens;
   readonly fetch?: (url: string, init: RequestInit) => Promise<Response>;
+  /** Per-request deadline in ms; default 30000. */
+  readonly timeoutMs?: number;
 };
 
 /** A run the host accepted: finished in the request, or queued for durable execution (poll `GET /runs/:id`). */
@@ -74,12 +76,23 @@ type Answer = { readonly status: number; readonly body: unknown };
 
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+
+/** Resolve a host-relative path under the host's subpath, never above its origin. */
+const resolveHostUrl = (host: URL, path: string): string => {
+  const base = new URL(host.href);
+  if (!base.pathname.endsWith("/")) base.pathname = `${base.pathname}/`;
+  base.search = "";
+  base.hash = "";
+  return new URL(path.replace(/^\/+/, ""), base).toString();
+};
+
 /** A body as JSON, `undefined` when empty or not JSON (a host error page). */
 const jsonOf = (text: string): unknown => {
   try {
     const parsed: unknown = JSON.parse(text);
     return parsed;
-  } catch {
+  } catch { // unread-failure: a non-JSON body is left to the caller's schema to report unreadable
     return undefined; // not JSON: the caller's schema reports it unreadable
   }
 };
@@ -121,14 +134,16 @@ type Session = {
 
 const sessionOf = (deps: FugueDelegationClientDeps): Session => {
   const fetchImpl = deps.fetch ?? ((url, init) => globalThis.fetch(url, init));
+  const timeoutMs = deps.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const call: Session["call"] = async (operation, method, path, headers, body) => {
     try {
-      const res = await fetchImpl(new URL(path, deps.host).toString(), {
+      const res = await fetchImpl(resolveHostUrl(deps.host, path), {
         method,
         headers: { Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...headers },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         credentials: "omit",
         redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs),
       });
       return ok({ status: res.status, body: jsonOf(await res.text()) });
     } catch (e) {
@@ -249,6 +264,12 @@ const reauthorizeOver =
     const parked = await reauthorizationFor(session, realmToken, run);
     if (!parked.ok) return parked;
     if (parked.value.kind !== "open") return err({ kind: "not-reauthorizable", reauthorization: parked.value });
+    if (parked.value.endpoint !== `/runs/${run}/delegation`) {
+      return err(unreadableAt(READ_RUN, {
+        kind: "unreadable",
+        why: "reauthorization endpoint does not match the run id",
+      }));
+    }
     // Fresh: the host refused what the earlier token led to; one held from before would be refused again.
     const answer = await postPresented(session, { operation: REAUTHORIZE_RUN, path: parked.value.endpoint, realmToken }, parked.value.presentation, "fresh");
     if (!answer.ok) return answer;

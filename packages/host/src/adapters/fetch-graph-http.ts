@@ -8,10 +8,10 @@
  *     `json = {}` so `runGraph` classifies by status, never as a transport fault.
  *   - A transport fault or deadline abort rejects, mapped by `runGraph` to
  *     `infra-unreachable`.
- *   - A non-2xx answer is logged (#59) with method, path, status and the upstream
- *     error code and message cut to 500 characters (`readGraphError`): the caller's
- *     refusal carries only status and a bounded code. Never the bearer, request body,
- *     query string or rest of the response body.
+ *   - A non-2xx answer is logged (#59) with method, path, status and the bounded
+ *     upstream error code (`readGraphError`): the caller's refusal carries only
+ *     status and a bounded code. Never the upstream message/body, bearer, request
+ *     body, query string or rest of the response body.
  *
  * @satisfies FR-002, AD-4, NFR-020
  */
@@ -30,6 +30,7 @@ export type GraphFetchLike = (
     readonly body?: string;
     // Optional so a recording fake can ignore it; the live impl always passes one.
     readonly signal?: AbortSignal;
+    readonly redirect?: RequestRedirect;
   },
 ) => Promise<{
   readonly status: number;
@@ -39,12 +40,15 @@ export type GraphFetchLike = (
 /** Bounds a hung Graph endpoint; the abort becomes `infra-unreachable` like a socket fault. */
 const DEFAULT_GRAPH_HTTP_TIMEOUT_MS = 30_000;
 
-const logUpstreamError = (logger: DiagnosticLogger, req: GraphRequest, res: GraphResponse): void =>
+const logUpstreamError = (logger: DiagnosticLogger, req: GraphRequest, res: GraphResponse): void => {
+  const { code } = readGraphError(res.status, res.json);
   logWithoutThrowing(logger, "warn", "Downstream answered with an error status; the caller reads only the status and a bounded code", {
     method: req.method,
     path: URL.parse(req.url)?.pathname,
-    ...readGraphError(res.status, res.json),
+    status: res.status,
+    ...(code === undefined ? {} : { code }),
   });
+};
 
 export const createFetchGraphHttp = (
   logger: DiagnosticLogger,
@@ -65,8 +69,9 @@ export const createFetchGraphHttp = (
             headers: { ...headers, "Content-Type": "application/json" },
             body: JSON.stringify(req.body),
             signal,
+            redirect: "error" as const,
           }
-        : { method: req.method, headers, signal };
+        : { method: req.method, headers, signal, redirect: "error" as const };
 
     const res = await fetchImpl(req.url, init);
     const settled: GraphResponse = { status: res.status, json: parseJsonObject(await res.text()) };

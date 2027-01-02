@@ -160,6 +160,44 @@ const acquireToken = async (
   }
 };
 
+/** Hosts a pre-authenticated storage redirect must never point at. */
+const isPrivateRedirectHost = (hostname: string): boolean => {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host === "metadata.google.internal" || host === "metadata") return true;
+  const bare = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  const parts = bare.split(".");
+  if (parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)) {
+    const [a, b] = parts.map(Number) as [number, number, number, number];
+    return a === 0 || a === 10 || a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 0 || b === 168)) ||
+      (a === 198 && (b === 18 || b === 19)) ||
+      a >= 224;
+  }
+  if (bare.includes(":")) {
+    if (bare === "::" || bare === "::1") return true;
+    const first = bare.toLowerCase().split(":")[0] ?? "";
+    return /^f[cd][0-9a-f]{0,2}$/.test(first) || /^fe[89ab][0-9a-f]{0,2}$/.test(first) || /^ff[0-9a-f]{0,2}$/.test(first);
+  }
+  return false;
+};
+
+/** A `/content` redirect may only go to a public HTTPS URL, never to an internal address. */
+const safeRedirectTarget = (location: string, baseUrl: string): Result<string, FrameworkError> => {
+  let target: URL;
+  try {
+    target = new URL(location, baseUrl);
+  } catch {
+    return err(crashErr("Graph content redirect has an invalid Location"));
+  }
+  if (target.protocol !== "https:") return err(crashErr(`Graph refused non-HTTPS redirect: ${target.protocol}`));
+  if (target.username !== "" || target.password !== "") return err(crashErr("Graph refused redirect carrying credentials"));
+  if (isPrivateRedirectHost(target.hostname)) return err(crashErr(`Graph refused redirect to private host '${target.hostname}'`));
+  return ok(target.href);
+};
+
 const graphGet = async (
   fetchImpl: FetchLike,
   url: string,
@@ -180,16 +218,25 @@ const graphGet = async (
       redirect: "manual",
     });
     if (res.status >= 300 && res.status < 400) {
+      const cleanUrl = url.split("?")[0]!;
+      if (!cleanUrl.endsWith("/content")) {
+        return err(crashErr(`Graph refused redirect (status ${res.status}) for ${cleanUrl}`));
+      }
       const location = res.headers.get("location");
       if (location == null || location.length === 0) {
-        return err(transientErr(`Graph ${res.status} redirect missing Location for ${url.split("?")[0]}`));
+        return err(transientErr(`Graph ${res.status} redirect missing Location for ${cleanUrl}`));
       }
-      const redirected = await fetchImpl(location, {
+      const target = safeRedirectTarget(location, url);
+      if (!target.ok) return target;
+      const redirected = await fetchImpl(target.value, {
         method: "GET",
         headers: { Accept: accept }, // deliberately no Authorization on the off-origin hop
         ...signalField(opts, timeoutMs),
-        redirect: "follow",
+        redirect: "error",
       });
+      if (redirected.status >= 300 && redirected.status < 400) {
+        return err(crashErr(`Graph refused chained redirect (status ${redirected.status}) for ${cleanUrl}`));
+      }
       if (!redirected.ok) return err(mapGraphStatus(redirected.status, url));
       return ok(redirected);
     }

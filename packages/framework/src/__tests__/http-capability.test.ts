@@ -43,6 +43,9 @@ beforeAll(() => {
       if (url.pathname === "/error" && req.method === "GET") {
         return new Response("Internal Server Error", { status: 500 });
       }
+      if (url.pathname === "/redirect" && req.method === "GET") {
+        return new Response(null, { status: 302, headers: { location: "/users/123" } });
+      }
       if (url.pathname === "/invalid-json" && req.method === "GET") {
         return Response.json({ unexpected: "shape" });
       }
@@ -62,9 +65,12 @@ afterAll(() => {
   server.stop();
 });
 
+const createLocalHttp = (config: Parameters<typeof createHttpCapability>[0] = {}) =>
+  createHttpCapability({ allowPrivateNetworks: true, ...config }).client;
+
 describe("createHttpCapability (real HTTP)", () => {
   it("GET with schema validation", async () => {
-    const http = createHttpCapability({ baseUrl }).client;
+    const http = createLocalHttp({ baseUrl });
     const UserSchema = z.object({ id: z.string(), name: z.string() });
     const result = await http.get("/users/123", { schema: UserSchema });
     expect(isOk(result)).toBe(true);
@@ -74,7 +80,7 @@ describe("createHttpCapability (real HTTP)", () => {
   });
 
   it("POST with body", async () => {
-    const http = createHttpCapability({ baseUrl }).client;
+    const http = createLocalHttp({ baseUrl });
     const OrderSchema = z.object({ orderId: z.string(), status: z.string() });
     const result = await http.post("/orders", { items: [1, 2] }, { schema: OrderSchema });
     expect(isOk(result)).toBe(true);
@@ -84,7 +90,7 @@ describe("createHttpCapability (real HTTP)", () => {
   });
 
   it("transmits the JSON body and defaults Content-Type for POST and PUT", async () => {
-    const http = createHttpCapability({ baseUrl }).client;
+    const http = createLocalHttp({ baseUrl });
     const EchoSchema = z.object({
       method: z.string(),
       received: z.object({ items: z.array(z.number()) }),
@@ -109,7 +115,7 @@ describe("createHttpCapability (real HTTP)", () => {
   });
 
   it("preserves an explicit non-JSON contentType instead of defaulting to application/json", async () => {
-    const http = createHttpCapability({ baseUrl }).client;
+    const http = createLocalHttp({ baseUrl });
     const EchoSchema = z.object({
       method: z.string(),
       received: z.object({ items: z.array(z.number()) }),
@@ -131,7 +137,7 @@ describe("createHttpCapability (real HTTP)", () => {
   });
 
   it("returns transient error on HTTP 500 with structured httpStatus", async () => {
-    const http = createHttpCapability({ baseUrl }).client;
+    const http = createLocalHttp({ baseUrl });
     const result = await http.get("/error", { schema: z.any() });
     expect(isErr(result)).toBe(true);
     if (!result.ok) {
@@ -142,7 +148,7 @@ describe("createHttpCapability (real HTTP)", () => {
   });
 
   it("carries httpStatus 404 so callers can branch without string-matching", async () => {
-    const http = createHttpCapability({ baseUrl }).client;
+    const http = createLocalHttp({ baseUrl });
     const result = await http.get("/no-such-route", { schema: z.any() });
     expect(isErr(result)).toBe(true);
     if (!result.ok) {
@@ -152,7 +158,7 @@ describe("createHttpCapability (real HTTP)", () => {
   });
 
   it("returns node-crash (not null-through-schema) when a 200 body is not valid JSON", async () => {
-    const http = createHttpCapability({ baseUrl }).client;
+    const http = createLocalHttp({ baseUrl });
     // A nullable schema must NOT swallow the parse failure as a null value.
     const result = await http.get("/malformed-body", { schema: z.object({ x: z.string() }).nullable() });
     expect(isErr(result)).toBe(true);
@@ -163,7 +169,7 @@ describe("createHttpCapability (real HTTP)", () => {
   });
 
   it("returns node-crash on schema validation failure", async () => {
-    const http = createHttpCapability({ baseUrl }).client;
+    const http = createLocalHttp({ baseUrl });
     const StrictSchema = z.object({ id: z.string(), name: z.string() });
     // /invalid-json returns { unexpected: "shape" } which doesn't match
     const result = await http.get("/invalid-json", { schema: StrictSchema });
@@ -174,7 +180,7 @@ describe("createHttpCapability (real HTTP)", () => {
   });
 
   it("respects timeout", async () => {
-    const http = createHttpCapability({ baseUrl, timeoutMs: 50 }).client;
+    const http = createLocalHttp({ baseUrl, timeoutMs: 50 });
     const result = await http.get("/slow", { schema: z.any() });
     expect(isErr(result)).toBe(true);
     if (!result.ok) {
@@ -184,7 +190,7 @@ describe("createHttpCapability (real HTTP)", () => {
   });
 
   it("respects per-request timeout override", async () => {
-    const http = createHttpCapability({ baseUrl, timeoutMs: 5000 }).client;
+    const http = createLocalHttp({ baseUrl, timeoutMs: 5000 });
     const result = await http.get("/slow", { schema: z.any(), timeoutMs: 50 });
     expect(isErr(result)).toBe(true);
     if (!result.ok) {
@@ -194,16 +200,16 @@ describe("createHttpCapability (real HTTP)", () => {
 
   it("applies default headers", async () => {
     // The server doesn't check headers, but we can verify no crash
-    const http = createHttpCapability({
+    const http = createLocalHttp({
       baseUrl,
       defaultHeaders: { "Authorization": "Bearer test-token" },
-    }).client;
+    });
     const result = await http.get("/users/123", { schema: z.object({ id: z.string(), name: z.string() }) });
     expect(isOk(result)).toBe(true);
   });
 
   it("handles absolute URLs (ignores baseUrl)", async () => {
-    const http = createHttpCapability({ baseUrl: "http://should-not-use.invalid" }).client;
+    const http = createLocalHttp({ baseUrl: "http://should-not-use.invalid" });
     const result = await http.get(`${baseUrl}/users/123`, {
       schema: z.object({ id: z.string(), name: z.string() }),
     });
@@ -212,7 +218,7 @@ describe("createHttpCapability (real HTTP)", () => {
 
   it("joins a trailing-slash baseUrl with a leading-slash path (no double slash)", async () => {
     // A double slash would make the path "//users/123" and the server would 404.
-    const http = createHttpCapability({ baseUrl: `${baseUrl}/` }).client;
+    const http = createLocalHttp({ baseUrl: `${baseUrl}/` });
     const result = await http.get("/users/123", {
       schema: z.object({ id: z.string(), name: z.string() }),
     });
@@ -220,7 +226,7 @@ describe("createHttpCapability (real HTTP)", () => {
   });
 
   it("joins a path without a leading slash (slash inserted)", async () => {
-    const http = createHttpCapability({ baseUrl }).client;
+    const http = createLocalHttp({ baseUrl });
     const result = await http.get("users/123", {
       schema: z.object({ id: z.string(), name: z.string() }),
     });
@@ -228,7 +234,7 @@ describe("createHttpCapability (real HTTP)", () => {
   });
 
   it("joins a trailing-slash baseUrl with a slash-less path", async () => {
-    const http = createHttpCapability({ baseUrl: `${baseUrl}/` }).client;
+    const http = createLocalHttp({ baseUrl: `${baseUrl}/` });
     const result = await http.get("users/123", {
       schema: z.object({ id: z.string(), name: z.string() }),
     });
@@ -236,7 +242,7 @@ describe("createHttpCapability (real HTTP)", () => {
   });
 
   it("supports abort signal", async () => {
-    const http = createHttpCapability({ baseUrl }).client;
+    const http = createLocalHttp({ baseUrl });
     const controller = new AbortController();
     controller.abort();
     const result = await http.get("/users/123", {
@@ -250,7 +256,7 @@ describe("createHttpCapability (real HTTP)", () => {
   });
 
   it("aborts a mid-flight request when the signal fires", async () => {
-    const http = createHttpCapability({ baseUrl }).client;
+    const http = createLocalHttp({ baseUrl });
     const controller = new AbortController();
     // /slow takes 2s — abort shortly after the request is in flight.
     const pending = http.get("/slow", { schema: z.any(), signal: controller.signal });
@@ -263,7 +269,7 @@ describe("createHttpCapability (real HTTP)", () => {
   });
 
   it("removes its abort listener from a shared signal after completion", async () => {
-    const http = createHttpCapability({ baseUrl }).client;
+    const http = createLocalHttp({ baseUrl });
     const controller = new AbortController();
     let added = 0;
     let removed = 0;
@@ -289,6 +295,66 @@ describe("createHttpCapability (real HTTP)", () => {
     }
     expect(added).toBe(3);
     expect(removed).toBe(3);
+  });
+
+  it("refuses a redirect instead of following it", async () => {
+    const http = createLocalHttp({ baseUrl });
+    const result = await http.get("/redirect", { schema: z.any() });
+    expect(isErr(result)).toBe(true);
+    if (!result.ok) {
+      expect(result.error.kind).toBe("node-crash");
+      if (result.error.kind === "node-crash") expect(result.error.message).toContain("redirect refused");
+    }
+  });
+});
+
+describe("createHttpCapability — SSRF guard", () => {
+  it.each([
+    "http://127.0.0.1:1/secret",
+    "http://localhost/secret",
+    "http://169.254.169.254/latest/meta-data",
+    "http://[::1]/secret",
+    "http://10.0.0.1/internal",
+    "http://192.168.1.1/router",
+    "http://metadata.google.internal/computeMetadata/v1/",
+  ])("refuses %s before any fetch", async (url) => {
+    let fetched = false;
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      fetched = true;
+      return Response.json({});
+    }) as unknown as typeof fetch; // test double for global fetch
+    try {
+      const result = await createHttpCapability().client.get(url, { schema: z.any() });
+      expect(isErr(result)).toBe(true);
+      if (!result.ok) {
+        expect(result.error.kind).toBe("node-crash");
+        if (result.error.kind === "node-crash") expect(result.error.message).toContain("refused");
+      }
+      expect(fetched).toBe(false);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it("honours an explicit allowedHosts allowlist", async () => {
+    const http = createHttpCapability({ allowedHosts: ["example.com"] }).client;
+    const refused = await http.get("https://not-example.org/x", { schema: z.any() });
+    expect(isErr(refused)).toBe(true);
+    if (!refused.ok && refused.error.kind === "node-crash") {
+      expect(refused.error.message).toContain("not in allowedHosts");
+    }
+  });
+
+  it("refuses credentials embedded in the URL", async () => {
+    const result = await createHttpCapability({ allowPrivateNetworks: true }).client.get(
+      "http://user:pass@127.0.0.1:1/x",
+      { schema: z.any() },
+    );
+    expect(isErr(result)).toBe(true);
+    if (!result.ok && result.error.kind === "node-crash") {
+      expect(result.error.message).toContain("credentials");
+    }
   });
 });
 

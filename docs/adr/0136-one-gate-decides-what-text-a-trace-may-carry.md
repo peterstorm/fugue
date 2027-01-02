@@ -1,7 +1,7 @@
 # ADR 0136: One gate decides what text a trace may carry
 
 ## Status
-Accepted (2026-12-29). Amends [0115](0115-the-host-composes-its-observability-backends-from-configuration.md).
+Accepted (2026-12-29). Amends [0115](0115-the-host-composes-its-observability-backends-from-configuration.md). Amended 2027-01-02 (#236): operator log fields that could quote upstream bodies, SQL, repository credentials or corrupted cache bytes are redacted at their source.
 
 ## Context
 
@@ -34,3 +34,12 @@ Not chosen:
 - An attribute written to the MLflow exporter's side-channel registry does not pass the gate. The framework writes none.
 - `redacted` traces no longer show why a node failed beyond its kind. The host logs the message of a run that ends in a server fault, under the run id. A guardrail's warnings, a judge's reason and an attempt that a retry made good are not logged, so with `redacted` their text is not kept. Logging it was not chosen: the log would then hold the data that the setting keeps out of the traces.
 - Traces that were already sent are not changed.
+
+## Amendment — the same discipline for the operator log (2027-01-02, #236)
+
+The trace gate governs spans, not log records; the host's log sites that could
+quote untrusted payloads now drop them at the source instead: the Graph
+transport logs only method, path, status and a bounded code; Git errors strip
+URL userinfo; PG and Oracle errors omit SQL text; corrupted cache entries log
+`rawLength` and `invalid JSON` only. A server fault still logs its formatted
+detail, as ADR-0112 requires, through the same redacted disclosure boundary.

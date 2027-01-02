@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, rm, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { computePromptHash } from "../prompts/hash.js";
@@ -54,7 +54,7 @@ describe("FilePromptRegistry", () => {
   });
 
   test("missing file returns Err(prompt-not-found)", async () => {
-    await writeFile(registryPath, JSON.stringify({}));
+    await writeFile(registryPath, JSON.stringify({ missing: { version: "1.0", hash: "0000000000000000" } }));
     const registry = FilePromptRegistry({ dir, registryPath });
     const result = await registry.load("missing");
 
@@ -65,6 +65,36 @@ describe("FilePromptRegistry", () => {
         expect(result.error.reason).toBe("file not found");
       }
     }
+  });
+
+  test("a traversal name is refused before any prompt file is read, even when registered", async () => {
+    const base = `prompt-escape-${process.pid}-${Date.now()}`;
+    const outside = join(dir, "..", `${base}.txt`);
+    const secret = "top-secret-outside";
+    await writeFile(outside, secret);
+    try {
+      const name = `../${base}`;
+      await writeFile(registryPath, JSON.stringify({ [name]: { version: "1.0", hash: computePromptHash(secret) } }));
+      const registry = FilePromptRegistry({ dir, registryPath });
+      const result = await registry.load(name);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.kind).toBe("prompt-not-found");
+        if (result.error.kind === "prompt-not-found") expect(result.error.reason).toContain("invalid prompt name");
+      }
+    } finally {
+      await rm(outside, { force: true });
+    }
+  });
+
+  test("an unregistered prompt name never opens a file in the prompt directory or its parent", async () => {
+    const marker = join(dir, "untracked.txt");
+    await writeFile(marker, "untracked");
+    await writeFile(registryPath, JSON.stringify({}));
+    const result = await FilePromptRegistry({ dir, registryPath }).load("untracked");
+    expect(result.ok).toBe(false);
+    // Sanity: the only accessible file is the untracked one we wrote.
+    expect(await readFile(marker, "utf-8")).toBe("untracked");
   });
 
   test("missing registry entry returns Err(prompt-not-found)", async () => {

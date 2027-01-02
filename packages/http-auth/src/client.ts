@@ -17,6 +17,9 @@ import { isRetriableHttpStatus } from "./http-status.js";
 
 const CLIENT_NODE_ID = nodeId("http-auth-client");
 
+/** Bounds an authenticated request even when the caller configures no explicit timeout. */
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+
 /** Options for GET/DELETE. */
 export interface AuthedRequestOpts<T> {
   readonly schema: z.ZodType<T>;
@@ -24,6 +27,8 @@ export interface AuthedRequestOpts<T> {
   readonly headers?: Readonly<Record<string, string>>;
   /** Falls back to the client default. */
   readonly timeoutMs?: number;
+  /** Cancels this request and its token-wait; never poisons other callers. */
+  readonly signal?: AbortSignal;
 }
 
 /** Options for POST/PUT/PATCH; only these verbs can carry a `body`. */
@@ -137,9 +142,9 @@ const tokenProviderContractError = (operation: string): FrameworkError =>
     `Token provider failed outside its Result contract during ${operation}`,
   );
 
-const getToken = async (tokens: TokenProvider): ReturnType<TokenProvider["get"]> => {
+const getToken = async (tokens: TokenProvider, signal?: AbortSignal): ReturnType<TokenProvider["get"]> => {
   try {
-    return await tokens.get();
+    return await tokens.get(signal);
   } catch {
     return err(tokenProviderContractError("get"));
   }
@@ -163,25 +168,40 @@ const sendOnce = async <T>(
   opts: AuthedRequestOpts<T>,
 ): Promise<SendOutcome<T>> => {
   const fullUrl = target.url;
-  const timeoutMs = opts.timeoutMs ?? deps.config.timeoutMs;
+  const timeoutMs = opts.timeoutMs ?? deps.config.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const serializedBody = serializeRequestBody(payload.body);
   if (!serializedBody.ok) return { tag: "error", error: serializedBody.error };
 
-  const headers: Record<string, string> = {
-    ...deps.config.defaultHeaders,
-    ...opts.headers,
-    Authorization: `Bearer ${token}`,
-  };
+  // Strip every casing of authorization first, then set the one managed header:
+  // an object with both `authorization` and `Authorization` can reach fetch as
+  // two values and leak/misorder the bearer.
+  const headers: Record<string, string> = {};
+  for (const [key, value] of Object.entries({ ...deps.config.defaultHeaders, ...opts.headers })) {
+    if (key.toLowerCase() === "authorization") continue;
+    headers[key] = value;
+  }
+  headers.Authorization = `Bearer ${token}`;
   if (serializedBody.value !== undefined && !headers["Content-Type"] && !headers["content-type"]) {
     headers["Content-Type"] = payload.contentType ?? "application/json";
   }
 
+  const externalSignal = opts.signal;
   let controller: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  if (timeoutMs != null) {
+  let onExternalAbort: (() => void) | undefined;
+  if (timeoutMs != null || externalSignal !== undefined) {
     controller = new AbortController();
     const ctrl = controller;
-    timer = setTimeout(() => ctrl.abort(new Error("timeout")), timeoutMs);
+    if (externalSignal?.aborted) {
+      return { tag: "error", error: makeNodeCrashError(`HTTP request cancelled: ${method} ${target.label}`) };
+    }
+    if (timeoutMs != null) {
+      timer = setTimeout(() => ctrl.abort(new Error("timeout")), timeoutMs);
+    }
+    if (externalSignal !== undefined) {
+      onExternalAbort = () => ctrl.abort(externalSignal.reason);
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
   }
 
   try {
@@ -190,17 +210,18 @@ const sendOnce = async <T>(
       headers,
       ...(serializedBody.value !== undefined ? { body: serializedBody.value } : {}),
       ...(controller !== undefined ? { signal: controller.signal } : {}),
+      redirect: "error",
     });
 
     if (response.status === 401) {
-      await response.text().catch(() => "");
+      await response.text().catch(() => ""); // unread-failure: draining for keep-alive only; the body is never surfaced
       return { tag: "unauthorized" };
     }
 
     if (!response.ok) {
       // Drain best-effort for connection reuse, but never copy an authenticated
       // peer's response body into our error: it may echo the bearer token.
-      await response.text().catch(() => "");
+      await response.text().catch(() => ""); // unread-failure: draining for keep-alive only; the body is never surfaced
       const message = `HTTP ${response.status} from ${method} ${target.label}`;
       if (isRetriableHttpStatus(response.status)) {
         return { tag: "error", error: makeTransientError(message, response.status) };
@@ -242,6 +263,9 @@ const sendOnce = async <T>(
     };
   } finally {
     if (timer != null) clearTimeout(timer);
+    if (externalSignal !== undefined && onExternalAbort !== undefined) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
   }
 };
 
@@ -256,8 +280,11 @@ const execute = async <T>(
   try {
     const target = resolveRequestTarget(deps.config.baseUrl, path);
     if (!target.ok) return err(target.error);
+    if (opts.signal?.aborted === true) {
+      return err(makeNodeCrashError(`HTTP request cancelled: ${method} ${target.value.label}`));
+    }
 
-    const first = await getToken(deps.tokens);
+    const first = await getToken(deps.tokens, opts.signal);
     if (!first.ok) return err(first.error);
 
     const outcome = await sendOnce(deps, method, target.value, first.value, payload, opts);
@@ -267,7 +294,7 @@ const execute = async <T>(
     // outcome.tag === "unauthorized": invalidate, re-mint, retry exactly once.
     const invalidated = invalidateToken(deps.tokens);
     if (!invalidated.ok) return err(invalidated.error);
-    const second = await getToken(deps.tokens);
+    const second = await getToken(deps.tokens, opts.signal);
     if (!second.ok) return err(second.error);
 
     const retry = await sendOnce(deps, method, target.value, second.value, payload, opts);

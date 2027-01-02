@@ -111,12 +111,13 @@ All methods return `Result<T, FrameworkError>` — no exceptions escape.
 
 Creates a `CapabilityHandle<"oracle">` with lifecycle management:
 - `connect()`: validates connectivity with `SELECT 1 FROM DUAL`
-- `close()`: closes the pool immediately (`pool.close(0)`, zero drain window)
+- `close()`: drains the pool for up to 10 seconds (`pool.close(10)`) so in-flight queries finish
 - `healthCheck()`: `SELECT 1 FROM DUAL`, racing a 5s timeout (a hung pool reports unhealthy)
 
 Config options: `connectString`, `user`, `password`, `poolMin` (default 0),
-`poolMax` (default 4). Each query acquires/releases a pooled connection,
-amortizing connection cost.
+`poolMax` (default 4), `callTimeout` (default 30000 ms, passed to the pool so a
+hung query cannot permanently exhaust `poolMax`). Each query acquires/releases a
+pooled connection, amortizing connection cost.
 
 ### `mapOracleError(error, sql)`
 
@@ -128,6 +129,8 @@ message, so classification prefers the structured `errorNum` and then scans
 `transient`. **Credentials are stripped** from every message: the DSN
 user/password@host form and the `password=` / `pwd=` / `user=` / `uid=`
 key-value forms are redacted to `***` before the message is surfaced or logged.
+The SQL text is never embedded in the mapped error: it may carry literals or
+credentials, so only the driver message is kept.
 
 ### `createFakeOracleCapability(routes)`
 

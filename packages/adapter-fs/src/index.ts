@@ -8,9 +8,8 @@
  * `localPath` `FileRef` variant; any other fails closed (ADR-0052).
  *
  * Security: every `localPath` is resolved against `rootDir` and rejected
- * (non-retriable) if it escapes it — the local equivalent of SharePoint's
- * `Sites.Selected`. Confinement is lexical: for untrusted input over symlinked
- * roots, mount the volume read-only and/or disallow symlink-following.
+ * (non-retriable) if it escapes it lexically or through a symlink — the local
+ * equivalent of SharePoint's `Sites.Selected`.
  *
  * ```ts
  * const docs = createFsAdapter({ rootDir: "/data/reports" });
@@ -21,8 +20,8 @@
  * @satisfies ADR-0052 — Document-source capability (filesystem adapter)
  */
 
-import { basename, extname, isAbsolute, relative, resolve } from "node:path";
-import { readFile as nodeReadFile, stat as nodeStat } from "node:fs/promises";
+import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { readFile as nodeReadFile, realpath as nodeRealpath, stat as nodeStat } from "node:fs/promises";
 import { match } from "ts-pattern";
 import type { Result, FrameworkError, CapabilityHandle } from "@fuguejs/framework";
 import { ok, err, nodeId, safeErrorMessage, probeErrorCode } from "@fuguejs/framework";
@@ -44,6 +43,8 @@ export interface FsLike {
   /** Read a file. `opts.signal` aborts an in-flight read (`node:fs` honors it). */
   readFile(path: string, opts?: { signal?: AbortSignal }): Promise<Uint8Array>;
   stat(path: string): Promise<{ size: number; mtimeMs: number }>;
+  /** Resolve symlinks for confinement checks; production defaults to `node:fs/promises.realpath`. */
+  realpath?(path: string): Promise<string>;
 }
 
 interface FsAdapterConfig {
@@ -98,6 +99,10 @@ export const mapFsError = (e: unknown, path: string): FrameworkError => {
   return transientErr(`fs error reading ${path}: ${safeErrorMessage(e)}`);
 };
 
+/** True when a relative path is the root itself, climbs out, or is absolute. */
+const escapesRoot = (rel: string): boolean =>
+  rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+
 /**
  * Resolve a path against `rootDir`, confined to that tree. Rejects `../`
  * traversal, absolute paths that escape, and the root itself. Exported for testing.
@@ -109,7 +114,7 @@ export const resolveWithinRoot = (
   const root = resolve(rootDir);
   const abs = resolve(root, path);
   const rel = relative(root, abs);
-  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
+  if (escapesRoot(rel)) {
     return err(crashErr(`path escapes root '${rootDir}': '${path}'`));
   }
   return ok(abs);
@@ -121,6 +126,7 @@ const defaultFs: FsLike = {
     const s = await nodeStat(p);
     return { size: s.size, mtimeMs: s.mtimeMs };
   },
+  realpath: (p) => nodeRealpath(p),
 };
 
 type ResolvedLocalPath = Readonly<{
@@ -137,6 +143,25 @@ const resolveLocalPath = (root: string, ref: FileRef): Result<ResolvedLocalPath,
         : absolute;
     })
     .otherwise((foreignRef) => err(unsupportedRefError("fs", foreignRef)));
+
+/** Verify the realpath of the root and the target, so a symlink cannot escape. */
+const confineRealPath = async (
+  fs: FsLike,
+  root: string,
+  absolutePath: string,
+): Promise<Result<string, FrameworkError>> => {
+  if (fs.realpath === undefined) return ok(absolutePath);
+  try {
+    const [realRoot, realTarget] = await Promise.all([fs.realpath(root), fs.realpath(absolutePath)]);
+    const rel = relative(realRoot, realTarget);
+    if (escapesRoot(rel)) {
+      return err(crashErr(`path escapes root '${root}' via symlink: '${absolutePath}'`));
+    }
+    return ok(absolutePath);
+  } catch (e) {
+    return err(mapFsError(e, absolutePath));
+  }
+};
 
 const toFileMeta = (
   stat: { size: number; mtimeMs: number },
@@ -163,6 +188,8 @@ const readContent = async (
   if (!resolved.ok) return resolved;
   const { absolutePath } = resolved.value;
   if (opts?.signal?.aborted) return err(abortedErr(absolutePath));
+  const confined = await confineRealPath(fs, root, absolutePath);
+  if (!confined.ok) return confined;
   try {
     // A mid-read abort maps to `aborted`, not a transient fs fault, matching
     // the ms-graph adapter.
@@ -184,6 +211,8 @@ const readMetadata = async (
   const { absolutePath } = resolved.value;
   // `stat` takes no signal, so abort is honored only up front.
   if (opts?.signal?.aborted) return err(abortedErr(absolutePath));
+  const confined = await confineRealPath(fs, root, absolutePath);
+  if (!confined.ok) return confined;
   try {
     return ok(toFileMeta(await fs.stat(absolutePath), resolved.value));
   } catch (e) {

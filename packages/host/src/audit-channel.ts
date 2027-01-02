@@ -42,7 +42,7 @@ export const createAuditChannel = (logger: LogPort, writeAlert: (line: string) =
         error: safeErrorMessage(refusal),
         ts: new Date().toISOString(),
       })}\n`);
-    } catch {
+    } catch { // unread-failure: the count remains, and /health shows it
       // The count remains, and /health shows it.
     }
   };
@@ -64,9 +64,9 @@ export const createAuditChannel = (logger: LogPort, writeAlert: (line: string) =
 /** Writes some of `bytes`, answers how many, and throws when it cannot. */
 export type WriteBytes = (bytes: Uint8Array) => number;
 
-const FULL_PIPE_WAIT_MS = 5;
-/** About a second in all: this holds up the process, but a reader that is only slow should not cost a record. */
-const FULL_PIPE_ATTEMPTS = 200;
+const FULL_PIPE_WAIT_MS = 1;
+/** At most 19 ms blocked in all: a wedged pipe must not stall the process for a second. */
+const FULL_PIPE_ATTEMPTS = 20;
 
 const isFullPipe = (error: unknown): boolean => error instanceof Error && "code" in error && error.code === "EAGAIN";
 

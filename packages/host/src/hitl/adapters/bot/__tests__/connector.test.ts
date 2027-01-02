@@ -181,6 +181,8 @@ describe("createBotConnector", () => {
       method: "PUT",
       headers: { "content-type": "application/json", authorization: "Bearer tok-3600" },
       body: '{"type":"message"}',
+      signal: expect.any(AbortSignal),
+      redirect: "error",
     });
   });
 

@@ -140,12 +140,14 @@ const namespacedCacheGet = (
     if (raw === null) return { hit: false };
     try {
       return { hit: true, value: JSON.parse(raw) };
-    } catch (e) {
+    } catch { // unread-failure: corrupted JSON is reported without the raw payload or parser text
       report("warn", "Cache entry corrupted — treating as miss", {
         key: fullKey,
         dagId,
-        rawPreview: raw.slice(0, 100),
-        parseError: safeErrorMessage(e),
+        rawLength: raw.length,
+        // Never include the raw text or a parser message: JSON.parse errors can
+        // echo a prefix of the corrupted (possibly sensitive) payload.
+        parseError: "invalid JSON",
       });
       return { hit: false };
     }

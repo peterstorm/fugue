@@ -28,7 +28,7 @@ export interface BotSignIn {
 interface BotTokenConfig extends BotSignIn {
   /** The resource the token is for, as `<resource>/.default`. */
   readonly scope: string;
-  /** How long one request may take, its answer included. Unset: no limit. */
+  /** How long one request may take, its answer included. Default: 30000. */
   readonly timeoutMs?: number;
   /** Defaults to `Date.now`. */
   readonly now?: () => number;
@@ -41,6 +41,7 @@ export interface BotTokenSource {
 }
 
 const DEFAULT_TOKEN_URL = "https://login.microsoftonline.com/botframework.com/oauth2/v2.0/token";
+const DEFAULT_TIMEOUT_MS = 30_000;
 
 const tokenResponseSchema = z.object({
   access_token: z.string(),
@@ -68,7 +69,7 @@ const unavailable = (reason: string): Result<never, BotTokenUnavailable> => err(
 
 /** The refusal's codes, which tell a certificate Entra does not know from an outage; empty when the answer names none. */
 const refusalSuffixOf = async (res: Response): Promise<string> => {
-  const body: unknown = await res.json().catch(() => undefined);
+  const body: unknown = await res.json().catch(() => undefined); // unread-failure: a non-JSON refusal body names no codes
   const { error, errorCodes } = tokenRefusalOf(body);
   const codes = [...(error === undefined ? [] : [error]), ...errorCodes.map((code) => `AADSTS${code}`)];
   return codes.length === 0 ? "" : ` (${codes.join(", ")})`;
@@ -85,7 +86,8 @@ const fetchTokenResponse = async (config: BotTokenConfig, nowMs: number, logger?
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: body.toString(),
-      ...(timeoutMs === undefined ? {} : { signal: AbortSignal.timeout(timeoutMs) }),
+      signal: AbortSignal.timeout(timeoutMs ?? DEFAULT_TIMEOUT_MS),
+      redirect: "error",
     });
   } catch (e) {
     return unavailable(`bot token fetch: ${safeErrorMessage(e)}`);

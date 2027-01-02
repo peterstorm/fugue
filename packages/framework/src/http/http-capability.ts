@@ -19,9 +19,103 @@ export interface HttpCapabilityConfig {
   readonly baseUrl?: string;
   /** Default headers applied to every request (overridable per-call). */
   readonly defaultHeaders?: Readonly<Record<string, string>>;
-  /** Default timeout in ms (overridable per-call). */
+  /** Default timeout in ms (overridable per-call). Default: 30000. */
   readonly timeoutMs?: number;
+  /** When present, only these hostnames (exact, or `*.suffix`) may be requested. */
+  readonly allowedHosts?: readonly string[];
+  /** Permit loopback, private, link-local and reserved addresses. Default false. */
+  readonly allowPrivateNetworks?: boolean;
 }
+
+const DEFAULT_HTTP_TIMEOUT_MS = 30_000;
+
+/** Parse a dotted IPv4 literal, never coercing invalid octets. */
+const parseIpv4 = (host: string): readonly [number, number, number, number] | undefined => {
+  const parts = host.split(".");
+  if (parts.length !== 4) return undefined;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return undefined;
+    const n = Number(part);
+    if (n > 255) return undefined;
+    nums.push(n);
+  }
+  return nums as [number, number, number, number];
+};
+
+const isPrivateIpv4 = ([a, b]: readonly [number, number, number, number]): boolean =>
+  a === 0 || a === 10 || a === 127 ||
+  (a === 100 && b >= 64 && b <= 127) ||
+  (a === 169 && b === 254) ||
+  (a === 172 && b >= 16 && b <= 31) ||
+  (a === 192 && b === 0) ||
+  (a === 192 && b === 168) ||
+  (a === 198 && (b === 18 || b === 19)) ||
+  a >= 224;
+
+const isPrivateIpv6 = (host: string): boolean => {
+  const lower = host.toLowerCase();
+  if (lower === "::" || lower === "::1") return true;
+  const mapped = /^::ffff:(.+)$/.exec(lower);
+  if (mapped !== null) {
+    const suffix = mapped[1]!;
+    const v4 = parseIpv4(suffix);
+    if (v4 !== undefined) return isPrivateIpv4(v4);
+    const groups = suffix.split(":");
+    if (groups.length === 2 && groups.every((g) => /^[0-9a-f]{1,4}$/.test(g))) {
+      const hi = Number.parseInt(groups[0]!, 16);
+      const lo = Number.parseInt(groups[1]!, 16);
+      return isPrivateIpv4([(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff]);
+    }
+  }
+  const first = lower.split(":")[0] ?? "";
+  if (/^f[cd][0-9a-f]{0,2}$/.test(first)) return true;
+  if (/^fe[89ab][0-9a-f]{0,2}$/.test(first)) return true;
+  return /^ff[0-9a-f]{0,2}$/.test(first);
+};
+
+const isPrivateOrReservedHost = (hostname: string): boolean => {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host === "metadata.google.internal" || host === "metadata") {
+    return true;
+  }
+  const bare = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  const v4 = parseIpv4(bare);
+  if (v4 !== undefined) return isPrivateIpv4(v4);
+  if (bare.includes(":")) return isPrivateIpv6(bare);
+  return false;
+};
+
+const hostMatches = (host: string, allowed: string): boolean => {
+  const pattern = allowed.toLowerCase().replace(/\.$/, "");
+  if (pattern.startsWith("*.")) return host.endsWith(`.${pattern.slice(2)}`);
+  return host === pattern;
+};
+
+/** Why a URL may not be fetched, or undefined when the target is permitted. */
+const targetRefusal = (rawUrl: string, config: HttpCapabilityConfig): string | undefined => {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return "URL is invalid";
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return `protocol '${parsed.protocol}' is not allowed`;
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    return "URL must not contain credentials";
+  }
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  if (config.allowedHosts !== undefined) {
+    return config.allowedHosts.some((allowed) => hostMatches(host, allowed))
+      ? undefined
+      : `host '${host}' is not in allowedHosts`;
+  }
+  return config.allowPrivateNetworks === true || !isPrivateOrReservedHost(host)
+    ? undefined
+    : `host '${host}' is a private or reserved address`;
+};
 
 /** Sentinel node ID for HTTP capability errors (not tied to a specific DAG node). */
 const HTTP_NODE_ID = nodeId("http-capability");
@@ -51,7 +145,11 @@ async function executeRequest<T>(
   config: HttpCapabilityConfig,
 ): Promise<Result<T, FrameworkError>> {
   const fullUrl = buildUrl(config.baseUrl, url);
-  const timeoutMs = opts.timeoutMs ?? config.timeoutMs;
+  const refusal = targetRefusal(fullUrl, config);
+  if (refusal !== undefined) {
+    return err(makeNodeCrashError(`HTTP request refused: ${refusal}`));
+  }
+  const timeoutMs = opts.timeoutMs ?? config.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
 
   const headers: Record<string, string> = {
     ...config.defaultHeaders,
@@ -93,7 +191,14 @@ async function executeRequest<T>(
       headers,
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       signal: controller?.signal ?? null,
+      redirect: "manual",
     });
+
+    if (response.status >= 300 && response.status < 400) {
+      return err(makeNodeCrashError(
+        `HTTP redirect refused (status ${response.status}): ${method} ${fullUrl}`,
+      ));
+    }
 
     if (!response.ok) {
       // Best-effort body read for diagnostics — the status code is the signal.

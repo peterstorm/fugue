@@ -47,13 +47,18 @@ Key helper: `fileRefKey(ref)`.
 | `fileRefKey` | stable string key for a ref |
 | `IsoUtcTimestamp` | branded canonical-ISO-8601-UTC timestamp type for `FileMeta.lastModified` |
 | `isoUtcFromDate(d)` / `parseIsoUtc(value)` | mint/parse an `IsoUtcTimestamp` (parse normalises offsets to `…Z`, `Err`s on garbage) |
-| `createCachedDocumentParser(parse)` | memoize an expensive bytes→value parse, keyed by file fingerprint (`eTag`, else `lastModified`+`sizeBytes`) |
+| `createCachedDocumentParser(parse, opts?)` | memoize an expensive bytes→value parse, keyed by file fingerprint (`eTag`, else `lastModified`+`sizeBytes`); LRU-bounded by `maxEntries` (default 128), with each caller's `AbortSignal` cancelling only its own wait |
 | `unsupportedRefError(adapter, ref)` | fail-closed error adapters return for foreign variants |
 | `createFakeDocumentSource(routes)`, `FakeDocRoute` | in-memory fake for node tests |
 
 Importing this package (directly or via an adapter) augments
 `CapabilityRegistry` so `requires: ["documents"]` is valid and `ctx.documents`
 is typed.
+
+The memo holds at most `maxEntries` (default 128) entries, evicting the least
+recently used. Concurrent calls for the same fingerprint share one read+parse;
+one caller's abort cancels only that caller's wait, and an already-aborted caller
+returns `aborted` without touching the source.
 
 ## Why a separate package
 

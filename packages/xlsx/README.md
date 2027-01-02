@@ -56,7 +56,8 @@ normalizeCell(value: unknown): string | number | boolean | Date | null  // expor
 
 - `parseWorkbook` is `openWorkbook` followed by a collecting `foldRows`.
 - `openWorkbook` reads the ZIP directory and the workbook-level parts (workbook,
-  rels, styles, shared strings) once. Every `foldRows` over the handle, on any
+  rels, styles, and shared strings — the last streamed through a SAX feed
+  instead of inflated whole) once. Every `foldRows` over the handle, on any
   sheet, reuses them.
 - `foldRows` hands rows to `step` one at a time, in strictly ascending worksheet
   order, and stops at the first failing row. The accumulator belongs to that one
@@ -70,8 +71,9 @@ normalizeCell(value: unknown): string | number | boolean | Date | null  // expor
 
 The reader never materialises a sheet. The bytes are already in memory, so the
 ZIP central directory gives random access: the workbook-level parts are inflated
-first, then the selected sheet is inflated in 16 KiB compressed slices and fed
-through a SAX parser into a row assembler. Each completed row is projected
+first (shared strings as a bounded streaming feed, never as one XML string), then
+the selected sheet is inflated in 16 KiB compressed slices and fed through a SAX
+parser into a row assembler. Each completed row is projected
 through the header map, validated, and handed to the fold step. Peak memory is
 the shared-strings table plus one row, not a cell map of the whole sheet.
 
@@ -100,7 +102,7 @@ imported at runtime.
 | Situation | `FrameworkError` |
 |---|---|
 | Bytes are not a readable workbook (not a ZIP, corrupt archive, missing or malformed parts, `.xlsb`) | non-retriable `node-crash` |
-| A part would inflate past 512 MiB (zip-bomb guard) | non-retriable `node-crash` |
+| A part would inflate past 64 MiB (zip-bomb guard) | non-retriable `node-crash` |
 | Requested worksheet absent (by name or 1-based index) | non-retriable `node-crash` |
 | Malformed or truncated sheet XML, rows out of order, unknown shared-string index, duplicate header | non-retriable `node-crash` |
 | `foldRows` given a handle not from `openWorkbook`, or a non-positive `yieldEveryBytes` | non-retriable `node-crash` |

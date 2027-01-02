@@ -1,7 +1,7 @@
 # ADR-0088: Runtime dependencies fflate and saxes; SheetJS, ExcelJS and JSZip become dev-only
 
 ## Status
-Accepted
+Accepted. Amended 2027-01-02 (#236): the per-entry inflate cap is 64 MiB and shared strings stream through `saxes` instead of arriving inflated whole.
 
 ## Date
 2026-11-10
@@ -169,3 +169,9 @@ a published package can reach either one through `bun.lock`.
   example, building the specifier string at runtime) would evade it. The
   `package.json` dev-only placement is the second line of defence, because a
   production install would not resolve the module.
+
+## Amendment — 64 MiB cap and streamed sharedStrings (2027-01-02, #236)
+
+`DEFAULT_MAX_ENTRY_BYTES` is 64 MiB; the `inflateSync`/`Inflate` paths still
+enforce it, and the whole-XML shared-strings part is gone (see the 0087
+amendment). `zip.ts` remains the only production module importing `fflate`.

@@ -56,6 +56,18 @@ const sharedInfra = { ...infra, capabilities: [docs] };
 **Least privilege:** for SharePoint, grant the Entra app `Sites.Selected`
 (scoped to the specific site) rather than tenant-wide `Sites.Read.All`.
 
+## Request confinement
+
+- **Redirects are never followed blindly.** Metadata and other non-`/content`
+  URLs refuse any 3xx. A `/content` 302 is followed only to a public HTTPS
+  target without credentials and never forwards `Authorization` on the second
+  hop; chained redirects are refused. Path-resolving Graph JSON calls send
+  `redirect: "error"`.
+- **Pagination is bounded and same-origin.** `@odata.nextLink` is followed
+  only on the configured Graph origin and base-path prefix, up to 20 pages.
+  Graph IDs are percent-encoded as single path segments in path-resolving URLs.
+- **Every request has a deadline.** `requestTimeoutMs` defaults to 30,000 ms.
+
 ## Using it in a node
 
 The file location is known to the DAG, so there is no LLM tool involved:
@@ -90,7 +102,9 @@ const fakeDocs = createFakeDocumentSource({
 ## Scope
 
 Implemented: content + metadata reads for the three `FileRef` variants, Graph
-status → `FrameworkError` mapping, capability lifecycle, and the test fake.
+status → `FrameworkError` mapping, capability lifecycle, and the test fake. The
+opt-in path-resolving wrapper adds `listFolder` (id-based folder listing with
+bounded `@odata.nextLink` pagination).
 
 Out of scope (by design): the `parseWorkbook` transform lives in `@fuguejs/xlsx`
 (functional core, provider-agnostic), not this adapter; and any

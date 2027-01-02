@@ -7,8 +7,9 @@
  *   - FR-002 — a live transport for downstream Graph calls.
  *   - NFR-020 — a settled response surfaces as typed `{ status, json }`; a
  *     transport fault PROPAGATES for `runGraph`'s typed mapping.
- *   - #59 — a non-2xx answer's upstream code and message go to an operator log
- *     line, never to the caller's refusal, and a throwing logger changes nothing.
+ *   - #59 / #236 — a non-2xx answer's bounded upstream code goes to an operator log
+ *     line, never the upstream message/body or the caller's refusal; a throwing
+ *     logger changes nothing. Credential-bearing fetches refuse redirects.
  *
  * `fetch` is INJECTED with a recording fake — NO live network.
  */
@@ -25,9 +26,9 @@ const unread: DiagnosticLogger = {};
 const recordingFetch = (
   script: { status: number; body: string } | (() => never),
 ) => {
-  const calls: { url: string; method: string; headers: Record<string, string>; body?: string | undefined }[] = [];
+  const calls: { url: string; method: string; headers: Record<string, string>; body?: string | undefined; redirect?: RequestRedirect | undefined }[] = [];
   const fetchImpl: GraphFetchLike = async (url, init) => {
-    calls.push({ url, method: init.method, headers: init.headers, body: init.body });
+    calls.push({ url, method: init.method, headers: init.headers, body: init.body, redirect: init.redirect });
     if (typeof script === "function") return script();
     return { status: script.status, text: async () => script.body };
   };
@@ -59,6 +60,7 @@ describe("createFetchGraphHttp — bearer GET (AD-4 / FR-002)", () => {
     expect(calls[0]?.method).toBe("GET");
     expect(calls[0]?.headers.Authorization).toBe("Bearer app-only-token");
     expect(calls[0]?.body).toBeUndefined();
+    expect(calls[0]?.redirect).toBe("error");
     expect(res.status).toBe(200);
     expect(res.json.displayName).toBe("Marketing");
   });
@@ -172,7 +174,7 @@ describe("createFetchGraphHttp — operator line for a non-2xx answer (#59)", ()
   const deniedBody = JSON.stringify({ error: { code: "ErrorAccessDenied", message: LONG_MESSAGE } });
   const sendMail = { method: "POST", url: MAILBOX_URL, bearer: "secret-bearer", body: { message: { subject: "s" } } } as const;
 
-  it("logs the method, path, status, code and the message cut to 500 characters, and nothing else", async () => {
+  it("logs the method, path, status and bounded code, never the upstream message or body", async () => {
     const { logger, logs } = collectLogs();
     const { fetchImpl } = recordingFetch({ status: 403, body: deniedBody });
     const res = await createFetchGraphHttp(logger, fetchImpl).request(sendMail);
@@ -187,14 +189,14 @@ describe("createFetchGraphHttp — operator line for a non-2xx answer (#59)", ()
           path: "/v1.0/users/leaddesk%40contoso.com/sendMail",
           status: 403,
           code: "ErrorAccessDenied",
-          message: `${LONG_MESSAGE.slice(0, 500)}…`,
         },
       },
     ]);
-    // Never the bearer, the request body or the response body beyond those fields.
+    // Never the bearer, the request body, the upstream message or the response body.
     const line = JSON.stringify(logs);
     expect(line).not.toContain("secret-bearer");
     expect(line).not.toContain("subject");
+    expect(line).not.toContain("Access to mailbox");
     expect(line).not.toContain("x".repeat(600));
   });
 

@@ -70,13 +70,13 @@ describe("writeWholeLine", () => {
     const waits: number[] = [];
     let calls = 0;
     writeWholeLine((bytes) => { calls += 1; if (calls < 3) throw errorWithCode("EAGAIN"); return bytes.length; }, "x", (ms) => waits.push(ms));
-    expect(waits).toEqual([5, 5]);
+    expect(waits).toEqual([1, 1]);
   });
 
-  it("gives up on a reader that never reads, after about a second", () => {
+  it("gives up quickly on a reader that never reads, bounding the blocked process", () => {
     let waited = 0;
     expect(() => writeWholeLine(() => { throw errorWithCode("EAGAIN"); }, "x", (ms) => { waited += ms; })).toThrow("EAGAIN");
-    expect(waited).toBe(995);
+    expect(waited).toBe(19);
   });
 
   it("throws any other failure at once", () => {

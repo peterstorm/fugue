@@ -17,11 +17,14 @@ import { isJsonObject } from "../../json-object.js";
 import { isTrustedBotServiceUrl } from "./trusted-host.js";
 
 interface BotConnectorConfig extends BotSignIn {
+  /** Bounds token acquisition and activity writes; default 30000 ms. */
+  readonly timeoutMs?: number;
   /** Defaults to `Date.now`. */
   readonly now?: () => number;
 }
 
 const CONNECTOR_SCOPE = "https://api.botframework.com/.default";
+const DEFAULT_CONNECTOR_TIMEOUT_MS = 30_000;
 
 const notificationFailed = (operation: string): HostError => ({ kind: "notification-failed", operation });
 
@@ -48,6 +51,7 @@ const writeActivity = async (
   write: ActivityWrite,
   activity: unknown,
   token: string,
+  timeoutMs: number,
   logger?: LogPort,
 ): Promise<Result<Response, HostError>> => {
   const { failed } = LABELS[write.kind];
@@ -58,6 +62,8 @@ const writeActivity = async (
       method,
       headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
       body: JSON.stringify(activity),
+      signal: AbortSignal.timeout(timeoutMs),
+      redirect: "error",
     });
   } catch (e) {
     logger?.error?.(failed, {
@@ -83,11 +89,13 @@ const postedMessageOf = async ({ serviceUrl, conversationId }: Conversation, res
     return undefined;
   }
   const messageId = parseTeamsMessageId(isJsonObject(answer) ? answer.id : undefined);
-  return messageId.ok ? { serviceUrl, conversationId, messageId: messageId.value } : undefined;
+  if (!messageId.ok) return undefined; // unread-failure: a malformed message id leaves the message posted without an id
+  return { serviceUrl, conversationId, messageId: messageId.value };
 };
 
 export const createBotConnector = (config: BotConnectorConfig, logger?: LogPort): BotConnectorPort & MessageEditPort => {
-  const tokens = createBotTokenSource({ ...config, scope: CONNECTOR_SCOPE }, logger);
+  const timeoutMs = config.timeoutMs ?? DEFAULT_CONNECTOR_TIMEOUT_MS;
+  const tokens = createBotTokenSource({ ...config, scope: CONNECTOR_SCOPE, timeoutMs }, logger);
 
   const authorizedWrite = async (conversation: Conversation, write: ActivityWrite, activity: unknown): Promise<Result<Response, HostError>> => {
     // The only check of a click's or a kept card's serviceUrl; for a send, defence-in-depth behind the capture path's.
@@ -97,7 +105,7 @@ export const createBotConnector = (config: BotConnectorConfig, logger?: LogPort)
     }
     const tokenRes = await tokens.read();
     if (!tokenRes.ok) return err(notificationFailed(tokenRes.error.reason));
-    return writeActivity(conversation, write, activity, tokenRes.value, logger);
+    return writeActivity(conversation, write, activity, tokenRes.value, timeoutMs, logger);
   };
 
   return {

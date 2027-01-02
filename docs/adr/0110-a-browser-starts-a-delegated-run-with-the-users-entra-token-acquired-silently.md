@@ -1,7 +1,7 @@
 # ADR-0110: A browser starts a delegated run with the user's Entra token, acquired silently
 
 ## Status
-Accepted (2026-12-07). Closes issue #80 item 1. Builds on [ADR-0100](0100-inbound-delegated-token-contract-and-identity-binding.md) (the user's Entra token travels in `X-Fugue-Delegated-Authorization`, bound to the realm token's `entra_oid`) and [ADR-0109](0109-a-delegating-agent-is-onboarded-by-one-command-that-makes-entra-match-the-host-configuration.md) (onboarding pre-authorizes the clients in `DELEGATED_CLIENT_APPS`).
+Accepted (2026-12-07). Closes issue #80 item 1. Builds on [ADR-0100](0100-inbound-delegated-token-contract-and-identity-binding.md) (the user's Entra token travels in `X-Fugue-Delegated-Authorization`, bound to the realm token's `entra_oid`) and [ADR-0109](0109-a-delegating-agent-is-onboarded-by-one-command-that-makes-entra-match-the-host-configuration.md) (onboarding pre-authorizes the clients in `DELEGATED_CLIENT_APPS`). Amended 2027-01-02 (#236): the client keeps the host's subpath, bounds every request at 30 s by default and pins the reauthorization endpoint to the run id.
 
 ## Context
 
@@ -95,3 +95,16 @@ Provisioning a second time changed nothing: no new broker secret and no password
 - Under blocked third-party cookies, the first delegated run of a browser session costs a visible redirect.
 - The brokered realm needs an Entra application for Keycloak's broker, and the frontend needs its own Entra single-page application client in `DELEGATED_CLIENT_APPS`.
 - Re-authorizing after Entra revoked the user's sessions costs an interactive sign-in. That is the point of the revocation, but a frontend that chose the `none` fallback must offer the user a sign-in itself.
+
+## Amendment — client request boundaries (2027-01-02, #236)
+
+**Status:** Accepted. Refines the shell's request handling.
+
+`createFugueDelegationClient` resolves every manifest/run path under the
+host's own subpath (never above its origin) and bounds each request with
+`AbortSignal.timeout(timeoutMs)` (default 30,000 ms). A reauthorization response
+whose `endpoint` is not exactly `/runs/<runId>/delegation` for the requested
+run id is `answer-unreadable` before any token is asked for or posted. Requests
+continue to omit credentials and refuse redirects. Verified by
+`packages/delegation-client/src/__tests__/security-236.test.ts` and the client
+suite.
