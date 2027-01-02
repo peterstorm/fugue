@@ -11,13 +11,17 @@
  *   | reauthorized             | awaiting-reauthorization                             |
  *   | completed                | running, completed                                   |
  *   | failed                   | running, suspended, awaiting-reauthorization, failed |
+ *   | cancelled                | queued, running, suspended, awaiting-reauthorization, reauthorized, cancelled |
  *
- * Terminal rows (`completed`, `failed`) accept only a byte-equal rewrite, so a
- * retried settle is idempotent and a terminal run is never resurrected or
- * rewritten. A parked run leaves `awaiting-reauthorization` by re-authorization,
- * by `failed` once its re-authorization window has closed, or by eviction (a
- * missing record, not a transition). A suspended run fails without running again
- * only as `review-expired`: nobody decided its review in time (ADR-0137).
+ * Terminal rows (`completed`, `failed`, `cancelled`) accept only a byte-equal
+ * rewrite, so a retried settle is idempotent and a terminal run is never
+ * resurrected or rewritten. Cancellation is a rejected caller's own command,
+ * not a worker settle; it enters from every non-terminal state and leaves the
+ * run unable to resume. A parked run leaves `awaiting-reauthorization` by
+ * re-authorization, by `failed` once its re-authorization window has closed,
+ * by cancellation, or by eviction (a missing record, not a transition). A
+ * suspended run fails without running again only as `review-expired`: nobody
+ * decided its review in time (ADR-0137).
  */
 
 import { isDeepStrictEqual } from "node:util";
@@ -52,7 +56,9 @@ export type RunStatus =
   | AwaitingReauthorizationStatus
   | { readonly kind: "reauthorized"; readonly nodeId: NodeId }
   | { readonly kind: "completed"; readonly output: unknown }
-  | { readonly kind: "failed"; readonly error: FrameworkError };
+  | { readonly kind: "failed"; readonly error: FrameworkError }
+  /** Withdrawn through the reviews API before it ended; terminal like completed and failed. */
+  | { readonly kind: "cancelled" };
 
 /** A run that waits at a human gate. */
 export type SuspendedStatus = Extract<RunStatus, { readonly kind: "suspended" }>;
@@ -65,10 +71,10 @@ export type RunStatusUpdate = Exclude<RunStatus, { readonly kind: "queued" }>;
  * `reauthorized` is excluded: only the fenced re-authorization commit
  * (`RunStorePort.markReauthorized`) writes it, record and custody together.
  */
-export type WorkerStatusUpdate = Exclude<RunStatusUpdate, { readonly kind: "reauthorized" }>;
+export type WorkerStatusUpdate = Exclude<RunStatusUpdate, { readonly kind: "reauthorized" | "cancelled" }>;
 
-/** The two states no update leaves. */
-export type TerminalRunStatus = Extract<RunStatus, { readonly kind: "completed" | "failed" }>;
+/** The states no update leaves. */
+export type TerminalRunStatus = Extract<RunStatus, { readonly kind: "completed" | "failed" | "cancelled" }>;
 
 /** Why LC-2 refused a requested update. A terminal status is entered only from its own kind, so a terminal rewrite names one kind. */
 export type RunStatusRefusal =
@@ -87,6 +93,7 @@ const ENTERED_FROM: { readonly [K in RunStatusUpdate["kind"]]: readonly RunStatu
   reauthorized: ["awaiting-reauthorization"],
   completed: ["running", "completed"],
   failed: ["running", "suspended", "awaiting-reauthorization", "failed"],
+  cancelled: ["queued", "running", "suspended", "awaiting-reauthorization", "reauthorized", "cancelled"],
 };
 
 /** A waiting run ends without running again for one reason only (ADR-0137); any other failure would end a review somebody may still decide. */
@@ -96,7 +103,7 @@ const isDeclared = (current: RunStatus, next: RunStatusUpdate): boolean =>
     : ENTERED_FROM[next.kind].includes(current.kind);
 
 export const isTerminalRunStatus = (status: RunStatus): status is TerminalRunStatus =>
-  status.kind === "completed" || status.kind === "failed";
+  status.kind === "completed" || status.kind === "failed" || status.kind === "cancelled";
 
 /** Decide a requested update against the current durable status. */
 export const transitionRunStatus = (

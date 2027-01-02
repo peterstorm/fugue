@@ -21,5 +21,5 @@ export const notPendingText = (nodeId: NodeId, { record }: RunView): string =>
     .with({ kind: "suspended" }, (status) =>
       status.nodeId === nodeId ? "This review is no longer open." : "This review has moved on to a later step; answer that one instead.")
     .with({ kind: "failed", error: { kind: "review-expired" } }, () => "Nobody decided this review in time, so the run has ended.")
-    .with({ kind: "awaiting-reauthorization" }, { kind: "reauthorized" }, { kind: "completed" }, { kind: "failed" }, ({ kind }) => `This review is already ${kind}.`)
+    .with({ kind: "awaiting-reauthorization" }, { kind: "reauthorized" }, { kind: "completed" }, { kind: "failed" }, { kind: "cancelled" }, ({ kind }) => `This review is already ${kind}.`)
     .exhaustive();

@@ -1,8 +1,8 @@
 /**
  * HITL run service (ADR-0060) — the durable-requeue engine, provider-agnostic.
  * This module is its interface and its construction; each operation is its own
- * module: start-run, process-run, approve-run, reauthorize-run, reconcile-runs,
- * read-run-view, open-reviews and review.
+ * module: start-run, process-run, approve-run, cancel-run, reauthorize-run,
+ * reconcile-runs, read-run-view, open-reviews and review.
  *
  * INV-4 sibling: the run-authority lifecycle owns custody release; the service
  * releases nothing itself. INV-7: custody is re-established only through the
@@ -24,18 +24,20 @@ import type {
   RunQueuePort,
   RunStorePort,
 } from "./ports.js";
-import type { ApprovalRequest, RunView } from "./types.js";
+import type { ActedBy, ApprovalRequest, RunView } from "./types.js";
 import { readReview } from "./review.js";
 import { listOpenReviews } from "./open-reviews.js";
 import type {
   OpenReview,
   ReviewAnswer,
   ApprovalAnswer,
+  CancelAnswer,
   ReauthorizationPresentation,
   ReconciliationAttempt,
   HitlRunAuthority,
 } from "./run-service-contract.js";
 import { recordApproval } from "./approve-run.js";
+import { cancelRun } from "./cancel-run.js";
 import { processRun } from "./process-run.js";
 import { queuedRunAdmission } from "./queued-run-admission.js";
 import { createPerRunSequencer, reauthorizeRun } from "./reauthorize-run.js";
@@ -78,6 +80,12 @@ export interface HitlRunService {
    * an error: it is logged, since no audit record names it.
    */
   recordApproval(runId: RunId, request: ApprovalRequest): Promise<Result<ApprovalAnswer, HostError>>;
+  /**
+   * One cancellation attempt (#237), authorized against the run's owning team.
+   * A non-terminal run becomes `cancelled` once; repeating it is `duplicate`,
+   * and a run already completed or failed is `already-ended`.
+   */
+  cancelRun(runId: RunId, identity: AuthIdentity, actedBy?: ActedBy): Promise<Result<CancelAnswer, HostError>>;
   /**
    * One re-authorization presentation for a parked run (AD-13). A run that is
    * unknown, not awaiting, or re-authorized by a concurrent presentation first
@@ -125,6 +133,7 @@ export const createHitlRunService = (deps: HitlRunServiceDeps): HitlRunService =
     startRun: (admitted, input) => startRun(ctx, admitted, input),
     processRun: (lease) => processRun(ctx, lease),
     recordApproval: (runId, request) => recordApproval(ctx, runId, request),
+    cancelRun: (runId, identity, actedBy) => cancelRun(ctx, runId, identity, actedBy),
     reauthorizeRun: (runId, presentation) => sequenced(runId, () => reauthorizeRun(ctx, runId, presentation)),
     reconcileActiveRuns: () => reconcileActiveRuns(ctx),
     getRun: (runId) => getRun(ctx, runId),

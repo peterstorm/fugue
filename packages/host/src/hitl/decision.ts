@@ -32,7 +32,7 @@ import type {
   UnknownApprover,
   UnknownRunAttempt,
 } from "./types.js";
-import { approverDisplayOf } from "./approval-display.js";
+import { deciderDisplayOf } from "./approval-display.js";
 import { httpApproverOf } from "./identity.js";
 
 // ── Authorization ────────────────────────────────────────────────────────────
@@ -45,7 +45,8 @@ export const authorizeApproval = (identity: AuthIdentity | TeamsApprover | Teleg
 const namedChannelOf = (request: ApprovalRequest): Result<ApprovalChannel, UnauthorizedAttempt> =>
   match(request)
     .returnType<Result<ApprovalChannel, UnauthorizedAttempt>>()
-    .with({ channel: "http" }, ({ identity }) => ok({ channel: "http", approver: httpApproverOf(identity) }))
+    .with({ channel: "http" }, ({ identity, actedBy }) =>
+      ok({ channel: "http", approver: httpApproverOf(identity), ...(actedBy === undefined ? {} : { actedBy }) }))
     .with({ channel: "teams" }, ({ clicker, teamsActivityId }) =>
       clicker.kind === "unknown"
         ? err({ kind: "unauthorized", channel: "teams", approver: clicker, teamsActivityId })
@@ -107,7 +108,11 @@ type ChannelNaming<A extends TeamsApproverRef | UnknownApprover> =
 /** The channel fields an attempt or decision carries, and nothing else. */
 const channelOf = <A extends TeamsApproverRef | UnknownApprover>(c: ChannelNaming<A>): ChannelNaming<A> =>
   match<ChannelNaming<A>, ChannelNaming<A>>(c)
-    .with({ channel: "http" }, ({ channel, approver }) => ({ channel, approver }))
+    .with({ channel: "http" }, ({ channel, approver, actedBy }) => ({
+      channel,
+      approver,
+      ...(actedBy === undefined ? {} : { actedBy }),
+    }))
     .with({ channel: "teams" }, ({ channel, approver, teamsActivityId }) => ({ channel, approver, teamsActivityId }))
     .with({ channel: "telegram" }, ({ channel, approver, telegramPressId }) => ({ channel, approver, telegramPressId }))
     .exhaustive();
@@ -125,8 +130,8 @@ export const approvalRecordOf = (nodeId: NodeId, decision: HitlDecision): Approv
   decidedAtMs: decision.decidedAtMs,
 });
 
-/** The outcome the kernel's gate resolves with: the decision's whole action, and its approver as who decided. */
-export const outcomeOf = (decision: HitlDecision): HumanReviewOutcome => ({ ...decision.action, actor: approverDisplayOf(decision.approver) });
+/** The outcome the kernel's gate resolves with: the decision's whole action, and its approver (or API attribution) as who decided. */
+export const outcomeOf = (decision: HitlDecision): HumanReviewOutcome => ({ ...decision.action, actor: deciderDisplayOf(decision) });
 
 const isObject = (v: unknown): v is Readonly<Record<string, unknown>> => typeof v === "object" && v !== null;
 

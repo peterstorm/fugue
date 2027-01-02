@@ -1,7 +1,7 @@
 # ADR-0102: Approval is recorded with its decision in one write and lends no authority
 
 ## Status
-Accepted (2026-12-02). Amended by [ADR-0114](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md) (2026-12-08, #73): the persisted record binds its authority through `boundFromRecord`, held by lint.
+Accepted (2026-12-02). Amended by [ADR-0114](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md) (2026-12-08, #73): the persisted record binds its authority through `boundFromRecord`, held by lint. Amended 2027-01-02 (#237): an optional `actedBy` attribution sits beside the authenticated approver.
 
 ## Context
 
@@ -62,3 +62,7 @@ Three more constraints apply. Teams redelivers activities, so the same click can
 - `duplicate` over HTTP compares approver and action by value. A second identical HTTP click by the same approver counts as a duplicate, not a new attempt.
 - Audit is written after the store write, without a transaction, through `logWithoutThrowing` (`packages/host/src/diagnostic-logging.ts`) on the `audit` `LogPort`. A sink that throws is caught. One `[host diagnostic fallback] info hitl-decision …` line, carrying the record and the sink's error, goes to stderr, and a stderr failure is swallowed too. Each refusal is counted and announced ([0129](0129-a-refused-audit-write-is-counted.md)). The approve response still returns the decided outcome, and an accepted or duplicate attempt still wakes the run. A sink that drops records without throwing goes unnoticed. In both cases the attempt happened but is missing from the audit log. The decision store and run record stay the source of truth. If an attempt fails before its outcome is decided (clock, run load or store error), no audit record is written. One error line goes to `logger` instead, and the caller gets the `HostError`.
 - The `RunRecord.identity` to `RunRecord.authority` change has no reader for records written in the old shape. Old records fail to parse as corrupt instead of being migrated.
+
+## Amendment — `actedBy` attribution beside the approver (2027-01-02, #237)
+
+An HTTP approval may carry optional `actedBy`, parsed by `parseActedBy` (trimmed, non-empty, at most 256 characters, no control characters). It is stored on the HTTP `ApprovalChannel` beside the authenticated `approver` (and in `ApprovalRecord`), persisted as an exact-optional field, and carried in the `hitl-decision` audit record. `deciderDisplayOf` uses it only for the framework `HumanAction.actor` display label (the card and framework event show it); authorization, duplicate comparison and the audit approver still use the verified identity. `POST /runs/:runId/cancel` takes the same optional `actedBy` and audits it beside the HTTP approver in its `hitl-cancel` record. See [ADR 0147](0147-a-run-can-be-withdrawn-and-a-decision-says-who-acted.md).

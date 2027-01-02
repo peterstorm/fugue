@@ -32,13 +32,17 @@ POST /dags/<id>/run            (HITL DAG)
   → worker resumes from the durable checkpoint → completes
 
 GET  /reviews                  # every review that waits for a decision you may make
-GET  /runs/<runId>             # poll status: queued|running|suspended|completed|failed
+GET  /runs/<runId>             # poll status: queued|running|suspended|completed|failed|cancelled
 GET  /runs/<runId>/review      # the whole output under review, while suspended
 POST /runs/<runId>/approve     # webhook/manual path; body { decision, ... }
+POST /runs/<runId>/cancel      # withdraw a run; empty body or { actedBy }; 200 or 409
 POST /teams/messages           # Bot Framework inbound (button clicks); BF-JWT auth
 ```
 
-Three ways a reviewed run can end without completing:
+The list and the reconciliation sweep pipeline their per-run reads: each stage issues all its
+Redis reads before awaiting the answers.
+
+Four ways a reviewed run can end without completing:
 
 - **It fails** once it has reached a review, approved or not. The team's review channel gets a
   message saying so, with the error the status poll shows (ADR-0131). Some steps may already
@@ -48,7 +52,14 @@ Three ways a reviewed run can end without completing:
   A host that stops, or loses Redis, just as the run settles sends no message and logs nothing
   about it. The status poll always tells.
 - **It is rejected.** The status is `failed` with kind `rejected` and the reviewer's reason in
-  `message`, which anyone who may poll the run can read. No message is sent.
+  `message`, which anyone who may poll the run can read. `GET /runs/<runId>` also carries the raw
+  reason as `rejectionReason` (`null` when the reviewer gave none) and `endedAtMs`. A reject without
+  a reason is accepted and records `reason: ""`. No message is sent.
+- **It is withdrawn.** Anyone who may decide the run may send `POST /runs/<runId>/cancel` with an
+  empty body or optional `{"actedBy": "…"}`. The status becomes `cancelled`, `endedAtMs` says
+  when, and a posted card is closed with "Review withdrawn" where the transport can edit it (the
+  webhook cannot). Repeating the call answers `outcome: "duplicate"`; a run already `completed` or
+  `failed` answers 409 `run-already-ended`. The attempt is audited as `hitl-cancel`.
 - **Nobody decides.** A review is open for `HITL_RUN_TTL_SEC`, seven days by default, or for the
   shorter time its gate asks for (`decideWithinMs`, ADR-0144). Its card says how long. Then the run ends: the status is `failed` with kind `review-expired`, the team's review
   channel gets a message, and a bot's card loses its buttons (ADR-0137). Nothing after the review
@@ -82,9 +93,14 @@ characters of indented JSON, which is longer than its compact form.
 ```jsonc
 { "decision": "approve" }
 { "decision": "reject", "reason": "..." }
+{ "decision": "reject" }                     // reason becomes "" and rejectionReason null
 { "decision": "approve-with-edit", "newOutput": { /* ... */ } }
 { "decision": "reroute", "targetNodeId": "draft", "reason": "..." }
 ```
+
+An HTTP approval or cancellation may include optional `actedBy` (at most 256 printable characters,
+trimmed). It sits beside the authenticated approver in the decision or audit, and the card shows it
+as the person who acted; authorization and duplicate checks still use the token's team or user.
 
 The Teams card and the review page offer approve and reject only. To approve an edited
 output or to send the run back to another node, use this endpoint: both need more than a

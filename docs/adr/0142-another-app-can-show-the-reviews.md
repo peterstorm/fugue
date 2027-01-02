@@ -1,7 +1,7 @@
 # ADR 0142: Another app can show the reviews
 
 ## Status
-Accepted (2026-12-30). Amends [0060](0060-hitl-suspend-resume-primitive.md) and [0138](0138-reviews-in-telegram-by-long-polling.md).
+Accepted (2026-12-30). Amends [0060](0060-hitl-suspend-resume-primitive.md) and [0138](0138-reviews-in-telegram-by-long-polling.md). Amended 2027-01-02 (#237): the list pipelines its reads per stage, and a withdrawn run leaves it.
 
 ## Context
 
@@ -31,3 +31,7 @@ The host has the calls to read one review and to decide it. Two things were miss
 - `packages/host/src/__tests__/handlers/router-delegation-route.test.ts` and `packages/host/src/__tests__/handlers/hitl-http.test.ts`: the route, its authentication and its failures.
 - `packages/host/src/__tests__/telegram-boot.test.ts`: a host that starts with the setting.
 - `examples/hitl-smoke/verify-own-app.ts`: a small app over a real host and Redis that finds a review, reads it, decides it, and learns how it ended.
+
+## Amendment — Pipelined reads and withdrawn reviews (2027-01-02, #237)
+
+`GET /reviews` and `reconcileActiveRuns` issue each stage's per-run reads concurrently (`Promise.all` over active ids, records, decisions, openings, and the final record re-read), so a Redis client pipelines them and the request costs one round trip per stage rather than one per run. A damage-logged record still leaves the list without failing it; other failures still fail the request. `POST /runs/:runId/cancel` withdraws a run as `cancelled`, removes it from the list, and closes its posted card with `ReviewOutcome` `cancelled`. SSE and long-poll were evaluated and not added: a poll is now a handful of batched round trips, while an event stream would need a review-arrival bus and long-held connections through the supervisor/UDS boundary. The decision is recorded in [ADR 0147](0147-a-run-can-be-withdrawn-and-a-decision-says-who-acted.md).

@@ -71,6 +71,7 @@ const fakeStore = (saveResult: () => ReturnType<RunStorePort["saveCheckpoint"]>)
     async create() { return ok({ kind: "created" }); },
     async get() { return ok(null as RunRecord | null); },
     async getMetadata() { return ok(null); },
+    async cancel() { throw new Error("the job never cancels a run"); },
     async beginExecution(lease) {
       return ok(EXECUTION_FENCES.issue(lease.runId, "test-execution"));
     },

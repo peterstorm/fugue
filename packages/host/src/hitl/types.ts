@@ -95,9 +95,28 @@ export type TelegramApproverRef = Extract<ApproverRef, { readonly kind: "telegra
 /** An attempt no approver could be derived for (a click without an object id): only ever refused. */
 export type UnknownApprover = { readonly kind: "unknown" };
 
+declare const actedByBrand: unique symbol;
+/** Attribution metadata from a trusted API caller (who acted in the bridge app), never an authenticating principal. */
+export type ActedBy = string & { readonly [actedByBrand]: "ActedBy" };
+
+const ACTED_BY_MAX_CHARS = 256;
+/**
+ * Parse optional caller-supplied attribution on an API decision: bounded, trimmed
+ * and free of control characters, so it can sit beside the authenticated
+ * approver without becoming one.
+ */
+export const parseActedBy = (raw: unknown): Result<ActedBy, string> => {
+  if (typeof raw !== "string") return err("actedBy must be a string");
+  const value = raw.trim();
+  if (value.length === 0) return err("actedBy must be a non-empty string");
+  if (value.length > ACTED_BY_MAX_CHARS) return err(`actedBy must be at most ${ACTED_BY_MAX_CHARS} characters`);
+  if (/[\u0000-\u001f\u007f]/.test(value)) return err("actedBy must not contain control characters");
+  return ok(value as ActedBy);
+};
+
 /** The channel a decision came in on, tied to the approver it can carry; a button press also carries the id its redelivery would. */
 export type ApprovalChannel =
-  | { readonly channel: "http"; readonly approver: HttpApproverRef }
+  | { readonly channel: "http"; readonly approver: HttpApproverRef; readonly actedBy?: ActedBy }
   | { readonly channel: "teams"; readonly approver: TeamsApproverRef; readonly teamsActivityId: TeamsActivityId }
   | TelegramChannel;
 
@@ -158,7 +177,7 @@ export type DecideAttempt = DecideAttemptFields & { readonly [decideAttemptBrand
 
 /** A Teams click may name no approver (no object id), and then is only ever refused. */
 export type RefusedChannel =
-  | { readonly channel: "http"; readonly approver: HttpApproverRef }
+  | { readonly channel: "http"; readonly approver: HttpApproverRef; readonly actedBy?: ActedBy }
   | { readonly channel: "teams"; readonly approver: TeamsApproverRef | UnknownApprover; readonly teamsActivityId: TeamsActivityId }
   | TelegramChannel;
 
@@ -188,7 +207,7 @@ export type TelegramPresser = TelegramApprover | { readonly kind: "unlisted"; re
  * is unauthorized.
  */
 export type ApprovalRequest = { readonly gate: DecisionGate; readonly action: HumanAction } & (
-  | { readonly channel: "http"; readonly identity: AuthIdentity }
+  | { readonly channel: "http"; readonly identity: AuthIdentity; readonly actedBy?: ActedBy }
   | { readonly channel: "teams"; readonly clicker: TeamsClicker; readonly teamsActivityId: TeamsActivityId }
   | { readonly channel: "telegram"; readonly presser: TelegramPresser; readonly telegramPressId: TelegramPressId }
 );

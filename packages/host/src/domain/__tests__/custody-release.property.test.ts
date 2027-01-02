@@ -26,6 +26,7 @@ const SYNC_OUTCOMES = ["completed", "failed", "aborted"] as const satisfies read
 const HITL_OUTCOMES = [
   "completed",
   "failed",
+  "cancelled",
   "corrupt-checkpoint",
   "record-evicted",
   "processing-abandoned",

@@ -7,7 +7,7 @@ import * as fc from "fast-check";
 import { describe, it, expect } from "bun:test";
 import { nonEmptyString, ok, err } from "@fuguejs/framework";
 import type { DagId, NodeId, Result } from "@fuguejs/framework";
-import { parseTeamsActivityId } from "../../../types.js";
+import { parseActedBy, parseTeamsActivityId } from "../../../types.js";
 import type { DecidedGate } from "../../../ports.js";
 import { unwrap } from "../../../__tests__/fixtures/identity-generators.js";
 import { parseEntraObjectId } from "../../../../domain/entra-guid.js";
@@ -217,12 +217,33 @@ describe("bot notifier", () => {
     expect(JSON.stringify(edits)).not.toContain("Action.");
   });
 
+  it("an HTTP decision with actedBy names the bridge's person on the card, not only the token's team (#237)", async () => {
+    const { notifier, edits } = await notifierPosting(ok(postedMessage("message-1")));
+    await notifier.notify(notification);
+    const actedBy = unwrap(parseActedBy("Alice in the bridge"));
+    await notifier.showDecision?.({ ...DECIDED, decision: { ...DECIDED.decision, actedBy } });
+    expect(edits.map((e) => e.message)).toEqual([postedMessage("message-1")]);
+    expect(JSON.stringify(edits)).toContain("Approved by Alice in the bridge.");
+    expect(JSON.stringify(edits)).not.toContain("Approved by admin.");
+    expect(JSON.stringify(edits)).not.toContain("Action.");
+  });
+
   it("a review that closed undecided loses its buttons, and says why (ADR-0137)", async () => {
     const { notifier, edits } = await notifierPosting(ok(postedMessage("message-1")));
     await notifier.notify(notification);
     await notifier.showExpired?.({ runId: notification.runId, nodeId: notification.nodeId });
     expect(edits.map((e) => e.message)).toEqual([postedMessage("message-1")]);
     expect(JSON.stringify(edits)).toContain("Nobody decided it in time");
+    expect(JSON.stringify(edits)).not.toContain("Action.");
+  });
+
+  it("a withdrawn review loses its buttons and says the run was cancelled (#237)", async () => {
+    const { notifier, edits } = await notifierPosting(ok(postedMessage("message-1")));
+    await notifier.notify(notification);
+    await notifier.showCancelled?.({ runId: notification.runId, nodeId: notification.nodeId });
+    expect(edits.map((e) => e.message)).toEqual([postedMessage("message-1")]);
+    expect(JSON.stringify(edits)).toContain("Review withdrawn");
+    expect(JSON.stringify(edits)).toContain("The run was cancelled, so this review was withdrawn.");
     expect(JSON.stringify(edits)).not.toContain("Action.");
   });
 

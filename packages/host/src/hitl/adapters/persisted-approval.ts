@@ -13,8 +13,8 @@ import { parseEntraObjectId, parseEntraPrincipal } from "../../domain/entra-guid
 import { parseRealmSubject } from "../../domain/jwt-validation.js";
 import type { EpochMs } from "../../domain/primitives.js";
 import { parseTelegramUserId } from "../../domain/telegram-id.js";
-import { parseTeamsActivityId, parseTelegramPressId } from "../types.js";
-import type { ApprovalChannel, HttpApproverRef, TeamsActivityId, TeamsApproverRef, TelegramApproverRef, TelegramPressId } from "../types.js";
+import { parseActedBy, parseTeamsActivityId, parseTelegramPressId } from "../types.js";
+import type { ActedBy, ApprovalChannel, HttpApproverRef, TeamsActivityId, TeamsApproverRef, TelegramApproverRef, TelegramPressId } from "../types.js";
 
 /** A persisted branded id, parsed through its smart constructor; never `as`-cast back in. */
 export const brandedId = <T>(parse: (s: string) => Result<T, string>): z.ZodType<T> =>
@@ -64,8 +64,10 @@ const TelegramPressIdSchema: z.ZodType<TelegramPressId> = parsedBy(parseTelegram
 
 export const DecidedAtMsSchema: z.ZodType<EpochMs> = z.number().int().nonnegative().transform(epochMsOf);
 
+const ActedBySchema: z.ZodType<ActedBy> = parsedBy(parseActedBy, "actedBy");
+
 const approvalChannelShapes = {
-  http: { channel: z.literal("http"), approver: HttpApproverSchema },
+  http: { channel: z.literal("http"), approver: HttpApproverSchema, actedBy: ActedBySchema.exactOptional() },
   teams: { channel: z.literal("teams"), approver: TeamsApproverSchema, teamsActivityId: TeamsActivityIdSchema },
   telegram: { channel: z.literal("telegram"), approver: TelegramApproverSchema, telegramPressId: TelegramPressIdSchema },
 } as const satisfies Readonly<Record<ApprovalChannel["channel"], z.ZodRawShape>>;

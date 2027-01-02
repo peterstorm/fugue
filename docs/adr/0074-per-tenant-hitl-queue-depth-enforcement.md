@@ -3,7 +3,7 @@
 ## Status
 
 Accepted — `maxQueuedRuns` is enforced at the worker's `HitlRunService.startRun`
-boundary against a durable per-tenant active-run index SET.
+boundary against a durable per-tenant active-run index SET. Amended 2027-01-02 (#237): cancellation removes the run from the index and leaves its quota slot free.
 
 ## Date
 
@@ -121,6 +121,10 @@ the set size, which is bounded by `maxQueuedRuns` — small by construction.
 - Enforcement is a pure predicate (`activeCount, limit → admit | refuse`),
   unit-testable with plain numbers, and the SET behavior is testable against the
   in-memory run store with no Redis.
+
+## Amendment — Cancellation frees the slot (2027-01-02, #237)
+
+`RunStorePort.cancel` writes the terminal `cancelled` status with a compared-and-written metadata update and removes the run from `fugue:<tenant>:hitl:active`. Both stores do this in one call, so a withdrawn run stops counting against `maxQueuedRuns` immediately and a duplicate cancel is idempotent. `inspectActiveIndex` also reads all active members concurrently so a sweep's reads pipeline; a damaged metadata record is still held conservatively. See [ADR 0147](0147-a-run-can-be-withdrawn-and-a-decision-says-who-acted.md).
 
 ## Related
 

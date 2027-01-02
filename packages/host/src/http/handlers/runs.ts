@@ -4,6 +4,7 @@
  *   GET  /runs/:runId            — poll a run's LC-2 status.
  *   GET  /runs/:runId/review     — what a suspended run has under review, whole (ADR-0123).
  *   POST /runs/:runId/approve    — one approval attempt at the named or current gate (FR-028).
+ *   POST /runs/:runId/cancel     — withdraw a non-terminal run and close its review (#237).
  *   POST /runs/:runId/delegation — the initiator's re-authorization (AD-13).
  *
  * Authorization uses the immutable owning team captured on the run at durable
@@ -30,12 +31,12 @@ import type {
   DelegatedAudienceAnswer,
   ReauthorizationView,
 } from "../../domain/delegated-custody-contract.js";
-import type { ApprovalAnswer, GateReview, ReviewAnswer } from "../../hitl/run-service-contract.js";
+import type { ApprovalAnswer, CancelAnswer, GateReview, ReviewAnswer } from "../../hitl/run-service-contract.js";
 import type { HitlRunService } from "../../hitl/service.js";
 import { encodeReviewedOutput } from "../../hitl/reviewed-output.js";
 import { describeActingPrincipal } from "../../hitl/approval-display.js";
-import { parseNamedGate } from "../../hitl/types.js";
-import type { ApprovalRequest, DecisionGate, RunView } from "../../hitl/types.js";
+import { parseActedBy, parseNamedGate } from "../../hitl/types.js";
+import type { ActedBy, ApprovalRequest, DecisionGate, RunView } from "../../hitl/types.js";
 import { isJsonObject } from "../../hitl/json-object.js";
 import type { LogPort } from "../../ports.js";
 import { DELEGATED_AUTHORIZATION_HEADER, parseDelegatedTokenHeader } from "../delegated-token-header.js";
@@ -107,6 +108,7 @@ const movingStatusView = ({ record }: MovingRunView): Readonly<Record<string, un
     }))
     .with({ kind: "completed" }, (s) => ({ status: "completed", output: s.output }))
     .with({ kind: "failed" }, (s) => ({ status: "failed", error: failedRunAnswerOf(s.error) }))
+    .with({ kind: "cancelled" }, () => ({ status: "cancelled" }))
     .exhaustive();
 
 /** Exhaustive, so a new status must pick its arm. */
@@ -115,17 +117,31 @@ const statusBlockOf = (view: RunView): Readonly<Record<string, unknown>> =>
     .with({ record: { status: { kind: "awaiting-reauthorization" } } }, awaitingStatusView)
     .with({ record: { status: { kind: "suspended" } } }, suspendedStatusView)
     .with(
-      { record: { status: { kind: P.union("queued", "running", "reauthorized", "completed", "failed") } } },
+      { record: { status: { kind: P.union("queued", "running", "reauthorized", "completed", "failed", "cancelled") } } },
       movingStatusView,
     )
     .exhaustive();
 
+const isEnded = (status: RunView["record"]["status"]): boolean =>
+  status.kind === "completed" || status.kind === "failed" || status.kind === "cancelled";
+
+/** The raw rejection reason, nullable when a reject was recorded without one; absent for every other run. */
+const rejectionReasonField = (status: RunView["record"]["status"]): Readonly<Record<string, unknown>> => {
+  if (status.kind !== "failed" || status.error.kind !== "rejected") return {};
+  return { rejectionReason: status.error.reason === "" ? null : status.error.reason };
+};
+
 /** Public JSON view of a run's status (never leaks internal checkpoint/identity). */
-const statusView = (view: RunView): unknown => ({
-  runId: view.record.runId,
-  dagId: view.record.dagId,
-  ...statusBlockOf(view),
-});
+const statusView = (view: RunView): unknown => {
+  const { status, updatedAtMs } = view.record;
+  return {
+    runId: view.record.runId,
+    dagId: view.record.dagId,
+    ...statusBlockOf(view),
+    ...(isEnded(status) ? { endedAtMs: updatedAtMs } : {}),
+    ...rejectionReasonField(status),
+  };
+};
 
 const runNotFound = (c: Context<HostEnv>, runId: string): Response =>
   errorResponse(c, 404, "run-not-found", `Run '${runId}' not found`);
@@ -186,10 +202,12 @@ const parseAction = (body: DecisionBody): Result<HumanAction, string> =>
       "newOutput" in body
         ? ok({ kind: "approve-with-edit", newOutput: body.newOutput })
         : err("approve-with-edit requires 'newOutput'"))
-    .with("reject", () =>
-      typeof body.reason === "string"
+    .with("reject", () => {
+      if (body.reason === undefined || body.reason === null) return ok({ kind: "reject", reason: "" });
+      return typeof body.reason === "string"
         ? ok({ kind: "reject", reason: body.reason })
-        : err("reject requires a string 'reason'"))
+        : err("reject 'reason' must be a string when provided");
+    })
     .with("reroute", () => {
       if (typeof body.targetNodeId !== "string") return err("reroute requires a string 'targetNodeId'");
       const target = tryNodeId(body.targetNodeId);
@@ -217,14 +235,27 @@ const parseGate = (body: DecisionBody): Result<DecisionGate, string> => {
   return gate.ok ? gate : err("opening must be a non-empty string");
 };
 
-type RequestedDecision = Pick<ApprovalRequest, "gate" | "action">;
+type RequestedDecision = Pick<ApprovalRequest, "gate" | "action"> & { readonly actedBy?: ActedBy };
+
+const parseOptionalActedBy = (body: DecisionBody): Result<ActedBy | undefined, string> => {
+  if (body.actedBy === undefined) return ok(undefined);
+  const parsed = parseActedBy(body.actedBy);
+  return parsed.ok ? ok(parsed.value) : parsed;
+};
 
 const parseRequestedDecision = (body: unknown): Result<RequestedDecision, string> => {
   if (!isJsonObject(body)) return err("body must be a JSON object");
   const action = parseAction(body);
   if (!action.ok) return action;
   const gate = parseGate(body);
-  return gate.ok ? ok({ gate: gate.value, action: action.value }) : gate;
+  if (!gate.ok) return gate;
+  const actedBy = parseOptionalActedBy(body);
+  if (!actedBy.ok) return actedBy;
+  return ok({
+    gate: gate.value,
+    action: action.value,
+    ...(actedBy.value === undefined ? {} : { actedBy: actedBy.value }),
+  });
 };
 
 const parseDecisionBody = async (c: Context<HostEnv>, runId: RunId): Promise<RouteStep<RequestedDecision>> => {
@@ -327,6 +358,65 @@ export const createApproveRunHandler = (deps: RunsHandlerDeps) =>
       ...requested.value,
     });
     return recorded.ok ? approvalResponse(c, runId, identity, recorded.value) : hostErrorResponse(c, recorded.error, runId, deps.logger);
+  };
+
+type CancelRequestBody = { readonly actedBy?: ActedBy };
+
+/** POST /cancel accepts an empty body or a JSON object naming only optional attribution. */
+const parseCancelBody = async (c: Context<HostEnv>, runId: RunId): Promise<RouteStep<CancelRequestBody>> => {
+  let text: string;
+  try {
+    text = await c.req.text();
+  } catch {
+    return { ok: false, response: errorResponse(c, 400, "body-parse-failed", "request body could not be read", { runId }) };
+  }
+  if (text.trim() === "") return { ok: true, value: {} };
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return { ok: false, response: errorResponse(c, 400, "body-parse-failed", "request body is not valid JSON", { runId }) };
+  }
+  if (!isJsonObject(raw)) return { ok: false, response: errorResponse(c, 400, "invalid-cancel", "body must be a JSON object", { runId }) };
+  if (Object.keys(raw).some((key) => key !== "actedBy")) {
+    return { ok: false, response: errorResponse(c, 400, "invalid-cancel", "body may carry only 'actedBy'", { runId }) };
+  }
+  if (raw.actedBy === undefined) return { ok: true, value: {} };
+  const actedBy = parseActedBy(raw.actedBy);
+  return actedBy.ok
+    ? { ok: true, value: { actedBy: actedBy.value } }
+    : { ok: false, response: errorResponse(c, 400, "invalid-cancel", actedBy.error, { runId }) };
+};
+
+const cancelResponse = (c: Context<HostEnv>, runId: RunId, identity: AuthIdentity, answer: CancelAnswer): Response =>
+  match(answer)
+    .returnType<Response>()
+    .with({ outcome: "accepted" }, { outcome: "duplicate" }, ({ outcome, view }) =>
+      successResponse(c, { runId, status: "cancelled", outcome, endedAtMs: view.record.updatedAtMs }, { runId }),
+    )
+    .with({ outcome: "already-ended" }, ({ view }) =>
+      errorResponse(c, 409, "run-already-ended", `Run '${runId}' has already ended (status '${view.record.status.kind}')`, {
+        runId,
+        details: { status: view.record.status.kind },
+      }),
+    )
+    .with({ outcome: "unauthorized" }, ({ view }) => forbidden(c, identity, view))
+    .with({ outcome: "run-unknown" }, () => runNotFound(c, runId))
+    .exhaustive();
+
+export const createCancelRunHandler = (deps: RunsHandlerDeps) =>
+  async (c: Context<HostEnv>): Promise<Response> => {
+    const { hitl } = deps;
+    if (!hitl) return hitlNotConfigured(c);
+    const loaded = loadRunCaller(c);
+    if (!loaded.ok) return loaded.response;
+    const { runId, identity } = loaded.value;
+    const requested = await parseCancelBody(c, runId);
+    if (!requested.ok) return requested.response;
+    const cancelled = await hitl.cancelRun(runId, identity, requested.value.actedBy);
+    return cancelled.ok
+      ? cancelResponse(c, runId, identity, cancelled.value)
+      : hostErrorResponse(c, cancelled.error, runId, deps.logger);
   };
 
 /**

@@ -27,7 +27,9 @@ The log then says `HITL durable run engine enabled (no transport: …)`.
 
    The one that closes first comes first. `openUntil` is in milliseconds since 1970, and some gates
    close much sooner than others. A review is new
-   when its `opening` is: a run that was sent back has another one at the same gate.
+   when its `opening` is: a run that was sent back has another one at the same gate. Each stage of
+   the listing reads all its runs at once, so the host pipelines the Redis reads behind one request;
+   the reviews are still a plain poll, with no long-poll or event stream.
 2. **Read it** at `GET /runs/:runId/review`, which answers the whole output and what the next step
    acts as, and is audited. Use the `opening` of this answer from here on.
 3. **Send the decision** to `POST /runs/:runId/approve` with the `nodeId` and the `opening`:
@@ -39,9 +41,21 @@ The log then says `HITL durable run engine enabled (no transport: …)`.
    A run takes one decision for each opening, so sending the same one again is safe. A 409 means that
    this review is over and that *this request* decided nothing. An earlier attempt of yours, whose
    answer was lost, or somebody else may have decided it: ask `GET /runs/:runId` before you tell
-   anyone how it went.
+   anyone how it went. An HTTP decision may also carry an optional `actedBy` string of at most 256
+   printable characters: it names the person inside a bridge app that sends one team token for
+   several people. It is trimmed, stored and audited beside the authenticated approver, and shown as
+   the person who acted; it never replaces the token's team for authorization or duplicate checks.
+   A `reject` does not need a `reason`: a missing or null one is recorded as `""`.
 4. **When a review leaves the list**, ask `GET /runs/:runId`. It was decided somewhere else, it
-   expired, or its run was sent back. Ask until the run has ended if you want to tell somebody that
+   expired, its run was cancelled, or its run was sent back. `GET /runs/:runId` carries `endedAtMs`
+   when the status is `completed`, `failed` or `cancelled`, and a failed run rejected by a reviewer
+   also carries `rejectionReason` (the reviewer's reason, or `null` when none was given). To withdraw
+   a suspended run yourself, send an empty body or `{ "actedBy": "…" }` to
+   `POST /runs/:runId/cancel`: 200 answers `{ runId, status: "cancelled", outcome, endedAtMs }` with
+   `outcome` `accepted` or `duplicate`, and closes the review card; a run that already `completed`
+   or `failed` answers 409 `run-already-ended`, and a run of another team 403 `forbidden`. A review
+   that leaves the list because its run was withdrawn has no decision: do not tell anyone that a
+   reviewer rejected it. Ask until the run has ended if you want to tell somebody that
    it failed after the approval: the host only logs that. It also only logs that a run waits for its
    initiator to authorize it again. The status is then `awaiting-reauthorization`, and names
    [what to send](./auth.md#re-authorization-hitl-runs) and until when.
@@ -54,7 +68,10 @@ too, and the host logs an error.
 
 The host records the token's team as the approver. It does not know who pressed the button, so the
 app has to check that it is somebody who may. An app for several people should send each person's
-own realm token: then the record names them.
+own realm token: then the record names them. A bridge that cannot do that may send `actedBy` with an
+approval or a cancellation; the host shows it as the framework actor and audits it beside the team,
+but the team remains the authority and the duplicate check. Keep `actedBy` free of secrets: it is
+readable wherever the run's audit or card is.
 
 Keep the token away from everything that could approve its own work, such as an agent that the app
 runs.

@@ -1,7 +1,8 @@
 /**
  * The messages that show an open review: keeps where each was posted, and once
- * its gate is decided, or its review closed undecided, replaces it for everyone
- * who sees it, whichever channel the decision came in on. Best effort: nothing
+ * its gate is decided, its review closed undecided, or its run was cancelled,
+ * replaces it for everyone who sees it, whichever channel the decision came in
+ * on. Best effort: nothing
  * here fails a delivery or changes a decision, and every failure is logged.
  * `M` is how a transport names a message it posted.
  */
@@ -34,6 +35,8 @@ export interface ReviewMessages<M> {
   readonly finishClick: (decision: ShownDecision) => Promise<void>;
   /** Shows on every message kept for the gate that its review closed undecided. */
   readonly showExpired: (gate: ReviewGate) => Promise<void>;
+  /** Shows on every message kept for the gate that its run was cancelled (#237). */
+  readonly showCancelled: (gate: ReviewGate) => Promise<void>;
 }
 
 /** What the transport's log lines say. */
@@ -127,6 +130,7 @@ export const createReviewMessages = <M>(deps: ReviewMessagesDeps<M>): ReviewMess
     },
     showDecision: (decision, clicked) => showOn({ kind: "decided", decision }, clicked),
     showExpired: (gate) => showOn({ kind: "expired", gate }),
+    showCancelled: (gate) => showOn({ kind: "cancelled", gate }),
     finishClick: async (decision) => {
       const left = await store.list(decision);
       if (!left.ok) return warnings.stillOpen(decision, formatHostError(left.error));

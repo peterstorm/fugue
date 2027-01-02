@@ -98,6 +98,11 @@ describe("parseStoredMeta", () => {
     const parsed = parseStoredMeta(stored);
     expect(parsed.ok ? undefined : parsed.error.kind).toBe("invalid-shape");
   });
+
+  it("round-trips the cancelled terminal status (#237)", () => {
+    const cancelled: RunMetadataFields = { ...FIELDS, status: { kind: "cancelled" } };
+    expect<unknown>(parseStoredMeta(encoded(cancelled))).toEqual(ok(recordedAs(cancelled)));
+  });
 });
 
 describe("parseRunCreationIntent", () => {

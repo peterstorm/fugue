@@ -233,6 +233,7 @@ Four separate axes, for every leg:
 | Re-authorization of a parked HITL run (`POST /runs/:runId/delegation`) | Yes (`packages/host/src/hitl/reauthorize-run.ts`, `packages/host/src/http/handlers/runs.ts`; `packages/host/src/__tests__/acceptance/run-reauthorization.acceptance.test.ts`) | As the delegated mode, plus HITL | No evidence recorded | No: test-tenant functional run only, with the browser check in `examples/delegated-frontend` (see above) |
 | Resume-time authority drift check | Yes (`checkAdmittedAuthority` in `packages/host/src/domain/run-authority-drift.ts`; `packages/host/src/__tests__/acceptance/authority-drift.acceptance.test.ts`) | Always on for brokered HITL runs | No evidence recorded | No evidence recorded |
 | HITL approval recorded with its approver, every attempt audited | Yes (`packages/host/src/hitl/decision.ts`, `packages/host/src/hitl/adapters/decision-store.ts`; `packages/host/src/__tests__/acceptance/hitl-decision-record.acceptance.test.ts`) | On with HITL; Teams approvers through `HITL_APPROVER_GROUPS` or `HITL_APPROVER_TEAMS` | No evidence recorded | No evidence recorded |
+| HITL run withdrawal (`POST /runs/:runId/cancel`) and cancellation audit | Yes (`packages/host/src/hitl/cancel-run.ts`, `packages/host/src/hitl/adapters/run-store.ts`, `packages/host/src/http/handlers/runs.ts`; `packages/host/src/hitl/__tests__/cancel-run.test.ts`, `packages/host/src/hitl/adapters/__tests__/run-store-cancel.test.ts`) | On with HITL; authorized against the run's owning team like an approval | No evidence recorded | No evidence recorded |
 | Resource containment (`Sites.Selected`, RBAC for Applications in Exchange, Dataverse application user) | Not code: Entra and resource configuration, per agent identity | The provisioning runbook | No evidence recorded | No: test-tenant functional run only; under Agent ID, Exchange and SharePoint refused the agent identity's app-only token (see above) |
 | Realm prerequisites (`entra_oid`/`entra_tid` claims, `entra-exchange` optional scope only on agent clients, no standard token exchange on agent clients) | Not in this repository (the realm config-as-code package) | Realm configuration, deployed before the host | No evidence recorded | No evidence recorded |
 
@@ -670,6 +671,24 @@ through the same route (ADR 0142).
 - **The approver sees the acting principal.** The review card and the
   `GET /runs/:runId` review block state whom the gated step acts as: the agent,
   or the initiator through delegation (`executesAsOf`).
+- **A decision says who acted.** An HTTP approval or cancellation may carry an
+  optional `actedBy` (trimmed, printable, at most 256 characters). It is stored
+  and audited beside the authenticated approver and shown as the framework actor,
+  but authorization and duplicate checks still use the token's identity
+  (ADR 0147).
+- **A run can be withdrawn.** `POST /runs/:runId/cancel` is authorized against
+  the owning team, records the terminal `cancelled` status once through a
+  compared-and-written metadata update, releases custody and closes the review
+  card where the transport can edit it. Each attempt is audited as `hitl-cancel`;
+  a run already `completed` or `failed` answers 409 `run-already-ended` and a
+  repeat answers 200 with `outcome: "duplicate"` (ADR 0147).
+- **Rejection reason and end time are structured.** `GET /runs/:runId` adds
+  `rejectionReason` (the reviewer's reason or `null` when none was given) for a
+  rejected run and `endedAtMs` for every completed, failed or cancelled run. A
+  reject with no reason is accepted as `reason: ""`.
+- **The review list is pipelined.** `GET /reviews` and the reconciliation sweep
+  issue each stage's per-run reads at once, so a poll costs one Redis round trip
+  per stage instead of one per run.
 
 The Teams bot's own Entra app is distinct from the agent identities. Its
 provisioning is in the

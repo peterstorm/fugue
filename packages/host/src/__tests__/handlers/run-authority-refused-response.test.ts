@@ -114,6 +114,7 @@ describe("POST /runs/:runId/delegation answers a refusal through the shared rend
       startRun: unreached,
       processRun: unreached,
       recordApproval: unreached,
+      cancelRun: unreached,
       reauthorizeRun: async () => err({ kind: "run-authority-refused", refusal }),
       reconcileActiveRuns: unreached,
       getRun: unreached,

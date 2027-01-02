@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted. Amended 2027-01-02 (#237): LC-2 gains the terminal `cancelled` status and `POST /runs/:runId/cancel` withdraws a run.
 
 ## Context
 
@@ -419,6 +419,10 @@ is a conscious decision, not an oversight.
   lease-guarded entry fence, and failure returns to the queue before any node
   slice executes. This deliberately prefers fail-closed durability over running
   against a checkpoint store whose lifecycle metadata just proved unwritable.
+
+## Amendment — A run can be withdrawn (2027-01-02, #237)
+
+LC-2 gains `cancelled`, a terminal status entered from every non-terminal state (`queued`, `running`, `suspended`, `awaiting-reauthorization`, `reauthorized`) and never left; a terminal row still accepts only a byte-equal rewrite. `RunStorePort.cancel` compares the stored metadata bytes, marks the run `cancelled` with the current `updatedAtMs`, removes it from the active index, and answers `cancelled`, `already-cancelled` or `already-ended`; a concurrent worker status write comparing pre-cancel bytes is refused. `HitlRunEnding` gains `cancelled` so custody is released through the run-authority lifecycle. `POST /runs/:runId/cancel` is authorized against the owning team, accepts an empty body or optional `actedBy`, audits one `hitl-cancel` record per attempt, and closes a suspended review card with `ReviewOutcome` `cancelled`. See [ADR 0147](0147-a-run-can-be-withdrawn-and-a-decision-says-who-acted.md).
 
 ## References
 

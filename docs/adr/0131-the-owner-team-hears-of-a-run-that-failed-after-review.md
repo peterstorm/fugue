@@ -1,7 +1,7 @@
 # ADR 0131: The owner team hears of a run that failed after review
 
 ## Status
-Accepted (2026-12-28). Amends [0060](0060-hitl-suspend-resume-primitive.md) and [0112](0112-a-runs-failure-tells-its-caller-only-what-its-class-allows.md).
+Accepted (2026-12-28). Amends [0060](0060-hitl-suspend-resume-primitive.md) and [0112](0112-a-runs-failure-tells-its-caller-only-what-its-class-allows.md). Amended 2027-01-02 (#237): a rejected run also polls its structured `rejectionReason` and `endedAtMs`, and a reject may carry no reason.
 
 ## Context
 
@@ -31,3 +31,7 @@ One function sends the notice after every way a run can end, instead of each fai
 - `packages/host/src/hitl/__tests__/run-notices.test.ts`: which failed runs give a notice, over any mix of recorded decisions and checkpoints.
 - `packages/host/src/hitl/__tests__/service.test.ts`: a failure after an approval (through the real kernel), a resume that is refused or throws (the resumed slice is faked) and a corrupt checkpoint each send one notice; a run that never reached a review, a completed one and a rejected one send none; a refused delivery changes nothing.
 - `packages/host/src/__tests__/domain/framework-error-disclosure.property.test.ts` and `packages/host/src/__tests__/acceptance/run-failure-disclosure.acceptance.test.ts`: the reason reaches the poll, and a crash's detail reaches neither the poll nor the notice.
+
+## Amendment — Structured rejection reason (2027-01-02, #237)
+
+`GET /runs/:runId` adds `rejectionReason` beside the prose message: the raw reason for `failed`/`rejected`, `null` when the reason is empty, absent otherwise; and `endedAtMs` for every ended run. `POST /runs/:runId/approve` with `decision: "reject"` and no reason records `reason: ""` instead of refusing the request. The reviewer's reason still reaches whoever may poll the run, and a rejected run still sends no failure notice. See [ADR 0147](0147-a-run-can-be-withdrawn-and-a-decision-says-who-acted.md).

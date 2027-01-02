@@ -36,7 +36,7 @@ export const runHasWork = (
     })
     // Parked until its initiator re-authorizes; once its window closed, the work is to expire it (AS-027).
     .with({ kind: "awaiting-reauthorization" }, async () => ok(!reauthorizationWindowOpen(record, nowMs)))
-    .with({ kind: "completed" }, { kind: "failed" }, async () => ok(false))
+    .with({ kind: "completed" }, { kind: "failed" }, { kind: "cancelled" }, async () => ok(false))
     .exhaustive();
 
 interface TenantRunStores {

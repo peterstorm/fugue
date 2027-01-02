@@ -35,7 +35,7 @@ Downstream, **only an agent's own identity federates into Entra**. Each agent cl
 
 The ADRs live in the monorepo's `docs/adr/` directory, which is not shipped with this package.
 
-What the host stores about a run's initiator and approvers, how long it keeps it, and how it handles the delegated refresh credential is in [`data-handling.md`](./data-handling.md). For the Teams approval and Bot Framework endpoints (`POST /runs/:runId/approve`, `POST /teams/messages`), see [`hitl-teams.md`](./hitl-teams.md).
+What the host stores about a run's initiator and approvers, how long it keeps it, and how it handles the delegated refresh credential is in [`data-handling.md`](./data-handling.md). For the Teams approval, cancellation and Bot Framework endpoints (`POST /runs/:runId/approve`, `POST /runs/:runId/cancel`, `POST /teams/messages`), see [`hitl-teams.md`](./hitl-teams.md).
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -241,7 +241,7 @@ The frontend's Entra application is a single-page application client listed in `
 
 ## Approvals
 
-A HITL decision and its approver are written as one value in one first-writer-wins write (ADR 0102). An accepted decision cannot exist without its approver. The approver is a realm user (realm subject and Entra principal), a team token, the admin, a Teams user (Entra object id), or a Telegram user (Telegram user id), and the decision records which channel it came from. Every attempt is audited as `hitl-decision` with its outcome (`accepted`, `duplicate`, `not-pending`, `unauthorized`). The review card and the accepted record state the principal the gated step will act as: the agent, and for a delegating run the initiator it acts on behalf of and for which capabilities. Approval lends no authority: approving a step does not change whose authority it runs under.
+A HITL decision and its approver are written as one value in one first-writer-wins write (ADR 0102). An accepted decision cannot exist without its approver. The approver is a realm user (realm subject and Entra principal), a team token, the admin, a Teams user (Entra object id), or a Telegram user (Telegram user id), and the decision records which channel it came from. An HTTP approval may also carry an optional `actedBy` attribution beside the approver; it is display and audit text, not authentication, and authorization and duplicate checks still use the authenticated identity. Every attempt is audited as `hitl-decision` with its outcome (`accepted`, `duplicate`, `not-pending`, `unauthorized`). The review card and the accepted record state the principal the gated step will act as: the agent, and for a delegating run the initiator it acts on behalf of and for which capabilities. Approval lends no authority: approving a step does not change whose authority it runs under. Anyone who may decide a run may withdraw it with `POST /runs/:runId/cancel`, authorized against the run's owning team like an approval; each attempt is audited as `hitl-cancel` (`accepted`, `duplicate`, `already-ended`, `unauthorized`, `run-unknown`) with the authenticated approver and optional `actedBy`. A terminal run accepts neither a decision nor a cancellation.
 
 ---
 
@@ -558,9 +558,10 @@ Authorization check: `identity.team === dag.team` → allowed. Admin always allo
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| `GET` | `/reviews` | The open reviews of the caller's teams (ADR-0142) |
-| `GET` | `/runs/:runId` | Run status, review block (with the acting principal) or awaiting-reauthorization block |
-| `POST` | `/runs/:runId/approve` | One approval attempt at the run's current gate |
+| `GET` | `/reviews` | The open reviews of the caller's teams (ADR-0142), with pipelined per-stage reads |
+| `GET` | `/runs/:runId` | Run status, review block (with the acting principal) or awaiting-reauthorization block; `endedAtMs` when ended and `rejectionReason` when rejected |
+| `POST` | `/runs/:runId/approve` | One approval attempt at the run's current gate, with optional `actedBy` and an optional reject reason |
+| `POST` | `/runs/:runId/cancel` | One cancellation attempt (ADR-0147): empty body or optional `actedBy`; 200 accepted/duplicate, 409 already ended |
 | `POST` | `/runs/:runId/delegation` | The initiator's re-authorization of a parked run |
 
 ---

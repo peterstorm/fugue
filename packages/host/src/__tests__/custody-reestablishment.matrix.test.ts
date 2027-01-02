@@ -430,8 +430,13 @@ describe("INV-7 sibling rows (LC-2): no status write, wake or runs route re-esta
     const storePort = {
       ...memory.redis,
       setAllIfValues: async (...args: Parameters<typeof memory.redis.setAllIfValues>) => {
-        commits.push(args[1].map((write) => write.key));
-        await options.beforeCommit?.(memory);
+        const keys = args[1].map((write) => write.key);
+        // Status writes are guarded metadata writes too; this ledger and race hook
+        // judge only the re-authorization commit that writes the record with custody.
+        if (keys.some((key) => key.includes(":authority:custody:"))) {
+          commits.push(keys);
+          await options.beforeCommit?.(memory);
+        }
         return memory.redis.setAllIfValues(...args);
       },
     };
