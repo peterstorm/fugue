@@ -32,6 +32,7 @@ export type FetchLike = (
     readonly headers: Record<string, string>;
     readonly body?: string;
     readonly signal?: AbortSignal;
+    readonly redirect?: RequestRedirect;
   },
 ) => Promise<FetchResponseLike>;
 
@@ -88,6 +89,9 @@ export interface TokenProvider {
 }
 
 const AUTH_NODE_ID = nodeId("http-auth-token");
+
+/** Bounds a token mint even when the caller configures no explicit timeout. */
+const DEFAULT_TOKEN_MINT_TIMEOUT_MS = 30_000;
 
 /** How long before real expiry a token counts as stale (clock skew). */
 const EXPIRY_SKEW_MS = 30_000;
@@ -212,7 +216,7 @@ const mintToken = async (
   };
   if (auth.basicAuth) headers.Authorization = basicAuthHeader(auth.basicAuth);
 
-  const timeoutMs = auth.timeoutMs ?? defaultTimeoutMs;
+  const timeoutMs = auth.timeoutMs ?? defaultTimeoutMs ?? DEFAULT_TOKEN_MINT_TIMEOUT_MS;
   // One controller drives both the timeout (aborts with Error("timeout") →
   // transient) and external cancellation (plain abort → non-retriable), so
   // `classifyAbort` can tell them apart.
@@ -239,12 +243,13 @@ const mintToken = async (
       method: "POST",
       headers,
       body: buildGrantBody(auth),
+      redirect: "error",
       ...(controller !== undefined ? { signal: controller.signal } : {}),
     });
 
     if (!response.ok) {
       // Drain for keep-alive; the body is not surfaced, as it may hold secrets.
-      await response.text().catch(() => "");
+      await response.text().catch(() => ""); // unread-failure: draining for keep-alive only; the body is never surfaced
       return err(mapTokenError("http", "non-2xx", response.status));
     }
 

@@ -27,7 +27,27 @@ interface SpawnResult {
   readonly stderr: string;
 }
 
-const failureOf = (result: SpawnResult): string => result.stderr || `exit code ${result.exitCode}`;
+/** Remove userinfo from URLs so credentials in a repository URL never reach errors, logs or API responses. */
+export const sanitizeGitUrl = (value: string): string => {
+  try {
+    const parsed = new URL(value);
+    if (parsed.username !== "" || parsed.password !== "") {
+      parsed.username = "";
+      parsed.password = "";
+      return parsed.toString();
+    }
+    return value;
+  } catch { // unread-failure: a non-URL value falls through to the userinfo-stripping pattern
+    return value.replace(/(\/\/)[^/\s]+@/g, "$1");
+  }
+};
+
+/** Strip URL userinfo from free text (git stderr may echo the remote URL). */
+export const sanitizeGitText = (text: string): string =>
+  text.replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s'"]+@/gi, "$1");
+
+const failureOf = (result: SpawnResult): string =>
+  sanitizeGitText(result.stderr || `exit code ${result.exitCode}`);
 
 /**
  * SIGTERM → grace race → SIGKILL → stream drain, in the background. Best-effort:
@@ -83,13 +103,13 @@ const runBoundedProcess = async (
       try {
         process.kill(-proc.pid, signal);
         return;
-      } catch {
+      } catch { // unread-failure: the group may already be gone; fall back to the direct child
         // The group may already be gone; fall back to the direct child.
       }
     }
     try {
       proc.kill(signal);
-    } catch {
+    } catch { // unread-failure: timeout cleanup is best-effort and must preserve the typed timeout
       // Timeout cleanup is best-effort and must preserve the typed timeout.
     }
   };
@@ -129,7 +149,7 @@ const spawnGit = async (
     if (result === "timeout") {
       return err({
         kind: "git-timeout",
-        operation: `git ${args.join(" ")}`,
+        operation: `git ${args.map(sanitizeGitUrl).join(" ")}`,
       });
     }
     return ok(result);
@@ -137,7 +157,7 @@ const spawnGit = async (
     return err({
       kind: "git-spawn-failed",
       operation: `git ${args[0]}`,
-      message: e instanceof Error ? e.message : String(e),
+      message: sanitizeGitText(e instanceof Error ? e.message : String(e)),
     });
   }
 };
@@ -155,7 +175,7 @@ export const createBunGitAdapter = (timeoutMs: number = DEFAULT_TIMEOUT_MS): Git
     if (result.value.exitCode !== 0) {
       return err({
         kind: "git-clone-failed",
-        url,
+        url: sanitizeGitUrl(url),
         message: failureOf(result.value),
       });
     }

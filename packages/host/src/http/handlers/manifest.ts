@@ -13,7 +13,6 @@ import type { Context } from "hono";
 import {
   tryDagId,
   buildDescribedDag,
-  formatFrameworkError,
   err,
   ok,
   type FrameworkError,
@@ -28,6 +27,8 @@ import { lookupDag } from "../../domain/registry.js";
 import type { RegisteredDag } from "../../domain/registry.js";
 import { requirementsOf } from "../../domain/run-authority-views.js";
 import { manifestAuthorityOf, type ManifestAuthority, type ManifestPublication } from "../../domain/manifest-authority.js";
+import { discloseFrameworkError } from "../../domain/framework-error-http.js";
+import { logWithoutThrowing } from "../../diagnostic-logging.js";
 
 export type DagManifest = DagManifestResponse & { readonly authority: ManifestAuthority };
 
@@ -80,6 +81,7 @@ export type ManifestHandlerDeps = ManifestPublication & {
 const assembleManifest = (
   c: Context<HostEnv>,
   build: (registered: RegisteredDag) => Result<DagManifest, FrameworkError>,
+  logger: LogPort,
 ): Response => {
   const rawId = c.req.param("id") ?? "";
   const dagIdResult = tryDagId(rawId);
@@ -101,18 +103,25 @@ const assembleManifest = (
 
   const built = build(registered);
   if (!built.ok) {
-    return errorResponse(c, 500, "manifest-build-failed",
-      `Failed to assemble manifest for DAG '${dagId}': ${formatFrameworkError(built.error)}`,
-      { dagId },
-    );
+    const disclosure = discloseFrameworkError(built.error);
+    if (disclosure.kind === "server-fault") {
+      logWithoutThrowing(logger, "error", "[manifest] manifest build failed", { dagId, detail: disclosure.detail });
+    }
+    return errorResponse(c, disclosure.status, "manifest-build-failed", disclosure.message, {
+      dagId,
+      ...(disclosure.details !== undefined ? { details: disclosure.details } : {}),
+    });
   }
   return c.json(built.value, 200);
 };
 
 export const createManifestHandler = ({ logger, ...publication }: ManifestHandlerDeps) =>
   (c: Context<HostEnv>): Response =>
-    assembleManifest(c, (registered) =>
-      buildManifest(registered, publication, (message) =>
-        logger.warn(`[manifest] schema serialization degraded to null`, { detail: message }),
-      ),
+    assembleManifest(
+      c,
+      (registered) =>
+        buildManifest(registered, publication, (message) =>
+          logger.warn(`[manifest] schema serialization degraded to null`, { detail: message }),
+        ),
+      logger,
     );

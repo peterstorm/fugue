@@ -65,11 +65,19 @@ createFetchNode({
 | `delete(path, { schema, ... })` | no   |                                        |
 
 No-body verbs (`get`/`delete`) take `AuthedRequestOpts`:
-`{ schema, headers?, timeoutMs? }`. Body verbs (`post`/`put`/`patch`) take
-`AuthedBodyRequestOpts`, which additionally carries `body?` and `contentType?`.
-The body/no-body split lives in the option types alone — passing `body` to a
-no-body verb is a compile error. Every method returns
+`{ schema, headers?, timeoutMs?, signal? }`. Body verbs (`post`/`put`/`patch`)
+take `AuthedBodyRequestOpts`, which additionally carries `body?` and
+`contentType?`. The body/no-body split lives in the option types alone —
+passing `body` to a no-body verb is a compile error. Every method returns
 `Promise<Result<T, FrameworkError>>`.
+
+**Request hardening.** Every egress — token mint and API request — sends
+`redirect: "error"` and a bounded `AbortSignal` (each defaults to 30 s when no
+`timeoutMs` is configured). A per-call `signal` cancels only that request and
+its token wait, never another caller's shared mint; an already-aborted signal
+fails as `HTTP request cancelled` before a token is requested. Every casing of
+`authorization` in merged default/per-call headers is dropped before the
+managed `Authorization` header is set.
 
 ## Token management
 

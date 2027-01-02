@@ -1,7 +1,7 @@
 # ADR-0087: Streaming xlsx reader with central-directory random access and exact SheetJS semantics
 
 ## Status
-Accepted
+Accepted. Amended 2027-01-02 (#236): the per-entry inflate cap is 64 MiB and shared strings are streamed instead of inflated whole.
 
 ## Context
 
@@ -222,3 +222,19 @@ cadence with `yieldEveryBytes`.
   `break`, so a caller that wants less must filter in the step.
 - The 16 KiB yield and slice sizes rest on a single measurement. Other
   workbooks may favour different values.
+
+## Amendment — tighter inflate cap and streamed shared strings (2027-01-02, #236)
+
+**Status:** Accepted. Supersedes the 512 MiB cap in the Load sequence and the
+"inflates sharedStrings.xml eagerly" wording above.
+
+`DEFAULT_MAX_ENTRY_BYTES` is now 64 MiB, still checked against the declared
+size and cumulative inflated output, so an oversized entry is a `too-large`
+`ZipError`. `openWorkbook` no longer inflates the shared strings part whole: it
+feeds the compressed entry through `inflateSlices` and a streaming
+`TextDecoder` into a `SharedStringsFeed` (`shared-strings.ts`), which parses
+`<si>` entries incrementally with the same SheetJS semantics. Only the
+shared-string table itself (not its XML) stays resident. Verified by
+`packages/xlsx/src/__tests__/zip.test.ts` and
+`packages/xlsx/src/__tests__/security-236.test.ts`; the full xlsx suite and
+memory-budget test stay green.

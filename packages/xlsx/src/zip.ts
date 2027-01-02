@@ -21,8 +21,8 @@ import { Inflate, inflateSync } from "fflate";
 import type { Result } from "@fuguejs/framework";
 import { ok, err } from "@fuguejs/framework";
 
-/** Default per-entry inflate cap: a zip-bomb guard (512 MiB). */
-export const DEFAULT_MAX_ENTRY_BYTES = 512 * 1024 * 1024;
+/** Default per-entry inflate cap: a zip-bomb guard (64 MiB). */
+export const DEFAULT_MAX_ENTRY_BYTES = 64 * 1024 * 1024;
 
 export type ZipErrorKind = "not-zip" | "corrupt" | "unsupported" | "too-large";
 

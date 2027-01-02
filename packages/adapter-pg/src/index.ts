@@ -95,7 +95,7 @@ const isTransientCode = (code: string): boolean =>
  * safe to repeat, which its node declares (ADR-0118). Exported for testing —
  * this classification drives retry behavior.
  */
-export const mapPgError = (error: unknown, sql: string): FrameworkError => {
+export const mapPgError = (error: unknown, _sql: string): FrameworkError => {
   const message = safeErrorMessage(error);
   // The total probe keeps the Result boundary even for hostile proxies and
   // throwing accessors.
@@ -106,7 +106,8 @@ export const mapPgError = (error: unknown, sql: string): FrameworkError => {
   if (code.kind !== "code" && CODELESS_CONNECTION_FAILURE.test(message)) {
     return { kind: "transient", nodeId: PG_NODE_ID, message: `PG transient: ${message}` };
   }
-  return pgCrash(`PG error: ${message} [sql: ${sql.slice(0, 100)}]`);
+  // The SQL text may contain literals or credentials; it never enters an error or log line.
+  return pgCrash(`PG error: ${message}`);
 };
 
 /** The slice of `pg.Pool` the capability client uses. */
@@ -218,7 +219,7 @@ export const createPgAdapter = (config: PgAdapterConfig): CapabilityHandle<"db">
 const warnPgWithoutThrowing = (context: string, error: unknown): void => {
   try {
     console.warn(`[pg] ${context}: ${safeErrorMessage(error)}`);
-  } catch {
+  } catch { // unread-failure: diagnostics never change the outcome they describe
     // Diagnostics never change the outcome they describe.
   }
 };

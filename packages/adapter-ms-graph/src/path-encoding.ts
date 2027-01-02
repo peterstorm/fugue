@@ -15,3 +15,6 @@ export const encodePathSegments = (p: string): string =>
     .filter((seg) => seg.length > 0)
     .map(encodeURIComponent)
     .join("/");
+
+/** Encode one Graph identifier as a single path segment. */
+export const encodePathSegment = (segment: string): string => encodeURIComponent(segment);

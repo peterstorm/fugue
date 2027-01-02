@@ -20,6 +20,7 @@ export type TokenFetch = (
     readonly headers: Readonly<Record<string, string>>;
     readonly body: string;
     readonly signal?: AbortSignal;
+    readonly redirect?: RequestRedirect;
   },
 ) => Promise<TokenEndpointResponse>;
 
@@ -97,6 +98,7 @@ export const createMsGraphTokenProvider = (
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body,
         signal: AbortSignal.timeout(timeoutMs),
+        redirect: "error",
       });
     } catch {
       // A transport error may echo the form body, credentials included: keep only the endpoint host.

@@ -51,6 +51,7 @@ describe("fetchIdentityTransports(logger).entraJwks (production JWKS transport)"
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe(JWKS_URL);
     expect(new Headers(calls[0]?.init?.headers).get("Accept")).toBe("application/json");
+    expect(calls[0]?.init?.redirect).toBe("error");
     expect(logger.lines).toEqual([]);
   });
 
@@ -126,11 +127,11 @@ describe("fetchIdentityTransports(logger).entraJwks (production JWKS transport)"
   });
 });
 
-describe("fetchIdentityTransports(logger).graph (production Graph transport, #59)", () => {
-  // The wiring under test: the caller's 403 reason carries only the status and
-  // a bounded code (`denialReason`), so the upstream message reaches the
-  // operator through THIS logger or not at all.
-  it("an error answer's upstream code and message reach the logger the transports were built with", async () => {
+describe("fetchIdentityTransports(logger).graph (production Graph transport, #59 / #236)", () => {
+  // The caller's 403 reason carries only the status and a bounded code
+  // (`denialReason`); the upstream message is untrusted body text and never
+  // reaches the operator log either.
+  it("an error answer's bounded upstream code reaches the logger, never the upstream message", async () => {
     const upstream = { error: { code: "ErrorAccessDenied", message: "Access is denied. Check credentials and try again." } };
     stubFetch(async () => new Response(JSON.stringify(upstream), { status: 403 }));
     const logger = createCapturingLogger();
@@ -147,7 +148,7 @@ describe("fetchIdentityTransports(logger).graph (production Graph transport, #59
     expect(logger.lines[0]?.level).toBe("warn");
     expect(logger.lines[0]?.data).toMatchObject({ method: "POST", path: "/v1.0/users/u-1/sendMail" });
     expect(JSON.stringify(logger.lines[0]?.data)).toContain("ErrorAccessDenied");
-    expect(JSON.stringify(logger.lines[0]?.data)).toContain("Access is denied. Check credentials and try again.");
+    expect(JSON.stringify(logger.lines[0]?.data)).not.toContain("Access is denied");
   });
 
   it("a 2xx answer logs nothing", async () => {

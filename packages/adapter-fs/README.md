@@ -34,9 +34,12 @@ createFetchNode({
 
 Every `localPath` resolves *relative to* `rootDir` and is rejected
 (non-retriable) if it escapes (`../` traversal, absolute paths) — the local
-equivalent of SharePoint's `Sites.Selected`. Confinement is **lexical**; for
-untrusted input over symlinked roots, mount the volume read-only and/or disallow
-symlink-following at the mount.
+equivalent of SharePoint's `Sites.Selected`. Confinement is both **lexical and
+canonical**: `getContent` and `getMetadata` compare the target's `realpath`
+with the root's `realpath`, so a symlink inside the root that points outside it
+is refused (`path escapes root '…' via symlink: '…'`). A symlink whose target
+stays inside the root is allowed. Provide `FsLike.realpath` when injecting a
+custom filesystem; the default `node:fs/promises` slice includes it.
 
 ## Config
 
@@ -52,7 +55,7 @@ createFsAdapter({
 | fs code | `FrameworkError` |
 |---|---|
 | `ENOENT` (missing), `EACCES`/`EPERM` (denied), `EISDIR` | non-retriable `node-crash` |
-| traversal / foreign `FileRef` variant | non-retriable `node-crash` |
+| traversal / symlink escape / foreign `FileRef` variant | non-retriable `node-crash` |
 | EIO/EBUSY/other | `transient` |
 
 ## Deployment (OpenShift)

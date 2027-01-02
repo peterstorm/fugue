@@ -14,9 +14,9 @@
  */
 
 import type { Result } from "@fuguejs/framework";
-import { ok, err } from "@fuguejs/framework";
+import { ok } from "@fuguejs/framework";
 import { decodeXmlEscapes } from "./cell-value.js";
-import { parseXml, type XmlAttrs, type XmlHandler } from "./xml.js";
+import { createXmlFeed, type XmlAttrs, type XmlHandler } from "./xml.js";
 
 /** A decoded rich-text value; `null` where SheetJS has no text. */
 export type SharedString = string | null;
@@ -110,14 +110,21 @@ export const createRichTextReader = (mode: RichTextMode): RichTextReader => {
   };
 };
 
+/** An incremental shared-strings parser: feed XML text chunks, then close for the table. */
+export interface SharedStringsFeed {
+  readonly write: (chunk: string) => Result<void, string>;
+  readonly close: () => Result<SharedStrings, string>;
+}
+
 /**
- * xl/sharedStrings.xml → the table, indexed by `<c t="s">` values.
+ * Build a streaming reader for xl/sharedStrings.xml. The table is the only
+ * workbook-sized allocation: the raw XML never has to be held in memory whole.
  *
  * Like SheetJS (which splits the table on `</si>`), the table carries one extra
  * trailing entry for whatever follows the last `<si>`: `""` when that is empty,
  * `null` otherwise. A document whose root is not `<sst>` yields an empty table.
  */
-export const parseSharedStrings = (xml: string): Result<SharedStrings, string> => {
+export const createSharedStringsFeed = (): SharedStringsFeed => {
   const table: SharedString[] = [];
   let depth = 0;
   let isSst = false;
@@ -153,10 +160,22 @@ export const parseSharedStrings = (xml: string): Result<SharedStrings, string> =
       }
     },
   };
+  const feed = createXmlFeed(handler);
+  return {
+    write: feed.write,
+    close: () => {
+      const closed = feed.close();
+      if (!closed.ok) return closed;
+      if (!isSst) return ok(Object.freeze([]));
+      table.push(trailingContent === "content" ? null : "");
+      return ok(Object.freeze(table));
+    },
+  };
+};
 
-  const parsed = parseXml(xml, handler);
-  if (!parsed.ok) return err(parsed.error);
-  if (!isSst) return ok(Object.freeze([]));
-  table.push(trailingContent === "content" ? null : "");
-  return ok(Object.freeze(table));
+/** Parse a complete sharedStrings.xml document (small parts and tests). */
+export const parseSharedStrings = (xml: string): Result<SharedStrings, string> => {
+  const feed = createSharedStringsFeed();
+  const written = feed.write(xml);
+  return written.ok ? feed.close() : written;
 };

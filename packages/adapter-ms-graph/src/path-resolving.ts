@@ -31,7 +31,7 @@
  */
 
 import type { CapabilityHandle, FrameworkError, Result } from "@fuguejs/framework";
-import { encodePathSegments } from "./path-encoding.js";
+import { encodePathSegment, encodePathSegments } from "./path-encoding.js";
 import { signalField } from "./request-signal.js";
 import { err, frameworkError, nodeId, ok, safeErrorMessage } from "@fuguejs/framework";
 import type { DocumentSource, FileRef, ReadOpts } from "@fuguejs/document-source";
@@ -135,11 +135,12 @@ export const createPathResolvingMsGraphAdapter = (
     }
   };
 
-  const graphJson = async (
-    path: string,
+  const baseUrl = new URL(base.endsWith("/") ? base : `${base}/`);
+
+  const graphJsonUrl = async (
+    url: string,
     opts: ReadOpts | undefined,
   ): Promise<Result<unknown, FrameworkError>> => {
-    const url = base + path;
     // `ReadOpts` is a public JS seam: accessor-backed or proxy values must not
     // throw past the `Result` contract.
     let callerSignal: AbortSignal | undefined;
@@ -160,7 +161,7 @@ export const createPathResolvingMsGraphAdapter = (
         // DAG readers pass no caller signal, so without this timeout a hung
         // Graph endpoint would hang the source node forever.
         ...signalField(capturedOpts, requestTimeoutMs),
-        redirect: "follow",
+        redirect: "error",
       });
     } catch (e) {
       // As in the stock `graphGet`: a caller cancel is terminal, a timeout
@@ -182,6 +183,30 @@ export const createPathResolvingMsGraphAdapter = (
       return ok((await res.json()) as unknown);
     } catch {
       return err(frameworkError.transient(SP_RESOLVE_NODE_ID, "SharePoint path resolution returned non-JSON"));
+    }
+  };
+
+  const graphJson = (path: string, opts: ReadOpts | undefined): Promise<Result<unknown, FrameworkError>> =>
+    graphJsonUrl(base + path, opts);
+
+  const MAX_ODATA_PAGES = 20;
+
+  /** Follow only same-graph-origin `@odata.nextLink` URLs; anything else is a crash. */
+  const nextLinkUrl = (nextLink: unknown): Result<string, FrameworkError> => {
+    if (typeof nextLink !== "string" || nextLink.length === 0) {
+      return err(resolveCrash("SharePoint folder listing returned an invalid @odata.nextLink"));
+    }
+    try {
+      const next = new URL(nextLink, baseUrl);
+      if (next.origin !== baseUrl.origin || !next.pathname.startsWith(baseUrl.pathname)) {
+        return err(resolveCrash("SharePoint folder listing returned @odata.nextLink outside the configured Graph base"));
+      }
+      if (next.username !== "" || next.password !== "") {
+        return err(resolveCrash("SharePoint folder listing returned @odata.nextLink with credentials"));
+      }
+      return ok(next.href);
+    } catch {
+      return err(resolveCrash("SharePoint folder listing returned an invalid @odata.nextLink URL"));
     }
   };
 
@@ -214,7 +239,7 @@ export const createPathResolvingMsGraphAdapter = (
   ): Promise<Result<DriveRoot, FrameworkError>> => {
     const hit = rootCache.get(siteId);
     if (hit !== undefined) return ok(hit);
-    const r = await graphJson(`/sites/${siteId}/drive/root`, opts);
+    const r = await graphJson(`/sites/${encodePathSegment(siteId)}/drive/root`, opts);
     if (!r.ok) return r;
     const d = r.value as { id?: string; parentReference?: { driveId?: string } };
     if (typeof d.id !== "string" || typeof d.parentReference?.driveId !== "string") {
@@ -233,16 +258,28 @@ export const createPathResolvingMsGraphAdapter = (
     opts?: ReadOpts,
   ): Promise<Result<{ id: string }, FrameworkError>> => {
     const filter = `$filter=${enc(`name eq '${name.replace(/'/g, "''")}'`)}`;
-    const r = await graphJson(
-      `/drives/${driveId}/items/${folderItemId}/children?$top=200&${filter}`,
-      opts,
-    );
-    if (!r.ok) return r;
-    const value = (r.value as { value?: { name?: string; id?: string }[] }).value ?? [];
-    const exact = value.find((c) => c.name === name);
-    const chosen = exact ?? value.find((c) => c.name?.toLowerCase() === name.toLowerCase());
-    if (!chosen || typeof chosen.id !== "string") return err(notFoundInFolder(driveId, folderItemId, name));
-    return ok({ id: chosen.id });
+    const initialPath = `/drives/${encodePathSegment(driveId)}/items/${encodePathSegment(folderItemId)}/children?$top=200&${filter}`;
+    let url = base + initialPath;
+    let sawMore = false;
+    for (let page = 0; page < MAX_ODATA_PAGES; page++) {
+      const r = await graphJsonUrl(url, opts);
+      if (!r.ok) return r;
+      const body = r.value as { value?: { name?: string; id?: string }[]; "@odata.nextLink"?: unknown };
+      const value = Array.isArray(body.value) ? body.value : [];
+      const exact = value.find((c) => c.name === name);
+      const chosen = exact ?? value.find((c) => c.name?.toLowerCase() === name.toLowerCase());
+      if (chosen !== undefined && typeof chosen.id === "string") return ok({ id: chosen.id });
+      if (body["@odata.nextLink"] === undefined) {
+        sawMore = false;
+        break;
+      }
+      const next = nextLinkUrl(body["@odata.nextLink"]);
+      if (!next.ok) return next;
+      url = next.value;
+      sawMore = true;
+    }
+    if (sawMore) return err(resolveCrash(`SharePoint folder listing exceeded ${MAX_ODATA_PAGES} pages`));
+    return err(notFoundInFolder(driveId, folderItemId, name));
   };
 
   const walkItem = async (
@@ -357,12 +394,22 @@ export const createPathResolvingMsGraphAdapter = (
       if (!itemR.ok) return itemR;
       folderItemId = itemR.value.itemId;
     }
-    const r = await graphJson(`/drives/${rootR.value.driveId}/items/${folderItemId}/children?$top=500`, opts);
-    if (!r.ok) return r;
-    const value = (r.value as { value?: { name?: string; size?: number }[] }).value ?? [];
-    return ok(
-      value.map((c) => ({ name: c.name ?? "(unnamed)", sizeBytes: typeof c.size === "number" ? c.size : null })),
-    );
+    const items: SharePointListItem[] = [];
+    let url = `${base}/drives/${encodePathSegment(rootR.value.driveId)}/items/${encodePathSegment(folderItemId)}/children?$top=500`;
+    for (let page = 0; page < MAX_ODATA_PAGES; page++) {
+      const r = await graphJsonUrl(url, opts);
+      if (!r.ok) return r;
+      const body = r.value as { value?: { name?: string; size?: number }[]; "@odata.nextLink"?: unknown };
+      const value = Array.isArray(body.value) ? body.value : [];
+      for (const c of value) {
+        items.push({ name: c.name ?? "(unnamed)", sizeBytes: typeof c.size === "number" ? c.size : null });
+      }
+      if (body["@odata.nextLink"] === undefined) return ok(items);
+      const next = nextLinkUrl(body["@odata.nextLink"]);
+      if (!next.ok) return next;
+      url = next.value;
+    }
+    return err(resolveCrash(`SharePoint folder listing exceeded ${MAX_ODATA_PAGES} pages`));
   };
 
   return {

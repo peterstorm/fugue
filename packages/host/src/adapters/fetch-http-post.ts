@@ -29,6 +29,7 @@ export type FetchLike = (
     readonly body: string;
     // Optional so a recording fake can ignore it; the live impl always passes one.
     readonly signal?: AbortSignal;
+    readonly redirect?: RequestRedirect;
   },
 ) => Promise<{
   readonly status: number;
@@ -48,6 +49,7 @@ export const createFetchHttpPost = (
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body,
       signal: AbortSignal.timeout(timeoutMs),
+      redirect: "error",
     });
     const text = await res.text();
     return { status: res.status, json: parseJsonObject(text) };

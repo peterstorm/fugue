@@ -1,4 +1,7 @@
 import { describe, it, expect } from "bun:test";
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { isOk, isErr } from "@fuguejs/framework";
 import { driveItemRef, localPathRef } from "@fuguejs/document-source";
 import {
@@ -71,6 +74,47 @@ describe("createFsAdapter — getContent", () => {
     const c = await h.client.getContent(localPathRef("missing.xlsx"));
     expect(isErr(c)).toBe(true);
     if (!c.ok && c.error.kind === "node-crash") expect(c.error.retriability).toBe("non-retriable");
+  });
+
+  it("fails closed when a symlink inside the root points outside it", async () => {
+    const base = await mkdtemp(join(tmpdir(), "fs-symlink-"));
+    const root = join(base, "root");
+    const outside = join(base, "outside");
+    await mkdir(root);
+    await mkdir(outside);
+    await writeFile(join(outside, "secret.xlsx"), "secret-bytes");
+    await symlink(join(outside, "secret.xlsx"), join(root, "link.xlsx"));
+    try {
+      const h = createFsAdapter({ rootDir: root });
+      const c = await h.client.getContent(localPathRef("link.xlsx"));
+      expect(isErr(c)).toBe(true);
+      if (!c.ok) {
+        expect(c.error.kind).toBe("node-crash");
+        if (c.error.kind === "node-crash") {
+          expect(c.error.retriability).toBe("non-retriable");
+          expect(c.error.message).toContain("symlink");
+        }
+      }
+      const m = await h.client.getMetadata(localPathRef("link.xlsx"));
+      expect(isErr(m)).toBe(true);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it("allows a symlink that stays inside the root", async () => {
+    const base = await mkdtemp(join(tmpdir(), "fs-symlink-inside-"));
+    const root = join(base, "root");
+    await mkdir(root);
+    await writeFile(join(root, "real.xlsx"), "bytes");
+    await symlink(join(root, "real.xlsx"), join(root, "alias.xlsx"));
+    try {
+      const h = createFsAdapter({ rootDir: root });
+      const c = await h.client.getContent(localPathRef("alias.xlsx"));
+      expect(isOk(c)).toBe(true);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
   });
 
   it("fails closed on a traversal attempt without touching the fs", async () => {

@@ -118,8 +118,8 @@ describe("inflateEntry — random access", () => {
     const bytes = archiveBytes();
     const first = indexOfSig(bytes, CENTRAL_SIG);
     const second = indexOfSig(bytes, CENTRAL_SIG, first + 4);
-    // A few KiB of deflate now claims to inflate to 400 MiB, just under the cap.
-    u32At(bytes, second + 24, 400 * 1024 * 1024);
+    // A few KiB of deflate now claims to inflate to 50 MiB, under the 64 MiB cap.
+    u32At(bytes, second + 24, 50 * 1024 * 1024);
     const r = readZip(bytes);
     if (!r.ok) throw new Error("fixture");
     const entry = r.value.entries[1]!;

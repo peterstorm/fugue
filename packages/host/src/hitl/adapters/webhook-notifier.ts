@@ -94,12 +94,16 @@ export const createWebhookNotifier = (
   },
 });
 
+const DEFAULT_WEBHOOK_TIMEOUT_MS = 30_000;
+
 export const fetchWebhookHttp = (): WebhookHttp => ({
   async post(url, jsonBody) {
     const res = await fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: jsonBody,
+      signal: AbortSignal.timeout(DEFAULT_WEBHOOK_TIMEOUT_MS),
+      redirect: "error",
     });
     return { status: res.status };
   },

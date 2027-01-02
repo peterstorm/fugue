@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted. Amended 2027-01-02 (#236): symlink confinement for `@fuguejs/fs`, Graph redirect/pagination and ID encoding, and bounded, caller-isolated memoization.
 
 ## Date
 
@@ -257,3 +257,33 @@ Remaining (gated on decisions not yet available):
 
 - ADR-0051 — Extensible capability registry (the augmentation seam this builds on)
 - ADR-0012 — Tool-call surface (why a fixed-file read is a capability, not a tool)
+
+## Amendment — boundary hardening in the adapters and the memo (2027-01-02, #236)
+
+**Status:** Accepted. Amends the local-confinement, Graph, and memoization decisions above.
+
+- **`@fuguejs/fs` confines symlinks, not just lexical paths.** `getContent` and
+  `getMetadata` compare the canonical `realpath` of the opened target against
+  the canonical `realpath` of `rootDir` (via the optional `FsLike.realpath`
+  seam). A symlink inside the root that resolves outside it is a non-retriable
+  `node-crash` (`path escapes root '…' via symlink: '…'`); a symlink whose
+  target stays inside the root is allowed. The root itself is canonicalized once
+  per call so a symlinked mount path still works.
+- **MS Graph redirects and pagination fail closed.** The stock adapter follows a
+  3xx only on a `/content` URL, only to a public HTTPS target without
+  credentials, and never forwards `Authorization` on the second hop; any other
+  redirect or a chained one is a non-retriable `node-crash`. The path-resolving
+  wrapper sends `redirect: "error"` on every Graph JSON call. Graph IDs in
+  path-resolving URLs are percent-encoded as one segment, and `@odata.nextLink`
+  is followed only on the configured Graph origin and base-path prefix, bounded
+  to 20 pages (folder listings report `exceeded 20 pages`).
+- **`createCachedDocumentParser` is bounded and cancellation-safe.** The memo
+  is an LRU capped at `maxEntries` (default 128). A caller's `AbortSignal`
+  races only its own wait; an aborted caller returns `aborted` without cancelling
+  the shared read/parse or other waiters, and an already-aborted caller returns
+  before touching the source. A parse that throws is mapped to a non-retriable
+  `node-crash`.
+
+Verified by: `packages/adapter-fs/src/__tests__/fs-adapter.test.ts`,
+`packages/adapter-ms-graph/src/__tests__/security-236.test.ts`, and
+`packages/document-source/src/__tests__/security-236.test.ts`.

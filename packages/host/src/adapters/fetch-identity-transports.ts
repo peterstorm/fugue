@@ -13,7 +13,7 @@ import { createFetchHttpPost } from "./fetch-http-post.js";
 const jsonBodyOf = (text: string): { readonly json: unknown } | undefined => {
   try {
     return { json: JSON.parse(text) };
-  } catch {
+  } catch { // unread-failure: a non-JSON body is reported to the caller as undefined
     return undefined;
   }
 };
@@ -28,6 +28,7 @@ const fetchJwksTransport =
   async (url, init) => {
     const res = await fetch(url, {
       headers: { Accept: "application/json" },
+      redirect: "error",
       ...(init?.signal !== undefined ? { signal: init.signal } : {}),
     });
     const body = jsonBodyOf(await res.text());

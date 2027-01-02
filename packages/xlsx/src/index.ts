@@ -60,7 +60,7 @@ import {
   workbookRelsPath,
   type SheetPart,
 } from "./workbook-parts.js";
-import { parseSharedStrings, type SharedStrings } from "./shared-strings.js";
+import { createSharedStringsFeed, type SharedStrings } from "./shared-strings.js";
 import { isDateStyle, parseStyles, UNFORMATTED, type DateStyles } from "./styles.js";
 import { createSheetReader } from "./sheet-stream.js";
 import { foldRow, startFold, xlsxCrash, type RowFold } from "./rows.js";
@@ -140,6 +140,28 @@ const loadPart = <T>(
   return parsed.ok ? parsed : err(failedToParse(`${path}: ${parsed.error}`));
 };
 
+/**
+ * Stream sharedStrings.xml in compressed slices through the SAX reader, so the
+ * raw XML is never inflated whole: only the table it yields is retained, under
+ * the same per-entry cap as every other part.
+ */
+const loadSharedStrings = (archive: ZipArchive, path: string | null): Result<SharedStrings, FrameworkError> => {
+  if (path === null) return ok(Object.freeze([]));
+  const entry = findEntry(archive, path);
+  if (entry === undefined) return ok(Object.freeze([]));
+  const feed = createSharedStringsFeed();
+  const decoder = new TextDecoder();
+  for (const slice of inflateSlices(archive, entry, { sliceBytes: SLICE_BYTES, maxBytes: DEFAULT_MAX_ENTRY_BYTES })) {
+    if (!slice.ok) return err(failedToParse(slice.error.message));
+    const written = feed.write(decoder.decode(slice.value, { stream: true }));
+    if (!written.ok) return err(failedToParse(`${path}: ${written.error}`));
+  }
+  const tail = feed.write(decoder.decode());
+  if (!tail.ok) return err(failedToParse(`${path}: ${tail.error}`));
+  const parsed = feed.close();
+  return parsed.ok ? ok(parsed.value) : err(failedToParse(`${path}: ${parsed.error}`));
+};
+
 const hasZipSignature = (bytes: Uint8Array): boolean =>
   bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
 
@@ -164,7 +186,7 @@ const loadWorkbook = (bytes: Uint8Array): Result<LoadedWorkbook, FrameworkError>
     return err(failedToParse("binary (.xlsb) workbooks are not supported"));
   }
 
-  const sst = loadPart(archive, locations.value.sharedStrings, parseSharedStrings, Object.freeze([]));
+  const sst = loadSharedStrings(archive, locations.value.sharedStrings);
   if (!sst.ok) return sst;
   const styles = loadPart(archive, locations.value.styles, parseStyles, UNFORMATTED);
   if (!styles.ok) return styles;
@@ -257,7 +279,7 @@ const feedSheet = async (
  *   - `yieldEveryBytes` is not a positive safe integer;
  *   - the sheet is absent, by name or by 1-based index;
  *   - the sheet part is corrupt or would inflate past the per-entry cap
- *     (512 MiB, the zip-bomb guard);
+ *     (64 MiB, the zip-bomb guard);
  *   - the sheet XML is malformed or truncated (within the parsed range above);
  *   - a cell addresses a row that has already been emitted (rows out of
  *     ascending order);

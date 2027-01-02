@@ -101,6 +101,8 @@ All methods return `Result<T, FrameworkError>` — no exceptions escape.
 A lost or refused connection is `transient`, so the framework may run the node
 again. The statement may already have run, so make a write safe to repeat, for
 example `INSERT … ON CONFLICT DO NOTHING` on the node's idempotency key.
+Mapped errors never embed the SQL text: it may contain literals or credentials,
+so only the driver message is kept.
 
 ### `createPgAdapter(config)`
 
