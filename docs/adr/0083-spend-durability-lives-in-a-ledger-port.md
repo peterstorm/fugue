@@ -8,6 +8,8 @@ Amended by [0126](0126-the-host-stores-no-node-output-that-nothing-reads.md) (20
 ## Date
 2026-08-27
 
+> **Amended 2027-01-02 (#235):** a delegated tool loop settles one ledger append per provider turn through the turn-scoped `ToolLoopTurnMeter` port (`RunSpendAuthority.executeToolLoop`), not one append for the whole loop. A turn admitted before a throw or a malformed usage report is settled `unknown` fail-closed before the outer failure is returned.
+
 ## Context
 
 ADR-0082 made the per-run LLM budget mean money instead of tokens. It did not make it survive anything.
@@ -42,7 +44,7 @@ The hard part is not storage. It is that spend accrues **per call**, concurrentl
 
 ## Decision
 
-**A `SpendLedgerPort` with two operations: hydrate once per slice, append once per delegated LLM attempt settled by the authority.**
+**A `SpendLedgerPort` with two operations: hydrate once per slice, append once per delegated LLM attempt settled by the authority.** (Amended 2027-01-02, #235: each turn of a tool loop is one delegated attempt.)
 
 Every delegated attempt consumes the `calls` axis, including typed failures, malformed returns, and throws. When no trustworthy usage exists it contributes one call plus a durable `unknown` usage marker; known token and USD figures remain lower bounds. A call-only ceiling remains evaluable, while token/USD ceilings fail closed before another provider attempt. Malformed runtime `Result` values are parsed at the authority shell and returned as typed non-retriable `node-crash` errors after settlement.
 

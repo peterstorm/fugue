@@ -12,9 +12,10 @@ import type { NodeId, RunId, DagId } from "../types/ids.js";
 import { safeErrorMessage, safeErrorStack } from "../types/safe-error.js";
 import type { LlmResponse, AnyToolDef } from "../types/llm.js";
 import type { TokenUsage } from "../types/token-usage.js";
-import { NO_TOKENS, addUsage, totalTokens } from "../types/token-usage.js";
+import { NO_TOKENS, addUsage, pickUsage, totalTokens } from "../types/token-usage.js";
 import type { NodeContext } from "../types/node.js";
 import { ensureToolEffects, ensureToolNames } from "./tools.js";
+import { toolLoopTurnMeterOf } from "./tool-turn-meter.js";
 import {
   dispatchToolCallsWithSpans,
   type ToolCall,
@@ -33,10 +34,16 @@ interface TurnResult extends TokenUsage {
   readonly thinking?: string | undefined;
 }
 
+/** Time budget left for one provider turn, derived from the loop deadline. */
+export interface ToolTurnOptions {
+  /** Milliseconds until the loop's total deadline; absent when unlimited. */
+  readonly remainingMs: number | undefined;
+}
+
 /** Provider-specific adapter between its SDK wire format and the loop types. */
 export interface ToolLoopProvider {
   /** Execute one LLM turn: SDK call, timeout, abort detection and span. */
-  call(turn: number): Promise<Result<TurnResult, FrameworkError>>;
+  call(turn: number, options: ToolTurnOptions): Promise<Result<TurnResult, FrameworkError>>;
   /** Append tool dispatch results to the conversation before the next `call()`. */
   appendToolResults(results: readonly ToolDispatchResult[]): void;
 }
@@ -51,6 +58,8 @@ interface ToolUseLoopConfig<O> {
   readonly signal?: AbortSignal | undefined;
   /** Injectable clock for deadline enforcement. Defaults to `Date.now`. */
   readonly now?: () => number;
+  /** Undo wire-only normalisation on the parsed final answer before Zod validates it. */
+  readonly normalizeParsed?: ((value: unknown) => unknown) | undefined;
 }
 
 const stripCodeFences = (text: string): string =>
@@ -68,10 +77,11 @@ const withAccumulatedUsage = (
   e: FrameworkError,
   prior: TokenUsage,
   corr: { readonly nodeId: NodeId; readonly runId: RunId; readonly dagId: DagId },
+  warnUnattributed = true,
 ): FrameworkError => {
   const own = usageOfError(e);
-  if (e.kind !== "node-crash" && e.kind !== "transient" && e.kind !== "aborted") {
-    if (totalTokens(prior) > 0) {
+  if (e.kind !== "node-crash" && e.kind !== "transient" && e.kind !== "aborted" && e.kind !== "llm-output-invalid" && e.kind !== "retry-exhausted") {
+    if (warnUnattributed && totalTokens(prior) > 0) {
       logFrameworkWithoutThrowing("warn", "llm.usage-unattributed", {
         errorKind: e.kind,
         tokensIn: prior.tokensIn,
@@ -117,8 +127,11 @@ const turnRefusal = (
 const runToolCalls = async (
   provider: ToolLoopProvider,
   toolCalls: readonly ToolCall[],
-  { nodeId, model, tools }: Pick<ToolUseLoopConfig<unknown>, "nodeId" | "model" | "tools">,
+  { nodeId, model, tools, deadlineMs, signal }: Pick<
+    ToolUseLoopConfig<unknown>, "nodeId" | "model" | "tools" | "deadlineMs" | "signal"
+  >,
   ctx: NodeContext,
+  remainingMs: number | undefined,
 ): Promise<FrameworkError | undefined> => {
   const crash = (what: string, e: unknown): FrameworkError => ({
     kind: "node-crash",
@@ -126,11 +139,71 @@ const runToolCalls = async (
     nodeId,
     message: `${what} threw: ${safeErrorMessage(e)}`,
   });
+  const aborted = (): boolean => signal?.aborted === true || ctx.signal?.aborted === true;
   let results: Awaited<ReturnType<typeof dispatchToolCallsWithSpans>>;
-  try {
-    results = await dispatchToolCallsWithSpans(toolCalls, tools, ctx, { nodeId, model });
-  } catch (e) {
-    return crash("tool dispatch", e);
+  if (remainingMs === undefined) {
+    const dispatchSignal = signal ?? ctx.signal;
+    try {
+      results = await dispatchToolCallsWithSpans(toolCalls, tools, ctx, {
+        nodeId,
+        model,
+        ...(dispatchSignal === undefined ? {} : { signal: dispatchSignal }),
+      });
+    } catch (e) {
+      return crash("tool dispatch", e);
+    }
+  } else if (remainingMs <= 0) {
+    return aborted()
+      ? { kind: "aborted", reason: "signal" }
+      : { kind: "transient", nodeId, message: `Total deadline of ${deadlineMs}ms exceeded during tool dispatch` };
+  } else {
+    const controller = new AbortController();
+    let deadlineFired = false;
+    const onAbort = (): void => { controller.abort(); };
+    const parents = [signal, ctx.signal].filter((entry): entry is AbortSignal => entry !== undefined);
+    for (const parent of parents) {
+      if (parent.aborted) controller.abort();
+      else parent.addEventListener("abort", onAbort, { once: true });
+    }
+    const timer = setTimeout(() => {
+      deadlineFired = true;
+      controller.abort();
+    }, Math.max(1, Math.ceil(remainingMs)));
+    const abortPromise = new Promise<"aborted">((resolve) => {
+      if (controller.signal.aborted) resolve("aborted");
+      else controller.signal.addEventListener("abort", () => resolve("aborted"), { once: true });
+    });
+    const pending = dispatchToolCallsWithSpans(toolCalls, tools, ctx, {
+      nodeId,
+      model,
+      signal: controller.signal,
+    });
+    try {
+      const outcome = await Promise.race([
+        pending.then((value) => ({ kind: "results" as const, value })),
+        abortPromise.then(() => ({ kind: "aborted" as const })),
+      ]);
+      if (outcome.kind === "aborted") {
+        void pending.then(
+          () => undefined,
+          (error: unknown) => logFrameworkWithoutThrowing(
+            "debug",
+            "llm.tool-dispatch-abandoned-at-deadline",
+            { nodeId, error: safeErrorMessage(error) },
+          ),
+        );
+        if (aborted()) return { kind: "aborted", reason: "signal" };
+        return deadlineFired
+          ? { kind: "transient", nodeId, message: `Total deadline of ${deadlineMs}ms exceeded during tool dispatch` }
+          : { kind: "aborted", reason: "signal" };
+      }
+      results = outcome.value;
+    } catch (e) {
+      return crash("tool dispatch", e);
+    } finally {
+      clearTimeout(timer);
+      for (const parent of parents) parent.removeEventListener("abort", onAbort);
+    }
   }
   try {
     provider.appendToolResults(results);
@@ -164,31 +237,66 @@ export const toolUseLoop = async <O>(
   if (invalidTools !== undefined) return err(invalidTools);
 
   let accumulated: TokenUsage = NO_TOKENS;
+  const turnUsages: TokenUsage[] = [];
   let lastThinking: string | undefined;
   const nowFn = config.now ?? Date.now;
-  const deadline = config.deadlineMs ? nowFn() + config.deadlineMs : Infinity;
+  const deadline = config.deadlineMs !== undefined ? nowFn() + config.deadlineMs : Infinity;
   const corr = { nodeId, runId: ctx.runId, dagId: ctx.dagId } as const;
-  // Every terminal error carries the usage accumulated when it fires.
-  const fail = (error: FrameworkError): Result<never, FrameworkError> =>
-    err(withAccumulatedUsage(error, accumulated, corr));
+  const meter = toolLoopTurnMeterOf(ctx);
+  // Every terminal error carries the usage accumulated when it fires. A meter
+  // settles each turn, so prior turns are already attributed and need no
+  // unattributed-usage warning.
+  const fail = (error: FrameworkError, warnUnattributed = meter === undefined): Result<never, FrameworkError> =>
+    err(withAccumulatedUsage(error, accumulated, corr, warnUnattributed));
 
   for (let turn = 0; turn < config.maxIterations; turn++) {
     const refusal = turnRefusal(turn, nowFn() >= deadline, config, ctx);
     if (refusal !== undefined) return fail(refusal);
+    if (meter !== undefined) {
+      const admitted = await meter.admit(turn);
+      if (!admitted.ok) return fail(admitted.error, false);
+    }
+    const remainingMs = Number.isFinite(deadline) ? deadline - nowFn() : undefined;
 
-    const turnResult = await provider.call(turn);
-    if (!turnResult.ok) return fail(turnResult.error);
+    const turnResult = await provider.call(turn, { remainingMs });
+    if (!turnResult.ok) {
+      if (meter !== undefined) {
+        const settled = await meter.settle(turn, {
+          usage: usageOfError(turnResult.error),
+          outcome: turnResult.error.kind,
+        });
+        if (!settled.ok) return fail(settled.error, false);
+      }
+      return fail(turnResult.error, meter === undefined);
+    }
     const { toolCalls, textContent, thinking } = turnResult.value;
-    accumulated = addUsage(accumulated, turnResult.value);
+    const turnUsage = pickUsage(turnResult.value);
+    accumulated = addUsage(accumulated, turnUsage);
+    turnUsages.push(turnUsage);
     if (thinking) lastThinking = thinking;
+    if (meter !== undefined) {
+      const settled = await meter.settle(turn, { usage: turnUsage, outcome: "success" });
+      if (!settled.ok) return fail(settled.error, false);
+    }
 
     if (toolCalls.length === 0) {
-      return textContent === undefined
-        ? fail({ kind: "node-crash", retriability: "retriable", nodeId, message: "Final turn had no text content to parse" })
-        : parseFinalAnswer(textContent, config, totalTokens(accumulated) === 0 ? undefined : accumulated, lastThinking);
+      if (textContent === undefined) {
+        return fail({ kind: "node-crash", retriability: "retriable", nodeId, message: "Final turn had no text content to parse" });
+      }
+      const parsed = parseFinalAnswer(
+        textContent,
+        config,
+        totalTokens(accumulated) === 0 ? undefined : accumulated,
+        lastThinking,
+        config.normalizeParsed,
+      );
+      // `parseFinalAnswer` already stamped the accumulated usage on a failure.
+      if (!parsed.ok) return parsed;
+      return ok({ ...parsed.value, turns: turnUsages });
     }
-    const toolFailure = await runToolCalls(provider, toolCalls, config, ctx);
-    if (toolFailure !== undefined) return fail(toolFailure);
+    const remainingForTools = Number.isFinite(deadline) ? deadline - nowFn() : undefined;
+    const toolFailure = await runToolCalls(provider, toolCalls, config, ctx, remainingForTools);
+    if (toolFailure !== undefined) return fail(toolFailure, meter === undefined);
   }
 
   return fail({
@@ -200,6 +308,7 @@ export const toolUseLoop = async <O>(
 };
 
 type NodeCrash = Extract<FrameworkError, { kind: "node-crash" }>;
+type LlmOutputInvalid = Extract<FrameworkError, { kind: "llm-output-invalid" }>;
 
 /**
  * Read a model's written answer: JSON, with or without a code fence, that fits
@@ -212,8 +321,16 @@ export const parseFinalAnswer = <O>(
   { nodeId, schema }: Pick<ToolUseLoopConfig<O>, "nodeId" | "schema">,
   usage: TokenUsage | undefined,
   thinking: string | undefined,
-): Result<LlmResponse<O>, NodeCrash> => {
-  const fail = (message: string, stack?: string): Result<never, NodeCrash> =>
+  normalizeParsed?: (value: unknown) => unknown,
+): Result<LlmResponse<O>, NodeCrash | LlmOutputInvalid> => {
+  const invalid = (message: string): Result<never, LlmOutputInvalid> =>
+    err({
+      kind: "llm-output-invalid",
+      nodeId,
+      message,
+      ...(usage === undefined ? {} : { usage }),
+    });
+  const crash = (message: string, stack?: string): Result<never, NodeCrash> =>
     err({
       kind: "node-crash",
       retriability: "retriable",
@@ -226,15 +343,16 @@ export const parseFinalAnswer = <O>(
   try {
     parsed = JSON.parse(stripCodeFences(text));
   } catch (e) {
-    return fail(`Not valid JSON (${safeErrorMessage(e)}): ${text.slice(0, 200)}`);
+    return invalid(`Not valid JSON (${safeErrorMessage(e)}): ${text.slice(0, 200)}`);
   }
   let validated: z.ZodSafeParseResult<O>;
   try {
-    validated = schema.safeParse(parsed);
+    const candidate = normalizeParsed === undefined ? parsed : normalizeParsed(parsed);
+    validated = schema.safeParse(candidate);
   } catch (e) {
     // The author's own code, such as a transform, can throw.
-    return fail(`Schema validation threw: ${safeErrorMessage(e)}`, safeErrorStack(e));
+    return crash(`Schema validation threw: ${safeErrorMessage(e)}`, safeErrorStack(e));
   }
-  if (!validated.success) return fail(`Schema validation failed: ${validated.error.message}`);
+  if (!validated.success) return invalid(`Schema validation failed: ${validated.error.message}`);
   return ok({ output: validated.data, ...(usage ?? NO_TOKENS), thinking, rawText: text });
 };

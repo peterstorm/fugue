@@ -27,6 +27,7 @@ import {
   ownDescriptors,
   snapshotOwnDataArray,
   snapshotOwnDataObject,
+  withToolLoopTurnMeter,
 } from "@fuguejs/framework";
 import {
   type MeteredLlmOperation,
@@ -361,11 +362,19 @@ export const createMeteredLlm = (
     sendWithTools: <O>(
       req: SendWithToolsRequest<O>,
       ctx: NodeContext,
-    ): Promise<Result<LlmResponse<O>, FrameworkError>> =>
-      dispatch(
-        "sendWithTools",
-        snapshotToolsRequest(req),
-        (request) => inner.sendWithTools(request, ctx),
-      ),
+    ): Promise<Result<LlmResponse<O>, FrameworkError>> => {
+      const snapshot = snapshotToolsRequest(req);
+      if (!snapshot.ok) return Promise.resolve(snapshot);
+      return authority.executeToolLoop({
+        clientKey,
+        operation: "sendWithTools",
+        pricingModel: boundPricingModel,
+        request: snapshot.value,
+        call: (meter) => inner.sendWithTools(
+          snapshot.value,
+          withToolLoopTurnMeter(ctx, meter),
+        ),
+      });
+    },
   });
 };

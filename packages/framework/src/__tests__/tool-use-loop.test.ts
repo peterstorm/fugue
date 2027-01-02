@@ -15,6 +15,7 @@ import { makeNodeContext } from "../shared/make-node-context.js";
 import type { NodeContext } from "../types/node.js";
 import { stubLlmClient } from "./_llm-mocks.js";
 import { setFrameworkLogger, __resetFrameworkLogger } from "../logger.js";
+import { withToolLoopTurnMeter, type ToolLoopTurnMeter } from "../llm/tool-turn-meter.js";
 
 const schema = z.object({ answer: z.string() });
 
@@ -223,7 +224,7 @@ describe("toolUseLoop", () => {
     }
   });
 
-  test("invalid JSON in final answer → retriable node-crash", async () => {
+  test("invalid JSON in final answer → llm-output-invalid carrying the turn's usage", async () => {
     const result = await toolUseLoop(
       immediateProvider("not json at all"),
       { nodeId: N("n1"), model: "m", schema, tools: [], maxIterations: 5 },
@@ -231,15 +232,15 @@ describe("toolUseLoop", () => {
     );
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.error.kind).toBe("node-crash");
-      if (result.error.kind === "node-crash") {
-        expect(result.error.retriability).toBe("retriable");
+      expect(result.error.kind).toBe("llm-output-invalid");
+      if (result.error.kind === "llm-output-invalid") {
         expect(result.error.message).toContain("Not valid JSON");
+        expect(result.error.usage).toEqual({ ...tokensOnly(10, 20) });
       }
     }
   });
 
-  test("schema validation failure → retriable node-crash", async () => {
+  test("schema validation failure → llm-output-invalid carrying the turn's usage", async () => {
     const result = await toolUseLoop(
       immediateProvider('{"wrong_field": 123}'),
       { nodeId: N("n1"), model: "m", schema, tools: [], maxIterations: 5 },
@@ -247,10 +248,10 @@ describe("toolUseLoop", () => {
     );
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.error.kind).toBe("node-crash");
-      if (result.error.kind === "node-crash") {
-        expect(result.error.retriability).toBe("retriable");
+      expect(result.error.kind).toBe("llm-output-invalid");
+      if (result.error.kind === "llm-output-invalid") {
         expect(result.error.message).toContain("Schema validation failed");
+        expect(result.error.usage).toEqual({ ...tokensOnly(10, 20) });
       }
     }
   });
@@ -618,5 +619,188 @@ describe("toolUseLoop", () => {
       ok: false,
       error: { kind: "node-crash", message: "Schema validation threw: author bug", usage: tokensOnly(10, 20) },
     });
+  });
+});
+
+describe("toolUseLoop — per-turn usage, deadlines and the turn meter", () => {
+  const toolCallTurn = (tokensIn: number, tokensOut: number) => ok({
+    toolCalls: [{ id: "c", name: "tool", input: {} }],
+    textContent: undefined,
+    ...tokensOnly(tokensIn, tokensOut),
+  });
+  const finalTurn = (text: string, tokensIn: number, tokensOut: number) => ok({
+    toolCalls: [],
+    textContent: text,
+    ...tokensOnly(tokensIn, tokensOut),
+  });
+
+  test("records each turn's own usage in turns", async () => {
+    let call = 0;
+    const provider: ToolLoopProvider = {
+      call: async () => (++call === 1 ? toolCallTurn(10, 2) : finalTurn('{"answer":"x"}', 30, 5)),
+      appendToolResults: () => {},
+    };
+    const result = await toolUseLoop(provider, { ...fiveTurns, maxIterations: 3 }, makeCtx());
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.tokensIn).toBe(40);
+      expect(result.value.tokensOut).toBe(7);
+      expect(result.value.turns).toEqual([{ ...tokensOnly(10, 2) }, { ...tokensOnly(30, 5) }]);
+    }
+  });
+
+  test("passes the remaining loop time to each provider turn", async () => {
+    let time = 1000;
+    const seen: (number | undefined)[] = [];
+    let call = 0;
+    const provider: ToolLoopProvider = {
+      call: async (_turn, options) => {
+        seen.push(options.remainingMs);
+        time += 300;
+        return ++call === 3 ? finalTurn('{"answer":"x"}', 1, 1) : toolCallTurn(1, 1);
+      },
+      appendToolResults: () => {},
+    };
+    const result = await toolUseLoop(provider, {
+      ...fiveTurns,
+      maxIterations: 5,
+      deadlineMs: 1200,
+      now: () => time,
+    }, makeCtx());
+    expect(result.ok).toBe(true);
+    expect(seen).toEqual([1200, 900, 600]);
+  });
+
+  test("ends a tool dispatch that outlives the loop deadline, and hands the tool an aborted signal", async () => {
+    let seenSignal: AbortSignal | undefined;
+    const hangs = {
+      name: toolName("hang"),
+      description: "never settles",
+      inputSchema: z.object({}),
+      outputSchema: z.string(),
+      sideEffects: { kind: "none" as const },
+      run: async (_input: unknown, ctx: { readonly signal?: AbortSignal | undefined }): Promise<string> => {
+        seenSignal = ctx.signal;
+        return new Promise<string>(() => {});
+      },
+    };
+    const provider: ToolLoopProvider = {
+      call: async () => ok({
+        toolCalls: [{ id: "c", name: "hang", input: {} }],
+        textContent: undefined,
+        ...tokensOnly(5, 5),
+      }),
+      appendToolResults: () => {},
+    };
+    const result = await toolUseLoop(provider, {
+      nodeId: N("n1"),
+      model: "m",
+      schema,
+      tools: [hangs as never],
+      maxIterations: 3,
+      deadlineMs: 25,
+    }, makeCtx());
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.kind).toBe("transient");
+      if (result.error.kind === "transient") {
+        expect(result.error.message).toBe("Total deadline of 25ms exceeded during tool dispatch");
+      }
+    }
+    expect(seenSignal?.aborted).toBe(true);
+  });
+
+  test("settles every turn with the meter, in order, with that turn's usage", async () => {
+    const calls: string[] = [];
+    const settledUsages: unknown[] = [];
+    const meter: ToolLoopTurnMeter = {
+      admit: async (turn) => { calls.push(`admit:${turn}`); return ok(undefined); },
+      settle: async (turn, outcome) => {
+        calls.push(`settle:${turn}:${outcome.outcome}`);
+        settledUsages.push(outcome.usage);
+        return ok(undefined);
+      },
+    };
+    const ctx = withToolLoopTurnMeter(makeCtx(), meter);
+    let call = 0;
+    const provider: ToolLoopProvider = {
+      call: async () => (++call === 1 ? toolCallTurn(3, 4) : finalTurn('{"answer":"ok"}', 5, 6)),
+      appendToolResults: () => {},
+    };
+    const result = await toolUseLoop(provider, { ...fiveTurns, maxIterations: 3 }, ctx);
+    expect(result.ok).toBe(true);
+    expect(calls).toEqual(["admit:0", "settle:0:success", "admit:1", "settle:1:success"]);
+    expect(settledUsages).toEqual([{ ...tokensOnly(3, 4) }, { ...tokensOnly(5, 6) }]);
+  });
+
+  test("does not call the provider or settle when the meter refuses admission", async () => {
+    let providerCalls = 0;
+    let settles = 0;
+    const meter: ToolLoopTurnMeter = {
+      admit: async () => err({ kind: "transient", nodeId: N("n1"), message: "admission refused" }),
+      settle: async () => { settles++; return ok(undefined); },
+    };
+    const provider: ToolLoopProvider = {
+      call: async () => { providerCalls++; return finalTurn('{"answer":"x"}', 1, 1); },
+      appendToolResults: () => {},
+    };
+    const result = await toolUseLoop(provider, fiveTurns, withToolLoopTurnMeter(makeCtx(), meter));
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.kind).toBe("transient");
+      if (result.error.kind === "transient") expect(result.error.message).toBe("admission refused");
+    }
+    expect(providerCalls).toBe(0);
+    expect(settles).toBe(0);
+  });
+
+  test("settles a failed provider turn with the error kind and the error's own usage", async () => {
+    const settled: { turn: number; outcome: string; usage: unknown }[] = [];
+    const meter: ToolLoopTurnMeter = {
+      admit: async () => ok(undefined),
+      settle: async (turn, outcome) => {
+        settled.push({ turn, outcome: outcome.outcome, usage: outcome.usage });
+        return ok(undefined);
+      },
+    };
+    const provider: ToolLoopProvider = {
+      call: async () => err({ kind: "transient", nodeId: N("n1"), message: "429", usage: tokensOnly(2, 3) }),
+      appendToolResults: () => {},
+    };
+    const result = await toolUseLoop(provider, fiveTurns, withToolLoopTurnMeter(makeCtx(), meter));
+    expect(result.ok).toBe(false);
+    expect(settled).toEqual([{ turn: 0, outcome: "transient", usage: tokensOnly(2, 3) }]);
+  });
+
+  test("normalizes the parsed final answer before schema validation", async () => {
+    const withOptional = z.object({ answer: z.string(), note: z.string().optional() });
+    const provider: ToolLoopProvider = {
+      call: async () => ok({ toolCalls: [], textContent: '{"answer":"hi","note":null}', ...tokensOnly(1, 1) }),
+      appendToolResults: () => {},
+    };
+    const result = await toolUseLoop(provider, {
+      nodeId: N("n1"),
+      model: "m",
+      schema: withOptional,
+      tools: [],
+      maxIterations: 1,
+      normalizeParsed: (value: unknown) => {
+        const record = value as Record<string, unknown>;
+        const { note: _note, ...rest } = record;
+        return rest;
+      },
+    }, makeCtx());
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.value.output).toEqual({ answer: "hi" });
+  });
+
+  test("a final answer that is not JSON carries all turns' accumulated usage", async () => {
+    let call = 0;
+    const provider: ToolLoopProvider = {
+      call: async () => (++call === 1 ? toolCallTurn(7, 3) : ok({ toolCalls: [], textContent: "not json", ...tokensOnly(2, 2) })),
+      appendToolResults: () => {},
+    };
+    const result = await toolUseLoop(provider, fiveTurns, makeCtx());
+    expect(result).toMatchObject({ ok: false, error: { kind: "llm-output-invalid", usage: tokensOnly(9, 5) } });
   });
 });

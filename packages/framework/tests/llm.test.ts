@@ -35,7 +35,7 @@ describe("FakeLlmClient", () => {
   });
 
   test("returns error when configured with FrameworkError", async () => {
-    const fwError: FrameworkError = { kind: "node-crash", nodeId: "n1", message: "boom" };
+    const fwError: FrameworkError = { kind: "node-crash", retriability: "non-retriable", nodeId: "n1", message: "boom" };
     const responses = new Map<string, unknown>([["test-model", fwError]]);
     const client = new FakeLlmClient(responses);
     const result = await client.sendStructured(makeReq());

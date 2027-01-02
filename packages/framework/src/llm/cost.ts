@@ -3,6 +3,8 @@ import type { CacheTtl } from "../types/llm.js";
 import type { Spend } from "../types/spend.js";
 import {
   NO_MICROS,
+  NO_SPEND,
+  addSpend,
   pricedCall,
   unknownUsageCall,
   unpricedCall,
@@ -136,9 +138,9 @@ export interface CostBreakdownUsd {
 }
 
 /**
- * The rates that a request of this size is billed at. A tool loop reports its
- * turns as one usage, so a loop of short prompts can count as a long one. Its
- * cost is then an upper bound: a budget may stop too early, never too late.
+ * The rates that one request of this size is billed at. A tool loop prices
+ * each turn's own usage (see `costBreakdownOfTurns` and `spendOfTurns`); pricing
+ * their sum would bill short turns at the long-prompt rate.
  */
 const ratesOf = ({ longPrompt, ...standard }: CostRates, { tokensIn }: TokenUsage): TokenRates =>
   longPrompt !== undefined && tokensIn > longPrompt.aboveTokens ? longPrompt.rates : standard;
@@ -166,6 +168,36 @@ export const costBreakdownUsd = (
   };
 };
 
+const ZERO_COST_BREAKDOWN: CostBreakdownUsd = Object.freeze({
+  uncachedInput: 0,
+  cacheWrite: 0,
+  cacheRead: 0,
+  output: 0,
+  total: 0,
+});
+
+const addBreakdown = (a: CostBreakdownUsd, b: CostBreakdownUsd): CostBreakdownUsd => ({
+  uncachedInput: a.uncachedInput + b.uncachedInput,
+  cacheWrite: a.cacheWrite + b.cacheWrite,
+  cacheRead: a.cacheRead + b.cacheRead,
+  output: a.output + b.output,
+  total: a.total + b.total,
+});
+
+/**
+ * Cost of a multi-turn loop, summing each turn's own breakdown so long-prompt
+ * tiers price each turn against its own prompt size rather than the loop total.
+ */
+export const costBreakdownOfTurns = (
+  modelRates: CostRates,
+  turns: readonly TokenUsage[],
+  writeTtl: CacheTtl = DEFAULT_CACHE_TTL,
+): CostBreakdownUsd =>
+  turns.reduce<CostBreakdownUsd>(
+    (sum, usage) => addBreakdown(sum, costBreakdownUsd(modelRates, usage, writeTtl)),
+    ZERO_COST_BREAKDOWN,
+  );
+
 /** The total from {@link costBreakdownUsd}, for callers that need only the figure. */
 export const costUsd = (
   rates: CostRates,
@@ -182,8 +214,9 @@ export const costUsd = (
  * (that would make it free past a dollar budget): it returns an `unpriced`
  * spend carrying the model name to whoever refuses the run.
  *
- * `calls` is 1 for a `sendWithTools` loop too: its turns are folded into one
- * `TokenUsage` before it settles.
+ * `calls` is 1 for one provider round trip. A tool loop settles every turn
+ * through this function; {@link spendOfTurns} prices a captured turn list when
+ * the loop did not meter each turn itself.
  */
 export const spendOfCall = (
   model: string,
@@ -211,6 +244,17 @@ export const spendOfUnknownCall = (model: string): Spend =>
     isPricedModel(model)
       ? { kind: "priced", micros: NO_MICROS }
       : unpricedCall(0, model).usd,
+  );
+
+/** One settled multi-turn loop: each turn is priced at its own prompt size. */
+export const spendOfTurns = (
+  model: string,
+  turns: readonly TokenUsage[],
+  writeTtl: CacheTtl = DEFAULT_CACHE_TTL,
+): Spend =>
+  turns.reduce<Spend>(
+    (sum, usage) => addSpend(sum, spendOfCall(model, usage, writeTtl)),
+    NO_SPEND,
   );
 
 /**

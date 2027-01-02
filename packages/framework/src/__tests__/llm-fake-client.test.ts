@@ -20,6 +20,7 @@
  */
 import { describe, test, expect } from "bun:test";
 import { z } from "zod";
+import { tokensOnly } from "../types/token-usage.js";
 import type { NodeId } from "../types/ids.js";
 import { FakeLlmClient } from "../llm/fake-client.js";
 import type { FakeTurn, FakeWithToolsScript } from "../llm/fake-client.js";
@@ -324,14 +325,15 @@ describe("FakeLlmClient — FR-040 total guards (never a raw rejection)", () => 
   // The NON-throwing failure twin: `safeParse` succeeds mechanically and
   // simply reports a shape mismatch — that branch must fail with the typed
   // "Schema validation failed" crash, not a raw rejection or a silent ok.
-  test("final turn: a plain schema-validation FAILURE (no throw) is a typed node-crash", async () => {
+  test("final turn: a plain schema-validation FAILURE (no throw) is a typed llm-output-invalid", async () => {
     const client = new FakeLlmClient(new Map(), {
       withToolsScript: [{ type: "final", content: { wrong: "shape" } }],
     });
     const result = await client.sendWithTools(toolsReq({ schema: FinalSchema }), makeCtx());
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.error.kind).toBe("node-crash");
+      expect(result.error.kind).toBe("llm-output-invalid");
+      expect(result.error).toMatchObject({ usage: tokensOnly(10, 5) });
       expect((result.error as { message: string }).message).toMatch(/Schema validation failed/);
     }
   });
@@ -494,7 +496,7 @@ describe("FakeLlmClient — FR-040 total guards (never a raw rejection)", () => 
   // `raw as O` with no validation, while the `sendWithTools` final-turn seam
   // runs `req.schema.safeParse` — a fixture violating the declared schema
   // silently passed the cast. The fake now validates the toolless path too.
-  test("a sendStructured fixture violating the declared schema is a typed node-crash (never a silent O cast)", async () => {
+  test("a sendStructured fixture violating the declared schema is a typed llm-output-invalid (never a silent O cast)", async () => {
     const client = new FakeLlmClient(new Map([["m1", { wrong: "shape" }]]));
     const result = await client.sendStructured({
       system: "sys",
@@ -505,7 +507,7 @@ describe("FakeLlmClient — FR-040 total guards (never a raw rejection)", () => 
     });
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.error.kind).toBe("node-crash");
+      expect(result.error.kind).toBe("llm-output-invalid");
       expect((result.error as { message: string }).message).toMatch(/Schema validation failed/);
     }
   });

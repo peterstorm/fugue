@@ -1,5 +1,7 @@
 import { describe, it, expect } from "bun:test";
+import { INVALID_SPAN_CONTEXT, trace } from "@opentelemetry/api";
 import { testLlmBehaviour } from "./_llm-behaviour.js";
+import { stubLlmClient } from "./_llm-mocks.js";
 import { tokensOnly } from "../types/token-usage.js";
 import { testNodeContext } from "./_context-factories.js";
 import { z } from "zod";
@@ -215,12 +217,13 @@ describe("runLlmCallPipeline", () => {
       expect(result.error.kind).toBe("retry-exhausted");
       if (result.error.kind === "retry-exhausted") {
         expect(result.error.attempts).toBe(2);
-        expect(result.error.rootErrorKind).toBe("validation");
+        expect(result.error.rootErrorKind).toBe("llm-output-invalid");
+        expect(result.error.usage).toEqual(tokensOnly(20, 40));
       }
     }
   });
 
-  it("disableValidationRetry=true → no retry on validation failure", async () => {
+  it("disableValidationRetry=true → no retry on llm-output-invalid", async () => {
     let attempt = 0;
     const callFn: LlmCallFn<Output> = async () => {
       attempt++;
@@ -231,8 +234,94 @@ describe("runLlmCallPipeline", () => {
     const result = await runLlmCallPipeline(config, callFn, makeCtx());
 
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.kind).toBe("validation");
+    if (!result.ok) expect(result.error.kind).toBe("llm-output-invalid");
     expect(attempt).toBe(1); // no retry
+  });
+
+  it("does not warn that an OpenAI call's declared cache policy is inert", async () => {
+    warns.length = 0;
+    const ctx = { ...makeCtx(), llm: { ...stubLlmClient, provider: "openai" as const } };
+    const result = await runLlmCallPipeline(
+      { ...baseConfig, cache: { kind: "static-prefix", ttl: "5m" } },
+      makeCallFn({ answer: "cold" }),
+      ctx,
+    );
+    expect(result.ok).toBe(true);
+    expect(warns.some((w) => w.includes("Prompt cache policy"))).toBe(false);
+  });
+
+  it("still warns that an Anthropic call's declared cache policy is inert", async () => {
+    warns.length = 0;
+    const ctx = { ...makeCtx(), llm: { ...stubLlmClient, provider: "anthropic" as const } };
+    const result = await runLlmCallPipeline(
+      { ...baseConfig, cache: { kind: "static-prefix", ttl: "5m" } },
+      makeCallFn({ answer: "cold" }),
+      ctx,
+    );
+    expect(result.ok).toBe(true);
+    expect(warns.some((w) => w.includes("Prompt cache policy"))).toBe(true);
+  });
+
+  it("records a Response Cache hit on the span with zero usage", async () => {
+    const cache = makeCache({ get: async () => ({ hit: true, value: { answer: "cached" } }) });
+    const attributes: Record<string, unknown> = {};
+    const events: { name: string; attrs: Record<string, unknown> }[] = [];
+    const span = Object.assign(trace.wrapSpanContext(INVALID_SPAN_CONTEXT), {
+      setAttribute: (name: string, value: unknown) => { attributes[name] = value; return span; },
+      setAttributes: (attrs: Record<string, unknown>) => { Object.assign(attributes, attrs); return span; },
+      addEvent: (name: string, attrs: Record<string, unknown>) => { events.push({ name, attrs }); return span; },
+    });
+    const active = trace.getActiveSpan;
+    trace.getActiveSpan = () => span;
+    try {
+      const result = await runLlmCallPipeline(baseConfig, failingCallFn({ kind: "transient", nodeId: N("test-llm"), message: "must not be called" }), makeCtx(cache));
+      expect(result).toEqual(ok({ answer: "cached" }));
+    } finally {
+      trace.getActiveSpan = active;
+    }
+    expect(attributes["ai.llm.cache_hit"]).toBe(true);
+    expect(attributes["gen_ai.usage.input_tokens"]).toBe(0);
+    expect(attributes["gen_ai.usage.output_tokens"]).toBe(0);
+    expect(events.some((event) => event.name === "ai.llm.cost")).toBe(true);
+  });
+
+  it("records the usage of both attempts when FR-021 retries an invalid answer", async () => {
+    let attempt = 0;
+    const callFn: LlmCallFn<Output> = async () => {
+      attempt++;
+      if (attempt === 1) return ok({ ...makeLlmResponse({ answer: 123 } as never), ...tokensOnly(10, 20) });
+      return ok({ ...makeLlmResponse({ answer: "valid" }), ...tokensOnly(3, 4) });
+    };
+    const attributes: Record<string, unknown> = {};
+    const span = Object.assign(trace.wrapSpanContext(INVALID_SPAN_CONTEXT), {
+      setAttribute: (name: string, value: unknown) => { attributes[name] = value; return span; },
+      setAttributes: (attrs: Record<string, unknown>) => { Object.assign(attributes, attrs); return span; },
+      addEvent: () => span,
+    });
+    const active = trace.getActiveSpan;
+    trace.getActiveSpan = () => span;
+    try {
+      const result = await runLlmCallPipeline(baseConfig, callFn, makeCtx());
+      expect(result).toEqual(ok({ answer: "valid" }));
+      expect(attempt).toBe(2);
+    } finally {
+      trace.getActiveSpan = active;
+    }
+    expect(attributes["gen_ai.usage.input_tokens"]).toBe(13);
+    expect(attributes["gen_ai.usage.output_tokens"]).toBe(24);
+  });
+
+  it("a deterministic validation error is not retried by FR-021", async () => {
+    let attempt = 0;
+    const deterministic: FrameworkError = { kind: "validation", nodeId: N("test-llm"), message: "schema construction failed" };
+    const callFn: LlmCallFn<Output> = async () => {
+      attempt++;
+      return err(deterministic);
+    };
+    const result = await runLlmCallPipeline(baseConfig, callFn, makeCtx());
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toEqual(deterministic);
+    expect(attempt).toBe(1);
   });
 
   it("callFn returns err → propagates error unchanged", async () => {

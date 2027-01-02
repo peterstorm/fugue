@@ -16,6 +16,7 @@ const probeProperty = (value: unknown, key: PropertyKey): unknown => {
   try {
     return Reflect.get(value, key);
   } catch {
+    // unread-failure: a hostile property probe reads as absent
     return undefined;
   }
 };
@@ -24,6 +25,7 @@ const isErrorValue = (value: unknown): value is Error => {
   try {
     return value instanceof Error;
   } catch {
+    // unread-failure: a hostile instanceof guard reads as not-an-error
     return false;
   }
 };
@@ -110,6 +112,20 @@ export const validateTemperature = (
       })
     : null;
 
+/** Pre-flight validation of an enabled thinking budget (positive safe integer). */
+export const validateThinking = (
+  thinking: { readonly type: "enabled"; readonly budgetTokens: number } | undefined,
+  nodeId: NodeId,
+): Result<never, FrameworkError> | null =>
+  thinking !== undefined &&
+  (!Number.isSafeInteger(thinking.budgetTokens) || thinking.budgetTokens <= 0)
+    ? err({
+        kind: "validation",
+        nodeId,
+        message: `thinking budgetTokens must be a positive safe integer, got ${thinking.budgetTokens}`,
+      })
+    : null;
+
 /** Detect a timeout-induced error: `Error.cause === "timeout"`, set by `createTimeoutSignal` / `postResponses`. */
 export const isTimeoutError = (e: unknown): boolean =>
   isErrorValue(e) && probeProperty(e, "cause") === "timeout";
@@ -137,7 +153,7 @@ export const classifyLlmError = (
   try {
     overrideAbort = opts?.isAbortOverride?.(e) === true;
   } catch {
-    // Provider-specific diagnostics are advisory; generic classification remains authoritative.
+    // unread-failure: provider abort diagnostics are advisory, generic classification remains authoritative
   }
   const aborted = isAbort(e) || overrideAbort;
   if (aborted && opts?.timedOut && !opts?.callerAborted) {

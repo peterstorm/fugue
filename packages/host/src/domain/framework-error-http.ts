@@ -106,10 +106,11 @@ const wrappedAuthorityCauseKind = (lastError: string): AuthorityCauseKind | unde
   try {
     raw = JSON.parse(lastError);
   } catch {
+    // unread-failure: unparseable lastError is not a wrapped authority error
     return undefined;
   }
   const parsed = wrappedAuthorityUnavailableSchema.safeParse(raw);
-  if (!parsed.success) return undefined;
+  if (!parsed.success) return undefined; // unread-failure: a non-matching payload is not a wrapped authority error
   const { kind } = parsed.data.cause;
   return isAuthorityCauseKind(kind) ? kind : undefined;
 };
@@ -131,6 +132,7 @@ const EXECUTION_FAILURE_KINDS = [
   "prompt-not-found",
   "cache-error",
   "node-crash",
+  "llm-output-invalid",
   "cycle-detected",
   "aborted",
   "invalid-reroute",

@@ -16,7 +16,11 @@ import { dispatchEvent } from "../observer/dispatch.js";
  * would be taken for the same command. That key is not read here, because
  * `crashMatrix` reports a node that never reads its own.
  */
-const asToolContext = (ctx: NodeContext, idempotencyKey: string | undefined): ToolContext<ToolSideEffects<never>> => {
+const asToolContext = (
+  ctx: NodeContext,
+  idempotencyKey: string | undefined,
+  signal?: AbortSignal | undefined,
+): ToolContext<ToolSideEffects<never>> => {
   if (!ctx.llm) {
     throw new Error(
       `dispatchToolCallsWithSpans: ctx.llm is null for run '${ctx.runId}'. ` +
@@ -27,6 +31,9 @@ const asToolContext = (ctx: NodeContext, idempotencyKey: string | undefined): To
   return Object.create(Object.getPrototypeOf(ctx), {
     ...fields,
     idempotencyKey: { value: idempotencyKey, enumerable: true },
+    ...(signal === undefined
+      ? {}
+      : { signal: { value: signal, enumerable: true, configurable: false, writable: false } }),
   }) as ToolContext<ToolSideEffects<never>>;
 };
 
@@ -63,7 +70,7 @@ const reportToolError = (call: ToolCall, ctx: NodeContext, message: string): voi
     nodeId: nodeId(`tool:${call.name}`),
     parentSpanId: call.id,
     kind: "CHAIN",
-    timestamp: new Date(),
+    timestamp: ctx.eventTimestamp?.() ?? new Date(),
     duration: 0,
     attributes: {
       "tool.error": true,
@@ -84,6 +91,7 @@ export async function dispatchToolCall(
   tools: readonly AnyToolDef[],
   ctx: NodeContext,
   caller: NodeId,
+  signal?: AbortSignal | undefined,
 ): Promise<ToolDispatchResult> {
   const tool = tools.find((t) => t.name === call.name);
   if (!tool) return errResult(call, `unknown_tool: ${call.name}`);
@@ -107,7 +115,7 @@ export async function dispatchToolCall(
 
   // Outside the try: a null `ctx.llm` is an authoring error that must
   // propagate, not an is_error result the model would try to recover from.
-  const toolCtx = asToolContext(ctx, keyed.value);
+  const toolCtx = asToolContext(ctx, keyed.value, signal);
 
   try {
     const output = await tool.run(input, toolCtx as never);
@@ -139,7 +147,7 @@ export async function dispatchToolCallsWithSpans(
   calls: readonly ToolCall[],
   tools: readonly AnyToolDef[],
   ctx: NodeContext,
-  opts: { readonly nodeId: NodeId; readonly model?: string },
+  opts: { readonly nodeId: NodeId; readonly model?: string; readonly signal?: AbortSignal | undefined },
 ): Promise<ToolDispatchResult[]> {
   return Promise.all(
     calls.map((call) =>
@@ -147,7 +155,7 @@ export async function dispatchToolCallsWithSpans(
         ctx.tracer ?? null,
         { toolName: call.name, toolCallId: call.id, model: opts.model },
         async () => {
-          const result = await dispatchToolCall(call, tools, ctx, opts.nodeId);
+          const result = await dispatchToolCall(call, tools, ctx, opts.nodeId, opts.signal);
           setToolIoAttributes(call.input, result.content, result.isError);
           return result;
         },

@@ -5,6 +5,7 @@
 //   classifier ─ when caseB ─→ to[caseB]
 //             └─ default     ─→ default
 
+import type { z } from "zod";
 import type { DagDef, Predicate } from "../types/dag.js";
 import type { EvalJudgeNodeDef } from "../nodes/eval-judge.js";
 import { DagDefinitionError, defineDagFromArray } from "./define-dag.js";
@@ -16,22 +17,22 @@ import { dagInputEdgeFor } from "./dag-input-edge.js";
  * case key, version 1), or a full `whenPredicate` for explicit label, version
  * or `minConfidence`.
  */
-export type RouterCase =
+export type RouterCase<O = unknown> =
   | {
-      readonly when: (output: unknown) => boolean;
+      readonly when: (output: O) => boolean;
       readonly whenPredicate?: never;
       readonly to: DagDef["nodes"][number];
     }
   | {
-      readonly whenPredicate: Predicate<unknown>;
+      readonly whenPredicate: Predicate<O>;
       readonly when?: never;
       readonly to: DagDef["nodes"][number];
     };
 
-export interface RouterDagConfig {
+export interface RouterDagConfig<O = unknown> {
   readonly id: string;
-  readonly classifier: DagDef["nodes"][number];
-  readonly cases: Readonly<Record<string, RouterCase>>;
+  readonly classifier: DagDef["nodes"][number] & { readonly outputSchema: z.ZodType<O> };
+  readonly cases: Readonly<Record<string, RouterCase<O>>>;
   readonly default: DagDef["nodes"][number];
   /** Explicit output node; omitted, the runtime uses the last active node. */
   readonly outputNodeId?: string;
@@ -40,30 +41,32 @@ export interface RouterDagConfig {
   readonly retryLimits?: Readonly<Record<string, number>>;
 }
 
-const isErgonomicCase = (
-  c: RouterCase,
-): c is Extract<RouterCase, { readonly when: (output: unknown) => boolean }> =>
+const isErgonomicCase = <O>(
+  c: RouterCase<O>,
+): c is Extract<RouterCase<O>, { readonly when: (output: O) => boolean }> =>
   typeof (c as { readonly when?: unknown }).when === "function";
 
-const isFullPredicateCase = (
-  c: RouterCase,
-): c is Extract<RouterCase, { readonly whenPredicate: Predicate<unknown> }> => {
+const isFullPredicateCase = <O>(
+  c: RouterCase<O>,
+): c is Extract<RouterCase<O>, { readonly whenPredicate: Predicate<O> }> => {
   const wp = (c as { readonly whenPredicate?: unknown }).whenPredicate;
   return wp !== undefined && wp !== null && typeof wp === "object";
 };
 
-const caseToConditionalEdge = (
+const caseToConditionalEdge = <O>(
   dagId: string,
   classifierId: string,
   caseKey: string,
-  c: RouterCase,
+  c: RouterCase<O>,
 ): { readonly from: string; readonly to: string; readonly when: Predicate<unknown> } => {
   let predicate: Predicate<unknown>;
   if (isErgonomicCase(c)) {
     const check = c.when;
-    predicate = { label: caseKey, version: 1, check: (value) => check(value) };
+    // The DAG has already parsed the classifier output against its schema as O.
+    predicate = { label: caseKey, version: 1, check: (value) => check(value as O) };
   } else if (isFullPredicateCase(c)) {
-    predicate = c.whenPredicate;
+    // The classifier schema proved the value is O before this predicate is called.
+    predicate = c.whenPredicate as unknown as Predicate<unknown>;
   } else {
     // Unreachable by type; a cast could still land a case with neither field.
     throw new DagDefinitionError(dagId, {
@@ -111,7 +114,7 @@ const caseToConditionalEdge = (
  * a bumped `version`, or change the case key — either approach reflects in
  * the DAG fingerprint.
  */
-export const defineRouter = (config: RouterDagConfig): DagDef => {
+export const defineRouter = <O>(config: RouterDagConfig<O>): DagDef => {
   const caseEntries = Object.entries(config.cases);
   if (caseEntries.length === 0) {
     throw new DagDefinitionError(config.id, {

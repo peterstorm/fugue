@@ -290,10 +290,12 @@ describe("the Response Cache", () => {
   it.each([
     ["writes", { kind: "writes", resource: PSP, safeToRepeat: "sets the refund status" }, 2],
     ["external-call", BY_ORDER, 2],
-    ["reads", { kind: "reads", resource: PSP }, 1],
+    // A read is live data and a loop's answer may depend on it, so caching is
+    // allowed only when no tool touches the world at all.
+    ["reads", { kind: "reads", resource: PSP }, 2],
     ["none", { kind: "none" }, 1],
   ] as const satisfies readonly (readonly [string, ToolSideEffects<{ orderId: string }>, number])[])(
-    "a tool that declares %s runs again for a second request only when it acts", async (_kind, sideEffects, times) => {
+    "a tool that declares %s runs again for a second request unless it is pure", async (_kind, sideEffects, times) => {
       const { refund, sent } = refunding("refund", sideEffects);
       const dag = dagOf(agent([refund]));
       const { cache, stored } = memory();
@@ -329,6 +331,12 @@ describe("the Response Cache", () => {
     const { refund } = refunding();
     const config = { id: "agent", inputSchema: Order, outputSchema: Said, model: "m", tools: [refund], buildUser: () => "", computeCacheKey: () => "k" };
     expect(() => createLlmWithToolsNode(config)).toThrow(/tool with an effect.*remove computeCacheKey/);
+  });
+
+  it("cannot be asked for with a tool that reads", () => {
+    const { refund } = refunding("look", { kind: "reads", resource: PSP });
+    const config = { id: "agent", inputSchema: Order, outputSchema: Said, model: "m", tools: [refund], buildUser: () => "", computeCacheKey: () => "k" };
+    expect(() => createLlmWithToolsNode(config)).toThrow(/effect or a read.*remove computeCacheKey/);
   });
 });
 

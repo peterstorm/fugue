@@ -151,10 +151,16 @@ describe("AnthropicLlmClient.sendStructured", () => {
     expect(crash.message).toContain("a tool call instead of a text answer (stop_reason: tool_use)");
   });
 
-  it("text that is not JSON → RETRIABLE node-crash quoting it", async () => {
-    const crash = await crashOf(makeTextResponse("Sure! Here you go"));
-    expect(crash).toMatchObject({ retriability: "retriable", usage: tokensOnly(100, 50) });
-    expect(crash.message).toContain("Sure! Here you go");
+  it("text that is not JSON → llm-output-invalid quoting it", async () => {
+    const client = new AnthropicLlmClient(makeStub(async () => makeTextResponse("Sure! Here you go")));
+    const result = await client.sendStructured<SchemaType>(structuredRequest("not-json"));
+    expect(result).toMatchObject({
+      ok: false,
+      error: { kind: "llm-output-invalid", nodeId: N("not-json"), usage: tokensOnly(100, 50) },
+    });
+    if (!result.ok && result.error.kind === "llm-output-invalid") {
+      expect(result.error.message).toContain("Sure! Here you go");
+    }
   });
 
   it.each([
@@ -250,13 +256,13 @@ describe("AnthropicLlmClient.sendStructured", () => {
     expect(calls).toBe(0);
   });
 
-  it("schema validation failure → node-crash with nodeId, carrying the turn's usage", async () => {
+  it("schema validation failure → llm-output-invalid with nodeId, carrying the turn's usage", async () => {
     const client = new AnthropicLlmClient(
       makeStub(async () => makeAnswer({ wrong: "shape" }, 12, 7)),
     );
     const result = await client.sendStructured<SchemaType>(structuredRequest("schema-node"));
     expect(result.ok).toBe(false);
-    if (!result.ok && result.error.kind === "node-crash") {
+    if (!result.ok && result.error.kind === "llm-output-invalid") {
       expect(result.error.nodeId).toBe(N("schema-node"));
       expect(result.error.message).toMatch(/Schema validation failed/);
       // Fb: the failed validation still burned tokens — the in-scope
@@ -817,5 +823,119 @@ describe("AnthropicLlmClient — 429 mapping (sendStructured)", () => {
         expect(result.error.nodeId).toBe(N("rl-node"));
       }
     }
+  });
+});
+
+describe("AnthropicLlmClient — thinking and output format", () => {
+  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    "rejects a thinking budget of %p before any request is sent",
+    async (budgetTokens) => {
+      let calls = 0;
+      const client = new AnthropicLlmClient(makeStub(async () => { calls++; return makeAnswer({ greeting: "hi" }); }));
+      const result = await client.sendStructured<SchemaType>({
+        ...structuredRequest("bad-thinking"),
+        thinking: { type: "enabled", budgetTokens },
+      });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.kind).toBe("validation");
+        if (result.error.kind === "validation") {
+          expect(result.error.message).toContain("thinking budgetTokens must be a positive safe integer");
+        }
+      }
+      expect(calls).toBe(0);
+    },
+  );
+
+  it("sends enabled thinking with max_tokens above its budget", async () => {
+    const seen: Anthropic.MessageCreateParams[] = [];
+    const client = new AnthropicLlmClient(makeStub(async (params) => {
+      seen.push(params);
+      return makeAnswer({ greeting: "hi" });
+    }));
+    const result = await client.sendStructured<SchemaType>({
+      ...structuredRequest("thinking"),
+      thinking: { type: "enabled", budgetTokens: 20_000 },
+    });
+    expect(result.ok).toBe(true);
+    expect(seen[0]?.thinking).toEqual({ type: "enabled", budget_tokens: 20_000 });
+    expect(seen[0]?.max_tokens).toBe(21_024);
+  });
+
+  it("refuses temperature combined with thinking before any request", async () => {
+    let calls = 0;
+    const client = new AnthropicLlmClient(makeStub(async () => { calls++; return makeAnswer({ greeting: "hi" }); }));
+    const result = await client.sendStructured<SchemaType>({
+      ...structuredRequest("temp-thinking"),
+      thinking: { type: "enabled", budgetTokens: 1024 },
+      temperature: 0.2,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.kind).toBe("validation");
+      if (result.error.kind === "validation") {
+        expect(result.error.message).toContain("temperature cannot be combined with thinking");
+      }
+    }
+    expect(calls).toBe(0);
+  });
+
+  it("sendWithTools offers output_config.format and falls back to prompt instructions on refusal", async () => {
+    const seen: Anthropic.MessageCreateParams[] = [];
+    let calls = 0;
+    const client = new AnthropicLlmClient(makeStub(async (params) => {
+      seen.push(params);
+      calls++;
+      if (calls === 1) {
+        throw Object.assign(new Error("output_config: Extra inputs are not permitted"), { status: 400 });
+      }
+      return makeTextResponse(JSON.stringify({ greeting: "hi" }));
+    }));
+    const result = await client.sendWithTools<SchemaType>(
+      { system: "s", user: "u", model: "claude-test", tools: [], schema: Schema, nodeId: "format-tools" as NodeId },
+      RUNTIME,
+    );
+    expect(result.ok).toBe(true);
+    expect(seen).toHaveLength(2);
+    expect(seen[0]?.output_config).toBeDefined();
+    expect("output_config" in (seen[1] ?? {})).toBe(false);
+    expect(String(seen[1]?.system)).toContain('"greeting"');
+  });
+
+  it("sendWithTools keeps thinking enabled across turns and preserves thinking blocks", async () => {
+    const seen: Anthropic.MessageCreateParams[] = [];
+    let calls = 0;
+    const first = {
+      ...makeToolUseInWithToolsResponse("lookup", { id: "abc" }),
+      content: [
+        { type: "thinking", thinking: "plan the call", signature: "sig" },
+        { type: "tool_use", id: "tu1", name: "lookup", input: { id: "abc" } },
+      ],
+    } as unknown as Anthropic.Message;
+    const client = new AnthropicLlmClient(makeStub(async (params) => {
+      seen.push(params);
+      calls++;
+      return calls === 1 ? first : makeTextResponse(JSON.stringify({ greeting: "after" }));
+    }));
+    const tool = lookupTool("lookup", async () => ({ found: true }));
+    const result = await client.sendWithTools<SchemaType>(
+      {
+        system: "s",
+        user: "u",
+        model: "claude-test",
+        tools: [tool],
+        schema: Schema,
+        nodeId: "thinking-tools" as NodeId,
+        thinking: { type: "enabled", budgetTokens: 1024 },
+      },
+      RUNTIME,
+    );
+    expect(result.ok).toBe(true);
+    expect(seen).toHaveLength(2);
+    for (const params of seen) {
+      expect(params.thinking).toEqual({ type: "enabled", budget_tokens: 1024 });
+      expect(params.max_tokens).toBeGreaterThan(1024);
+    }
+    expect(JSON.stringify(seen[1]?.messages)).toContain("plan the call");
   });
 });

@@ -3,8 +3,15 @@
 // schema is translated here, or found not to be expressible (ADR-0141).
 
 import type Anthropic from "@anthropic-ai/sdk";
-
-type JsonSchema = Readonly<Record<string, unknown>>;
+import {
+  isJsonScalar as isScalar,
+  isJsonSchemaObject as isSchema,
+  pickSchemaKeys as pick,
+  schemaListOf as listOf,
+  shapeOfSchema,
+  translateSchemaNode,
+  type JsonSchema,
+} from "./json-schema-shared.js";
 
 const SCALAR_TYPES: ReadonlySet<unknown> = new Set(["string", "number", "integer", "boolean", "null"]);
 
@@ -24,18 +31,7 @@ const CARRIED: ReadonlySet<string> = new Set([
   "title", "description", "default",
 ]);
 
-const isSchema = (value: unknown): value is JsonSchema =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const isScalar = (value: unknown): boolean =>
-  value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean";
-
-const listOf = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : [value]);
-
 const isPresent = <T>(value: T | undefined): value is T => value !== undefined;
-
-const pick = (schema: JsonSchema, keys: readonly string[]): JsonSchema =>
-  Object.fromEntries(keys.filter((key) => key in schema).map((key) => [key, schema[key]]));
 
 /** Zod writes the safe-integer range on every `int()`; as a note it is noise. */
 const isSafeIntegerBound = (key: string, value: unknown): boolean =>
@@ -97,19 +93,11 @@ const scalarShape = (schema: JsonSchema): JsonSchema | undefined => {
   return pick(schema, ["type", "enum", "const", ...(isEnforced(schema, "format") ? ["format"] : [])]);
 };
 
-const shapeOf = (schema: JsonSchema): JsonSchema | undefined => {
-  const branches = schema.anyOf ?? schema.oneOf;
-  if (branches !== undefined) return unionShape(schema, listOf(branches));
-  if (schema.type === "object") return objectShape(schema);
-  return schema.type === "array" ? arrayShape(schema) : scalarShape(schema);
-};
+const shapeOf = (schema: JsonSchema): JsonSchema | undefined =>
+  shapeOfSchema(schema, unionShape, objectShape, arrayShape, scalarShape);
 
-/** A function declaration, because a schema contains schemas. */
-function translate(schema: unknown): JsonSchema | undefined {
-  if (!isSchema(schema) || NOT_EXPRESSIBLE.some((key) => key in schema)) return undefined;
-  const shape = shapeOf(schema);
-  return shape === undefined ? undefined : { ...shape, ...annotationsOf(schema) };
-}
+const translate = (schema: unknown): JsonSchema | undefined =>
+  translateSchemaNode(schema, NOT_EXPRESSIBLE, shapeOf, annotationsOf);
 
 /**
  * The output format that holds Claude to `jsonSchema`, or `undefined` when a

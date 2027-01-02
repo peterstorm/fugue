@@ -298,4 +298,27 @@ describe("defineRouter", () => {
       }),
     ).toThrow();
   });
+
+  it("types both case forms from the classifier's output schema", () => {
+    const dag = defineRouter({
+      id: "typed-cases",
+      classifier,
+      cases: {
+        simple: { when: (output) => output.category === "simple", to: simpleHandler },
+        complex: {
+          whenPredicate: {
+            label: "complex",
+            version: 1,
+            check: (output) => output.category === "complex",
+          },
+          to: complexHandler,
+        },
+      },
+      default: fallback,
+    });
+    const conditions = dag.edges.filter(isConditionalEdge);
+    expect(conditions).toHaveLength(2);
+    expect(conditions[0]?.when.check({ category: "simple" }, null)).toBe(true);
+    expect(conditions[1]?.when.check({ category: "complex" }, null)).toBe(true);
+  });
 });

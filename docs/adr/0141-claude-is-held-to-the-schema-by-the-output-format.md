@@ -1,7 +1,7 @@
 # ADR 0141: Claude is held to the schema by the output format, not by a forced tool
 
 ## Status
-Accepted (2026-12-30). Amends [0012](0012-tool-call-surface.md).
+Accepted (2026-12-30). Amends [0012](0012-tool-call-surface.md). Amended 2027-01-02 (#235): OpenAI strict mode gets the same normalizer and prompt fallback, and Anthropic's tool loop also offers the output format.
 
 ## Context
 
@@ -41,3 +41,12 @@ We did not use the SDK's own translation. It moves an enum into the description,
 - A new schema is compiled by the API on first use, which adds latency to that request.
 - A schema over a limit costs one refused round trip on every call until its author simplifies it. The warning names the node.
 - Verified against Anthropic's documentation and with a stubbed API, not with a live model.
+
+## Amendment — OpenAI strict mode and the tool loop take the same path (2027-01-02, #235)
+
+**Status:** Accepted. Extends the decision to OpenAI's Responses API and to both clients' tool loops.
+
+- **OpenAI strict mode is normalized instead of sent raw.** `openaiStrictSchema` translates the written schema: every object property is in `required`, an optional property becomes nullable (`type: [T, "null"]`), and keywords strict mode does not enforce (ranges, patterns, lengths) move into the field's `description`. A schema that cannot be expressed — a record, a tuple, an untyped value, a reference — returns `undefined` and the client writes the schema into the prompt via `appendSchemaInstruction` instead, exactly as Anthropic does. `omitOptionalNulls` removes the `null` the model wrote at an optional position before Zod validates it.
+- **A 400 refusal of `text.format` is retried once with the schema in the prompt**, logging `llm.output-format-refused`; an unrelated 400 is not retried. The tool loop has the same fallback, per turn.
+- **Both clients offer `output_config.format` / `text.format` in `sendWithTools`**, falling back to the prompt schema when the schema is not expressible or the API refuses it. The final answer is still parsed by `parseFinalAnswer`.
+- **The `thinking` config is honored**: Anthropic sends the enabled thinking budget, raises `max_tokens` above it, preserves thinking blocks across tool turns, and refuses `temperature` with thinking as a pre-flight `validation` error; OpenAI maps it to `reasoning.effort: "high"` and validates the budget the same way.

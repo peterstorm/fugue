@@ -11,6 +11,10 @@ import type { DagDef } from "../types/dag.js";
 import type { EvalJudgeResult } from "../types/eval-judge.js";
 import { formatFrameworkError, type FrameworkError } from "../types/errors.js";
 import { frameworkError } from "../types/error-factories.js";
+import { safeErrorMessage } from "../types/safe-error.js";
+import { resolveMappedItems } from "../types/map-width.js";
+import { mapIndex } from "../types/map-index.js";
+import { mappedChildNamespace } from "../shared/idempotency-key.js";
 import { DAG_INPUT, runId, type NodeId } from "../types/ids.js";
 import type { Logger, NodeContext, NodeContextInit } from "../types/node.js";
 import type { NonEmptyString } from "../types/non-empty-string.js";
@@ -141,9 +145,13 @@ const recordedNode = ({ node, answer: answerFor, inputChanged }: Planned<"record
   },
 });
 
-/** A map that runs, with each child's answers noted. */
-const watchedMap = ({ node: map, runners }: Planned<"run-items">, log: Log): Result<DagNode, FrameworkError> => {
-  const child = replaceNodes(map.mapping.child, (node) => {
+/** A map's child with each child node's answers noted. */
+const watchedMapChild = (
+  map: Planned<"run-items">["node"],
+  runners: ReadonlyMap<string, "code" | "model">,
+  log: Log,
+): Result<DagDef, FrameworkError> =>
+  replaceNodes(map.mapping.child, (node) => {
     const answeredBy = runners.get(node.id);
     if (node.kind === "map" || answeredBy === undefined) return node;
     const run = node.run as NodeRun;
@@ -152,13 +160,93 @@ const watchedMap = ({ node: map, runners }: Planned<"run-items">, log: Log): Res
       return run(input, ctx);
     } };
   });
-  return mapOk(child, (value) => ({ ...map, mapping: { ...map.mapping, child: value } }));
+
+/** A map that runs, with each child's answers noted. */
+const watchedMap = ({ node: map, runners }: Planned<"run-items">, log: Log): Result<DagNode, FrameworkError> =>
+  mapOk(watchedMapChild(map, runners, log), (child) => ({ ...map, mapping: { ...map.mapping, child } }));
+
+/** Run one item of a pure-model map through its child DAG, with mapped identity. */
+const runModelMapItem = async (
+  plan: Planned<"map-model">,
+  childDag: DagDef,
+  index: number,
+  item: unknown,
+  ctx: NodeContext,
+): Promise<Result<unknown, FrameworkError>> => {
+  const { node: map } = plan;
+  // Mirror a mapped run's child identity: its own DAG id and an item-scoped
+  // namespace, so node/tool idempotency keys cannot collide across items.
+  const childCtx: NodeContext = {
+    ...ctx,
+    dagId: childDag.id,
+    idempotencyNamespace: mappedChildNamespace(
+      { idempotencyNamespace: ctx.idempotencyNamespace, dagId: ctx.dagId },
+      { mapNodeId: map.id, index: mapIndex(index) },
+    ),
+  };
+  const childResult = await runDag<unknown, unknown>(childDag, item, childCtx, {
+    suppressRoutingWarnings: true,
+    onHumanReview: async () => ({ kind: "approve" as const }),
+  });
+  if (!childResult.ok) return childResult;
+  const parsed = map.mapping.childOutputSchema.safeParse(childResult.value);
+  if (!parsed.success) {
+    return err(frameworkError.validation(
+      map.id,
+      `fan index ${index} produced an output the child schema rejects: ${parsed.error.message}`,
+    ));
+  }
+  return ok(parsed.data);
+};
+
+/**
+ * A pure-model map: keep the recorded answer when nothing changed, otherwise
+ * run every item's child DAG so its models are asked again and noted.
+ */
+const modelMapNode = (plan: Planned<"map-model">, log: Log): Result<DagNode, FrameworkError> => {
+  const { node: map } = plan;
+  const child = watchedMapChild(map, plan.runners, log);
+  if (!child.ok) return child;
+  const childDag = child.value;
+  return ok({
+    id: map.id,
+    kind: "fetch",
+    inputSchema: map.inputSchema,
+    outputSchema: map.outputSchema,
+    requires: [],
+    sideEffects: { kind: "none" },
+    confidence: map.confidence,
+    ...(map.humanReview === undefined ? {} : { humanReview: map.humanReview }),
+    run: async (input: unknown, ctx: NodeContext) => {
+      const kept = plan.kept(input);
+      if (kept !== undefined) {
+        log.note({ node: map.id, answeredBy: "recording", inputChanged: plan.inputChanged(input) });
+        return ok(kept.output);
+      }
+      const resolved = resolveMappedItems(map.id, input, map.mapping.widthFrom, map.mapping.maxWidth);
+      if (!resolved.ok) return resolved;
+      const results: unknown[] = [];
+      for (const [index, item] of resolved.value.items.entries()) {
+        const itemResult = await runModelMapItem(plan, childDag, index, item, ctx);
+        if (!itemResult.ok) return itemResult;
+        results.push(itemResult.value);
+      }
+      try {
+        return map.mapping.reduce(results);
+      } catch (cause) {
+        return err(frameworkError.nodeCrash(map.id, `map reducer threw: ${safeErrorMessage(cause)}`, {
+          retriability: "non-retriable",
+        }));
+      }
+    },
+  });
 };
 
 const nodeUnderPlan = (plan: NodePlan, log: Log): Result<DagNode, FrameworkError> => match(plan)
   .returnType<Result<DagNode, FrameworkError>>()
   .with({ kind: P.union("run", "ask") }, (asked) => ok(askedNode(asked, log)))
   .with({ kind: "run-items" }, (items) => watchedMap(items, log))
+  .with({ kind: "map-model" }, (model) => modelMapNode(model, log))
   .with({ kind: "recorded" }, (recorded) => ok(recordedNode(recorded, log)))
   .exhaustive();
 

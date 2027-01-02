@@ -12,6 +12,7 @@ import {
 } from "../index.js";
 import type { DagDef, LlmRequest } from "../index.js";
 import { FakeLlmClient, parseRunRecording, replayRun, type RunRecording, type ReplayResult, type ReplayScenario } from "../testing.js";
+import { planReplay } from "../testing/replay-plan.js";
 import { createDurableStore, runProcess } from "../testing/crash-process.js";
 import { confidence } from "../types/confidence.js";
 import { nodeId } from "../types/ids.js";
@@ -437,5 +438,62 @@ describe("parseRunRecording", () => {
     expect(parseRunRecording(JSON.stringify({ schemaVersion: 1, data: { ...data, state: { kind: "pending" } } })))
       .toEqual({ ok: false, error: "is of a run that did not complete: it is pending" });
     expect(parseRunRecording("secret")).toEqual({ ok: false, error: "is not JSON" });
+  });
+});
+
+describe("replayRun — pure-model maps and changed inputs", () => {
+  const llmStep = (name: string, outputSchema: z.ZodType = Text) => createLlmNode({
+    id: "write",
+    inputSchema: Text,
+    outputSchema,
+    model: name,
+    promptName: "write",
+    buildInput: (input) => input,
+  });
+
+  it("keeps an unchanged pure-model map's recorded output without asking the model", async () => {
+    const dag = fanOver([llmStep("m1")]);
+    const input = { items: [INPUT] };
+    const recorded = await record(dag, input);
+    const { asked, result } = await replay(recorded, dag);
+    expect(asked).toEqual([]);
+    expect(result).toMatchObject({ kind: "completed", sameOutput: true });
+    expect(answers(result).each).toBe("recording");
+  });
+
+  it("re-runs a pure-model map's models when its input changed, and rejects a shape the child schema refuses", async () => {
+    const looseStep = (name: string) => llmStep(name, z.unknown());
+    const input = { items: [INPUT] };
+    const recorded = await record(fanOver([looseStep("m1")]), input);
+    const badLlm = new FakeLlmClient(() => ({ wrong: "shape" }));
+    const result = await replayRun(recorded, {
+      dag: fanOver([looseStep("m2")]),
+      capabilities: { llm: badLlm, prompts: promptsOf(PROMPTS) },
+    });
+    expect(result).toMatchObject({
+      kind: "failed",
+      message: expect.stringContaining("fan index 0 produced an output the child schema rejects"),
+    });
+  });
+
+  it("reports changed input when the recorded input is undefined and the current schema refuses it", async () => {
+    const nodeOf = (inputSchema: z.ZodType<string | undefined>) => createLlmNode({
+      id: "write",
+      inputSchema,
+      outputSchema: Text,
+      model: "m1",
+      promptName: "write",
+      buildInput: (input) => ({ text: input ?? "none" }),
+    });
+    const optionalDag = defineLinearDag({ id: "one", nodes: [nodeOf(z.string().optional())] });
+    const requiredDag = defineLinearDag({ id: "one", nodes: [nodeOf(z.string())] });
+    const recorded = read(await checkpointOf(optionalDag, undefined, {
+      llm: model().llm,
+      prompts: promptsOf(PROMPTS),
+    }));
+    const planOf = planReplay(recorded, requiredDag, promptsOf(PROMPTS), new Set());
+    const plan = planOf(requiredDag.nodes[0]!);
+    expect(plan.kind).toBe("ask");
+    if (plan.kind === "ask") expect(plan.inputChanged(undefined)).toBe(true);
   });
 });

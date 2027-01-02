@@ -7,6 +7,7 @@ import { computeCostUsd, PRICE_TABLE } from "../llm/cost.js";
 import { resolveContentFilter, IDENTITY_FILTER } from "../tracing/content-filter.js";
 import { captureEnrichment, type RecordedEvent } from "./_span-capture.js";
 import {
+  AI_LLM_CACHE_HIT,
   AI_LLM_COST_PRICED,
   AI_LLM_COST_USD,
   AI_PROMPT_CACHE_EFFECTIVE,
@@ -150,6 +151,7 @@ describe("enrichLlmSpan — prompt-cache policy attributes (FR-PC-009)", () => {
   it("marks a policy that cached something as effective", () => {
     const { attributes } = captureEnrichment({
       ...baseOpts,
+      provider: "anthropic",
       usage: cachedUsage,
       cachePolicy: "static-prefix",
     });
@@ -159,10 +161,33 @@ describe("enrichLlmSpan — prompt-cache policy attributes (FR-PC-009)", () => {
   it("marks a declared policy that cached NOTHING as ineffective", () => {
     const { attributes } = captureEnrichment({
       ...baseOpts,
+      provider: "anthropic",
       usage: tokensOnly(300, 20),
       cachePolicy: "static-prefix",
     });
     expect(attributes[AI_PROMPT_CACHE_EFFECTIVE]).toBe(false);
+  });
+
+  it("omits effectiveness for OpenAI, which caches automatically and reports no writes", () => {
+    const { attributes } = captureEnrichment({
+      ...baseOpts,
+      provider: "openai",
+      usage: tokensOnly(300, 20),
+      cachePolicy: "static-prefix",
+    });
+    expect(attributes[AI_PROMPT_CACHE_POLICY]).toBe("static-prefix");
+    expect(AI_PROMPT_CACHE_EFFECTIVE in attributes).toBe(false);
+  });
+
+  it("marks a Response Cache hit and omits prompt-cache effectiveness", () => {
+    const { attributes } = captureEnrichment({
+      ...baseOpts,
+      usage: tokensOnly(300, 20),
+      cachePolicy: "static-prefix",
+      cacheHit: true,
+    });
+    expect(attributes[AI_LLM_CACHE_HIT]).toBe(true);
+    expect(AI_PROMPT_CACHE_EFFECTIVE in attributes).toBe(false);
   });
 
   it("omits the effectiveness attribute for `none` — nothing was promised", () => {

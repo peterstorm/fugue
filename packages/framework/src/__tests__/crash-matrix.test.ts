@@ -5,8 +5,10 @@ import { describe, expect, it, setDefaultTimeout } from "bun:test";
 import * as fc from "fast-check";
 import { z } from "zod";
 import { defineDag } from "../executor/index.js";
-import { FakeLlmClient } from "../llm/fake-client.js";
+import { FakeLlmClient, type FakeWithToolsScript } from "../llm/fake-client.js";
+import { tool, toolName } from "../llm/tools.js";
 import { createFetchNode } from "../nodes/fetch.js";
+import { createLlmWithToolsNode } from "../nodes/llm-with-tools.js";
 import { createMapNode } from "../nodes/map.js";
 import { withHumanReview } from "../nodes/human-review.js";
 import { crashMatrix, createFakeHttpCapability, type CrashFailure, type CrashReport, type CrashScenario } from "../testing.js";
@@ -562,5 +564,96 @@ describe("a DAG that does not", () => {
   ])("whose check already fails without a crash, %s", async (_when, check) => {
     const report = await crashMatrix(() => ({ dag: line([step("load")]), input: INVOICE, check }));
     expect(report.failures[0]).toEqual({ kind: "check-failed", message: "nothing sent" });
+  });
+});
+
+describe("a tool that declares an idempotency key", () => {
+  const script: FakeWithToolsScript = [
+    { type: "tool_use", calls: [{ id: "c1", name: "charge", input: INVOICE }] },
+    { type: "final", content: INVOICE },
+  ];
+  const dagWith = (chargeTool: unknown): DagDef => defineDag({
+    id: "invoicing",
+    nodes: {
+      charge: createLlmWithToolsNode({
+        id: "charge",
+        inputSchema: Invoice,
+        outputSchema: Invoice,
+        model: "m",
+        tools: [chargeTool as never],
+        buildUser: ({ invoiceId }) => invoiceId,
+        system: "Charge the invoice.",
+      }),
+    },
+    edges: [{ from: DAG_INPUT, to: "charge" }],
+    outputNodeId: "charge",
+  });
+  const scenarioFor = (chargeTool: unknown, capabilities: { readonly llm: FakeLlmClient }, check?: () => void): CrashScenario => ({
+    dag: dagWith(chargeTool),
+    input: INVOICE,
+    capabilities,
+    ...(check === undefined ? {} : { check }),
+  });
+
+  it("records a class tool's read key and deduplicates its effect across crashes", async () => {
+    class ChargeTool {
+      readonly name = toolName("charge");
+      readonly inputSchema = Invoice;
+      readonly outputSchema = Invoice;
+      readonly sideEffects = { kind: "writes" as const, resource: PSP, idempotencyKey: ({ invoiceId }: { invoiceId: string }) => invoiceId };
+      get description(): string { return "Charge the invoice"; }
+      constructor(private readonly psp: PaymentSystem) {}
+      async run({ invoiceId }: { invoiceId: string }, ctx: { readonly idempotencyKey?: string }): Promise<{ invoiceId: string }> {
+        this.psp.charge(ctx.idempotencyKey ?? "missing", invoiceId);
+        return { invoiceId };
+      }
+    }
+    const report = await crashMatrix(() => {
+      const psp = paymentSystem();
+      const chargeTool = new ChargeTool(psp);
+      return scenarioFor(
+        chargeTool,
+        { llm: new FakeLlmClient(new Map(), { withToolsScript: script }) },
+        () => expect(psp.charges.size).toBe(1),
+      );
+    });
+    expect(report.failures).toEqual([]);
+    expect(report.crashes).toBeGreaterThan(0);
+  });
+
+  it("reports a tool that never reads its key as key-unused under the node's tool name", async () => {
+    const report = await crashMatrix(() => {
+      const ignoring = tool({
+        name: "charge",
+        description: "Charge without the key",
+        inputSchema: Invoice,
+        outputSchema: Invoice,
+        sideEffects: { kind: "writes", resource: PSP, idempotencyKey: ({ invoiceId }) => invoiceId },
+        run: async ({ invoiceId }) => ({ invoiceId }),
+      });
+      return scenarioFor(ignoring, { llm: new FakeLlmClient(new Map(), { withToolsScript: script }) });
+    });
+    expect(first(report, "key-unused")?.node).toContain("tool 'charge'");
+  });
+
+  it("reports a tool whose key changes between a crash and the resume", async () => {
+    const report = await crashMatrix(() => {
+      let n = 0;
+      const changing = tool({
+        name: "charge",
+        description: "Charge under a changing key",
+        inputSchema: Invoice,
+        outputSchema: Invoice,
+        sideEffects: { kind: "writes", resource: PSP, idempotencyKey: ({ invoiceId }) => `${invoiceId}-${n++}` },
+        run: async ({ invoiceId }, ctx) => {
+          void ctx.idempotencyKey;
+          return { invoiceId };
+        },
+      });
+      return scenarioFor(changing, { llm: new FakeLlmClient(new Map(), { withToolsScript: script }) });
+    });
+    const changed = first(report, "key-changed");
+    expect(changed?.node).toContain("tool 'charge'");
+    expect(changed?.keys).toHaveLength(2);
   });
 });

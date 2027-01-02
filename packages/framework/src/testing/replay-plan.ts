@@ -77,6 +77,14 @@ export type NodePlan =
   | { readonly kind: "run"; readonly node: LeafNode; readonly runner: Runner; readonly inputChanged: InputChanged }
   /** The model is asked, unless `kept` has the recorded output of the same call. */
   | { readonly kind: "ask"; readonly node: LeafNode; readonly kept: (input: unknown) => { readonly output: unknown } | undefined; readonly inputChanged: InputChanged }
+  /** A map whose child only asks models: kept when unchanged, otherwise its models run again. */
+  | {
+      readonly kind: "map-model";
+      readonly node: MapNode;
+      readonly kept: (input: unknown) => { readonly output: unknown } | undefined;
+      readonly inputChanged: InputChanged;
+      readonly runners: ReadonlyMap<string, Runner>;
+    }
   /** A map runs its child for every item: the items are not recorded. */
   | { readonly kind: "run-items"; readonly node: MapNode; readonly runners: ReadonlyMap<string, Runner> }
   /** The node's own `run` is never called. */
@@ -113,8 +121,18 @@ const compareWith = (recording: RunRecording, dag: DagDef, prompts: PromptAccess
 
   const inputChangedFor = (node: DagNode): InputChanged => (input) => {
     const then = buildNodeInput(outputs, incoming.get(node.id) ?? { required: [], optional: [] }, node.id);
-    const parsed = then.ok ? node.inputSchema.safeParse(then.value) : undefined;
-    return !sameValue(parsed?.data, input);
+    if (!then.ok) {
+      void then.error;
+      return true;
+    }
+    const parsed = node.inputSchema.safeParse(then.value);
+    // A recorded input the current schema refuses is not known to equal `input`;
+    // two `undefined` values must not report unchanged just because the parse failed.
+    if (!parsed.success) {
+      void parsed.error;
+      return true;
+    }
+    return !sameValue(parsed.data, input);
   };
 
   /** Why the recorded output of a node that reaches outside cannot stand in, if it cannot. */
@@ -169,7 +187,12 @@ export const planReplay = (
     const inputChanged = inputChangedFor(node);
     if (reach === "outside") return { kind: "recorded", node, inputChanged, answer: outsideAnswer(node) };
     if (reach === "tools") return { kind: "recorded", node, inputChanged, answer: toolsAnswer(node, inputChanged) };
-    if (node.kind === "map") return { kind: "run-items", node, runners: new Map(node.mapping.child.nodes.map((child) => [child.id, runnerOf(child)])) };
+    if (node.kind === "map") {
+      const runners = new Map(node.mapping.child.nodes.map((child) => [child.id, runnerOf(child)]));
+      return reach === "model"
+        ? { kind: "map-model", node, inputChanged, kept: keptFor(node, inputChanged), runners }
+        : { kind: "run-items", node, runners };
+    }
     return reach === "model"
       ? { kind: "ask", node, inputChanged, kept: keptFor(node, inputChanged) }
       : { kind: "run", node, inputChanged, runner: runnerOf(node) };

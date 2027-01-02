@@ -23,9 +23,13 @@ import {
   schemaConstructionError,
   truncateErrorBody,
   validateTemperature,
+  validateThinking,
 } from "./llm-errors.js";
 import { createTimeoutSignal } from "./with-timeout.js";
 import { parseFinalAnswer, toolUseLoop, type ToolLoopProvider } from "./tool-use-loop.js";
+import { appendSchemaInstruction } from "./schema-instruction.js";
+import { omitOptionalNulls, openaiStrictSchema } from "./openai-strict-schema.js";
+import { logFrameworkWithoutThrowing } from "../logger.js";
 import type {
   ResponsesOutputItem,
   ConversationItem,
@@ -164,14 +168,25 @@ const toolChoiceToOpenAi = (
     .with("auto", undefined, () => "auto")
     .exhaustive();
 
-/** The `text.format` and `reasoning` body fields both send paths share. */
-const structuredOutputFields = (
-  schema: Record<string, unknown>,
-  thinking: LlmRequest<unknown>["thinking"],
-): Record<string, unknown> => ({
+/** The strict structured-output format body field. */
+const textFormatField = (schema: Record<string, unknown>): Record<string, unknown> => ({
   text: { format: { type: "json_schema", name: "structured_output", strict: true, schema } },
-  ...(thinking?.type === "enabled" ? { reasoning: { effort: "high", summary: "auto" } } : {}),
 });
+
+const reasoningFields = (thinking: LlmRequest<unknown>["thinking"]): Record<string, unknown> =>
+  thinking?.type === "enabled" ? { reasoning: { effort: "high", summary: "auto" } } : {};
+
+/**
+ * What the API said when it refused the strict schema format: an unsupported
+ * keyword or model, which only the API can judge. `undefined` for every other
+ * error.
+ */
+const openAiFormatRefusalOf = (error: FrameworkError): string | undefined =>
+  error.kind === "node-crash" &&
+  error.httpStatus === 400 &&
+  /schema|json_schema|strict|text\.format|structured output|output format|response_format/i.test(error.message)
+    ? error.message
+    : undefined;
 
 type TurnOutcome = Awaited<ReturnType<ToolLoopProvider["call"]>>;
 
@@ -237,7 +252,11 @@ const temperatureRefusal = (req: LlmRequest<unknown>): Result<never, FrameworkEr
  * schema is an answer; any failure of one is non-retriable, for the reasons on
  * {@link toTurnOutcome}, and names why the response stopped.
  */
-const structuredAnswer = <O>(body: ResponsesBody, req: LlmRequest<O>): Result<LlmResponse<O>, FrameworkError> => {
+const structuredAnswer = <O>(
+  body: ResponsesBody,
+  req: LlmRequest<O>,
+  normalizeParsed: (value: unknown) => unknown,
+): Result<LlmResponse<O>, FrameworkError> => {
   const response = body.document;
   if (response.status === "failed") return responseFailedError(body, req.nodeId);
   const output = outputItemsOf(response);
@@ -252,20 +271,36 @@ const structuredAnswer = <O>(body: ResponsesBody, req: LlmRequest<O>): Result<Ll
       ...reportedUsageField(response),
     });
   }
-  const answer = parseFinalAnswer(text, req, reportedUsageField(response).usage, extractReasoning(output));
-  return !answer.ok && truncated
-    ? err({
-        ...answer.error,
-        retriability: "non-retriable",
-        message: `${answer.error.message} (${incompleteDetail(response)})`,
-      })
-    : answer;
+  const answer = parseFinalAnswer(
+    text,
+    req,
+    reportedUsageField(response).usage,
+    extractReasoning(output),
+    normalizeParsed,
+  );
+  if (answer.ok || !truncated) return answer;
+  if (answer.error.kind === "llm-output-invalid") {
+    return err({
+      kind: "node-crash",
+      retriability: "non-retriable",
+      nodeId: req.nodeId,
+      message: `${answer.error.message} (${incompleteDetail(response)})`,
+      ...(answer.error.usage === undefined ? {} : { usage: answer.error.usage }),
+    });
+  }
+  return err({
+    ...answer.error,
+    retriability: "non-retriable",
+    message: `${answer.error.message} (${incompleteDetail(response)})`,
+  });
 };
 
 interface CallContext {
   readonly nodeId: NodeId;
   readonly tracer: Tracer | null;
   readonly signal: AbortSignal | undefined;
+  /** Per-request timeout override, used to keep a tool-loop turn inside its total deadline. */
+  readonly requestTimeoutMs?: number | undefined;
 }
 
 /** Constructor options for {@link OpenAILlmClient}. */
@@ -330,9 +365,10 @@ export class OpenAILlmClient implements LlmClient {
   private async postResponses(
     body: Record<string, unknown>,
     signal: AbortSignal | undefined,
+    timeoutMs = this.requestTimeoutMs,
   ): Promise<Result<ResponsesBody, ResponsesFailure>> {
     const { url, headers } = this.buildRequestConfig();
-    const t = createTimeoutSignal(this.requestTimeoutMs, signal);
+    const t = createTimeoutSignal(timeoutMs, signal);
 
     let httpRes: Response;
     let text: string;
@@ -349,7 +385,7 @@ export class OpenAILlmClient implements LlmClient {
       // Timeout and caller cancellation both surface as AbortError; tag the
       // timeout (unless the caller also aborted) so it classifies as transient.
       if (e instanceof Error && e.name === "AbortError" && t.timedOut() && !signal?.aborted) {
-        throw new Error(`request timed out after ${this.requestTimeoutMs}ms`, { cause: "timeout" });
+        throw new Error(`request timed out after ${timeoutMs}ms`, { cause: "timeout" });
       }
       throw e;
     } finally {
@@ -381,7 +417,7 @@ export class OpenAILlmClient implements LlmClient {
         call.tracer,
         { provider: this.provider, model, operation: "chat" },
         async () => {
-          const r = await this.postResponses({ model, ...fields }, call.signal);
+          const r = await this.postResponses({ model, ...fields }, call.signal, call.requestTimeoutMs);
           if (r.ok) recordResponseAttributes(r.value.document);
           return r;
         },
@@ -389,35 +425,55 @@ export class OpenAILlmClient implements LlmClient {
       return posted.ok ? posted : responsesFailureToError(posted.error, call.nodeId);
     } catch (error) {
       return classifyLlmError(error, call.nodeId, {
-        timeoutMs: this.requestTimeoutMs,
+        timeoutMs: call.requestTimeoutMs ?? this.requestTimeoutMs,
         callerAborted: call.signal?.aborted,
       });
     }
   }
 
   async sendStructured<O>(req: LlmRequest<O>): Promise<Result<LlmResponse<O>, FrameworkError>> {
-    let schema: Record<string, unknown>;
+    let writtenSchema: Record<string, unknown>;
+    let strictSchema: Record<string, unknown> | undefined;
     try {
-      schema = buildJsonSchema(req.schema);
+      writtenSchema = buildJsonSchema(req.schema);
+      strictSchema = openaiStrictSchema(writtenSchema);
     } catch (e) {
       return schemaConstructionError(e, req.nodeId);
     }
+    const thinkingError = validateThinking(req.thinking, req.nodeId);
+    if (thinkingError !== null) return thinkingError;
     const refusal = temperatureRefusal(req);
     if (refusal !== null) return refusal;
-
-    const body = await this.request(
-      this.modelOverride ?? req.model,
-      {
-        input: [
-          { role: "developer", content: req.system },
-          { role: "user", content: req.user },
-        ],
-        ...structuredOutputFields(schema, req.thinking),
-        ...(req.temperature === undefined ? {} : { temperature: req.temperature }),
-      },
-      { nodeId: req.nodeId, tracer: req.tracer ?? null, signal: req.signal },
-    );
-    return body.ok ? structuredAnswer(body.value, req) : body;
+    const model = this.modelOverride ?? req.model;
+    const call = { nodeId: req.nodeId, tracer: req.tracer ?? null, signal: req.signal };
+    const send = (strict: Record<string, unknown> | undefined) =>
+      this.request(
+        model,
+        {
+          input: [
+            { role: "developer", content: strict === undefined ? appendSchemaInstruction(req.system, writtenSchema) : req.system },
+            { role: "user", content: req.user },
+          ],
+          ...(strict === undefined ? {} : textFormatField(strict)),
+          ...reasoningFields(req.thinking),
+          ...(req.temperature === undefined ? {} : { temperature: req.temperature }),
+        },
+        call,
+      );
+    let body = await send(strictSchema);
+    if (!body.ok && strictSchema !== undefined) {
+      const formatRefusal = openAiFormatRefusalOf(body.error);
+      if (formatRefusal !== undefined) {
+        logFrameworkWithoutThrowing("warn", "llm.output-format-refused", {
+          nodeId: req.nodeId,
+          model,
+          message: formatRefusal,
+        });
+        body = await send(undefined);
+      }
+    }
+    const normalizeParsed = (value: unknown): unknown => omitOptionalNulls(writtenSchema, value);
+    return body.ok ? structuredAnswer(body.value, req, normalizeParsed) : body;
   }
 
   /** The wire side of one tool loop: it owns the conversation. */
@@ -425,19 +481,51 @@ export class OpenAILlmClient implements LlmClient {
     req: SendWithToolsRequest<O>,
     ctx: NodeContext,
     model: string,
-    fields: Record<string, unknown>,
+    plan: {
+      readonly writtenSchema: Record<string, unknown>;
+      readonly strictSchema: Record<string, unknown> | undefined;
+      readonly tools: readonly Record<string, unknown>[];
+      readonly toolChoice: string;
+    },
   ): ToolLoopProvider {
+    let offerFormat = plan.strictSchema !== undefined;
+    const fieldsFor = (): Record<string, unknown> => ({
+      tools: plan.tools,
+      tool_choice: plan.toolChoice,
+      ...(offerFormat && plan.strictSchema !== undefined ? textFormatField(plan.strictSchema) : {}),
+      ...reasoningFields(req.thinking),
+    });
+    const systemFor = (): string =>
+      offerFormat ? req.system : appendSchemaInstruction(req.system, plan.writtenSchema);
     const conversation: ConversationItem[] = [
-      { role: "developer", content: req.system },
+      { role: "developer", content: systemFor() },
       { role: "user", content: req.user },
     ];
     return {
-      call: async () => {
-        const body = await this.request(
-          model,
-          { input: conversation, ...fields },
-          { nodeId: req.nodeId, tracer: ctx.tracer ?? null, signal: req.signal ?? ctx.signal },
-        );
+      call: async (_turn, options) => {
+        const timeoutMs = options.remainingMs === undefined
+          ? undefined
+          : Math.max(1, Math.ceil(options.remainingMs));
+        const callCtx: CallContext = {
+          nodeId: req.nodeId,
+          tracer: ctx.tracer ?? null,
+          signal: req.signal ?? ctx.signal,
+          ...(timeoutMs === undefined ? {} : { requestTimeoutMs: timeoutMs }),
+        };
+        let body = await this.request(model, { input: conversation, ...fieldsFor() }, callCtx);
+        if (!body.ok && offerFormat) {
+          const formatRefusal = openAiFormatRefusalOf(body.error);
+          if (formatRefusal !== undefined) {
+            logFrameworkWithoutThrowing("warn", "llm.output-format-refused", {
+              nodeId: req.nodeId,
+              model,
+              message: formatRefusal,
+            });
+            offerFormat = false;
+            conversation[0] = { role: "developer", content: systemFor() };
+            body = await this.request(model, { input: conversation, ...fieldsFor() }, callCtx);
+          }
+        }
         if (!body.ok) return body;
         // Classify first: only a successful turn's output enters the transcript.
         const outcome = toTurnOutcome(body.value, req.nodeId);
@@ -454,26 +542,35 @@ export class OpenAILlmClient implements LlmClient {
     req: SendWithToolsRequest<O>,
     ctx: NodeContext,
   ): Promise<Result<LlmResponse<O>, FrameworkError>> {
-    let fields: Record<string, unknown>;
+    const thinkingError = validateThinking(req.thinking, req.nodeId);
+    if (thinkingError !== null) return thinkingError;
+    const model = this.modelOverride ?? req.model;
+    let writtenSchema: Record<string, unknown>;
+    let strictSchema: Record<string, unknown> | undefined;
+    let tools: readonly Record<string, unknown>[];
+    let toolChoice: string;
     try {
-      fields = {
-        tools: req.tools.map(toolToOpenAiSpec),
-        tool_choice: toolChoiceToOpenAi(req.toolChoice),
-        ...structuredOutputFields(buildJsonSchema(req.schema), req.thinking),
-      };
+      writtenSchema = buildJsonSchema(req.schema);
+      strictSchema = openaiStrictSchema(writtenSchema);
+      tools = req.tools.map(toolToOpenAiSpec);
+      toolChoice = toolChoiceToOpenAi(req.toolChoice);
     } catch (e) {
       return schemaConstructionError(e, req.nodeId);
     }
-    const model = this.modelOverride ?? req.model;
 
-    return toolUseLoop(this.toolLoopProvider(req, ctx, model, fields), {
-      nodeId: req.nodeId,
-      model,
-      schema: req.schema,
-      tools: req.tools,
-      maxIterations: req.maxIterations ?? 10,
-      deadlineMs: req.deadlineMs,
-      signal: req.signal,
-    }, ctx);
+    return toolUseLoop(
+      this.toolLoopProvider(req, ctx, model, { writtenSchema, strictSchema, tools, toolChoice }),
+      {
+        nodeId: req.nodeId,
+        model,
+        schema: req.schema,
+        tools: req.tools,
+        maxIterations: req.maxIterations ?? 10,
+        deadlineMs: req.deadlineMs,
+        signal: req.signal,
+        normalizeParsed: (value) => omitOptionalNulls(writtenSchema, value),
+      },
+      ctx,
+    );
   }
 }

@@ -1279,8 +1279,12 @@ const enrichSummaryNode = createLlmWithToolsNode({
 
 `createLlmWithToolsNode` owns the `sendWithTools` call for you — under the hood
 it invokes `ctx.llm.sendWithTools(req, ctx)` with the validation retry, caching,
-and span enrichment already wired. Two argument shapes of that underlying call
-deserve attention:
+and span enrichment already wired. The validation retry resamples once when the
+model's final answer fails JSON/schema validation (`llm-output-invalid`), and is
+disabled for loops with an effectful tool because it reruns the whole loop. Only
+nodes whose tools are all pure (`sideEffects.kind === "none"`) use the Response
+Cache; a `reads` tool also bypasses it so the read runs again. Two argument
+shapes of that underlying call deserve attention:
 
 - `req` — data the *caller* curated (prompts, tools, schema, iteration cap).
 - `ctx` — the *node-runtime* surface (tracer, logger, cache, signal). Tools
@@ -1317,9 +1321,11 @@ typed-span renderer picks them up natively.
 | Tool body throws                             | `tool_result` with `is_error`   | Loop continues; final answer Ok   |
 | Tool returns Zod-invalid output              | `tool_result` with `is_error`   | Loop continues; final answer Ok   |
 | Model calls a tool name that wasn't declared | `tool_result` with `is_error`   | Loop continues; final answer Ok   |
-| Iteration cap (`maxIterations`) reached      | n/a                             | `Err({ kind: "transient" })`      |
+| Iteration cap (`maxIterations`) reached      | n/a                             | `Err({ kind: "node-crash" })`, non-retriable |
+| Total `deadlineMs` exceeded                  | n/a                             | `Err({ kind: "transient" })`      |
 | `req.signal` aborted between turns           | n/a                             | `Err({ kind: "aborted" })`        |
-| Final answer not valid JSON for `schema`     | n/a                             | `Err({ kind: "node-crash" })`     |
+| Final answer not valid JSON or schema        | n/a                             | `Err({ kind: "llm-output-invalid" })`, retriable |
+| Deterministic client validation failure      | n/a                             | `Err({ kind: "validation" })`, non-retriable |
 
 The `transient` error variant is meant to be retried by the LLM-node retry
 policy (per ADR 0005); `node-crash` is treated as terminal unless the
@@ -1347,6 +1353,9 @@ run: async (input, ctx) => {
 `maxIterations` is a hard stop — defaults to 10. Lower it for trivial
 flows, raise it for agentic ones, but always bound it. A buggy tool that
 never converges is the simplest way to burn an unbounded number of tokens.
+`deadlineMs` bounds the whole loop: each turn receives the remaining time as
+its request timeout, and tool dispatch is aborted and raced against the
+deadline.
 
 ---
 

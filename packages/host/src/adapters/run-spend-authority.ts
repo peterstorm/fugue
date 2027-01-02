@@ -19,9 +19,12 @@ import type {
   NodeId,
   Result,
   RunId,
+  SendWithToolsRequest,
   SingleShotCachePolicy,
   Spend,
   TokenUsage,
+  ToolLoopTurnMeter,
+  ToolLoopTurnOutcome,
 } from "@fuguejs/framework";
 import {
   DEFAULT_CACHE_TTL,
@@ -35,6 +38,7 @@ import {
   safeErrorMessage,
   snapshotSpend,
   spendOfCall,
+  spendOfTurns,
   spendOfUnknownCall,
   usageOfError,
   isObjectLike,
@@ -98,9 +102,20 @@ type RunSpendExecution<O> = {
   readonly call: () => Promise<Result<LlmResponse<O>, FrameworkError>>;
 };
 
+type RunSpendToolLoopExecution<O> = {
+  readonly clientKey: Capability;
+  readonly operation: "sendWithTools";
+  readonly pricingModel?: LlmPricingModel;
+  readonly request: SendWithToolsRequest<O>;
+  readonly call: (meter: ToolLoopTurnMeter) => Promise<Result<LlmResponse<O>, FrameworkError>>;
+};
+
 export interface RunSpendAuthority {
   readonly budget: BudgetCapability;
   readonly execute: <O>(args: RunSpendExecution<O>) =>
+    Promise<Result<LlmResponse<O>, FrameworkError>>;
+  /** Run one tool loop with per-turn admission and settlement. */
+  readonly executeToolLoop: <O>(args: RunSpendToolLoopExecution<O>) =>
     Promise<Result<LlmResponse<O>, FrameworkError>>;
 }
 
@@ -125,9 +140,10 @@ const tokenUsageOf = (value: unknown): TokenUsage | undefined => {
     const tokensOut = ownDataValue(value, "tokensOut");
     const cacheWriteTokens = ownDataValue(value, "cacheWriteTokens");
     const cacheReadTokens = ownDataValue(value, "cacheReadTokens");
-    if (!tokensIn.ok || !tokensOut.ok || !cacheWriteTokens.ok || !cacheReadTokens.ok) {
-      return undefined;
-    }
+    if (!tokensIn.ok) return undefined; // unread-failure: missing own field means unknown usage
+    if (!tokensOut.ok) return undefined; // unread-failure: missing own field means unknown usage
+    if (!cacheWriteTokens.ok) return undefined; // unread-failure: missing own field means unknown usage
+    if (!cacheReadTokens.ok) return undefined; // unread-failure: missing own field means unknown usage
     if (
       !isNonNegativeSafeInteger(tokensIn.value) ||
       !isNonNegativeSafeInteger(tokensOut.value) ||
@@ -147,6 +163,7 @@ const tokenUsageOf = (value: unknown): TokenUsage | undefined => {
       ? usage
       : undefined;
   } catch {
+    // unread-failure: an uninspectable usage object is treated as unknown
     return undefined;
   }
 };
@@ -158,6 +175,7 @@ type SettledUsage =
 type SettledLlmResult<O> = {
   readonly result: Result<LlmResponse<O>, FrameworkError>;
   readonly usage: SettledUsage;
+  readonly turns?: readonly TokenUsage[] | undefined;
 };
 
 /** Parse one runtime client outcome before accounting or returning it. */
@@ -203,15 +221,36 @@ const settledLlmResult = <O>(
       if (thinking !== undefined && typeof thinking !== "string") {
         return malformed("successful response thinking must be a string when present");
       }
+      const turnsRead = readOptionalOwnDataProperty(response, "turns");
+      if (turnsRead.kind === "accessor") {
+        return malformed("successful response turns must be an own data property when present");
+      }
+      let turns: readonly TokenUsage[] | undefined;
+      if (turnsRead.kind === "data") {
+        if (!Array.isArray(turnsRead.value)) {
+          return malformed("successful response turns must be an array when present");
+        }
+        const parsedTurns: TokenUsage[] = [];
+        for (const [index, turn] of turnsRead.value.entries()) {
+          const parsedTurn = tokenUsageOf(turn);
+          if (parsedTurn === undefined) {
+            return malformed(`successful response turns[${index}] has invalid token usage`);
+          }
+          parsedTurns.push(parsedTurn);
+        }
+        turns = Object.freeze(parsedTurns);
+      }
       return {
         result: ok({
           // LlmClient owns the one schema parse; re-parsing would apply Zod transforms twice.
           output: output.value as O,
           rawText: rawText.value,
           ...(thinking !== undefined ? { thinking } : {}),
+          ...(turns !== undefined ? { turns } : {}),
           ...usage,
         }),
         usage: { kind: "known", usage },
+        ...(turns !== undefined ? { turns } : {}),
       };
     }
     if (outcome.value === false) {
@@ -373,9 +412,14 @@ export const createRunSpendAuthority = (
     operation: MeteredLlmOperation,
     effectiveModel: string,
     settledUsage: SettledUsage,
+    turns: readonly TokenUsage[] | undefined,
+    turn: number | undefined,
   ): Spend => {
+    const writeTtl = writeTtlOf(req.cache);
     const call = settledUsage.kind === "known"
-      ? spendOfCall(effectiveModel, settledUsage.usage, writeTtlOf(req.cache))
+      ? turns !== undefined && turns.length > 0
+        ? spendOfTurns(effectiveModel, turns, writeTtl)
+        : spendOfCall(effectiveModel, settledUsage.usage, writeTtl)
       : spendOfUnknownCall(effectiveModel);
     reservation = learnObservedCall(reservation, call);
     meter = accumulate(meter, runId, call);
@@ -384,6 +428,7 @@ export const createRunSpendAuthority = (
       operation,
       requestedModel: req.model,
       effectiveModel,
+      ...(turn === undefined ? {} : { turn }),
       ...(settledUsage.kind === "known"
         ? settledUsage.usage
         : { ...NO_TOKENS, usage: "unknown" }),
@@ -394,26 +439,28 @@ export const createRunSpendAuthority = (
     return call;
   };
 
-  const settle = async <O>(
-    req: MeteredRequest<O>,
+  const persistSettled = async (
+    req: MeteredRequestBase,
     clientKey: Capability,
     operation: MeteredLlmOperation,
     effectiveModel: string,
-    rawResult: unknown,
+    settledUsage: SettledUsage,
+    turns: readonly TokenUsage[] | undefined,
+    turn: number | undefined,
+    providerOutcome: "success" | FrameworkError["kind"],
     releaseReservationForCall: () => void,
-  ): Promise<Result<LlmResponse<O>, FrameworkError>> => {
-    const { result, usage } = settledLlmResult<O>(rawResult, req.nodeId, operation);
-    const settledCall = record(req, clientKey, operation, effectiveModel, usage);
+  ): Promise<Result<void, FrameworkError>> => {
+    const settledCall = record(req, clientKey, operation, effectiveModel, settledUsage, turns, turn);
     releaseReservationForCall();
-    const providerOutcome = result.ok ? "success" : result.error.kind;
-    if (!result.ok) {
+    if (providerOutcome !== "success") {
       // Provider outcome is authoritative evidence even when the subsequent
       // durability write fails and becomes the returned budget-enforcement error.
       logWithoutThrowing(logger, "warn", "llm.call-failed", {
         ...attribution(req.nodeId, clientKey),
         operation,
-        errorKind: result.error.kind,
-        ...(usage.kind === "known" ? usage.usage : { ...NO_TOKENS, usage: "unknown" }),
+        ...(turn === undefined ? {} : { turn }),
+        errorKind: providerOutcome,
+        ...(settledUsage.kind === "known" ? settledUsage.usage : { ...NO_TOKENS, usage: "unknown" }),
       });
     }
 
@@ -433,7 +480,49 @@ export const createRunSpendAuthority = (
           `'${providerOutcome}': ${persisted.error}`,
       });
     }
-    return result;
+    return ok(undefined);
+  };
+
+  const settle = async <O>(
+    req: MeteredRequest<O>,
+    clientKey: Capability,
+    operation: MeteredLlmOperation,
+    effectiveModel: string,
+    rawResult: unknown,
+    releaseReservationForCall: () => void,
+  ): Promise<Result<LlmResponse<O>, FrameworkError>> => {
+    const { result, usage, turns } = settledLlmResult<O>(rawResult, req.nodeId, operation);
+    const providerOutcome = result.ok ? "success" : result.error.kind;
+    const persisted = await persistSettled(
+      req,
+      clientKey,
+      operation,
+      effectiveModel,
+      usage,
+      turns,
+      undefined,
+      providerOutcome,
+      releaseReservationForCall,
+    );
+    return persisted.ok ? result : persisted;
+  };
+
+  const effectiveModelOf = (
+    request: MeteredRequestBase,
+    clientKey: Capability,
+    pricingModel: LlmPricingModel,
+  ): Result<string, FrameworkError> => {
+    if (pricingModel.kind === "request") return ok(request.model);
+    if (request.model !== pricingModel.model) {
+      return err({
+        kind: "validation",
+        nodeId: request.nodeId,
+        message:
+          `LLM capability '${clientKey}' is bound to model '${pricingModel.model}' ` +
+          `but the request named '${request.model}'`,
+      });
+    }
+    return ok(pricingModel.model);
   };
 
   const execute = async <O>({
@@ -443,18 +532,9 @@ export const createRunSpendAuthority = (
     request,
     call,
   }: RunSpendExecution<O>): Promise<Result<LlmResponse<O>, FrameworkError>> => {
-    const effectiveModel = pricingModel.kind === "request"
-      ? request.model
-      : pricingModel.model;
-    if (pricingModel.kind === "fixed" && request.model !== pricingModel.model) {
-      return err({
-        kind: "validation",
-        nodeId: request.nodeId,
-        message:
-          `LLM capability '${clientKey}' is bound to model '${pricingModel.model}' ` +
-          `but the request named '${request.model}'`,
-      });
-    }
+    const effective = effectiveModelOf(request, clientKey, pricingModel);
+    if (!effective.ok) return effective;
+    const effectiveModel = effective.value;
     const admission = gate(request, clientKey, effectiveModel);
     if (!admission.ok) return admission;
     const release = admission.value;
@@ -485,10 +565,163 @@ export const createRunSpendAuthority = (
     }
   };
 
+  const executeToolLoop = async <O>({
+    clientKey,
+    pricingModel = { kind: "request" },
+    request,
+    call,
+  }: RunSpendToolLoopExecution<O>): Promise<Result<LlmResponse<O>, FrameworkError>> => {
+    const effective = effectiveModelOf(request, clientKey, pricingModel);
+    if (!effective.ok) return effective;
+    const effectiveModel = effective.value;
+    const admission = gate(request, clientKey, effectiveModel);
+    if (!admission.ok) return admission;
+    let activeRelease: { readonly turn: number; readonly release: () => void } | undefined = {
+      turn: 0,
+      release: admission.value,
+    };
+    let anySettled = false;
+
+    const meter: ToolLoopTurnMeter = Object.freeze({
+      admit: async (turn: number): Promise<Result<void, FrameworkError>> => {
+        if (turn === 0) return ok(undefined);
+        if (activeRelease !== undefined) {
+          return err({
+            kind: "node-crash",
+            nodeId: request.nodeId,
+            retriability: "non-retriable",
+            message: `tool loop admitted turn ${turn} before turn ${activeRelease.turn} settled`,
+          });
+        }
+        const admitted = gate(request, clientKey, effectiveModel);
+        if (!admitted.ok) return err(admitted.error);
+        activeRelease = { turn, release: admitted.value };
+        return ok(undefined);
+      },
+      settle: async (
+        turn: number,
+        outcome: ToolLoopTurnOutcome,
+      ): Promise<Result<void, FrameworkError>> => {
+        const active = activeRelease;
+        if (active === undefined || active.turn !== turn) {
+          return err({
+            kind: "node-crash",
+            nodeId: request.nodeId,
+            retriability: "non-retriable",
+            message: `tool loop settled turn ${turn} without its admission`,
+          });
+        }
+        activeRelease = undefined;
+        anySettled = true;
+        let usage: TokenUsage | undefined;
+        if (outcome.usage !== undefined) {
+          usage = tokenUsageOf(outcome.usage);
+          if (usage === undefined) {
+            // The turn burned tokens we cannot trust: settle it fail-closed as
+            // unknown before refusing, so the budget can never reopen.
+            const recorded = await persistSettled(
+              request,
+              clientKey,
+              "sendWithTools",
+              effectiveModel,
+              { kind: "unknown" },
+              undefined,
+              turn,
+              "node-crash",
+              active.release,
+            );
+            if (!recorded.ok) return recorded;
+            return err({
+              kind: "node-crash",
+              nodeId: request.nodeId,
+              retriability: "non-retriable",
+              message: `tool loop turn ${turn} reported invalid token usage`,
+            });
+          }
+        }
+        return persistSettled(
+          request,
+          clientKey,
+          "sendWithTools",
+          effectiveModel,
+          usage === undefined ? { kind: "unknown" } : { kind: "known", usage },
+          undefined,
+          turn,
+          outcome.outcome,
+          active.release,
+        );
+      },
+    });
+
+    try {
+      let raw: unknown;
+      try {
+        raw = await call(meter);
+      } catch (error) {
+        raw = err({
+          kind: "node-crash",
+          nodeId: request.nodeId,
+          retriability: "non-retriable",
+          message:
+            `LlmClient.sendWithTools threw across the Result boundary: ` +
+            safeErrorMessage(error),
+        });
+      }
+      const final = settledLlmResult<O>(raw, request.nodeId, "sendWithTools");
+      const providerOutcome = final.result.ok ? "success" : final.result.error.kind;
+      if (activeRelease !== undefined && activeRelease.turn > 0) {
+        // The in-flight turn was admitted but the provider threw before settling it.
+        const pending = activeRelease;
+        activeRelease = undefined;
+        anySettled = true;
+        const settledPending = await persistSettled(
+          request,
+          clientKey,
+          "sendWithTools",
+          effectiveModel,
+          { kind: "unknown" },
+          undefined,
+          pending.turn,
+          providerOutcome,
+          pending.release,
+        );
+        if (!settledPending.ok) return settledPending;
+      }
+      if (anySettled) return final.result;
+
+      const outer = activeRelease;
+      activeRelease = undefined;
+      if (outer === undefined) {
+        return err({
+          kind: "node-crash",
+          nodeId: request.nodeId,
+          retriability: "non-retriable",
+          message: "tool loop settlement had no active admission",
+        });
+      }
+      const persisted = await persistSettled(
+        request,
+        clientKey,
+        "sendWithTools",
+        effectiveModel,
+        final.usage,
+        final.turns,
+        undefined,
+        providerOutcome,
+        outer.release,
+      );
+      return persisted.ok ? final.result : persisted;
+    } finally {
+      const active = activeRelease;
+      activeRelease = undefined;
+      active?.release();
+    }
+  };
+
   const budget: BudgetCapability = Object.freeze({
     spent: () => snapshotSpend(spendFor(meter, runId)),
     remaining: () => remainingFor(limits, projectedSpend(meter, runId, reservation)),
   });
 
-  return Object.freeze({ budget, execute });
+  return Object.freeze({ budget, execute, executeToolLoop });
 };
