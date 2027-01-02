@@ -50,6 +50,8 @@ type OnHumanReviewHook = (req: {
   nodeId: NodeId;
   output: unknown;
   prompt: NonEmptyString;
+  /** The gate's `show`, when its DAG declared one (ADR-0148). */
+  show?: (output: unknown) => string;
 }) => Promise<HumanReviewOutcome>;
 
 interface HumanReviewHookCall {
@@ -77,8 +79,9 @@ const callHumanReviewHook = async (
   if (!hooks?.onHumanReview) return missingHookEvent(phaseKind, nodeId);
 
   let outcome: HumanReviewOutcome;
+  const show = nodeMap.get(nodeId)?.humanReview?.show;
   try {
-    outcome = await hooks.onHumanReview({ nodeId, output, prompt });
+    outcome = await hooks.onHumanReview({ nodeId, output, prompt, ...(show === undefined ? {} : { show }) });
   } catch (e) {
     return hookCrashEvent(nodeId, e, emitFailure);
   }

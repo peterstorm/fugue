@@ -4,8 +4,9 @@
  * the human's decision (so a resume resolves the gate).
  *
  * Key layout, tenant-prefixed (AD-4 / FR-013 / SC-001):
- *   fugue:<tenant>:hitl:pending:<runId>␟<nodeId>   →  "notification-required:<opening>" | "notified:<opening>"
- *   fugue:<tenant>:hitl:decision:<runId>␟<nodeId>  →  JSON HitlDecision (FR-028)
+ *   fugue:<tenant>:hitl:pending:<runId>␟<nodeId>    →  "notification-required:<opening>" | "notified:<opening>"
+ *   fugue:<tenant>:hitl:reviewtext:<runId>␟<nodeId> →  JSON { opening, text } (ADR-0148)
+ *   fugue:<tenant>:hitl:decision:<runId>␟<nodeId>   →  JSON HitlDecision (FR-028)
  *
  * The decision is one value written whole by one conditional create guarded
  * on the pending marker (AD-9), so an accepted decision never lacks its approver.
@@ -78,6 +79,7 @@ const serializeDecision = (decision: HitlDecision): Result<string, HostError> =>
 const KEY_SEP = "\x1f";
 
 const pendingKey = (tenant: TenantId, runId: RunId, nodeId: NodeId): string => `fugue:${tenant}:hitl:pending:${runId}${KEY_SEP}${nodeId}`;
+const reviewTextKey = (tenant: TenantId, runId: RunId, nodeId: NodeId): string => `fugue:${tenant}:hitl:reviewtext:${runId}${KEY_SEP}${nodeId}`;
 const decisionKey = (tenant: TenantId, runId: RunId, nodeId: NodeId): string => `fugue:${tenant}:hitl:decision:${runId}${KEY_SEP}${nodeId}`;
 
 interface RedisDecisionStoreConfig {
@@ -113,6 +115,72 @@ const corruptDecision = (
 ): Result<never, HostError> => {
   logWithoutThrowing(logger, "error", diagnostic, { runId, nodeId, error });
   return err({ kind: "internal-invariant-violated", message: `corrupt decision for '${runId}/${nodeId}'`, context: {} });
+};
+
+const StoredReviewTextSchema = z.strictObject({ opening: z.string().min(1), text: z.string() });
+
+const corruptReviewText = (
+  { logger }: GateKeyspace,
+  runId: RunId,
+  nodeId: NodeId,
+  diagnostic: string,
+  error: string,
+): Result<never, HostError> => {
+  logWithoutThrowing(logger, "error", diagnostic, { runId, nodeId, error });
+  return err({ kind: "internal-invariant-violated", message: `corrupt review text for '${runId}/${nodeId}'`, context: {} });
+};
+
+/** The reviewer's text for `opening`, parsed; `ok(null)` when none is stored for that opening. */
+const readReviewText = async (
+  keyspace: GateKeyspace,
+  runId: RunId,
+  nodeId: NodeId,
+  opening: ReviewOpening,
+): Promise<Result<string | null, HostError>> => {
+  const res = await keyspace.redis.get(reviewTextKey(keyspace.tenant, runId, nodeId));
+  if (!res.ok) return err(res.error);
+  if (res.value === null) return ok(null);
+  let raw: unknown;
+  try {
+    raw = fromJson(res.value);
+  } catch (e) {
+    return corruptReviewText(keyspace, runId, nodeId, "hitl: corrupt review text in store (malformed or non-canonical serialization)", safeErrorMessage(e));
+  }
+  const parsed = StoredReviewTextSchema.safeParse(raw);
+  const parsedOpening = parsed.success ? parseReviewOpening(parsed.data.opening) : undefined;
+  if (!parsed.success || !parsedOpening?.ok) {
+    return corruptReviewText(
+      keyspace, runId, nodeId, "hitl: corrupt review text in store (invalid shape)",
+      parsed.success ? "opening is invalid" : parsed.error.issues.map((issue) => issue.message).join("; "),
+    );
+  }
+  return ok(parsedOpening.value === opening ? parsed.data.text : null);
+};
+
+/** Store the text under the gate, only while its pending marker is still in `opening`. */
+const writeReviewText = async (
+  keyspace: GateKeyspace,
+  runId: RunId,
+  nodeId: NodeId,
+  opening: ReviewOpening,
+  text: string,
+): Promise<Result<void, HostError>> => {
+  const encoded = serializeLossless(
+    { opening: opening as string, text },
+    { operation: "serializeReviewText", root: "reviewText", subject: "review text", schema: StoredReviewTextSchema },
+  );
+  if (!encoded.ok) return encoded;
+  const written = await keyspace.redis.setIfValue(
+    pendingKey(keyspace.tenant, runId, nodeId),
+    markerOf("notification-required", opening),
+    reviewTextKey(keyspace.tenant, runId, nodeId),
+    encoded.value,
+    keyspace.expiry,
+  );
+  if (!written.ok) return err(written.error);
+  return written.value
+    ? ok(undefined)
+    : err({ kind: "internal-invariant-violated", message: `review text store lost its opening for '${runId}/${nodeId}'`, context: { runId, nodeId } });
 };
 
 /** The gate's stored decision, parsed whole; `ok(null)` when none is recorded. */
@@ -210,11 +278,11 @@ const resolvePending = async (
     .exhaustive();
 };
 
-/** Remove the gate's pending marker and its decision together. */
+/** Remove the gate's pending marker, its review text and its decision together. */
 const clearGate = async ({ redis, tenant }: GateKeyspace, runId: RunId, nodeId: NodeId): Promise<Result<void, HostError>> => {
   // Redis DEL over multiple keys is one atomic command: a consumed gate can
   // never retain its decision after its pending marker has disappeared.
-  const cleared = await redis.del(pendingKey(tenant, runId, nodeId), decisionKey(tenant, runId, nodeId));
+  const cleared = await redis.del(pendingKey(tenant, runId, nodeId), reviewTextKey(tenant, runId, nodeId), decisionKey(tenant, runId, nodeId));
   return cleared.ok ? ok(undefined) : err(cleared.error);
 };
 
@@ -223,7 +291,7 @@ const clearGate = async ({ redis, tenant }: GateKeyspace, runId: RunId, nodeId: 
  * is gone the decision read here is the gate's last word.
  */
 const closeGate = async (keyspace: GateKeyspace, runId: RunId, nodeId: NodeId): Promise<Result<"decided" | "undecided", HostError>> => {
-  const closed = await keyspace.redis.del(pendingKey(keyspace.tenant, runId, nodeId));
+  const closed = await keyspace.redis.del(pendingKey(keyspace.tenant, runId, nodeId), reviewTextKey(keyspace.tenant, runId, nodeId));
   if (!closed.ok) return err(closed.error);
   const decision = await readDecision(keyspace, runId, nodeId);
   return decision.ok ? ok(decision.value === null ? "undecided" : "decided") : decision;
@@ -241,6 +309,8 @@ export const createRedisDecisionStore = (
     markNotified: (runId, nodeId, opening) => markNotified(keyspace, runId, nodeId, opening),
     resolvePending: (runId, nodeId, decision, opening) => resolvePending(keyspace, runId, nodeId, decision, opening),
     getOpening: (runId, nodeId) => getOpening(keyspace, runId, nodeId),
+    getReviewText: (runId, nodeId, opening) => readReviewText(keyspace, runId, nodeId, opening),
+    putReviewText: (runId, nodeId, opening, text) => writeReviewText(keyspace, runId, nodeId, opening, text),
     getDecision: (runId, nodeId) => readDecision(keyspace, runId, nodeId),
     clear: (runId, nodeId) => clearGate(keyspace, runId, nodeId),
     close: (runId, nodeId) => closeGate(keyspace, runId, nodeId),

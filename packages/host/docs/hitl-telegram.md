@@ -76,16 +76,20 @@ The list is kept by hand. Remove somebody who leaves, and restart the host.
 
 ## What the message says
 
-The prompt, the output, whom the next step acts as and how long the review is open. Telegram
-limits a message to 4,096 characters. In a longer one, a prompt or a list of permissions over 600
-characters is shortened first, then the output is cut. The message says how much of the output is
-shown and where to read all of it.
+The prompt, what the reviewer reads, whom the next step acts as and how long the review is open. A
+DAG can declare a pure `show` from its output to that review text (ADR-0148); without one, the
+output's indented JSON is shown. The text is made once when the gate parks and stored with the
+review's opening, so it is the same here, on a Teams card, on the review page and at
+`GET /runs/:runId/review`. When the DAG's text is shown, the message also says where the whole output
+is. Telegram limits a message to 4,096 characters. In a longer one, a prompt or a list of
+permissions over 600 characters is shortened first, then the review text (or output) is cut. The
+message says how much of it is shown and where to read the rest and the whole output.
 
 The buttons are approve and reject. A rejection carries no reason. To give one, to approve an
 edited output or to send the run back to another node, use `POST /runs/:runId/approve`.
 
-Once the review is decided, here or over HTTP, or closes undecided, the message says how it ended
-and by whom, and its buttons are gone. A button that is left all the same, because Telegram could not
+Once the review is decided, here or over HTTP or on the review page, or closes undecided, the
+message says how it ended and by whom, and its buttons are gone. A button that is left all the same, because Telegram could not
 be reached, decides nothing: not that review, nor a later one at the same node.
 
 ## More than one host, restarts and outages

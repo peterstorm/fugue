@@ -1166,6 +1166,30 @@ wrap it with `withHumanReview`, which preserves the node's input/output types:
 ),
 ```
 
+#### The text the reviewer reads
+
+By default a review shows the gated node's output as JSON. To let the reviewer read
+something made for people, give the gate a pure `show` from its output to text:
+
+```ts
+"draft": withHumanReview(draftNode, {
+  prompt: "Send this reply?",
+  show: (output) => `To: ${output.to}\nSubject: ${output.subject}\n\n${output.body}`,
+}),
+```
+
+`show` runs once, when the gate parks, and the host stores that text with the review's
+opening (ADR-0148). Every transport, the review page and `GET /runs/:runId/review` show
+the same words, even after a deploy changes `show`; a reroute opens a new review and
+makes new text. The whole output stays reachable beside the text, so `show` is a reading
+of the output, never a replacement for it: an `approve-with-edit` still edits the output.
+A `show` that throws or returns a non-string falls back to JSON and never fails the park.
+Text over 4,000 characters (`HUMAN_REVIEW_TEXT_LIMIT`) is cut for the card with a note
+saying how much is missing and where to read the rest and the whole output; the full
+text and output remain on the review route and page. Write the text as prose, not as
+markup: cards escape Markdown links and mentions, Telegram sends plain text, and the
+page sets it as text.
+
 #### A deadline for the review
 
 A review is open for as long as the host allows, seven days by default. When the
@@ -1296,7 +1320,7 @@ with the deployed DAG (ADR-0116):
 | A map's `widthFrom` or `childOutputSchema`, or any of the above in its child | is refused |
 | Model, prompt, thinking budget, tools, tool choice, iteration limit | continues, and records the change |
 | The reviewer's prompt, an external call's resource, a map's `maxWidth` | continues, and records the change |
-| `retry`, `childConcurrency`, provider `cache`, judges, a review's `decideWithinMs` | continues; a waiting review keeps its deadline |
+| `retry`, `childConcurrency`, provider `cache`, judges, a review's `decideWithinMs` or `show` | continues; a waiting review keeps its deadline and the text made when it parked |
 | The code of `run`, `buildInput`, `buildUser`, `reduce`, a refinement or a transform; the value of a schema's `.default()` or `.catch()`; the class of a `z.instanceof` | continues, **undetected** |
 
 A refusal is `checkpoint-version-mismatch`, whose `changes` name each node and
@@ -1304,7 +1328,8 @@ field. A recorded change is kept in the checkpoint and emitted as a
 `behaviour-changed` observer event; the framework log names the fields once per
 resume. Rewording a schema's `.describe()` never
 refuses a run. A changed reviewer prompt is shown at gates the run has not
-reached; a gate already waiting keeps the question it asked. To ship a refused change, let the parked runs finish or start
+reached; a gate already waiting keeps the question it asked and the review text stored
+with its opening. To ship a refused change, let the parked runs finish or start
 them again. [`fugue diff`](#fugue-diff) says which of these happens before you deploy.
 
 #### Schemas a run is past

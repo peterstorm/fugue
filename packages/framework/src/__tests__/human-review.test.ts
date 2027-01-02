@@ -5,6 +5,11 @@ import { ok } from "../types/result.js";
 import { createTransformNode } from "../nodes/transform.js";
 import { createFetchNode } from "../nodes/fetch.js";
 import { createHumanReviewNode, withHumanReview } from "../nodes/human-review.js";
+import { defineDag } from "../executor/define-dag.js";
+import { DAG_INPUT, type NodeId, type RunId } from "../types/ids.js";
+import { runDag } from "../executor/run-dag.js";
+import { testNodeContext } from "./_context-factories.js";
+import { behaviourManifest } from "../checkpoint/behaviour-manifest.js";
 
 describe("createHumanReviewNode", () => {
   const schema = z.object({ proposal: z.string() });
@@ -56,6 +61,64 @@ describe("a review's own deadline (ADR-0144)", () => {
 
   it.each([0, -1, 999, 1_000.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53])("refuses %p at construction, naming the node", (decideWithinMs) => {
     expect(() => gateWith(decideWithinMs)).toThrow(/decideWithinMs must be a whole number of milliseconds, at least 1000 \(node 'review'\)/);
+  });
+});
+
+describe("a review's own text (ADR-0148)", () => {
+  const schema = z.object({ proposal: z.string() });
+
+  it("is stored with the gate by either helper and receives the node's output", () => {
+    const gate = createHumanReviewNode({ id: N("review"), schema, prompt: "Approve?", show: (output) => `Proposal: ${output.proposal}` });
+    expect(gate.humanReview?.show?.({ proposal: "Refund $25" })).toBe("Proposal: Refund $25");
+    const work = createTransformNode({ id: N("draft"), inputSchema: schema, outputSchema: schema, transform: (input) => ok(input) });
+    const gated = withHumanReview(work, { prompt: "Approve?", show: (output) => output.proposal.toUpperCase() });
+    expect(gated.humanReview?.show?.({ proposal: "refund" })).toBe("REFUND");
+  });
+
+  it("refuses a non-function show at construction, naming the node", () => {
+    expect(() => createHumanReviewNode({ id: N("review"), schema, prompt: "Approve?", show: "not a function" as never })).toThrow(/show must be a function.*node 'review'/);
+  });
+
+  it("passes the gate's show to the hook request, and omits it when the gate has none", async () => {
+    const seen: { readonly nodeId: NodeId; readonly output: unknown; readonly show?: (output: unknown) => string }[] = [];
+    const gated = withHumanReview(createTransformNode({
+      id: N("draft"), inputSchema: schema, outputSchema: schema,
+      transform: (input) => ok({ proposal: input.proposal.toUpperCase() }),
+    }), { prompt: "Approve?", show: (output) => `Draft: ${output.proposal}` });
+    const dag = defineDag({
+      id: "review-show",
+      nodes: { draft: gated },
+      edges: [{ from: DAG_INPUT, to: "draft" }],
+      outputNodeId: "draft",
+    });
+    const ctx = testNodeContext({ runId: "run-review-show" as RunId });
+    const result = await runDag(dag, { proposal: "refund" }, ctx, {
+      onHumanReview: async (req) => { seen.push(req); return { kind: "pending" }; },
+    });
+    expect(result.ok).toBe(false);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.show?.({ proposal: "anything" })).toBe("Draft: anything");
+
+    const plain = withHumanReview(createTransformNode({
+      id: N("draft"), inputSchema: schema, outputSchema: schema, transform: (input) => ok(input),
+    }), { prompt: "Approve?" });
+    const seenPlain: { readonly nodeId: NodeId; readonly output: unknown; readonly show?: (output: unknown) => string }[] = [];
+    await runDag(defineDag({ id: "review-plain", nodes: { draft: plain }, edges: [{ from: DAG_INPUT, to: "draft" }], outputNodeId: "draft" }), { proposal: "x" }, ctx, {
+      onHumanReview: async (req) => { seenPlain.push(req); return { kind: "pending" }; },
+    });
+    expect(seenPlain[0]).toBeDefined();
+    expect("show" in seenPlain[0]!).toBe(false);
+  });
+
+  it("does not move the behaviour manifest: show is presentation only", () => {
+    const work = createTransformNode({ id: N("draft"), inputSchema: schema, outputSchema: schema, transform: (input) => ok(input) });
+    const dagWith = (show?: (output: { proposal: string }) => string) => defineDag({
+      id: "manifest-show",
+      nodes: { draft: withHumanReview(work, { prompt: "Approve?", ...(show === undefined ? {} : { show }) }) },
+      edges: [{ from: DAG_INPUT, to: "draft" }],
+      outputNodeId: "draft",
+    });
+    expect(behaviourManifest(dagWith((output) => output.proposal), null)).toEqual(behaviourManifest(dagWith(), null));
   });
 });
 

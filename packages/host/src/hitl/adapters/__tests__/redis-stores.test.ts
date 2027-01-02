@@ -19,7 +19,7 @@ import type { HostError } from "../../../domain/host-error.js";
 import { markTeam } from "../../../domain/auth.js";
 import { tenantId } from "../../../domain/tenant.js";
 import type { TenantId } from "../../../domain/tenant.js";
-import { tryRunTimestampMs } from "../../types.js";
+import { parseReviewOpening, tryRunTimestampMs } from "../../types.js";
 import type { ApprovalRecord, DecidedAction, HitlDecision, QueuedRunRecord, ReviewOpening, RunRecord, RunTimestampMs, TeamsActivityId } from "../../types.js";
 import { approvalRecordOf } from "../../decision.js";
 import { epochMsOf, durationOfSeconds } from "../../../domain/duration.js";
@@ -1587,7 +1587,68 @@ describe("RedisDecisionStore", () => {
     expect(got.ok && got.value).toBe(null);
   });
 
-  it("clear atomically removes the pending marker and decision", async () => {
+  describe("review text (ADR-0148)", () => {
+    const otherOpening = unwrap(parseReviewOpening("another-opening"));
+    const open = async (store: ReturnType<typeof createRedisDecisionStore>) => {
+      const pending = await store.preparePending(runId, nodeId);
+      if (!pending.ok) throw new Error("the gate opens");
+      return pending.value.opening;
+    };
+
+    it("round-trips the text for its opening alone, and is absent before any is stored", async () => {
+      const store = createRedisDecisionStore(fakeRedis(), TENANT, cfg);
+      const opening = await open(store);
+      expect(await store.getReviewText?.(runId, nodeId, opening)).toEqual(ok(null));
+      expect(await store.putReviewText?.(runId, nodeId, opening, "Readable review\nline two")).toEqual(ok(undefined));
+      expect(await store.getReviewText?.(runId, nodeId, opening)).toEqual(ok("Readable review\nline two"));
+      expect(await store.getReviewText?.(runId, nodeId, otherOpening)).toEqual(ok(null));
+    });
+
+    it("applies the configured TTL to the review text key (guarded write with EX)", async () => {
+      const redis = fakeRedis();
+      const store = createRedisDecisionStore(redis, TENANT, { ttlSec: 9001 });
+      const opening = await open(store);
+      await store.putReviewText?.(runId, nodeId, opening, "Text");
+      expect(redis.setOpts.get(`fugue:tenant-a:hitl:reviewtext:${runId}\x1f${nodeId}`)).toEqual({ expiresInSec: 9001 });
+    });
+
+    it("writes only while its opening's pending marker stands, then close removes it", async () => {
+      const store = createRedisDecisionStore(fakeRedis(), TENANT, cfg);
+      const opening = await open(store);
+      expect(await store.putReviewText?.(runId, nodeId, opening, "Text")).toEqual(ok(undefined));
+      await store.markNotified(runId, nodeId, opening);
+      expect(await store.putReviewText?.(runId, nodeId, opening, "Changed")).toEqual(err({
+        kind: "internal-invariant-violated",
+        message: `review text store lost its opening for '${runId}/${nodeId}'`,
+        context: { runId, nodeId },
+      }));
+      expect(await store.getReviewText?.(runId, nodeId, opening)).toEqual(ok("Text"));
+      await store.close(runId, nodeId);
+      expect(await store.getReviewText?.(runId, nodeId, opening)).toEqual(ok(null));
+    });
+
+    it.each([["non-JSON", "{not json"], ["invalid shape", JSON.stringify({ opening: "opening-1", text: 42 })], ["blank opening", JSON.stringify({ opening: "", text: "x" })]]) (
+      "errs internal-invariant-violated on corrupt review text (%s)",
+      async (_label, raw) => {
+        const { redis, seed } = seedableRedis();
+        seed(`fugue:tenant-a:hitl:reviewtext:${runId}\x1f${nodeId}`, raw);
+        const store = createRedisDecisionStore(redis, TENANT, cfg);
+        const got = await store.getReviewText?.(runId, nodeId, otherOpening);
+        expect(got).toMatchObject({ ok: false, error: { kind: "internal-invariant-violated" } });
+      },
+    );
+
+    it("propagates a Redis failure on get or put as that error", async () => {
+      const down: HostError = { kind: "redis-unavailable", operation: "REVIEWTEXT" };
+      const base = fakeRedis();
+      const store = createRedisDecisionStore({ ...base, async get() { return err(down); }, async setIfValue() { return err(down); } }, TENANT, cfg);
+      const opening = await open(createRedisDecisionStore(base, TENANT, cfg));
+      expect(await store.getReviewText?.(runId, nodeId, opening)).toEqual(err(down));
+      expect(await store.putReviewText?.(runId, nodeId, opening, "Text")).toEqual(err(down));
+    });
+  });
+
+  it("clear atomically removes the pending marker, review text and decision", async () => {
     const base = fakeRedis();
     const deleteCalls: string[][] = [];
     const redis: HitlRedisPort = {
@@ -1598,12 +1659,17 @@ describe("RedisDecisionStore", () => {
       },
     };
     const store = createRedisDecisionStore(redis, TENANT, cfg);
-    await store.preparePending(runId, nodeId);
+    const opened = await store.preparePending(runId, nodeId);
+    if (!opened.ok) throw new Error("the gate opens");
+    const put = store.putReviewText;
+    if (put === undefined) throw new Error("the decision store keeps review text");
+    unwrap(await put(runId, nodeId, opened.value.opening, "Review me"));
     await store.resolvePending(runId, nodeId, approve);
     await store.clear(runId, nodeId);
 
     expect(deleteCalls).toEqual([[
       `fugue:tenant-a:hitl:pending:${runId}\x1f${nodeId}`,
+      `fugue:tenant-a:hitl:reviewtext:${runId}\x1f${nodeId}`,
       `fugue:tenant-a:hitl:decision:${runId}\x1f${nodeId}`,
     ]]);
     const got = await store.getDecision(runId, nodeId);

@@ -62,6 +62,13 @@ export interface NodeHumanReviewConfig {
    * counts. Unset: the host's.
    */
   readonly decideWithinMs?: ReviewWindowMs;
+  /**
+   * What the reviewer reads instead of the output's JSON (ADR-0148): a pure
+   * function of this node's output, run once when the gate parks and stored
+   * with that review. Absent: the output is shown as JSON. A throw or a
+   * non-string falls back to JSON; the host cuts text past the card limit.
+   */
+  readonly show?: (output: unknown) => string;
 }
 
 export interface PromptAccess {

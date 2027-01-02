@@ -243,6 +243,8 @@ export interface ReviewNotification {
   readonly opening: ReviewOpening;
   readonly prompt: NonEmptyString;
   readonly output: unknown;
+  /** The DAG-chosen review text, made once when the gate parked (ADR-0148); absent means the JSON output is shown. */
+  readonly text?: string;
   /** What the approver is authorizing (AD-9). */
   readonly executesAs: ActingPrincipal;
   /** How long from now the review can be decided; then its run ends (ADR-0137). */

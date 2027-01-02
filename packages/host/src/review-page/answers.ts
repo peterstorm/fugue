@@ -14,6 +14,8 @@ export interface ShownReview {
   readonly openUntil: number;
   readonly actsAs: string;
   readonly output: unknown;
+  /** The DAG-chosen review text made once when the gate parked (ADR-0148); absent means `output` is shown as JSON. */
+  readonly text?: string;
 }
 
 declare const reasonBrand: unique symbol;
@@ -74,9 +76,9 @@ const refusedOrUnreadable = (answer: HostAnswer): Refusal =>
 export const reviewOf = (answer: HostAnswer): { readonly kind: "shown"; readonly review: ShownReview } | Refusal => {
   const data = dataOf(answer);
   if (data === undefined || !("output" in data)) return refusedOrUnreadable(answer);
-  const { runId, dagId, nodeId, opening, prompt, openUntil, actsAs, output } = data;
-  return typeof runId === "string" && typeof dagId === "string" && typeof nodeId === "string" && typeof opening === "string" && typeof prompt === "string" && typeof openUntil === "number" && typeof actsAs === "string"
-    ? { kind: "shown", review: { runId, dagId, nodeId, opening, prompt, openUntil, actsAs, output } }
+  const { runId, dagId, nodeId, opening, prompt, openUntil, actsAs, output, text } = data;
+  return typeof runId === "string" && typeof dagId === "string" && typeof nodeId === "string" && typeof opening === "string" && typeof prompt === "string" && typeof openUntil === "number" && typeof actsAs === "string" && (text === undefined || typeof text === "string")
+    ? { kind: "shown", review: { runId, dagId, nodeId, opening, prompt, openUntil, actsAs, output, ...(text === undefined ? {} : { text }) } }
     : UNREADABLE;
 };
 

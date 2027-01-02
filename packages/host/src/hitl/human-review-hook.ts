@@ -12,7 +12,7 @@
  * notification delivered.
  */
 
-import { asNonEmptyString, safeErrorMessage } from "@fuguejs/framework";
+import { asNonEmptyString, ok, safeErrorMessage } from "@fuguejs/framework";
 import type {
   RunId,
   DagId,
@@ -27,6 +27,7 @@ import type { LogPort } from "../ports.js";
 import type { ActingPrincipal, ReviewOpening } from "./types.js";
 import type { RunStoreJob } from "./run-store-job.js";
 import { reviewWindowOf } from "./review-window.js";
+import { shownReviewTextOf } from "./review-text.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 
 interface OnHumanReviewDeps {
@@ -63,6 +64,8 @@ interface HumanReviewRequest {
   readonly output: unknown;
   readonly prompt: string;
   readonly decideWithinMs?: ReviewWindowMs;
+  /** The DAG-declared output-to-text function, when there is one (ADR-0148). */
+  readonly show?: (output: unknown) => string;
 }
 
 /** A gate cannot outlast the host's window, since the host keeps no run longer. Whoever wrote the DAG asked for more, so it is said. */
@@ -77,11 +80,51 @@ const warnOfShorterWindow = ({ logger, hostWindow, runId, dagId }: OnHumanReview
   });
 };
 
+/**
+ * The gate's reviewer text, made once when it parks and stored under its opening
+ * (ADR-0148). A stored text wins over running `show` again, so a re-park after a
+ * failed send and a resume after a deploy both show the same words. A throwing
+ * or non-string `show` yields no text, and every surface falls back to JSON.
+ */
+const reviewTextFor = async (
+  deps: OnHumanReviewDeps,
+  req: HumanReviewRequest,
+  opening: ReviewOpening,
+): Promise<string | undefined> => {
+  if (req.show === undefined) return undefined;
+  const { decisions, runId, logger } = deps;
+  const stored = decisions.getReviewText === undefined ? ok(null) : await decisions.getReviewText(runId, req.nodeId, opening);
+  if (!stored.ok) {
+    logAndThrow(
+      logger,
+      "warn",
+      "hitl: review text lookup failed — retrying hook",
+      `hitl: review text lookup failed for ${runId}/${req.nodeId}: ${stored.error.kind}`,
+      { runId, nodeId: req.nodeId, error: stored.error.kind },
+    );
+  }
+  if (stored.value !== null) return stored.value;
+  const text = shownReviewTextOf(req.show, req.output);
+  if (text === undefined || decisions.putReviewText === undefined) return text;
+  const saved = await decisions.putReviewText(runId, req.nodeId, opening, text);
+  if (!saved.ok) {
+    logAndThrow(
+      logger,
+      "error",
+      "hitl: review text could not be stored — retrying hook",
+      `hitl: review text store failed for ${runId}/${req.nodeId}: ${saved.error.kind}`,
+      { runId, nodeId: req.nodeId, error: saved.error.kind },
+    );
+  }
+  return text;
+};
+
 /** Deliver the review notification, then atomically commit the delivery state. */
 const deliverAndCommitNotification = async (
   deps: OnHumanReviewDeps,
   req: HumanReviewRequest,
   opening: ReviewOpening,
+  text: string | undefined,
 ): Promise<void> => {
   const { decisions, notifier, runId, dagId, ownerTeam, executesAs, hostWindow, logger } = deps;
   const prompt = asNonEmptyString(req.prompt);
@@ -103,6 +146,7 @@ const deliverAndCommitNotification = async (
     opening,
     prompt,
     output: req.output,
+    ...(text === undefined ? {} : { text }),
     executesAs,
     openFor: reviewWindowOf(hostWindow, req.decideWithinMs),
   });
@@ -180,7 +224,8 @@ export const makeOnHumanReview = (deps: OnHumanReviewDeps) =>
       );
     }
     if (pending.value.kind === "notification-required") {
-      await deliverAndCommitNotification(deps, req, pending.value.opening);
+      const text = await reviewTextFor(deps, req, pending.value.opening);
+      await deliverAndCommitNotification(deps, req, pending.value.opening, text);
     }
     return { kind: "pending" };
   };

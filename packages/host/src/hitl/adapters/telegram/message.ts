@@ -5,6 +5,7 @@
  */
 
 import { match } from "ts-pattern";
+import type { RunId } from "@fuguejs/framework";
 import type { RunNotification } from "../../types.js";
 import { notificationBlocksOf, reviewPath } from "../notification-blocks.js";
 import type { NotificationBlock, ReviewPageLink, Span } from "../notification-blocks.js";
@@ -67,18 +68,33 @@ const paragraphOf = (block: Exclude<NotificationBlock, OutputBlock>): Paragraph 
     .with({ kind: "line" }, ({ spans }) => spans.map(pieceOf))
     .exhaustive();
 
-const wholeOutput = ({ runId, whole }: OutputBlock, page: ReviewPageLink | undefined): readonly Paragraph[] => [
-  [{ text: whole, type: "pre" }],
-  ...(page === undefined ? [] : [[{ text: `Review page: ${page(runId)}` }]]),
-];
+const whereOf = (runId: RunId, page: ReviewPageLink | undefined): string =>
+  page === undefined ? `GET ${reviewPath(runId)}` : page(runId);
 
-/** As much of the output as `room` holds, and always that something is cut and where all of it is. */
-const cutOutput = ({ runId, whole }: OutputBlock, page: ReviewPageLink | undefined, room: number): readonly Paragraph[] => {
-  const where = page === undefined ? `GET ${reviewPath(runId)}` : page(runId);
-  const noteFor = (shown: number): string => `${shown < whole.length
-    ? `Only the first ${shown} of ${whole.length} characters are shown. Read the rest`
-    : "Parts of this message are cut. Read all of it"} before you decide: ${where}`;
-  const shown = headOf(whole, Math.max(0, room - noteFor(0).length - String(whole.length).length - 2));
+const wholeOutput = ({ runId, whole, text }: OutputBlock, page: ReviewPageLink | undefined): readonly Paragraph[] => {
+  const shown = text ?? whole;
+  if (text === undefined) {
+    return [
+      [{ text: shown, type: "pre" }],
+      ...(page === undefined ? [] : [[{ text: `Review page: ${whereOf(runId, page)}` }]]),
+    ];
+  }
+  return [
+    [{ text: shown, type: "pre" }],
+    [{ text: `This is the review text the DAG chose. The whole output is at ${whereOf(runId, page)}.` }],
+  ];
+};
+
+/** As much of the review text (or output) as `room` holds, and always that something is cut and where all of it is. */
+const cutOutput = ({ runId, whole, text }: OutputBlock, page: ReviewPageLink | undefined, room: number): readonly Paragraph[] => {
+  const where = whereOf(runId, page);
+  const source = text ?? whole;
+  const ofReviewText = text === undefined ? "" : " of the review text";
+  const wholeOutput = text === undefined ? "" : " and the whole output";
+  const noteFor = (shown: number): string => `${shown < source.length
+    ? `Only the first ${shown} of ${source.length} characters${ofReviewText} are shown. Read the rest`
+    : "Parts of this message are cut. Read all of it"}${wholeOutput} before you decide: ${where}`;
+  const shown = headOf(source, Math.max(0, room - noteFor(0).length - String(source.length).length - 2));
   return [[{ text: shown, type: "pre" }], [{ text: noteFor(shown.length), type: "bold" }]];
 };
 

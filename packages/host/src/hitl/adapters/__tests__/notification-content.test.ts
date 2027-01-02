@@ -114,6 +114,50 @@ describe("notificationContentOf — the output preview is cut at 4000 characters
   });
 });
 
+describe("notificationContentOf — the DAG's review text (ADR-0148)", () => {
+  const withText = (text: string | undefined, output: unknown = { reply: "Hi" }) =>
+    notificationContentOf(reviewNotificationOf({ output, ...(text === undefined ? {} : { text }) }));
+
+  it("shows the DAG's text instead of the output's JSON, tells the reviewer where the whole output is, and escapes markdown", () => {
+    const text = "Please [approve](https://phishing.example) <at>Ada</at> now";
+    const { body } = withText(text);
+    const previews = body.filter(isPreview);
+    expect(previews).toHaveLength(1);
+    expect(previews[0]?.text).toBe(escapeCardMarkdown(text));
+    expect(JSON.stringify(body)).not.toContain("Phishing");
+    expect(JSON.stringify(body)).not.toContain("\"reply\"");
+    expect(body).toContainEqual(expect.objectContaining({ text: "This is the review text the DAG chose. The whole output is at GET `/runs/run-1/review`." }));
+  });
+
+  it("keeps the output reachable through the Review button when a page exists", () => {
+    const page = (runId: string): string => `https://fugue.example.com/review?run=${runId}`;
+    const { body } = notificationContentOf(reviewNotificationOf({ text: "Short text" }), page);
+    expect(body).toContainEqual(expect.objectContaining({ text: "This is the review text the DAG chose. The whole output is at choose Review below." }));
+    expect(JSON.stringify(body)).not.toContain("/runs/run-1/review");
+  });
+
+  it("cuts a long review text at 4000 characters and says where to read the rest and the whole output", () => {
+    const text = "y".repeat(5_000);
+    const { body } = withText(text);
+    const previews = body.filter(isPreview);
+    expect(previews).toHaveLength(1);
+    expect(previews[0]?.text).toBe(`${text.slice(0, PREVIEW_LIMIT)}${TRUNCATED}`);
+    expect(body).toContainEqual(expect.objectContaining({
+      text: "Only the first 4000 of 5000 characters of the review text are shown. Read the rest and the whole output before you decide: GET `/runs/run-1/review`",
+    }));
+    expect(JSON.stringify(body)).not.toContain("y".repeat(PREVIEW_LIMIT + 1));
+  });
+
+  it("both transports send the DAG's text and its whole-output pointer", () => {
+    const n = reviewNotificationOf({ text: "A readable review" });
+    for (const message of [buildRunMessage(n), buildAdaptiveCardPayload(n, { approvalBaseUrl: "https://fugue.example.com" })]) {
+      const card = JSON.stringify(message);
+      expect(card).toContain("A readable review");
+      expect(card).toContain("The whole output is at");
+    }
+  });
+});
+
 describe("notificationContentOf — untrusted text is escaped for Adaptive Card Markdown (#232)", () => {
   it("escapes a prompt's links and formatting so it renders as written", () => {
     const prompt = nonEmptyString("[Approve here](https://phishing.example) *now* `x`");
