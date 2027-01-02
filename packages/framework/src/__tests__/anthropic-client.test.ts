@@ -107,7 +107,7 @@ describe("AnthropicLlmClient.sendStructured", () => {
   });
 
   it("threads req.temperature into MessageCreateParams, and omits it when absent", async () => {
-    const seen: Anthropic.MessageCreateParams[] = [];
+    const seen: (Anthropic.MessageCreateParams & { readonly temperature?: number })[] = [];
     const client = new AnthropicLlmClient(
       makeStub(async (params) => {
         seen.push(params);
