@@ -32,7 +32,9 @@ import {
   schemaConstructionError,
   truncateErrorBody,
   validateTemperature,
+  validateThinking,
 } from "./llm-errors.js";
+import { appendSchemaInstruction } from "./schema-instruction.js";
 import { createTimeoutSignal } from "./with-timeout.js";
 import { parseFinalAnswer, toolUseLoop, type ToolLoopProvider } from "./tool-use-loop.js";
 
@@ -55,9 +57,16 @@ const ANTHROPIC_MAX_TOKENS = 16384;
 type AnthropicMessage = Anthropic.MessageParam;
 type AnthropicResponse = Anthropic.Message;
 
-/** Append a JSON-Schema instruction to the system prompt so free-form text replies can be parsed. */
-const appendSchemaInstruction = (system: string, jsonSchema: Record<string, unknown>): string =>
-  `${system}\n\nWhen you have the final answer, respond with ONLY a JSON object matching this schema (no prose, no code fences):\n${JSON.stringify(jsonSchema)}`;
+/** Anthropic needs max_tokens above the thinking budget to leave room for the answer. */
+const maxTokensFor = (thinking: LlmRequest<unknown>["thinking"]): number =>
+  thinking?.type === "enabled"
+    ? Math.max(ANTHROPIC_MAX_TOKENS, thinking.budgetTokens + 1024)
+    : ANTHROPIC_MAX_TOKENS;
+
+const thinkingField = (thinking: LlmRequest<unknown>["thinking"]): Pick<CreateParams, "thinking"> =>
+  thinking?.type === "enabled"
+    ? { thinking: { type: "enabled", budget_tokens: thinking.budgetTokens } }
+    : {};
 
 const toolToAnthropicSpec = (tool: AnyToolDef): Anthropic.Tool => {
   const json = zodToWrittenSchema(tool.inputSchema);
@@ -213,7 +222,7 @@ const stopFailureOf = (stopReason: StopReason | null): StopFailure | undefined =
     .returnType<StopFailure | undefined>()
     .with("max_tokens", () => ({
       retriability: "non-retriable",
-      message: `Anthropic response truncated at the ${ANTHROPIC_MAX_TOKENS}-token cap (stop_reason: max_tokens)`,
+      message: "Anthropic response truncated at its max_tokens cap (stop_reason: max_tokens)",
     }))
     .with("model_context_window_exceeded", () => ({
       retriability: "non-retriable",
@@ -269,7 +278,7 @@ const structuredParams = (
   format: Anthropic.JSONOutputFormat | undefined,
 ): CreateParams => ({
   model: req.model,
-  max_tokens: ANTHROPIC_MAX_TOKENS,
+  max_tokens: maxTokensFor(req.thinking),
   // The per-call user message renders after the system block, so a prefix
   // breakpoint never traps volatile content (rule 3 in `prompt-cache.ts`).
   system: systemParamFor(
@@ -278,6 +287,7 @@ const structuredParams = (
   ),
   messages: [{ role: "user", content: req.user }],
   ...(format === undefined ? {} : { output_config: { format } }),
+  ...thinkingField(req.thinking),
   ...(req.temperature === undefined ? {} : { temperature: req.temperature }),
 });
 
@@ -310,6 +320,8 @@ interface CallContext {
   readonly nodeId: NodeId;
   readonly tracer: Tracer | null;
   readonly signal: AbortSignal | undefined;
+  /** Per-request timeout override, used to keep a tool-loop turn inside its total deadline. */
+  readonly requestTimeoutMs?: number | undefined;
 }
 
 export class AnthropicLlmClient implements LlmClient {
@@ -322,7 +334,8 @@ export class AnthropicLlmClient implements LlmClient {
 
   /** One request: its span, its timeout, and its exceptions as typed errors. */
   private async create(params: CreateParams, call: CallContext): Promise<Result<AnthropicResponse, FrameworkError>> {
-    const t = createTimeoutSignal(this.requestTimeoutMs, call.signal);
+    const timeoutMs = call.requestTimeoutMs ?? this.requestTimeoutMs;
+    const t = createTimeoutSignal(timeoutMs, call.signal);
     try {
       return ok(await withLlmSpan(
         call.tracer,
@@ -342,7 +355,7 @@ export class AnthropicLlmClient implements LlmClient {
       return classifyLlmError(error, call.nodeId, {
         timedOut: t.timedOut(),
         callerAborted: call.signal?.aborted,
-        timeoutMs: this.requestTimeoutMs,
+        timeoutMs,
         isAbortOverride: isAnthropicAbort,
       });
     } finally {
@@ -353,6 +366,16 @@ export class AnthropicLlmClient implements LlmClient {
   async sendStructured<O>(req: LlmRequest<O>): Promise<Result<LlmResponse<O>, FrameworkError>> {
     const temperatureError = validateTemperature(req.temperature, req.nodeId);
     if (temperatureError !== null) return temperatureError;
+    const thinkingError = validateThinking(req.thinking, req.nodeId);
+    if (thinkingError !== null) return thinkingError;
+    if (req.thinking?.type === "enabled" && req.temperature !== undefined) {
+      return err({
+        kind: "validation",
+        nodeId: req.nodeId,
+        message:
+          "temperature cannot be combined with thinking (Anthropic extended thinking rejects the pair) — unset one of them",
+      });
+    }
 
     let jsonSchema: ReturnType<typeof zodToWrittenSchema>;
     try {
@@ -385,17 +408,57 @@ export class AnthropicLlmClient implements LlmClient {
   private toolLoopProvider<O>(
     req: SendWithToolsRequest<O>,
     ctx: NodeContext,
-    base: Omit<CreateParams, "messages">,
-    plan: PromptCachePlan,
+    plan: {
+      readonly writtenSchema: Record<string, unknown>;
+      readonly format: Anthropic.JSONOutputFormat | undefined;
+      readonly tools: Anthropic.Tool[];
+      readonly toolChoice: Anthropic.ToolChoice;
+      readonly promptCache: PromptCachePlan;
+    },
   ): ToolLoopProvider {
+    let offerFormat = plan.format !== undefined;
+    const baseFor = (): Omit<CreateParams, "messages"> => ({
+      model: req.model,
+      max_tokens: maxTokensFor(req.thinking),
+      system: systemParamFor(
+        offerFormat ? req.system : appendSchemaInstruction(req.system, plan.writtenSchema),
+        plan.promptCache,
+      ),
+      tools: plan.tools,
+      tool_choice: plan.toolChoice,
+      ...(offerFormat && plan.format !== undefined ? { output_config: { format: plan.format } } : {}),
+      ...thinkingField(req.thinking),
+    });
     const messages: AnthropicMessage[] = [{ role: "user", content: req.user }];
-    const turnCacheControl = plan.turnBreakpoint ? cacheControlOf(plan) : undefined;
+    const turnCacheControl = plan.promptCache.turnBreakpoint ? cacheControlOf(plan.promptCache) : undefined;
     return {
-      call: async () => {
-        const response = await this.create(
-          { ...base, messages: [...withTurnBreakpoint(messages, turnCacheControl)] },
-          { nodeId: req.nodeId, tracer: ctx.tracer ?? null, signal: req.signal ?? ctx.signal },
-        );
+      call: async (_turn, options) => {
+        const timeoutMs = options.remainingMs === undefined
+          ? undefined
+          : Math.max(1, Math.ceil(options.remainingMs));
+        const callCtx: CallContext = {
+          nodeId: req.nodeId,
+          tracer: ctx.tracer ?? null,
+          signal: req.signal ?? ctx.signal,
+          ...(timeoutMs === undefined ? {} : { requestTimeoutMs: timeoutMs }),
+        };
+        const requestParams = (): CreateParams => ({
+          ...baseFor(),
+          messages: [...withTurnBreakpoint(messages, turnCacheControl)],
+        });
+        let response = await this.create(requestParams(), callCtx);
+        if (!response.ok && offerFormat) {
+          const formatRefusal = formatRefusalOf(response.error);
+          if (formatRefusal !== undefined) {
+            logFrameworkWithoutThrowing("warn", "llm.output-format-refused", {
+              nodeId: req.nodeId,
+              model: req.model,
+              message: formatRefusal,
+            });
+            offerFormat = false;
+            response = await this.create(requestParams(), callCtx);
+          }
+        }
         if (!response.ok) return response;
         messages.push({ role: "assistant", content: response.value.content });
         return toTurnOutcome(response.value, req.nodeId);
@@ -410,28 +473,34 @@ export class AnthropicLlmClient implements LlmClient {
     req: SendWithToolsRequest<O>,
     ctx: NodeContext,
   ): Promise<Result<LlmResponse<O>, FrameworkError>> {
-    const plan = planPromptCache(req.cache);
-    let base: Omit<CreateParams, "messages">;
+    const thinkingError = validateThinking(req.thinking, req.nodeId);
+    if (thinkingError !== null) return thinkingError;
+    const promptCache = planPromptCache(req.cache);
+    let writtenSchema: Record<string, unknown>;
+    let format: Anthropic.JSONOutputFormat | undefined;
+    let tools: Anthropic.Tool[];
+    let toolChoice: Anthropic.ToolChoice;
     try {
-      base = {
-        model: req.model,
-        max_tokens: ANTHROPIC_MAX_TOKENS,
-        system: systemParamFor(appendSchemaInstruction(req.system, zodToWrittenSchema(req.schema)), plan),
-        tools: req.tools.map(toolToAnthropicSpec),
-        tool_choice: toolChoiceToAnthropic(req.toolChoice),
-      };
+      writtenSchema = zodToWrittenSchema(req.schema);
+      format = anthropicOutputFormat(writtenSchema);
+      tools = req.tools.map(toolToAnthropicSpec);
+      toolChoice = toolChoiceToAnthropic(req.toolChoice);
     } catch (e) {
       return schemaConstructionError(e, req.nodeId);
     }
 
-    return toolUseLoop(this.toolLoopProvider(req, ctx, base, plan), {
-      nodeId: req.nodeId,
-      model: req.model,
-      schema: req.schema,
-      tools: req.tools,
-      maxIterations: req.maxIterations ?? 10,
-      deadlineMs: req.deadlineMs,
-      signal: req.signal,
-    }, ctx);
+    return toolUseLoop(
+      this.toolLoopProvider(req, ctx, { writtenSchema, format, tools, toolChoice, promptCache }),
+      {
+        nodeId: req.nodeId,
+        model: req.model,
+        schema: req.schema,
+        tools: req.tools,
+        maxIterations: req.maxIterations ?? 10,
+        deadlineMs: req.deadlineMs,
+        signal: req.signal,
+      },
+      ctx,
+    );
   }
 }

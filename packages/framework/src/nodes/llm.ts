@@ -137,6 +137,7 @@ export const createLlmNode = <I, O>(
             model,
             schema: outputSchema,
             nodeId: id,
+            tracer: ctx.tracer,
             ...(thinking ? { thinking } : {}),
             ...(config.cache ? { cache: config.cache } : {}),
             ...(ctx.signal ? { signal: ctx.signal } : {}),

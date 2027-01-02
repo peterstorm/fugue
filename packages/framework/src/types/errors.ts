@@ -77,6 +77,8 @@ export type FrameworkError =
       readonly lastError: string;
       /** Discriminant of the underlying error that exhausted the budget. */
       readonly rootErrorKind: Exclude<FrameworkError["kind"], "retry-exhausted">;
+      /** Tokens burned by the attempts before exhaustion, when any reported usage. */
+      readonly usage?: PartialTokenUsage | undefined;
     }
   | { readonly kind: "checkpoint-missing"; readonly runId: RunId }
   | {
@@ -118,6 +120,19 @@ export type FrameworkError =
       /** HTTP status when the crash originated from an HTTP response; absent otherwise. */
       readonly httpStatus?: number | undefined;
       /** Tokens the failed call already consumed (FR-001); absent when none were. */
+      readonly usage?: PartialTokenUsage | undefined;
+    }
+  | {
+      /**
+       * The model's answer was not the JSON, or the shape, the output schema
+       * asked for. Distinct from `validation` (a deterministic client/schema
+       * error): FR-021 retries this once, and the tokens of the invalid attempt
+       * ride on `usage` so a second attempt does not drop them.
+       */
+      readonly kind: "llm-output-invalid";
+      readonly nodeId: NodeId;
+      readonly message: string;
+      readonly stack?: string | undefined;
       readonly usage?: PartialTokenUsage | undefined;
     }
   | { readonly kind: "cycle-detected"; readonly nodeIds: readonly NodeId[] }
@@ -430,6 +445,7 @@ const FRAMEWORK_ERROR_KIND_TABLE: Record<FrameworkErrorKind, true> = {
   "prompt-not-found": true,
   "cache-error": true,
   "node-crash": true,
+  "llm-output-invalid": true,
   "cycle-detected": true,
   aborted: true,
   rejected: true,
@@ -471,7 +487,7 @@ export const isFrameworkErrorKind = (value: unknown): value is FrameworkErrorKin
 const PersistedFrameworkErrorSchemaDefinition = z.discriminatedUnion("kind", [
   z.looseObject({ kind: z.literal("validation"), nodeId: PersistedNodeIdSchema, message: z.string(), path: z.string().optional() }),
   z.looseObject({ kind: z.literal("request-rejected"), nodeId: PersistedNodeIdSchema, field: PersistedNonEmptyStringSchema, message: z.string() }),
-  z.looseObject({ kind: z.literal("retry-exhausted"), nodeId: PersistedNodeIdSchema, attempts: z.number(), lastError: z.string(), rootErrorKind: persistedFrameworkErrorKinds.exclude(["retry-exhausted"]) }),
+  z.looseObject({ kind: z.literal("retry-exhausted"), nodeId: PersistedNodeIdSchema, attempts: z.number(), lastError: z.string(), rootErrorKind: persistedFrameworkErrorKinds.exclude(["retry-exhausted"]), usage: persistedUsageSchema }),
   z.looseObject({ kind: z.literal("checkpoint-missing"), runId: PersistedRunIdSchema }),
   z.looseObject({ kind: z.literal("checkpoint-expired"), runId: PersistedRunIdSchema, expiredAt: z.string() }),
   z.looseObject({ kind: z.literal("checkpoint-corrupt"), runId: PersistedRunIdSchema, nodeId: PersistedNodeIdSchema.optional(), message: z.string() }),
@@ -480,6 +496,7 @@ const PersistedFrameworkErrorSchemaDefinition = z.discriminatedUnion("kind", [
   z.looseObject({ kind: z.literal("prompt-not-found"), promptName: z.string(), reason: z.string() }),
   z.looseObject({ kind: z.literal("cache-error"), operation: z.string(), message: z.string(), failureClass: z.enum(["transient", "permanent"]).optional() }),
   z.looseObject({ kind: z.literal("node-crash"), nodeId: PersistedNodeIdSchema, message: z.string(), stack: z.string().optional(), retriability: persistedRetriabilitySchema, httpStatus: z.number().optional(), usage: persistedUsageSchema }),
+  z.looseObject({ kind: z.literal("llm-output-invalid"), nodeId: PersistedNodeIdSchema, message: z.string(), stack: z.string().optional(), usage: persistedUsageSchema }),
   z.looseObject({ kind: z.literal("cycle-detected"), nodeIds: z.array(PersistedNodeIdSchema) }),
   z.looseObject({ kind: z.literal("aborted"), reason: z.string(), usage: persistedUsageSchema }),
   z.looseObject({ kind: z.literal("rejected"), nodeId: PersistedNodeIdSchema, reason: z.string() }),
@@ -658,13 +675,14 @@ export const asFrameworkError = (value: unknown): FrameworkError | undefined => 
 export const usageOfError = (e: FrameworkError): PartialTokenUsage | undefined =>
   match(e)
     .with({ kind: "node-crash" }, (e) => e.usage)
+    .with({ kind: "llm-output-invalid" }, (e) => e.usage)
     .with({ kind: "transient" }, (e) => e.usage)
     .with({ kind: "aborted" }, (e) => e.usage)
+    .with({ kind: "retry-exhausted" }, (e) => e.usage)
     // Listed exhaustively so a new `usage?`-carrying variant is a compile error here.
     .with(
       { kind: "validation" },
       { kind: "request-rejected" },
-      { kind: "retry-exhausted" },
       { kind: "checkpoint-missing" },
       { kind: "checkpoint-expired" },
       { kind: "checkpoint-corrupt" },
@@ -778,6 +796,10 @@ export const retriabilityOf = (e: FrameworkError): Retriability =>
     // reach the retry machinery; their `"retriable"` label is nominal.
     .with(
       { kind: "transient" },
+      // The model's answer is a sample, not a deterministic function of the
+      // request: resampling can produce a valid answer, so the node retry
+      // loop (and FR-021's validation retry) may clear it.
+      { kind: "llm-output-invalid" },
       RETRIABLE_CONTEXT_ONLY_KINDS,
       () => "retriable" as const,
     )
@@ -800,7 +822,7 @@ export const isNonRetriable = (e: FrameworkError): e is NonRetriableError => ret
 export const messageOf = (e: unknown): string => {
   try {
     return match(e as FrameworkError)
-      .with({ kind: "node-crash" }, { kind: "transient" }, (c) => c.message)
+      .with({ kind: "node-crash" }, { kind: "transient" }, { kind: "llm-output-invalid" }, (c) => c.message)
       .with(
         { kind: "predicate-malformed" },
         { kind: "map-width-invalid" },
@@ -852,6 +874,7 @@ export const formatFrameworkError = (e: FrameworkError): string =>
     .with({ kind: "cycle-detected" }, (e) => `cycle detected: ${e.nodeIds.join(" -> ")}`)
     .with({ kind: "retry-exhausted" }, (e) => `node '${e.nodeId}' exhausted ${e.attempts} retries (root: ${e.rootErrorKind}): ${e.lastError}`)
     .with({ kind: "node-crash" }, (e) => `node '${e.nodeId}' crashed (${e.retriability}): ${e.message}`)
+    .with({ kind: "llm-output-invalid" }, (e) => `node '${e.nodeId}' produced invalid LLM output: ${e.message}`)
     .with({ kind: "aborted" }, (e) => `run aborted: ${e.reason}`)
     .with({ kind: "rejected" }, (e) => `node '${e.nodeId}' rejected: ${e.reason}`)
     .with({ kind: "review-expired" }, (e) => `nobody decided the review at node '${e.nodeId}' in time`)

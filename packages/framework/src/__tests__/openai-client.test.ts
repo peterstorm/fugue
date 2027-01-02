@@ -626,7 +626,7 @@ describe("OpenAILlmClient.sendStructured", () => {
     }
   });
 
-  it("non-JSON output → node-crash carrying the turn's usage", async () => {
+  it("non-JSON output → llm-output-invalid carrying the turn's usage", async () => {
     handler = async () =>
       jsonResponse({
         output: [makeMessageOutput("not json at all")],
@@ -640,13 +640,12 @@ describe("OpenAILlmClient.sendStructured", () => {
       nodeId: "test-node" as NodeId,
     });
     expect(result.ok).toBe(false);
-    if (!result.ok && result.error.kind === "node-crash") {
-      expect(result.error.message).toMatch(/Not valid JSON/);
-      // One bad answer of a finished response may be better the next time.
-      expect(result.error.retriability).toBe("retriable");
-      // Fb: the failed parse still burned tokens — the in-scope
-      // response.usage rides the error (FR-001).
-      expect(result.error.usage).toEqual({ ...tokensOnly(1, 1) });
+    if (!result.ok) {
+      expect(result.error.kind).toBe("llm-output-invalid");
+      if (result.error.kind === "llm-output-invalid") {
+        expect(result.error.message).toMatch(/Not valid JSON/);
+        expect(result.error.usage).toEqual({ ...tokensOnly(1, 1) });
+      }
     }
 
     // …and when the body omits usage entirely, none is fabricated ("absent
@@ -660,12 +659,13 @@ describe("OpenAILlmClient.sendStructured", () => {
       nodeId: "test-node" as NodeId,
     });
     expect(noUsage.ok).toBe(false);
-    if (!noUsage.ok && noUsage.error.kind === "node-crash") {
-      expect(noUsage.error.usage).toBeUndefined();
+    if (!noUsage.ok) {
+      expect(noUsage.error.kind).toBe("llm-output-invalid");
+      if (noUsage.error.kind === "llm-output-invalid") expect(noUsage.error.usage).toBeUndefined();
     }
   });
 
-  it("schema validation failure → node-crash with nodeId, carrying the turn's usage", async () => {
+  it("schema validation failure → llm-output-invalid with nodeId, carrying the turn's usage", async () => {
     handler = async () =>
       jsonResponse({
         output: [makeMessageOutput(JSON.stringify({ wrong: "shape" }))],
@@ -679,15 +679,14 @@ describe("OpenAILlmClient.sendStructured", () => {
       nodeId: "schema-node" as NodeId,
     });
     expect(result.ok).toBe(false);
-    if (!result.ok && result.error.kind === "node-crash") {
-      expect(result.error.nodeId).toBe(N("schema-node"));
-      expect(result.error.message).toMatch(/Schema validation failed/);
-      expect(result.error.retriability).toBe("retriable");
-      // Only a throw has a stack to report.
-      expect(result.error).not.toHaveProperty("stack");
-      // Fb: the failed validation still burned tokens — the in-scope
-      // response.usage rides the error (FR-001).
-      expect(result.error.usage).toEqual({ ...tokensOnly(1, 1) });
+    if (!result.ok) {
+      expect(result.error.kind).toBe("llm-output-invalid");
+      if (result.error.kind === "llm-output-invalid") {
+        expect(result.error.nodeId).toBe(N("schema-node"));
+        expect(result.error.message).toMatch(/Schema validation failed/);
+        expect(result.error).not.toHaveProperty("stack");
+        expect(result.error.usage).toEqual({ ...tokensOnly(1, 1) });
+      }
     }
   });
 
@@ -822,6 +821,25 @@ describe("OpenAILlmClient.sendStructured", () => {
     await makeClient().sendStructured<SchemaType>(base);
     const second = JSON.parse(fetchCalls[1]!.init.body as string);
     expect("temperature" in second).toBe(false);
+  });
+
+  it("an invalid thinking budget → typed validation error before any request is sent", async () => {
+    handler = async () => {
+      throw new Error("should never reach the wire");
+    };
+    const result = await makeClient().sendStructured<SchemaType>({
+      system: "s",
+      user: "u",
+      model: "gpt-test",
+      schema: Schema,
+      nodeId: "bad-thinking" as NodeId,
+      thinking: { type: "enabled", budgetTokens: 0 },
+    });
+    expect(result).toMatchObject({ ok: false, error: { kind: "validation", nodeId: N("bad-thinking") } });
+    if (!result.ok && result.error.kind === "validation") {
+      expect(result.error.message).toMatch(/budgetTokens/);
+    }
+    expect(fetchCalls).toHaveLength(0);
   });
 
   it("thinking + temperature → typed validation error before any request is sent", async () => {
@@ -1187,6 +1205,26 @@ describe("OpenAILlmClient.sendWithTools", () => {
     }
   });
 
+  it("an invalid thinking budget → typed validation error before any request is sent", async () => {
+    handler = async () => {
+      throw new Error("should never reach the wire");
+    };
+    const result = await makeClient().sendWithTools<SchemaType>(
+      {
+        system: "s",
+        user: "u",
+        model: "gpt-test",
+        tools: [],
+        schema: Schema,
+        nodeId: "bad-thinking-tools" as NodeId,
+        thinking: { type: "enabled", budgetTokens: -1 },
+      },
+      RUNTIME,
+    );
+    expect(result).toMatchObject({ ok: false, error: { kind: "validation", nodeId: N("bad-thinking-tools") } });
+    expect(fetchCalls).toHaveLength(0);
+  });
+
   it("wires text.format json_schema strict and reasoning effort when thinking is enabled", async () => {
     handler = async () =>
       jsonResponse({ output: [makeMessageOutput(JSON.stringify({ greeting: "x" }))], usage: {} });
@@ -1257,7 +1295,123 @@ describe("OpenAILlmClient.sendWithTools", () => {
       RUNTIME,
     );
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).not.toHaveProperty("usage");
+    if (!result.ok) {
+      expect(result.error.kind).toBe("llm-output-invalid");
+      expect(result.error).not.toHaveProperty("usage");
+    }
+  });
+
+  it("normalizes optional Zod fields for strict mode and accepts a null optional back", async () => {
+    const OptionalSchema = z.object({
+      greeting: z.string(),
+      note: z.string().optional(),
+      score: z.number().min(1),
+    });
+    handler = async () =>
+      jsonResponse({
+        output: [makeMessageOutput(JSON.stringify({ greeting: "hi", note: null, score: 2 }))],
+        usage: {},
+      });
+    const result = await makeClient().sendStructured({
+      system: "s",
+      user: "u",
+      model: "gpt-test",
+      schema: OptionalSchema,
+      nodeId: "optional" as NodeId,
+    });
+    expect(result.ok && result.value.output).toEqual({ greeting: "hi", score: 2 });
+    const body = JSON.parse(fetchCalls[0]!.init.body as string);
+    const strictSchema = body.text.format.schema;
+    expect(strictSchema.required).toEqual(["greeting", "note", "score"]);
+    expect(strictSchema.properties.note.type).toEqual(["string", "null"]);
+    expect(strictSchema.properties.score.description).toContain("minimum");
+  });
+
+  it("writes the schema into the prompt when strict mode cannot express it", async () => {
+    const RecordSchema = z.object({ counts: z.record(z.string(), z.number()) });
+    handler = async () =>
+      jsonResponse({ output: [makeMessageOutput(JSON.stringify({ counts: { a: 1 } }))], usage: {} });
+    const result = await makeClient().sendStructured({
+      system: "s",
+      user: "u",
+      model: "gpt-test",
+      schema: RecordSchema,
+      nodeId: "record" as NodeId,
+    });
+    expect(result.ok && result.value.output).toEqual({ counts: { a: 1 } });
+    expect(fetchCalls).toHaveLength(1);
+    const body = JSON.parse(fetchCalls[0]!.init.body as string);
+    expect("text" in body).toBe(false);
+    expect(body.input[0].content).toContain('"counts"');
+  });
+
+  it("falls back to the prompt schema after a 400 format refusal", async () => {
+    let call = 0;
+    handler = async () => {
+      call++;
+      if (call === 1) return jsonResponse({ error: { message: "Invalid schema for response_format: unsupported keyword" } }, 400);
+      return jsonResponse({ output: [makeMessageOutput(JSON.stringify({ greeting: "hi" }))], usage: {} });
+    };
+    const result = await makeClient().sendStructured<SchemaType>({
+      system: "s",
+      user: "u",
+      model: "gpt-test",
+      schema: Schema,
+      nodeId: "refusal" as NodeId,
+    });
+    expect(result.ok).toBe(true);
+    expect(fetchCalls).toHaveLength(2);
+    const first = JSON.parse(fetchCalls[0]!.init.body as string);
+    const second = JSON.parse(fetchCalls[1]!.init.body as string);
+    expect(first.text.format).toBeDefined();
+    expect("text" in second).toBe(false);
+    expect(second.input[0].content).toContain('"greeting"');
+  });
+
+  it("does not retry a 400 that does not name the output format", async () => {
+    handler = async () => jsonResponse({ error: { message: "bad api key" } }, 400);
+    const result = await makeClient().sendStructured<SchemaType>({
+      system: "s",
+      user: "u",
+      model: "gpt-test",
+      schema: Schema,
+      nodeId: "other-400" as NodeId,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.kind).toBe("node-crash");
+    expect(fetchCalls).toHaveLength(1);
+  });
+
+  it("sends a normalized strict schema and turns an optional null into an absent field", async () => {
+    const OptionalSchema = z.object({ greeting: z.string(), note: z.string().optional() });
+    handler = async () =>
+      jsonResponse({ output: [makeMessageOutput(JSON.stringify({ greeting: "hi", note: null }))], usage: {} });
+    const result = await makeClient().sendWithTools(
+      { system: "s", user: "u", model: "gpt-test", tools: [], schema: OptionalSchema, nodeId: "tools-optional" as NodeId },
+      RUNTIME,
+    );
+    expect(result.ok && result.value.output).toEqual({ greeting: "hi" });
+    const body = JSON.parse(fetchCalls[0]!.init.body as string);
+    expect(body.text.format.schema.required).toEqual(["greeting", "note"]);
+    expect(body.text.format.schema.properties.note.type).toEqual(["string", "null"]);
+  });
+
+  it("falls back to prompt schema instructions after a 400 refusal in a tool loop", async () => {
+    let call = 0;
+    handler = async () => {
+      call++;
+      if (call === 1) return jsonResponse({ error: { message: "Invalid schema: unsupported keyword" } }, 400);
+      return jsonResponse({ output: [makeMessageOutput(JSON.stringify({ greeting: "hi" }))], usage: {} });
+    };
+    const result = await makeClient().sendWithTools<SchemaType>(
+      { system: "s", user: "u", model: "gpt-test", tools: [], schema: Schema, nodeId: "tools-refusal" as NodeId },
+      RUNTIME,
+    );
+    expect(result.ok).toBe(true);
+    expect(fetchCalls).toHaveLength(2);
+    const second = JSON.parse(fetchCalls[1]!.init.body as string);
+    expect("text" in second).toBe(false);
+    expect(second.input[0].content).toContain('"greeting"');
   });
 
   it("asks a tool's arguments and the final answer for what their schemas take in", async () => {

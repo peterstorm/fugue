@@ -15,6 +15,7 @@ import type { JobLike } from "../state-machine/types.js";
 import type { DagDef } from "../types/dag.js";
 import type { FrameworkError } from "../types/errors.js";
 import type { NodeId } from "../types/ids.js";
+import type { AnyToolDef, LlmClient, SendWithToolsRequest } from "../types/llm.js";
 import type { Logger, NodeContext, NodeContextInit } from "../types/node.js";
 import type { NonEmptyString } from "../types/non-empty-string.js";
 import { type Result, ok } from "../types/result.js";
@@ -137,7 +138,9 @@ const createLifeline = (dieAt: CrashSite | undefined) => {
     call: <T>(work: () => Promise<T>): Promise<T> =>
       unlessDead(() => {
         const started = work();
-        const settled = started.then(() => {}, () => {}).finally(() => inFlight.delete(settled));
+        const settled = started
+          .then(() => undefined, (reason: unknown) => { void reason; })
+          .finally(() => inFlight.delete(settled));
         inFlight.add(settled);
         return started;
       }),
@@ -198,6 +201,80 @@ const watchCalls = (life: Lifeline, calls: KeyedCall[]) => (node: DagNode, dagId
 const nodeLabel = (dagId: string, id: string, item: string | undefined): string =>
   item === undefined ? `${dagId}/${id}` : `${dagId}/${id} for map item ${item}`;
 
+/** A tool call's context as the observer reads it: only the key is observed. */
+type ObservedToolContext = { readonly idempotencyKey?: string | undefined };
+
+/** Pass a tool's call through `life`, and note whether it reads its scoped key. */
+const watchTool = (
+  tool: AnyToolDef,
+  dagId: string,
+  nodeId: NodeId,
+  namespace: string | undefined,
+  life: Lifeline,
+  calls: KeyedCall[],
+): AnyToolDef => {
+  const originalRun = tool.run as (input: unknown, ctx: ObservedToolContext) => Promise<unknown>;
+  const run = async (input: unknown, toolCtx: ObservedToolContext): Promise<unknown> => {
+    const key = toolCtx.idempotencyKey;
+    if (key === undefined) return originalRun.call(tool, input, toolCtx);
+    return life.call(async () => {
+      const call = {
+        node: `${nodeLabel(dagId, nodeId, namespace)} tool '${tool.name}'`,
+        key,
+        read: false,
+      };
+      calls.push(call);
+      const observed = new Proxy(toolCtx as object, {
+        get: (target, property, receiver) => {
+          if (property === "idempotencyKey") call.read = true;
+          return Reflect.get(target, property, receiver);
+        },
+      }) as ObservedToolContext;
+      return originalRun.call(tool, input, observed);
+    });
+  };
+  // Preserve the tool's prototype (a class tool's getters and `this`) and its
+  // own descriptors while replacing only `run`.
+  const wrapped: AnyToolDef = Object.create(
+    Object.getPrototypeOf(tool),
+    Object.getOwnPropertyDescriptors(tool),
+  );
+  Object.defineProperty(wrapped, "run", {
+    value: run,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+  return wrapped;
+};
+
+/** Wrap the request's tools so a tool's idempotency key is watched like a node's. */
+const watchToolRequest = <O>(
+  req: SendWithToolsRequest<O>,
+  dagId: string,
+  namespace: string | undefined,
+  life: Lifeline,
+  calls: KeyedCall[],
+): SendWithToolsRequest<O> => ({
+  ...req,
+  tools: req.tools.map((tool) => watchTool(tool, dagId, req.nodeId, namespace, life, calls)),
+});
+
+/** Wrap the LLM client in a scenario so its tool calls are observed. */
+const watchLlm = (
+  llm: LlmClient,
+  dagId: string,
+  life: Lifeline,
+  calls: KeyedCall[],
+): LlmClient => ({
+  ...(llm.provider === undefined ? {} : { provider: llm.provider }),
+  sendStructured: (req) => llm.sendStructured(req),
+  sendWithTools: (req, ctx) => llm.sendWithTools(
+    watchToolRequest(req, dagId, ctx.idempotencyNamespace, life, calls),
+    ctx,
+  ),
+});
+
 /** Start, or resume, the scenario's run in a new process over `store`. */
 const start = (
   scenario: CrashScenario,
@@ -208,11 +285,20 @@ const start = (
   const { jobLike, checkpointer, freshnessIndex } = storesOf(store, life);
   const dag = replaceNodes(store.dag, watchCalls(life, store.calls));
   if (!dag.ok) return { life, run: Promise.resolve(dag) };
+  const baseCapabilities = scenario.capabilities;
+  const llm = baseCapabilities?.llm;
+  const observedLlm = llm === undefined || llm === null
+    ? undefined
+    : watchLlm(llm, store.dag.id, life, store.calls);
   const ctx = makeNodeContext({
     runId: RUN_ID,
     dagId: store.dag.id,
     logger: scenario.logger ?? { warn: () => {}, error: () => {} },
-    capabilities: { ...scenario.capabilities, checkpointer },
+    capabilities: {
+      ...baseCapabilities,
+      checkpointer,
+      ...(observedLlm === undefined ? {} : { llm: observedLlm }),
+    },
   });
   const review = scenario.onHumanReview;
   const run = runDag<unknown, unknown>(dag.value, scenario.input, ctx, {

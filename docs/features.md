@@ -154,7 +154,7 @@ Without branded IDs, argument-swap bugs are **invisible at compile time**. A fun
 
 ### What It Does
 
-Runtime operation seams return `Result<T, FrameworkError>` instead of throwing. Smart constructors may throw when a caller violates a construction invariant, and the host's imperative-shell setup factories may reject on infrastructure failure; those exceptions are contained and translated at their outer shell. The `FrameworkError` is a discriminated union of 33 kinds, each with typed fields. `formatFrameworkError` matches every kind with ts-pattern's `.exhaustive()`, so adding a new error kind without handling it is a **compile error**.
+Runtime operation seams return `Result<T, FrameworkError>` instead of throwing. Smart constructors may throw when a caller violates a construction invariant, and the host's imperative-shell setup factories may reject on infrastructure failure; those exceptions are contained and translated at their outer shell. The `FrameworkError` is a discriminated union of 34 kinds, each with typed fields. `formatFrameworkError` matches every kind with ts-pattern's `.exhaustive()`, so adding a new error kind without handling it is a **compile error**.
 
 A node that refuses the caller's request on purpose (the input passed the DAG's `inputSchema`, but the CVR it names does not exist) returns `frameworkError.requestRejected(nodeId, field, message)`. The host answers it 422 with the author's message and the field at fault. `validation` is a fault in the DAG's own data flow, which the framework also raises, so the host answers it 500 with a generic message and logs the detail ([ADR-0112](adr/0112-a-runs-failure-tells-its-caller-only-what-its-class-allows.md)).
 
@@ -301,7 +301,8 @@ Each node can declare `retry: { backoffMs: [1000, 2000, 4000], jitterRatio: 0.2 
 ```typescript
 // LLM rate-limit (HTTP 429) → classified as "transient" → retries
 // LLM timeout → classified as "transient" → retries
-// Schema validation failure → classified as "non-retriable" → fast-fails
+// Model answer fails JSON/schema validation → "llm-output-invalid" → retriable once
+// Deterministic client validation (temperature, schema construction) → "validation" → non-retriable
 
 // ❌ WITHOUT JITTER: Thundering herd
 // 100 workers all hit a rate limit at t=0
@@ -313,12 +314,12 @@ Each node can declare `retry: { backoffMs: [1000, 2000, 4000], jitterRatio: 0.2 
 // The rate-limit window clears before the next batch hits
 
 // ❌ WITHOUT retriability DISCRIMINATION:
-// A schema validation failure (deterministic) wastes 3 retry attempts
+// A deterministic client validation failure wastes 3 retry attempts
 // doing the exact same thing that will never succeed.
 
 // ✅ WITH retriability:
-// { kind: "node-crash", retriability: "non-retriable" } → immediately fails
-// Only transient errors (rate limits, timeouts) consume the retry budget
+// { kind: "validation" } → immediately fails
+// Retriable errors (transient, llm-output-invalid, retriable node-crash) consume the retry budget
 ```
 
 ### Why It Matters
@@ -650,9 +651,11 @@ const fake = new FakeLlmClient([
 
 // ✅ WITH STRUCTURED OUTPUT:
 // sendStructured passes a JSON Schema to the API, then Zod-validates the response.
-// A schema that Claude's output format cannot express goes into the prompt instead.
-// Schema mismatch → { kind: "node-crash", retriability: "retriable" }
-// The retry gives the LLM another chance with the same schema constraint.
+// A schema that the output format cannot express goes into the prompt instead.
+// OpenAI strict mode is normalized (optional -> nullable + required, keywords moved to description).
+// Model answer mismatch → { kind: "llm-output-invalid" } (retriable, carries usage)
+// The FR-021 validation retry resamples once with the same schema constraint; deterministic
+// client validation errors are never retried.
 ```
 
 ### Why It Matters
@@ -685,7 +688,7 @@ A provider-agnostic loop that drives multi-turn tool-calling conversations. The 
 // The overall request timeout fires with no useful error.
 
 // ✅ WITH DEADLINE:
-// deadlineMs: 60000 → if cumulative time exceeds 60s:
+// deadlineMs: 60000 → remaining time bounds each provider turn and tool dispatch:
 // Err({ kind: "transient", message: "Total deadline of 60000ms exceeded" })
 // Transient because the model might succeed with fewer tool calls next time.
 
@@ -1031,7 +1034,7 @@ usage.cacheReadTokens     //  9_000  — billed at the model's cached rate
 uncachedInputTokens(usage)//  1_000  — derived
 ```
 
-Cost weights the three classes separately: uncached at 1.0x, cache-write at 1.25x (`5m`) or 2.0x (`1h`), cache-read at the model's own cached rate. A model can also price a long prompt higher (`claude-haiku-5-5`, above 100,000 tokens). A tool loop reports its turns as one usage, so for such a model the cost of a loop is an upper bound. Traces carry `gen_ai.usage.cache_read_input_tokens`, `ai.prompt_cache.policy`, `ai.prompt_cache.effective`, and `ai.llm.cost_priced`; an unknown model's zero display estimate is therefore distinguishable from genuinely priced/free telemetry.
+Cost weights the three classes separately: uncached at 1.0x, cache-write at 1.25x (`5m`) or 2.0x (`1h`), cache-read at the model's own cached rate. A model can also price a long prompt higher (`claude-haiku-5-5`, above 100,000 tokens). A tool loop carries its per-turn usage (`LlmResponse.turns`), so each turn is priced at its own prompt size rather than the summed loop. Traces carry `gen_ai.usage.cache_read_input_tokens`, `ai.prompt_cache.policy`, `ai.prompt_cache.effective`, `ai.llm.cache_hit`, and `ai.llm.cost_priced`; an unknown model's zero display estimate is therefore distinguishable from genuinely priced/free telemetry. OpenAI caches automatically and reports no write figure, so its calls are not flagged as inert policies.
 
 ### Why It Matters
 
@@ -1061,7 +1064,7 @@ export default {
 };
 ```
 
-A run is refused when **any** declared axis is reached. The refusal is a `llm-budget-exceeded` `FrameworkError` (HTTP 429 with `Retry-After`) whose `cause` names the ceiling, the observed figure, and whether the **settled** total or the **projection** including in-flight concurrent calls drove the decision.
+A run is refused when **any** declared axis is reached. The refusal is a `llm-budget-exceeded` `FrameworkError` (HTTP 429 with `Retry-After`) whose `cause` names the ceiling, the observed figure, and whether the **settled** total or the **projection** including in-flight concurrent calls drove the decision. A multi-turn tool loop is admitted and settled turn by turn, so the ceiling can stop a loop at the turn that breaches it and each turn's call and cost are counted separately.
 
 Cost is computed from the prompt-cache split, so a cached run and an uncached one are priced differently even at identical token counts — the reason the budget is denominated in money at all.
 

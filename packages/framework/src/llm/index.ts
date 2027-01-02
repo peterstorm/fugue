@@ -29,6 +29,9 @@ export type { ToolDefInput } from "./tools.js";
 export { assertValidToolName, ensureToolEffects, ensureToolNames, tool, toolName } from "./tools.js";
 export type { ToolCall, ToolDispatchResult } from "./tool-dispatch.js";
 export { dispatchToolCallsWithSpans } from "./tool-dispatch.js";
+export type { ToolLoopProvider, ToolTurnOptions } from "./tool-use-loop.js";
+export type { ToolLoopTurnMeter, ToolLoopTurnOutcome } from "./tool-turn-meter.js";
+export { toolLoopTurnMeterOf, withToolLoopTurnMeter } from "./tool-turn-meter.js";
 export {
   withLlmSpan,
   withToolSpan,
@@ -46,6 +49,7 @@ export type {
 export { AnthropicLlmClient, type AnthropicSdkLike } from "./anthropic-client.js";
 export { OpenAILlmClient } from "./openai-client.js";
 export type { OpenAILlmClientOpts } from "./openai-client.js";
+export { omitOptionalNulls, openaiStrictSchema } from "./openai-strict-schema.js";
 export { FakeLlmClient } from "./fake-client.js";
 export type {
   FakeResponseProvider,
@@ -57,10 +61,12 @@ export {
   DEFAULT_CACHE_TTL,
   CACHE_WRITE_MULTIPLIER,
   computeCostUsd,
+  costBreakdownOfTurns,
   costRatesFor,
   costUsd,
   isPricedModel,
   spendOfCall,
+  spendOfTurns,
   spendOfUnknownCall,
   PRICE_TABLE,
 } from "./cost.js";

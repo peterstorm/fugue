@@ -242,9 +242,11 @@ const evaluateWithJudge = async (
   ctx: NodeContext,
 ): Promise<EvalJudgeResult> => {
   const { id, criteria, threshold, rubric } = judge;
+  const prompts = ctx.prompts;
+  const promptsGet = prompts == null ? null : (name: string) => prompts.get(name);
   const resolvedRubric = resolveRubric(
     { criteria, threshold, rubric },
-    ctx.prompts?.get ?? null,
+    promptsGet,
   );
   const userMessage = assembleJudgeUserMessage(resolvedRubric, dagInput, dagOutput);
   const model = judge.model ?? DEFAULT_JUDGE_MODEL;
@@ -255,6 +257,7 @@ const evaluateWithJudge = async (
     schema: EvalJudgeResponseSchema,
     signal: ctx.signal,
     nodeId: id,
+    tracer: ctx.tracer,
   });
 
   if (!result.ok) {

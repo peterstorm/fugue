@@ -573,6 +573,8 @@ describe("retriabilityOf — single source of truth for the retry fast-fail fork
     // Deterministic failures — fast-fail, preserve the retry budget.
     [{ kind: "predicate-malformed", nodeId: nid, message: "bad predicate" }, "non-retriable"],
     [{ kind: "validation", nodeId: nid, message: "schema mismatch" }, "non-retriable"],
+    // The model's answer is resampled, not replayed deterministically.
+    [{ kind: "llm-output-invalid", nodeId: nid, message: "bad json" }, "retriable"],
     // The same request gets the same answer.
     [frameworkError.requestRejected(nid, "cvr", "CVR 123 not found"), "non-retriable"],
     [{ kind: "checkpoint-write-failed", runId: rid2, nodeId: nid, message: "disk full" }, "non-retriable"],
@@ -679,9 +681,10 @@ describe("usageOfError — FR-001 token-attribution contract", () => {
   const rid2 = makeRunId("run-u");
   const used = { ...tokensOnly(7, 3) };
 
-  // The contract: ONLY `node-crash`, `transient`, and `aborted` carry `usage`
-  // (the tool-use-loop variants that can burn tokens before failing); every
-  // other kind reads `undefined`. The usage-carrying rows pin BOTH directions
+  // The contract: ONLY `node-crash`, `llm-output-invalid`, `transient`,
+  // `aborted`, and `retry-exhausted` carry `usage` (the variants that can burn
+  // tokens before failing); every other kind reads `undefined`. The
+  // usage-carrying rows pin BOTH directions
   // — passthrough of the exact partial totals, and `undefined` when absent —
   // because the loop's budget accounting branches on the presence/absence of
   // the value, not merely on the kind. Every non-carrying kind gets an explicit
@@ -692,6 +695,8 @@ describe("usageOfError — FR-001 token-attribution contract", () => {
     // The three usage-carrying kinds — passthrough AND absence, per kind.
     [{ kind: "node-crash", nodeId: nid, message: "boom", retriability: "retriable", usage: used }, used],
     [{ kind: "node-crash", nodeId: nid, message: "boom", retriability: "non-retriable" }, undefined],
+    [{ kind: "llm-output-invalid", nodeId: nid, message: "bad json", usage: used }, used],
+    [{ kind: "llm-output-invalid", nodeId: nid, message: "bad json" }, undefined],
     [{ kind: "transient", nodeId: nid, message: "429", usage: used }, used],
     [{ kind: "transient", nodeId: nid, message: "429" }, undefined],
     [{ kind: "aborted", reason: "caller cancelled", usage: used }, used],
@@ -705,6 +710,7 @@ describe("usageOfError — FR-001 token-attribution contract", () => {
     [{ kind: "llm-budget-exceeded", runId: rid2, nodeId: nid, cause: { kind: "reached", ceiling: { kind: "tokens", limit: 5 }, basis: "settled", observed: 10 } }, undefined],
     [{ kind: "missing-capability", missing: [{ nodeId: nid, capability: "llm" as Capability }] }, undefined],
     [{ kind: "retry-exhausted", nodeId: nid, attempts: 3, lastError: "x", rootErrorKind: "transient" }, undefined],
+    [{ kind: "retry-exhausted", nodeId: nid, attempts: 2, lastError: "x", rootErrorKind: "llm-output-invalid", usage: used }, used],
     [{ kind: "checkpoint-missing", runId: rid2 }, undefined],
     [{ kind: "checkpoint-expired", runId: rid2, expiredAt: "2026-01-01T00:00:00Z" }, undefined],
     [{ kind: "checkpoint-corrupt", runId: rid2, message: "corrupt" }, undefined],
@@ -740,7 +746,7 @@ describe("usageOfError — FR-001 token-attribution contract", () => {
     ), undefined],
   ];
 
-  it("attributes usage exactly on the three tool-use-loop kinds and nowhere else", () => {
+  it("attributes usage exactly on the retryable tool-use-loop kinds and nowhere else", () => {
     for (const [error, expected] of cases) {
       expect(usageOfError(error)).toEqual(expected);
     }

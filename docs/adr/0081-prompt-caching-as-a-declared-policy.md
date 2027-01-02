@@ -7,6 +7,8 @@ Accepted
 2026-08-26
 
 > **Amended 2026-12-30:** a cached read has no single multiplier any more. Each model states its own cached rate in `PRICE_TABLE`: half the input rate for `gpt-4o`, and 0.025x to 0.1x for the Claude models that are served. The 0.1x below is the rate this decision was made with.
+>
+> **Amended 2027-01-02 (#235):** a tool loop carries per-turn `TokenUsage` (`LlmResponse.turns`) and is priced per turn, so long-prompt rates apply to each turn's own prompt size rather than the summed loop. A Response Cache hit emits a span with `ai.llm.cache_hit = true`, zero usage, and no prompt-cache effectiveness claim. OpenAI (and Azure OpenAI) cache automatically and report no write figure, so a declared policy there no longer triggers the inert-policy warning or `ai.prompt_cache.effective`.
 
 ## Context
 

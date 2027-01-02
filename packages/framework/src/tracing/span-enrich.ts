@@ -3,13 +3,14 @@
  * vendor-neutral flat attributes and span events; backend exporters translate.
  */
 import { trace, type Span } from "@opentelemetry/api";
-import { costBreakdownUsd, costRatesFor, isPricedModel } from "../llm/cost.js";
+import { costBreakdownOfTurns, costBreakdownUsd, costRatesFor, isPricedModel } from "../llm/cost.js";
 import type { CacheTtl, ConversationCachePolicy, GenAiProvider } from "../types/llm.js";
 import type { TokenUsage } from "../types/token-usage.js";
 import { isCacheInert } from "../types/token-usage.js";
 import type { ContentFilter } from "./content-filter.js";
 import { resolveContentFilter } from "./content-filter.js";
 import {
+  AI_LLM_CACHE_HIT,
   AI_LLM_COST_PRICED,
   AI_LLM_COST_USD,
   AI_LLM_HAS_THINKING,
@@ -42,6 +43,10 @@ export interface EnrichLlmSpanOpts {
   readonly thinking?: string | undefined;
   /** The client's provider (`LlmClient.provider`); absent → `gen_ai.system = unknown`, no provider name. */
   readonly provider?: GenAiProvider | undefined;
+  /** True when the Response Cache answered; no provider round trip occurred. */
+  readonly cacheHit?: boolean | undefined;
+  /** Per-turn usage of a tool loop, so each turn is priced at its own prompt size. */
+  readonly turnUsages?: readonly TokenUsage[] | undefined;
   /**
    * Applied to prompt/thinking before attaching to spans; `null`/`undefined`
    * fully redacts. Use `piiScrubber` or `IDENTITY_FILTER`.
@@ -60,10 +65,14 @@ const setRequestAttributes = (span: Span, opts: EnrichLlmSpanOpts, costUsd: numb
   span.setAttribute(GEN_AI_USAGE_CACHE_READ_TOKENS, opts.usage.cacheReadTokens);
   span.setAttribute(AI_LLM_COST_USD, costUsd);
   span.setAttribute(AI_LLM_COST_PRICED, isPricedModel(opts.model));
+  if (opts.cacheHit === true) span.setAttribute(AI_LLM_CACHE_HIT, true);
   if (opts.cachePolicy !== undefined) {
     span.setAttribute(AI_PROMPT_CACHE_POLICY, opts.cachePolicy);
-    // Only meaningful for a call that asked for caching.
-    if (opts.cachePolicy !== "none") {
+    // Only meaningful for a provider call that asked for caching and can report
+    // a write/read split. OpenAI caches automatically and reports no writes; a
+    // Response Cache hit never reached a provider.
+    const providerReportsCache = opts.provider !== "openai" && opts.provider !== "azure.ai.openai";
+    if (opts.cachePolicy !== "none" && opts.cacheHit !== true && providerReportsCache) {
       span.setAttribute(AI_PROMPT_CACHE_EFFECTIVE, !isCacheInert(opts.usage));
     }
   }
@@ -122,8 +131,12 @@ export const enrichLlmSpan = (opts: EnrichLlmSpanOpts): void => {
   const otelSpan = trace.getActiveSpan();
   if (!otelSpan) return;
 
-  // One cost implementation, shared with `computeCostUsd`.
-  const cost = costBreakdownUsd(costRatesFor(opts.model), opts.usage, opts.cacheWriteTtl);
+  // One cost implementation, shared with `computeCostUsd`; a loop's turns are
+  // priced individually so a long-prompt tier applies per turn, not to the sum.
+  const rates = costRatesFor(opts.model);
+  const cost = opts.turnUsages !== undefined && opts.turnUsages.length > 0
+    ? costBreakdownOfTurns(rates, opts.turnUsages, opts.cacheWriteTtl)
+    : costBreakdownUsd(rates, opts.usage, opts.cacheWriteTtl);
 
   setRequestAttributes(otelSpan, opts, cost.total);
   const filter = resolveContentFilter(opts);

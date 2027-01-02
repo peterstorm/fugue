@@ -44,7 +44,7 @@ interface LlmWithToolsNodeConfigBase<I, O> {
    * Override the cache key (default hashes the user message and input). The
    * model, system prompt, thinking, output schema and tool settings are always
    * added; the user message is not, so a custom key must cover `buildUser`.
-   * Refused when a tool has an effect: such a node's answers are not cached.
+   * Refused when a tool reads or acts outside: such a node's answers are not cached.
    */
   readonly computeCacheKey?: (input: I) => string;
   /** Disable the FR-021 validation retry. Default `false` (one retry). */
@@ -96,18 +96,26 @@ export type LlmWithToolsNodeDef<I, O> =
 
 /**
  * The node's own copy of its tools, so that no later change to the caller's list
- * can add an effect behind `acts`, and whether one of them has an effect.
+ * can add an effect behind `acts`, and whether the node's answers can be cached.
  */
 const ownTools = (
   { tools: given, computeCacheKey, id }: Pick<LlmWithToolsNodeConfig<never, unknown>, "tools" | "computeCacheKey" | "id">,
-): { readonly tools: readonly AnyToolDef[]; readonly acts: boolean } => {
+): {
+  readonly tools: readonly AnyToolDef[];
+  readonly acts: boolean;
+  readonly cacheable: boolean;
+} => {
   const tools = given.map((tool) => copyTool(tool, tool.name));
   ensureToolEffects(tools);
   const acts = tools.some(({ sideEffects }) => isEffect(sideEffects.kind));
-  if (acts && computeCacheKey !== undefined) {
-    throw new Error(`Node '${id}' has a tool with an effect, so its answers are not cached; remove computeCacheKey`);
+  const reads = tools.some(({ sideEffects }) => sideEffects.kind === "reads");
+  const cacheable = !acts && !reads;
+  if (!cacheable && computeCacheKey !== undefined) {
+    throw new Error(
+      `Node '${id}' has a tool with an effect or a read, so its answers are not cached; remove computeCacheKey`,
+    );
   }
-  return { tools, acts };
+  return { tools, acts, cacheable };
 };
 
 /** What `createLlmWithToolsNode` settles once, for every run of the node. */
@@ -115,21 +123,22 @@ interface ToolLoopPlan {
   readonly id: NodeId;
   readonly tools: readonly AnyToolDef[];
   readonly acts: boolean;
+  readonly cacheable: boolean;
   readonly settings: () => LlmSettings;
   readonly systemPromptFrom: (prompts: PromptAccess | null) => string;
 }
 
 const runToolLoop = async <I, O>(
   config: LlmWithToolsNodeConfig<I, O>,
-  { id, tools, acts, settings, systemPromptFrom }: ToolLoopPlan,
+  { id, tools, acts, cacheable, settings, systemPromptFrom }: ToolLoopPlan,
   input: I,
   ctx: TypedNodeContext<readonly ["llm"]>,
 ): Promise<Result<O, FrameworkError>> => {
   const system = systemPromptFrom(ctx.prompts);
   const user = config.buildUser(input);
-  const cacheKey = acts
-    ? null
-    : config.computeCacheKey?.(input) ?? `${config.id}:${stableHash({ user, input })}`;
+  const cacheKey = cacheable
+    ? config.computeCacheKey?.(input) ?? `${config.id}:${stableHash({ user, input })}`
+    : null;
   const request: SendWithToolsRequest<O> = {
     system,
     user,
@@ -150,7 +159,9 @@ const runToolLoop = async <I, O>(
       outputSchema: config.outputSchema,
       prompts: { system, user },
       cacheKey,
-      disableValidationRetry: config.disableValidationRetry,
+      // A validation retry reruns the whole loop, so it is refused when a tool
+      // has an effect. Reads are side-effect-free and may run again.
+      disableValidationRetry: config.disableValidationRetry === true || acts,
       promptName: config.promptName,
       cache: config.cache,
     },
@@ -161,15 +172,16 @@ const runToolLoop = async <I, O>(
 
 /**
  * Like `createLlmNode`, but via `sendWithTools` so the model can call tools
- * before answering. When a tool writes or makes an external call, the node does
- * not use the Response Cache: a cached answer would say that something was done
- * without doing it (ADR-0140).
+ * before answering. When a tool reads or acts outside, the node does not use
+ * the Response Cache: a cached answer would skip the read or say something was
+ * done without doing it (ADR-0140). A validation retry reruns the whole loop,
+ * including tools, so it is disabled when a tool has an effect.
  */
 export const createLlmWithToolsNode = <I, O>(
   config: LlmWithToolsNodeConfig<I, O>,
 ): LlmWithToolsNodeDef<I, O> => {
   const id = nodeId(config.id);
-  const { tools, acts } = ownTools(config);
+  const { tools, acts, cacheable } = ownTools(config);
   // `prompts` is opt-in (not in `requires`); the registry entry wins when present.
   const systemPromptFrom = (prompts: PromptAccess | null): string =>
     (config.promptName ? prompts?.get(`${config.promptName}-system`) : undefined) ||
@@ -200,6 +212,6 @@ export const createLlmWithToolsNode = <I, O>(
     run: async (input, ctx): Promise<Result<O, FrameworkError>> =>
       config.skipWhen?.(input)
         ? ok(config.skipDefault as O)
-        : runToolLoop(config, { id, tools, acts, settings, systemPromptFrom }, input, ctx),
+        : runToolLoop(config, { id, tools, acts, cacheable, settings, systemPromptFrom }, input, ctx),
   };
 };

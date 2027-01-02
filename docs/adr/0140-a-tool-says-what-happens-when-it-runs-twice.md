@@ -1,7 +1,7 @@
 # ADR 0140: A tool that a model calls says what happens when it runs twice
 
 ## Status
-Accepted (2026-12-30). Amends [0012](0012-tool-call-surface.md) and [0118](0118-an-effect-says-what-happens-when-it-runs-twice.md).
+Accepted (2026-12-30). Amends [0012](0012-tool-call-surface.md) and [0118](0118-an-effect-says-what-happens-when-it-runs-twice.md). Amended 2027-01-02 (#235): a tool that only reads also excludes the Response Cache, and FR-021 validation retry is disabled for effectful tools.
 
 ## Context
 
@@ -46,3 +46,9 @@ Option 3.
 ## Verified by
 
 - `packages/framework/src/__tests__/tool-effects.test.ts`: the same key over retries with a differently worded call; the node's own id wins over the request's; other keys for another tenant, DAG, node, map item and tool; the Response Cache per kind; every bad declaration refused in all three places.
+
+## Amendment — only pure tools are cached or validation-retried (2027-01-02, #235)
+
+**Status:** Accepted. Supersedes the decision bullet that nodes whose tools only read are cached as before.
+
+A node with a `reads` tool also does not use the Response Cache: a cached answer would skip the read and return stale data. `createLlmWithToolsNode` computes `cacheable = !acts && !reads`, refuses `computeCacheKey` for any tool with an effect or a read, and caches only nodes whose tools are all `none`. The FR-021 validation retry (one resample when the model's final answer fails JSON/schema validation) is disabled whenever any tool has an effect (`writes` or `external-call`), because the retry reruns the whole tool loop; reads-only loops may still be resampled. Validation failures now classify as the retriable `llm-output-invalid` kind rather than `node-crash`.

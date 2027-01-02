@@ -1,6 +1,6 @@
 # ADR 0012: Tool-call surface for `LlmClient` + automatic GenAI tracing
 
-**Status:** Accepted. Amended by [0140](0140-a-tool-says-what-happens-when-it-runs-twice.md) and [0141](0141-claude-is-held-to-the-schema-by-the-output-format.md).
+**Status:** Accepted. Amended by [0140](0140-a-tool-says-what-happens-when-it-runs-twice.md) and [0141](0141-claude-is-held-to-the-schema-by-the-output-format.md). Amended 2027-01-02 (#235): final-answer validation is `llm-output-invalid`, deadline is forwarded per turn, and thinking is honored.
 **Date:** 2026-05-10
 **Plan ref:** `docs/plans/2026-05-10-tool-call-surface-and-tracing.md`
 **Related:** ADR 0001 (single-package layering).
@@ -76,9 +76,11 @@ export interface LlmClient {
 Loop invariants (provider-agnostic — implemented identically in `AnthropicLlmClient`, `OpenAILlmClient`, and `FakeLlmClient`):
 
 - **Errors don't abort the loop.** A tool that throws, returns Zod-invalid output, or doesn't exist becomes a `tool_result` block with `is_error: true`. The model gets a chance to recover.
-- **Iteration cap is hard.** Default 10. Exceed → `Err({ kind: "transient", message })`. The retry policy (per ADR 0005) decides whether to retry the whole call.
+- **Iteration cap is hard.** Default 10. Exceed → `Err({ kind: "node-crash", retriability: "non-retriable", message })`. (Amended 2027-01-02, #235: supersedes the earlier `transient` spelling.)
+- **Final-answer validation is its own kind.** A model answer that is not JSON or does not fit the schema returns `Err({ kind: "llm-output-invalid", usage })`, distinct from deterministic client `validation` errors; FR-021 retries it once and the node retry policy may clear it.
 - **Parallel dispatch within one turn** uses `Promise.all`. Both providers can return multiple tool calls per assistant message; that's free parallelism.
 - **Cancellation** via `req.signal` short-circuits between turns with `Err({ kind: "aborted" })`. Long-running tools should also honor `ctx.signal`.
+- **The deadline is total.** Each turn receives `remainingMs`, which bounds the provider request, and tool dispatch is raced against the remaining deadline with an abort signal; the loop never starts a turn after the deadline passes.
 
 Span emission (in `packages/framework/src/llm/spans.ts`):
 
@@ -119,6 +121,12 @@ Tool I/O is JSON-stringified into span attributes; payloads above 8 KiB are summ
 - Framework owns the loop. When Anthropic or OpenAI changes their tool-call shape, the loop has to follow. Mitigated by integration tests gated on provider keys.
 - The default `maxIterations: 10` may be wrong for some flows (1 for trivial, 30 for agentic). Library users can override per-call.
 - Cost amplification risk: a buggy tool that always errors out can burn through tokens until `maxIterations`. The cap bounds the damage; consumers should monitor `gen_ai.usage.*` attributes per node.
+
+## Amendment — per-turn outcome, deadline and thinking (2027-01-02, #235)
+
+**Status:** Accepted. Refines the loop invariants above.
+
+`parseFinalAnswer` returns `llm-output-invalid` for invalid JSON or a Zod failure, with the accumulated `usage` attached; a schema whose own code throws remains a retriable `node-crash`. `toolUseLoop` forwards `remainingMs` to `provider.call` and to tool dispatch, and a turn-scoped `ToolLoopTurnMeter` (attached by the host's metered client, not part of the public request) lets the budget admit and settle each turn. Both clients now honor `thinking`: Anthropic sends the budget with a raised `max_tokens` and preserves thinking across turns; OpenAI maps it to `reasoning.effort: "high"`; invalid budgets and `temperature` plus thinking fail as `validation` before egress.
 
 ## Non-goals
 

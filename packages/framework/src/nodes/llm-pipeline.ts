@@ -4,12 +4,13 @@ import type { z } from "zod";
 import type { FrameworkError } from "../types/errors.js";
 import type { NodeId } from "../types/ids.js";
 import type { ConversationCachePolicy, LlmResponse } from "../types/llm.js";
-import { isCacheInert } from "../types/token-usage.js";
+import { NO_TOKENS, addUsage, isCacheInert, pickUsage } from "../types/token-usage.js";
+import type { TokenUsage } from "../types/token-usage.js";
 import { cachePolicyLabel, planPromptCache } from "../llm/prompt-cache.js";
 import type { NodeContext } from "../types/node.js";
 import { type Result, ok, err } from "../types/result.js";
 import { enrichLlmSpan } from "../tracing/index.js";
-import { formatFrameworkError } from "../types/errors.js";
+import { formatFrameworkError, usageOfError } from "../types/errors.js";
 import { stableHash } from "../shared/hash.js";
 import type { ResolvedLlmBehaviour } from "../types/llm-behaviour.js";
 
@@ -51,6 +52,20 @@ export const runLlmCallPipeline = async <O>(
   callFn: LlmCallFn<O>,
   ctx: NodeContext,
 ): Promise<Result<O, FrameworkError>> => {
+  const cachePolicy = cachePolicyLabel(config.cache);
+  // `prompt-cache.ts` owns the policy-to-placement mapping; don't re-derive it.
+  const cacheWriteTtl = planPromptCache(config.cache).ttl;
+  const provider = ctx.llm?.provider;
+  const spanBase = {
+    model: config.behaviour.model,
+    promptName: config.promptName,
+    promptHash: config.behaviour.prompt,
+    system: config.prompts.system,
+    user: config.prompts.user,
+    cachePolicy,
+    contentFilter: ctx.contentFilter,
+    ...(provider === undefined ? {} : { provider }),
+  } as const;
   const cached = ctx.cache && config.cacheKey !== null
     ? { store: ctx.cache, key: responseCacheKey(config.cacheKey, config.behaviour) }
     : null;
@@ -60,9 +75,14 @@ export const runLlmCallPipeline = async <O>(
       const lookup = await cached.store.get(cached.key);
       if (lookup.hit) {
         const parsed = config.outputSchema.safeParse(lookup.value);
-        if (parsed.success) return ok(parsed.data);
+        if (parsed.success) {
+          // A cache hit is still an answer to the node: record it on the span
+          // with zero usage and no provider round trip.
+          enrichLlmSpan({ ...spanBase, usage: NO_TOKENS, cacheHit: true });
+          return ok(parsed.data);
+        }
         ctx.logger.warn(
-          `[${config.nodeId}] Cache hit failed schema validation, treating as miss`,
+          `[${config.nodeId}] Cache hit failed schema validation, treating as miss: ${parsed.error.message}`,
         );
       }
     } catch (e) {
@@ -72,25 +92,39 @@ export const runLlmCallPipeline = async <O>(
     }
   }
 
+  let accumulatedUsage: TokenUsage | undefined;
+  const addAttemptUsage = (usage: TokenUsage | undefined): void => {
+    if (usage === undefined) return;
+    accumulatedUsage = accumulatedUsage === undefined ? usage : addUsage(accumulatedUsage, usage);
+  };
   const attempt = async (): Promise<Result<LlmResponse<O>, FrameworkError>> => {
     const result = await callFn();
-    if (!result.ok) return result;
+    if (!result.ok) {
+      addAttemptUsage(usageOfError(result.error));
+      return result;
+    }
+    addAttemptUsage(pickUsage(result.value));
 
     const parsed = config.outputSchema.safeParse(result.value.output);
     if (!parsed.success) {
       return err({
-        kind: "validation" as const,
+        kind: "llm-output-invalid" as const,
         nodeId: config.nodeId,
         message: `LLM output validation failed: ${parsed.error.message}`,
+        usage: pickUsage(result.value),
       });
     }
-    return ok(result.value);
+    return ok(accumulatedUsage === undefined ? result.value : { ...result.value, ...accumulatedUsage });
   };
 
   let result = await attempt();
+  let validationRetried = false;
 
-  // FR-021: retry once on validation failure.
-  if (!result.ok && result.error.kind === "validation" && !config.disableValidationRetry) {
+  // FR-021: retry once when the model's answer did not fit the schema.
+  // Deterministic client `validation` errors are not model answers; retrying
+  // them would only mask them as `retry-exhausted`.
+  if (!result.ok && result.error.kind === "llm-output-invalid" && !config.disableValidationRetry) {
+    validationRetried = true;
     result = await attempt();
     if (!result.ok) {
       return err({
@@ -102,6 +136,7 @@ export const runLlmCallPipeline = async <O>(
           result.error.kind === "retry-exhausted"
             ? result.error.rootErrorKind
             : result.error.kind,
+        ...(accumulatedUsage === undefined ? {} : { usage: accumulatedUsage }),
       });
     }
   }
@@ -109,29 +144,29 @@ export const runLlmCallPipeline = async <O>(
   if (!result.ok) return result;
 
   const llmResponse = result.value;
+  const turnUsages = validationRetried ? undefined : llmResponse.turns;
+  const responseForOutput = validationRetried && llmResponse.turns !== undefined
+    ? (() => {
+        const { turns: discardedTurns, ...rest } = llmResponse;
+        void discardedTurns;
+        return rest;
+      })()
+    : llmResponse;
 
-  const cachePolicy = cachePolicyLabel(config.cache);
-  // `prompt-cache.ts` owns the policy-to-placement mapping; don't re-derive it.
-  const cacheWriteTtl = planPromptCache(config.cache).ttl;
   enrichLlmSpan({
-    model: config.behaviour.model,
-    promptName: config.promptName,
-    promptHash: config.behaviour.prompt,
-    system: config.prompts.system,
-    user: config.prompts.user,
-    usage: llmResponse,
-    cachePolicy,
+    ...spanBase,
+    usage: responseForOutput,
     ...(cacheWriteTtl ? { cacheWriteTtl } : {}),
-    thinking: llmResponse.thinking,
-    contentFilter: ctx.contentFilter,
-    // Both LLM nodes call `ctx.llm`, so it is the client that served this call.
-    ...(ctx.llm?.provider === undefined ? {} : { provider: ctx.llm.provider }),
+    thinking: responseForOutput.thinking,
+    ...(turnUsages === undefined || turnUsages.length === 0 ? {} : { turnUsages }),
   });
 
   // A declared policy that neither wrote nor read did nothing, and the provider
   // says so only by omission (prefix below the model's minimum, or a volatile
-  // byte broke the prefix match). Announce it.
-  if (cachePolicy !== "none" && isCacheInert(llmResponse)) {
+  // byte broke the prefix match). Announce it. OpenAI caches automatically and
+  // reports no cache writes, so its zero write figure is not an inert policy.
+  const providerReportCache = provider !== "openai" && provider !== "azure.ai.openai";
+  if (cachePolicy !== "none" && providerReportCache && isCacheInert(llmResponse)) {
     ctx.logger.warn(
       `[${config.nodeId}] Prompt cache policy "${cachePolicy}" was declared but the provider ` +
         `reported no cache write and no cache read (${llmResponse.tokensIn} prompt tokens). ` +
@@ -140,7 +175,7 @@ export const runLlmCallPipeline = async <O>(
     );
   }
 
-  const output = llmResponse.output as O;
+  const output = responseForOutput.output as O;
 
   // No per-call TTL: expiry belongs to the adapter (per-DAG cacheTtlMs).
   if (cached) {

@@ -65,6 +65,41 @@ describe("dispatchToolCall", () => {
     expect((events[0] as any).attributes["tool.error_message"]).toBe("tool-exploded");
   });
 
+  test("stamps a tool error sub-span with ctx.eventTimestamp", async () => {
+    const fixed = new Date("2026-08-20T12:34:56.789Z");
+    const events: { readonly type?: string; readonly timestamp?: Date }[] = [];
+    const observer = { observe(e: unknown) { events.push(e as { readonly type?: string; readonly timestamp?: Date }); } };
+    const call: ToolCall = { id: "c1", name: "fail", input: { msg: "hi" } };
+    await dispatchToolCall(call, [failTool], makeCtx({ observer, eventTimestamp: () => fixed }), NODE);
+    const subSpan = events.find((event) => event.type === "sub-span");
+    expect(subSpan?.timestamp).toEqual(fixed);
+  });
+
+  test("passes the deadline signal into the tool context", async () => {
+    let seenSignal: AbortSignal | undefined;
+    const watching = tool({
+      name: "watching",
+      description: "records its signal",
+      inputSchema: z.object({}),
+      outputSchema: z.string(),
+      sideEffects: { kind: "none" },
+      run: async (_input, ctx) => {
+        seenSignal = ctx.signal;
+        return "seen";
+      },
+    });
+    const controller = new AbortController();
+    const result = await dispatchToolCall(
+      { id: "c1", name: "watching", input: {} },
+      [watching],
+      makeCtx(),
+      NODE,
+      controller.signal,
+    );
+    expect(result.isError).toBe(false);
+    expect(seenSignal).toBe(controller.signal);
+  });
+
   test("returns error result when input validation fails", async () => {
     const call: ToolCall = { id: "c1", name: "echo", input: { msg: 123 } };
     const result = await dispatchToolCall(call, [echoTool], makeCtx(), NODE);

@@ -13,7 +13,7 @@ import {
 } from "../../src/nodes/eval-judge.js";
 import type { EvalJudgeResponse } from "../../src/nodes/eval-judge.js";
 import type { NodeContext } from "../../src/types/node.js";
-import type { LlmClient } from "../../src/types/llm.js";
+import type { LlmClient, LlmRequest } from "../../src/types/llm.js";
 import { ok, err } from "../../src/types/result.js";
 import { stubSendWithTools } from "./_llm-mocks.js";
 import { __resetFrameworkLogger, setFrameworkLogger } from "../logger.js";
@@ -659,5 +659,74 @@ describe("createEvalJudgeNode", () => {
       await node2.run("in", "out", makeCtx({ judgeLlm: llm }));
       expect(capturedModel).toBe("claude-haiku");
     });
+  });
+});
+
+describe("createEvalJudgeNode — bound prompts and tracer", () => {
+  test("resolves a template rubric from a prompts object whose get depends on this", async () => {
+    const prompts = {
+      rubrics: { "tone-rubric": "Check that the tone is professional" } as Record<string, string | undefined>,
+      get(name: string): string | null {
+        return this.rubrics[name] ?? null;
+      },
+    };
+    let capturedUser = "";
+    const llm: LlmClient = {
+      sendWithTools: stubSendWithTools,
+      sendStructured: async <O,>(req: LlmRequest<O>) => {
+        capturedUser = req.user;
+        return ok({
+          output: req.schema.parse({
+            score: 1,
+            criteria_scores: [{ name: "tone", score: 1 }],
+            failed_criteria: [],
+            reason: "ok",
+          }),
+          tokensIn: 0,
+          tokensOut: 0,
+          cacheWriteTokens: 0,
+          cacheReadTokens: 0,
+          rawText: "",
+        });
+      },
+    };
+    const node = createEvalJudgeNode({
+      id: N("bound-judge"),
+      criteria: ["tone"],
+      rubric: { source: "template", templateId: "tone-rubric" },
+    });
+    const result = await node.run("in", "out", makeCtx({ judgeLlm: llm, prompts }));
+    expect(result.outcome).toBe("passed");
+    expect(capturedUser).toContain("professional");
+  });
+
+  test("passes ctx.tracer to the judge's structured request", async () => {
+    const tracer = {
+      withSpan: async <T,>(_name: string, _type: string, fn: () => Promise<T>): Promise<T> => fn(),
+    };
+    let seenTracer: unknown;
+    const llm: LlmClient = {
+      sendWithTools: stubSendWithTools,
+      sendStructured: async <O,>(req: LlmRequest<O>) => {
+        seenTracer = req.tracer;
+        return ok({
+          output: req.schema.parse({
+            score: 1,
+            criteria_scores: [{ name: "tone", score: 1 }],
+            failed_criteria: [],
+            reason: "ok",
+          }),
+          tokensIn: 0,
+          tokensOut: 0,
+          cacheWriteTokens: 0,
+          cacheReadTokens: 0,
+          rawText: "",
+        });
+      },
+    };
+    const node = createEvalJudgeNode({ id: N("traced-judge"), criteria: ["tone"] });
+    const result = await node.run("in", "out", makeCtx({ judgeLlm: llm, tracer }));
+    expect(result.outcome).toBe("passed");
+    expect(seenTracer).toBe(tracer);
   });
 });

@@ -78,8 +78,10 @@ export interface LlmRequest<O> {
   readonly model: string;
   readonly schema: z.ZodType<O>;
   /**
-   * Anthropic ignores this in `sendStructured` (extended thinking requires
-   * streaming, not yet implemented). OpenAI maps it to `reasoning.effort: "high"`.
+   * Extended thinking on providers that support it: Anthropic sends an enabled
+   * thinking budget with a larger max_tokens; OpenAI maps it to
+   * `reasoning.effort: "high"`. On Anthropic, temperature cannot be combined
+   * with thinking.
    */
   readonly thinking?: { type: "enabled"; budgetTokens: number };
   /**
@@ -108,6 +110,8 @@ export interface LlmResponse<O> extends TokenUsage {
   readonly output: O;
   readonly thinking?: string | undefined;
   readonly rawText: string;
+  /** Per-turn usage of a tool loop, when the client reports it; each turn is billed at its own prompt size. */
+  readonly turns?: readonly TokenUsage[] | undefined;
 }
 
 /**
@@ -164,8 +168,9 @@ export interface SendWithToolsRequest<O> {
   /** Total wall-clock deadline across all turns (ms). Default: unlimited. Exceed → Err({ kind: "transient" }). */
   readonly deadlineMs?: number;
   /**
-   * Anthropic ignores this in `sendWithTools` (extended thinking requires
-   * streaming, not yet implemented). OpenAI maps it to `reasoning.effort: "high"`.
+   * Extended thinking on providers that support it: Anthropic keeps the budget
+   * enabled across turns and preserves thinking blocks in the transcript;
+   * OpenAI maps it to `reasoning.effort: "high"`.
    */
   readonly thinking?: { type: "enabled"; budgetTokens: number } | undefined;
   /** Cancellation. Aborted mid-loop returns Err({ kind: "aborted" }). */

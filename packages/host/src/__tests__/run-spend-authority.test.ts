@@ -17,6 +17,7 @@ import {
   type LlmResponse,
   type Result,
   type FrameworkError,
+  type ToolLoopTurnMeter,
 } from "@fuguejs/framework";
 import {
   createRunSpendAuthority,
@@ -818,4 +819,184 @@ describe("RunSpendAuthority", () => {
     if (durable.ok) expect(durable.value.calls).toBe(3);
   });
 
+});
+
+describe("RunSpendAuthority.executeToolLoop", () => {
+  const loopRequest = {
+    ...request,
+    system: "s",
+    user: "u",
+    tools: [],
+  };
+  const loopResponse = () =>
+    ok({ output: { done: true }, rawText: "{}", ...tokensOnly(12, 3) });
+  const toolLoopAuthority = (run: string, opts: { readonly limits?: Ceilings } = {}) => {
+    const ledger = createInMemorySpendLedger();
+    const authorityRunId = runId(run);
+    const authority = testAuthority({
+      run: authorityRunId,
+      ledger,
+      ...(opts.limits === undefined ? {} : { limits: opts.limits }),
+    });
+    return { authority, ledger, authorityRunId };
+  };
+
+  const admitAndSettleFirstTwo = async (meter: ToolLoopTurnMeter): Promise<void> => {
+    expect((await meter.admit(0)).ok).toBe(true);
+    expect((await meter.settle(0, { usage: tokensOnly(5, 1), outcome: "success" })).ok).toBe(true);
+    expect((await meter.admit(1)).ok).toBe(true);
+  };
+
+  it("settles each tool-loop turn and does not add a second outer settlement", async () => {
+    const { authority, ledger, authorityRunId } = toolLoopAuthority("tool-loop-two-turns");
+
+    const result = await authority.executeToolLoop({
+      clientKey: "llm",
+      operation: "sendWithTools",
+      request: loopRequest,
+      call: async (meter) => {
+        await admitAndSettleFirstTwo(meter);
+        expect((await meter.settle(1, { usage: tokensOnly(7, 2), outcome: "success" })).ok).toBe(true);
+        return ok({ output: { done: true }, rawText: "{}", ...tokensOnly(12, 3), turns: [tokensOnly(5, 1), tokensOnly(7, 2)] });
+      },
+    });
+
+    expect(result).toMatchObject({ ok: true, value: { output: { done: true }, tokensIn: 12, tokensOut: 3 } });
+    expect(authority.budget.spent()).toMatchObject({ calls: 2, tokens: 15, usage: "known" });
+    const durable = await ledger.read(authorityRunId);
+    expect(durable.ok).toBe(true);
+    if (durable.ok) expect(durable.value).toMatchObject({ calls: 2, tokens: 15 });
+  });
+
+  it("refuses a later turn at the calls ceiling before it executes", async () => {
+    const { authority, ledger, authorityRunId } = toolLoopAuthority(
+      "tool-loop-calls-ceiling",
+      { limits: ceilings([{ kind: "calls", limit: 2 }])! },
+    );
+    let executedTurns = 0;
+
+    const result = await authority.executeToolLoop({
+      clientKey: "llm",
+      operation: "sendWithTools",
+      request: loopRequest,
+      call: async (meter) => {
+        for (let turn = 0; turn < 3; turn++) {
+          const admitted = await meter.admit(turn);
+          if (!admitted.ok) return err(admitted.error);
+          executedTurns++;
+          const settled = await meter.settle(turn, { usage: tokensOnly(1, 1), outcome: "success" });
+          if (!settled.ok) return err(settled.error);
+        }
+        return ok({ output: {}, rawText: "{}", ...tokensOnly(3, 3) });
+      },
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.kind).toBe("llm-budget-exceeded");
+    expect(executedTurns).toBe(2);
+    expect(authority.budget.spent().calls).toBe(2);
+    const durable = await ledger.read(authorityRunId);
+    expect(durable.ok).toBe(true);
+    if (durable.ok) expect(durable.value.calls).toBe(2);
+  });
+
+  it("prices captured turns when the client did not use the meter", async () => {
+    const { authority, ledger, authorityRunId } = toolLoopAuthority("tool-loop-captured-turns");
+
+    const result = await authority.executeToolLoop({
+      clientKey: "llm",
+      operation: "sendWithTools",
+      request: loopRequest,
+      call: async () => ok({
+        output: { done: true },
+        rawText: "{}",
+        ...tokensOnly(12, 3),
+        turns: [tokensOnly(5, 1), tokensOnly(7, 2)],
+      }),
+    });
+
+    expect(result.ok).toBe(true);
+    expect(authority.budget.spent()).toMatchObject({ calls: 2, tokens: 15, usage: "known" });
+    const durable = await ledger.read(authorityRunId);
+    expect(durable.ok).toBe(true);
+    if (durable.ok) expect(durable.value).toMatchObject({ calls: 2, tokens: 15 });
+  });
+
+  it("settles an admitted in-flight turn as unknown when the client throws", async () => {
+    const { authority, ledger, authorityRunId } = toolLoopAuthority("tool-loop-in-flight-throw");
+
+    const result = await authority.executeToolLoop({
+      clientKey: "llm",
+      operation: "sendWithTools",
+      request: loopRequest,
+      call: async (meter) => {
+        await admitAndSettleFirstTwo(meter);
+        throw new Error("client exploded");
+      },
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.kind).toBe("node-crash");
+      if (result.error.kind === "node-crash") {
+        expect(result.error.message).toContain("threw across the Result boundary");
+      }
+    }
+    expect(authority.budget.spent()).toMatchObject({ calls: 2, usage: "unknown" });
+    const durable = await ledger.read(authorityRunId);
+    expect(durable.ok).toBe(true);
+    if (durable.ok) expect(durable.value).toMatchObject({ calls: 2, usage: "unknown" });
+  });
+
+  it("settles unknown before refusing invalid turn usage", async () => {
+    const { authority, ledger, authorityRunId } = toolLoopAuthority("tool-loop-invalid-usage");
+
+    const result = await authority.executeToolLoop({
+      clientKey: "llm",
+      operation: "sendWithTools",
+      request: loopRequest,
+      call: async (meter) => {
+        expect((await meter.admit(0)).ok).toBe(true);
+        const settled = await meter.settle(0, {
+          usage: { tokensIn: 1.5, tokensOut: 0, cacheWriteTokens: 0, cacheReadTokens: 0 },
+          outcome: "success",
+        });
+        return settled.ok ? loopResponse() : err(settled.error);
+      },
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.kind).toBe("node-crash");
+      if (result.error.kind === "node-crash") {
+        expect(result.error.message).toContain("reported invalid token usage");
+      }
+    }
+    expect(authority.budget.spent()).toMatchObject({ calls: 1, usage: "unknown" });
+    const durable = await ledger.read(authorityRunId);
+    expect(durable.ok).toBe(true);
+    if (durable.ok) expect(durable.value).toMatchObject({ calls: 1, usage: "unknown" });
+  });
+
+  it("returns a typed error when a turn is settled without its admission", async () => {
+    const { authority } = toolLoopAuthority("tool-loop-wrong-turn");
+
+    const result = await authority.executeToolLoop({
+      clientKey: "llm",
+      operation: "sendWithTools",
+      request: loopRequest,
+      call: async (meter) => {
+        const settled = await meter.settle(1, { usage: tokensOnly(1, 1), outcome: "success" });
+        return settled.ok ? loopResponse() : err(settled.error);
+      },
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.kind).toBe("node-crash");
+      if (result.error.kind === "node-crash") {
+        expect(result.error.message).toBe("tool loop settled turn 1 without its admission");
+      }
+    }
+  });
 });

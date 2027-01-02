@@ -24,6 +24,8 @@ export const AI_ERROR_KIND = "ai.error.kind";
 export const AI_LLM_COST_USD = "ai.llm.cost_usd";
 export const AI_LLM_COST_PRICED = "ai.llm.cost_priced";
 export const AI_LLM_HAS_THINKING = "ai.llm.has_thinking";
+/** True when a node answered from the Response Cache instead of calling a provider. */
+export const AI_LLM_CACHE_HIT = "ai.llm.cache_hit";
 
 export const AI_GUARDRAIL_PASSED = "ai.guardrail.passed";
 
@@ -88,7 +90,9 @@ export const AI_PROMPT_CACHE_POLICY = "ai.prompt_cache.policy";
 /**
  * False when a call declared a cache policy and the provider reported neither a
  * write nor a read (prefix below the minimum cacheable size, or a volatile byte
- * broke the match). Absent when no policy, or policy `"none"`, was declared.
+ * broke the match). Absent when no policy was declared, policy `"none"`, a
+ * Response Cache hit, or a provider (OpenAI/Azure) that caches automatically and
+ * reports no write figure.
  */
 export const AI_PROMPT_CACHE_EFFECTIVE = "ai.prompt_cache.effective";
 export const GEN_AI_TOOL_NAME = "gen_ai.tool.name";

@@ -7,6 +7,8 @@ Accepted
 2026-08-27
 
 > **Amended 2026-12-30:** a cached read has no single multiplier any more. Each model states its own cached rate in `PRICE_TABLE`: half the input rate for `gpt-4o`, and 0.025x to 0.1x for the Claude models that are served. The 0.1x below is the rate this decision was made with.
+>
+> **Amended 2027-01-02 (#235):** a tool loop is no longer one spend unit settled after completion. Each provider turn is admitted against the ceilings before it runs and settled immediately after, so a `calls` ceiling, a token ceiling or a dollars ceiling stops a runaway loop at the turn that breaches it. Per-turn pricing (`spendOfTurns` / `costBreakdownOfTurns`) applies the long-prompt rate to each turn's own `TokenUsage`; `LlmResponse.turns` carries the split, and an unavailable in-flight turn settles as `unknown` fail-closed.
 
 ## Context
 

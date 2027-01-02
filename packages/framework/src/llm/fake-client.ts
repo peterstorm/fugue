@@ -12,7 +12,7 @@ import type {
   SendWithToolsRequest,
 } from "../types/llm.js";
 import type { TokenUsage } from "../types/token-usage.js";
-import { NO_TOKENS, addUsage, tokensOnly } from "../types/token-usage.js";
+import { NO_TOKENS, addUsage, tokensOnly, totalTokens } from "../types/token-usage.js";
 import type { NodeContext } from "../types/node.js";
 import { ensureToolEffects, ensureToolNames } from "./tools.js";
 import {
@@ -99,6 +99,7 @@ const isThenable = (value: unknown): boolean => {
   try {
     return typeof (value as { then?: unknown }).then === "function";
   } catch {
+    // unread-failure: a throwing then getter is not a thenable
     return false;
   }
 };
@@ -120,6 +121,7 @@ const readHostileField = <T,>(host: object, key: string, fallback: T): T => {
     const value = Reflect.get(host, key);
     return value === undefined ? fallback : (value as T);
   } catch {
+    // unread-failure: a hostile field read falls back to the safe default
     return fallback;
   }
 };
@@ -133,12 +135,14 @@ const signalAborted = (host: object): boolean => {
   try {
     signal = Reflect.get(host, "signal");
   } catch {
+    // unread-failure: an unreadable signal reads as not aborted
     return false;
   }
   if (signal === null || typeof signal !== "object") return false;
   try {
     return Boolean(Reflect.get(signal, "aborted"));
   } catch {
+    // unread-failure: an unreadable aborted flag reads as not aborted
     return false;
   }
 };
@@ -172,13 +176,20 @@ const retriableCrashFor = (nodeId: NodeId): Crash => (message) => ({
 const parseScripted = <O,>(
   schema: z.ZodType<O>,
   payload: () => unknown,
+  nodeId: NodeId,
   crash: Crash,
   labels: { readonly threw: string; readonly serialize: string },
 ): Result<{ readonly output: O; readonly rawText: string }, FrameworkError> => {
   let output: O;
   try {
     const parsed = schema.safeParse(payload());
-    if (!parsed.success) return err(crash(`Schema validation failed: ${parsed.error.message}`));
+    if (!parsed.success) {
+      return err({
+        kind: "llm-output-invalid",
+        nodeId,
+        message: `Schema validation failed: ${parsed.error.message}`,
+      });
+    }
     output = parsed.data as O;
   } catch (error) {
     return err(crash(`FakeLlmClient: ${labels.threw}: ${safeErrorMessage(error)}`));
@@ -235,11 +246,15 @@ export class FakeLlmClient implements LlmClient {
       );
     }
 
-    const parsed = parseScripted(req.schema, () => raw, crash, {
+    const parsed = parseScripted(req.schema, () => raw, nodeId, crash, {
       threw: "schema validation threw",
       serialize: "response is not JSON-serializable",
     });
-    if (!parsed.ok) return parsed;
+    if (!parsed.ok) {
+      return parsed.error.kind === "llm-output-invalid"
+        ? err({ ...parsed.error, usage: tokensOnly(100, 50) })
+        : parsed;
+    }
     return ok({ output: parsed.value.output, ...tokensOnly(100, 50), rawText: parsed.value.rawText });
   }
 
@@ -341,11 +356,18 @@ export class FakeLlmClient implements LlmClient {
       if (turnType === "final") {
         const finalTurn = spec as FakeFinalTurn;
         if (turnThinking !== undefined) lastThinking = turnThinking;
-        const parsed = parseScripted(req.schema, () => finalTurn.content, crash, {
+        const parsed = parseScripted(req.schema, () => finalTurn.content, nodeId, crash, {
           threw: "schema validation threw at final turn",
           serialize: "final content is not JSON-serializable",
         });
-        if (!parsed.ok) return parsed;
+        if (!parsed.ok) {
+          return parsed.error.kind === "llm-output-invalid"
+            ? err({
+                ...parsed.error,
+                ...(totalTokens(accumulated) === 0 ? {} : { usage: accumulated }),
+              })
+            : parsed;
+        }
         return ok({
           output: parsed.value.output,
           ...accumulated,
