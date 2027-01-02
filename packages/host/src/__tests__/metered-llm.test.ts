@@ -181,7 +181,7 @@ describe("metered-llm: no budget (FR-106 passthrough)", () => {
 // a Result: it is a boot/mint-time authoring fault, not a per-call outcome. The
 // host's `meterMintedLlm` converts that throw into a typed `validation` error so
 // a broker-delivered LLM capability fails closed instead of crashing the node —
-// see `node-context-factory.test.ts`. Pin the throw itself here so the two
+// see `node-context-factory-llm.test.ts`. Pin the throw itself here so the two
 // halves of that contract cannot drift apart.
 describe("metered-llm: a malformed pricing model is rejected at construction", () => {
   const malformed: ReadonlyArray<readonly [string, unknown]> = [
