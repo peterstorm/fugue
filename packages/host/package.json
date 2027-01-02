@@ -33,17 +33,17 @@
     "@fuguejs/pg": "workspace:*",
     "@fuguejs/teams-bot": "workspace:*",
     "applicationinsights": "^3.10.0",
-    "hono": "^5.0.3",
+    "hono": "^5.0.5",
     "ioredis": "^6.2.0",
     "jose": "6.3.1",
-    "oracledb": "^26.1.0",
+    "oracledb": "^26.2.0",
     "pg": "^8.23.1",
     "ts-pattern": "^5.9.2",
     "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/bun": "1.5.0",
-    "bullmq": "^6.9.0",
+    "bullmq": "^6.9.2",
     "fast-check": "^5.0.1"
   },
   "publishConfig": {
