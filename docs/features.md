@@ -42,7 +42,7 @@ Fugue is a DAG-shaped, durable runtime for LLM-bearing workflows. This document 
 
 - All edge endpoints reference known nodes
 - No cycles: the graph is acyclic, checked at definition time (including mapped children)
-- Every node with conditional out-edges has exactly one default edge (else-totality)
+- Every node with conditional out-edges has exactly one default edge (else-totality), unless `defineRouter` built it in exhaustive mode: every value of its `z.enum` classifier output schema has a case, and no default edge is allowed
 - An explicit `outputNodeId` is activated on every possible route: every conditional and default branch either contains it or rejoins a path that does
 - No duplicate `(from, to)` edge pairs
 - No edge carries only values its consumer's `inputSchema` refuses (ADR-0117). An edge where *some* values are refused, such as a nullable field into a required one, still loads and is reported by `fugue lint`
@@ -83,6 +83,17 @@ const dag = defineDag({
     // 💥 Missing default edge — what happens when NO predicate matches?
     // DagDefinitionError: node 'router' has conditional out-edges but no default edge
   ],
+});
+
+// ✅ Exhaustive router — every z.enum value has a case; no default is allowed
+const dag = defineRouter({
+  id: "triage",
+  classifier: classifyTriage,   // outputSchema: z.enum(["billing", "support"])
+  exhaustive: true,
+  cases: {
+    billing: { to: billingHandler },
+    support: { to: supportHandler },
+  },
 });
 
 // ❌ CAUGHT AT BOOT: Explicit output bypassed by a route

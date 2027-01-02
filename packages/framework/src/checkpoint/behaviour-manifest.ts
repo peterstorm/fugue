@@ -206,6 +206,7 @@ export const DAG_FIELD_COVERAGE = {
   evalJudges: { tracked: "evalJudges" },
   retryLimits: { excluded: "pacing only" },
   defaultRetryLimit: { excluded: "pacing only" },
+  exhaustiveRouters: { excluded: "routing metadata: the edges and enum schema already prove the cases" },
   provenance: { excluded: "authoring metadata" },
 } as const satisfies Record<Extract<keyof DagDef, string>, FieldCoverage<keyof BehaviourManifest>>;
 

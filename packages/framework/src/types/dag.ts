@@ -226,6 +226,8 @@ export interface DagDefInput<Nodes extends NodesRecord = NodesRecord> {
   readonly retryLimits?: { readonly [K in keyof Nodes]?: number } | undefined;
   /** Retry limit for nodes without a `retryLimits` entry. Defaults to `0` (no retries). */
   readonly defaultRetryLimit?: number | undefined;
+  /** Authoring metadata: nodes whose conditional edges exhaust their classifier's enum values. */
+  readonly exhaustiveRouters?: Readonly<Record<string, readonly string[]>> | undefined;
 }
 
 // DagDef: a validated DagDefInput in array shape, branded so only
@@ -248,6 +250,8 @@ export interface DagDef {
   readonly evalJudges?: readonly EvalJudgeNodeDef[];
   readonly retryLimits?: Readonly<Record<string, number>>;
   readonly defaultRetryLimit?: number;
+  /** Exhaustive router nodes: each key is a node id and each value is its classifier enum values. */
+  readonly exhaustiveRouters?: Readonly<Record<string, readonly string[]>>;
   /** The shape helper that built this DAG, if any. Absent ⇒ raw `defineDag`. */
   readonly provenance?: DagProvenance;
   /** Brand — present only on values that have passed `validateDagShape`. */

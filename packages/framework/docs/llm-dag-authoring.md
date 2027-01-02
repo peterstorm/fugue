@@ -825,7 +825,7 @@ that node's fan-in schema declares a `"$input"` key.
 | `defineSources` | **N parallel source roots → keyed fan-in join → optional assemble.** The most common real shape; the entry roots are source nodes. |
 | `defineFanOut` | One source, N parallel branches, optional join. |
 | `defineDiamond` | One source, N parallel branches, **required** join. |
-| `defineRouter` | Classifier with predicate-driven cases plus a **required** default. |
+| `defineRouter` | Classifier with predicate-driven cases plus a **required** default, or exhaustive `z.enum` cases with no default. |
 | `defineDag` | Anything else — fallback when no shape helper fits. |
 
 Examples for each are in "Common Patterns" below.
@@ -859,7 +859,7 @@ defineDag({
   `DAG_INPUT` is never a `to`, and a `DAG_INPUT` edge is always unconditional.
 - Simple DAGs only need `{ from, to }` (unconditional)
 - Conditional edges need a `when: Predicate<T>` object
-- If any conditional edges leave a node, a `kind: "default"` edge is required (else-totality)
+- If any conditional edges leave a node, a `kind: "default"` edge is required (else-totality), unless the node is an exhaustive router whose cases cover its classifier `z.enum` values
 - `outputNodeId` must be reachable via *unconditional or default* edges only —
   a conditional-only branch is never a valid explicit output (use a join node
   downstream of all branches instead, or omit `outputNodeId` for
@@ -935,7 +935,8 @@ Two kinds of configuration, two homes:
 
 > **Prefer shape helpers over manual `defineDag` whenever a pattern matches.**
 > The helpers enforce the shape at the type level (e.g. `defineRouter` makes
-> the `default` branch *required*, eliminating else-totality errors), and
+> the `default` branch *required*, or in exhaustive mode makes one case per
+> enum value required and a `default` impossible), and
 > they delegate to `defineDag`'s validator so all checks still run.
 >
 > Use raw `defineDag` only when no helper matches your topology.
@@ -1051,6 +1052,25 @@ const dag = defineRouter({
   // descendant — conditional-only branches are unreachable via the
   // unconditional/default edge graph used for output reachability.
 });
+```
+
+When the classifier's output is a `z.enum`, exhaustive mode maps every value
+straight to a target. Every enum value is required in `cases` at the type level
+and at validation; an extra or missing case, a `default`, a predicate on a case,
+or a non-enum classifier is refused.
+
+```ts
+const dag = defineRouter({
+  id: "triage-router",
+  classifier: classifyTriage,   // outputSchema: z.enum(["billing", "support"])
+  exhaustive: true,
+  cases: {
+    billing: { to: billingHandler },
+    support: { to: supportHandler },
+  },
+});
+// 3 nodes, 3 edges: $input→classifier plus one conditional edge per enum value;
+// no default edge is emitted.
 ```
 
 ### Conditional routing — manual `defineDag` form
@@ -1495,7 +1515,7 @@ fetch node should be caught there and converted straight into an
 - [ ] Every `edges[].to` and every non-`DAG_INPUT` `edges[].from` references a key in `nodes`
 - [ ] No duplicate edges (same `from`+`to` pair)
 - [ ] Output node is reachable via unconditional/default edges from roots
-- [ ] If conditional edges leave a node, a `kind: "default"` edge exists (else-totality)
+- [ ] If conditional edges leave a node, a `kind: "default"` edge exists (else-totality), unless the node is an exhaustive router whose cases cover its classifier `z.enum` values
 - [ ] `inputSchema` of downstream nodes matches what upstream produces, including `null` and `undefined` (`fugue lint` checks it)
 - [ ] Roots are **source nodes** (`createSourceNode`, no `inputSchema`); the request is consumed only via `DAG_INPUT` edges (a single `$input` edge for a bare consumer, the `"$input"` key for a fan-in)
 - [ ] A fan-in node's `z.object` keys equal its incoming source ids (including `"$input"` when it has a `DAG_INPUT` edge)

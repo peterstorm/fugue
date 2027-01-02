@@ -72,6 +72,8 @@ export const defineDagFromArray = (input: {
   readonly evalJudges?: readonly EvalJudgeNodeDef[] | undefined;
   readonly retryLimits?: Readonly<Record<string, number>> | undefined;
   readonly defaultRetryLimit?: number | undefined;
+  /** Authoring metadata for routers whose cases cover every classifier enum value. */
+  readonly exhaustiveRouters?: Readonly<Record<string, readonly string[]>> | undefined;
   /** Stamped by shape helpers (defineLinearDag, …); absent for raw array use. */
   readonly provenance?: DagDef["provenance"];
 }): DagDef => {
@@ -98,6 +100,7 @@ export const defineDagFromArray = (input: {
     evalJudges: input.evalJudges,
     retryLimits: input.retryLimits,
     defaultRetryLimit: input.defaultRetryLimit,
+    ...(input.exhaustiveRouters !== undefined ? { exhaustiveRouters: input.exhaustiveRouters } : {}),
   }, input.provenance);
   return orThrow(input.id, result);
 };
