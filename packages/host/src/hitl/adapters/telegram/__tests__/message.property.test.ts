@@ -34,6 +34,23 @@ test("whatever a run says, the message fits, splits no character, and styles onl
   }));
 });
 
+test("the DAG's review text is shown whole, or its cut is stated with the true counts and where the rest and whole output are", async () => {
+  await fc.assert(fc.property(awkwardArb, fc.boolean(), (text, withPage) => {
+    const message = notificationTextOf(reviewNotificationOf({ text }), withPage ? page : undefined);
+    expect(message.text.length).toBeLessThanOrEqual(MESSAGE_CHARS);
+    expect(LONE_SURROGATE.test(message.text)).toBe(LONE_SURROGATE.test(text));
+    for (const { offset, length } of message.entities) expect(offset + length).toBeLessThanOrEqual(message.text.length);
+    const [shown = ""] = styled(message, "pre");
+    expect(text.startsWith(shown)).toBe(true);
+    const where = withPage ? page("run-1") : "GET /runs/run-1/review";
+    if (shown.length < text.length) {
+      expect(message.text).toContain(`Only the first ${shown.length} of ${text.length} characters of the review text are shown. Read the rest and the whole output before you decide: ${where}`);
+    } else {
+      expect(message.text).toContain(`This is the review text the DAG chose. The whole output is at ${where}.`);
+    }
+  }));
+});
+
 test("the output is shown whole, or its cut is stated with the true counts and where the rest is", async () => {
   await fc.assert(fc.property(awkwardArb, fc.boolean(), (output, withPage) => {
     const whole = JSON.stringify(output);

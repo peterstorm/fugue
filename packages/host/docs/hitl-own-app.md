@@ -30,8 +30,11 @@ The log then says `HITL durable run engine enabled (no transport: …)`.
    when its `opening` is: a run that was sent back has another one at the same gate. Each stage of
    the listing reads all its runs at once, so the host pipelines the Redis reads behind one request;
    the reviews are still a plain poll, with no long-poll or event stream.
-2. **Read it** at `GET /runs/:runId/review`, which answers the whole output and what the next step
-   acts as, and is audited. Use the `opening` of this answer from here on.
+2. **Read it** at `GET /runs/:runId/review`, which answers the whole output, the review text the DAG
+   chose when its gate declares `show` (`text`, made once at park and stored with the opening), and
+   what the next step acts as, and is audited. Show `text` when present and keep `output` reachable;
+   a gate without `show` (or whose `show` failed) omits `text`, and its JSON output is the review.
+   Use the `opening` of this answer from here on.
 3. **Send the decision** to `POST /runs/:runId/approve` with the `nodeId` and the `opening`:
 
    ```jsonc

@@ -56,6 +56,8 @@ export type GateReview = {
   readonly openUntil: EpochMs;
   readonly executesAs: ActingPrincipal;
   readonly output: unknown;
+  /** The DAG-chosen review text made once when the gate parked (ADR-0148); absent means JSON is shown. */
+  readonly text?: string;
 };
 
 /** A review that waits for a decision, as a decision names it; its output is not here. */

@@ -1,7 +1,7 @@
 # ADR-0124: A reviewer signs in on a page the host serves
 
 ## Status
-Accepted (2026-12-23). Amended by [0139](0139-every-decision-names-the-review-it-was-made-on.md).
+Accepted (2026-12-23). Amended by [0139](0139-every-decision-names-the-review-it-was-made-on.md). Amended 2027-01-02 (#228): the page shows the DAG's stored review text and keeps the whole output reachable.
 
 ## Context
 
@@ -40,6 +40,15 @@ Option 1. `GET /review?run=<id>` answers one static page. It is there only when 
 - A reason that was typed is lost when the realm refuses to renew the sign-in, because the page must leave to sign in again. When the realm only fails to answer, the page keeps the reason and says that nothing was sent.
 - A run that is rerouted back to the *same* gate has new output under the same `nodeId`. A decision made on the older output was then accepted for the newer one, as with a card in Teams. Since [0139](0139-every-decision-names-the-review-it-was-made-on.md) it is refused.
 - The host bundles the page from its source at boot, which takes about 10 ms.
+
+## Amendment — The page shows the DAG's review text (2027-01-02, #228)
+
+When the review route answers a `text` made by the DAG's `show` at park, the
+page shows that text as the review, says it is the DAG's review text, and keeps
+the whole output in a disclosure below it. Without `text` the page shows the
+output as before. The page still only ever sets text as `textContent`; the text
+is no more trusted than the output. See
+[ADR-0148](0148-a-dag-says-what-the-reviewer-reads.md).
 
 ## Related
 

@@ -55,7 +55,13 @@ export interface RunOptions<P extends FrameworkError = FrameworkError> {
   /** Durable job handle for checkpoint/resume; omitted, an in-memory one (not crash-durable). */
   readonly jobLike?: JobLike<DagPhase, unknown, DagMachineContextPersisted>;
   /** Human-review hook, required when any node declares `humanReview` (ADR-0025). */
-  readonly onHumanReview?: (req: { nodeId: NodeId; output: unknown; prompt: NonEmptyString }) => Promise<HumanReviewOutcome>;
+  readonly onHumanReview?: (req: {
+    nodeId: NodeId;
+    output: unknown;
+    prompt: NonEmptyString;
+    /** The gate's `show`, when its DAG declared one (ADR-0148). */
+    show?: (output: unknown) => string;
+  }) => Promise<HumanReviewOutcome>;
   /**
    * ADR-0060: invoked with the resolved gate's `nodeId` after the post-gate
    * state is durably checkpointed, so a host clears a consumed decision only

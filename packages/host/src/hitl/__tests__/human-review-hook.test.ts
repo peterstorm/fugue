@@ -64,16 +64,26 @@ const HOST_WINDOW = durationOfSeconds(3_600);
 const OPENING = unwrap(parseReviewOpening("opening-1"));
 
 /** A decision store whose operations are individually overridable for the branch under test. */
-const decisionStore = (overrides: Partial<DecisionStorePort> = {}): DecisionStorePort => ({
-  async preparePending() { return ok({ kind: "notification-required", opening: OPENING }); },
-  async markNotified() { return ok(true); },
-  async resolvePending() { return ok({ kind: "not-pending" }); },
-  async getOpening() { return ok(OPENING); },
-  async getDecision() { return ok(null); },
-  async clear() { return ok(undefined); },
-  async close() { return ok("undecided"); },
-  ...overrides,
-});
+const decisionStore = (overrides: Partial<DecisionStorePort> = {}): DecisionStorePort => {
+  let reviewText: { readonly opening: typeof OPENING; readonly text: string } | null = null;
+  return {
+    async preparePending() { return ok({ kind: "notification-required", opening: OPENING }); },
+    async markNotified() { return ok(true); },
+    async resolvePending() { return ok({ kind: "not-pending" }); },
+    async getOpening() { return ok(OPENING); },
+    async getReviewText(_runId, _nodeId, opening) {
+      return ok(reviewText?.opening === opening ? reviewText.text : null);
+    },
+    async putReviewText(_runId, _nodeId, opening, text) {
+      reviewText = { opening, text };
+      return ok(undefined);
+    },
+    async getDecision() { return ok(null); },
+    async clear() { return ok(undefined); },
+    async close() { return ok("undecided"); },
+    ...overrides,
+  };
+};
 
 /**
  * The review hook of run RUN, each test stating only what it varies. By
@@ -223,6 +233,81 @@ describe("makeOnHumanReview", () => {
     expect(await hook(req)).toEqual({ kind: "pending" });
     expect(await hook(req)).toEqual({ kind: "pending" });
     expect(notifyCalls).toBe(2);
+  });
+
+  it("ADR-0148: a show's text is made once at park, stored under the opening, and sent on the notification", async () => {
+    const notifier = notifierSpy();
+    let showCalls = 0;
+    const show = (output: unknown): string => { showCalls += 1; return `Review: ${String((output as { x: number }).x)}`; };
+    const decisions = decisionStore();
+    const hook = hookWith({ decisions, notifier: notifier.port });
+
+    expect(await hook({ ...req, show })).toEqual({ kind: "pending" });
+    expect(notifier.sent[0]?.text).toBe("Review: 1");
+    expect(showCalls).toBe(1);
+    expect(await decisions.getReviewText?.(RUN, NODE, OPENING)).toEqual(ok("Review: 1"));
+    expect(await hook({ ...req, show })).toEqual({ kind: "pending" });
+    expect(showCalls).toBe(1);
+  });
+
+  it("ADR-0148: a retry after a failed notification reuses the stored text and does not run show again", async () => {
+    let showCalls = 0;
+    let notifyCalls = 0;
+    const decisions = decisionStore();
+    const notifier: HumanReviewNotifierPort = {
+      async notify(n) {
+        notifyCalls += 1;
+        if (n.kind === "review") expect(n.text).toBe("Review: 1");
+        return notifyCalls === 1 ? err({ kind: "notification-failed", operation: "notify" }) : ok(undefined);
+      },
+    };
+    const hook = hookWith({ decisions, notifier });
+    const show = (): string => { showCalls += 1; return "Review: 1"; };
+
+    await expect(hook({ ...req, show })).rejects.toThrow("review notification failed");
+    expect(await hook({ ...req, show })).toEqual({ kind: "pending" });
+    expect(showCalls).toBe(1);
+    expect(notifyCalls).toBe(2);
+  });
+
+  it("ADR-0148: a throwing or non-string show falls back to JSON and still parks without storing", async () => {
+    for (const show of [() => { throw new Error("bad template"); }, () => 42 as never]) {
+      let puts = 0;
+      const notifier = notifierSpy();
+      const decisions = decisionStore({ async putReviewText() { puts += 1; return ok(undefined); } });
+      const hook = hookWith({ decisions, notifier: notifier.port });
+
+      expect(await hook({ ...req, show })).toEqual({ kind: "pending" });
+      expect(notifier.sent).toHaveLength(1);
+      expect(notifier.sent[0]?.text).toBeUndefined();
+      expect(notifier.sent[0]?.output).toEqual({ x: 1 });
+      expect(puts).toBe(0);
+    }
+  });
+
+  it("ADR-0148: a store failure on the review text retries the hook and sends no notification", async () => {
+    for (const decisions of [
+      decisionStore({ async getReviewText() { return err({ kind: "redis-unavailable", operation: "GET reviewtext" }); } }),
+      decisionStore({ async putReviewText() { return err({ kind: "redis-unavailable", operation: "SET reviewtext" }); } }),
+    ]) {
+      const notifier = notifierSpy();
+      const hook = hookWith({ decisions, notifier: notifier.port });
+      await expect(hook({ ...req, show: () => "Review" })).rejects.toThrow(/review text (lookup|store) failed/);
+      expect(notifier.sent).toHaveLength(0);
+    }
+  });
+
+  it("ADR-0148: without show no review text is looked up, stored, or sent", async () => {
+    let reads = 0;
+    let writes = 0;
+    const notifier = notifierSpy();
+    const decisions = decisionStore({
+      async getReviewText() { reads += 1; return ok(null); },
+      async putReviewText() { writes += 1; return ok(undefined); },
+    });
+    await hookWith({ decisions, notifier: notifier.port })(req);
+    expect([reads, writes]).toEqual([0, 0]);
+    expect(notifier.sent[0]?.text).toBeUndefined();
   });
 
   it("rejects a blank prompt before it can cross the notifier boundary", async () => {

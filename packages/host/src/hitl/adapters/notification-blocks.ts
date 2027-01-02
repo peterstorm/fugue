@@ -20,8 +20,11 @@ export type NotificationBlock =
   | { readonly kind: "title"; readonly text: string; readonly tone: "normal" | "attention" }
   | { readonly kind: "label"; readonly text: string }
   | { readonly kind: "line"; readonly spans: readonly Span[]; readonly weight: "normal" | "subtle" }
-  /** What is under review, whole: a transport that cuts it says so, and where to read the rest. */
-  | { readonly kind: "output"; readonly runId: RunId; readonly whole: string };
+  /**
+   * What is under review: the DAG's `text` when it gave one, else the JSON
+   * `whole`. The whole output stays reachable through the review route/page.
+   */
+  | { readonly kind: "output"; readonly runId: RunId; readonly whole: string; readonly text?: string };
 
 const line = (...spans: readonly Span[]): NotificationBlock => ({ kind: "line", spans, weight: "normal" });
 const aside = (...spans: readonly Span[]): NotificationBlock => ({ kind: "line", spans, weight: "subtle" });
@@ -65,7 +68,7 @@ const reviewBlocks = (n: ReviewNotification): readonly NotificationBlock[] => [
   aside("DAG ", code(n.dagId), " · node ", code(n.nodeId), " · run ", code(n.runId)),
   line(n.prompt),
   { kind: "label", text: "Output under review:" },
-  { kind: "output", runId: n.runId, whole: renderedOutput(n.output) },
+  { kind: "output", runId: n.runId, whole: renderedOutput(n.output), ...(n.text === undefined ? {} : { text: n.text }) },
   line(describeActingPrincipal(n.executesAs)),
   aside(`If nobody decides within ${spelledDuration(n.openFor)}, the run ends.`),
 ];

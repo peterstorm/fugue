@@ -33,7 +33,7 @@ POST /dags/<id>/run            (HITL DAG)
 
 GET  /reviews                  # every review that waits for a decision you may make
 GET  /runs/<runId>             # poll status: queued|running|suspended|completed|failed|cancelled
-GET  /runs/<runId>/review      # the whole output under review, while suspended
+GET  /runs/<runId>/review      # the review text and whole output, while suspended
 POST /runs/<runId>/approve     # webhook/manual path; body { decision, ... }
 POST /runs/<runId>/cancel      # withdraw a run; empty body or { actedBy }; 200 or 409
 POST /teams/messages           # Bot Framework inbound (button clicks); BF-JWT auth
@@ -70,23 +70,29 @@ Four ways a reviewed run can end without completing:
 An approval can come days after the output was made. If a later step acts on something that may have
 changed since, let that step check it.
 
-A card shows the first 4,000 characters of the output. When it cuts the rest, it
-says so and tells the reviewer where to read the rest: on the
-[review page](#the-review-page) when the host has one, else at
-`GET /runs/:runId/review`. That route answers all of it to anyone who may decide
-the gate (ADR-0123):
+A card shows the first 4,000 characters of what the reviewer reads. A DAG can declare a
+pure `show` from its output to that review text (`withHumanReview(node, { prompt, show })`, ADR-0148);
+without one, the output's indented JSON is shown. The text is made once when the gate parks and
+stored with the review's opening, so every card, the webhook, Telegram, the page and the API show
+the same words even after a deploy changes `show`. When a card shows the DAG's text it says so and
+tells the reviewer where the whole output is. When it cuts the rest, it says so and tells the
+reviewer where to read the rest: on the [review page](#the-review-page) when the host has one,
+else at `GET /runs/:runId/review`. That route answers the stored text (when the DAG gave one) and
+the whole output to anyone who may decide the gate (ADR-0123, ADR-0148):
 
 ```jsonc
 { "ok": true, "runId": "…", "data": { "runId": "…", "dagId": "…", "nodeId": "review",
-  "opening": "…", "prompt": "…", "openUntil": 1798700000000, "executesAs": { /* … */ }, "output": { /* whole */ } } }
+  "opening": "…", "prompt": "…", "openUntil": 1798700000000, "executesAs": { /* … */ },
+  "text": "the DAG's review text", "output": { /* whole */ } } }
 ```
 
-`openUntil` is when the review closes undecided, in milliseconds since 1970. `GET /runs/:runId`
-has it too, in `review`. `data` also has `actsAs`, the acting principal in words. The route needs the same
-bearer credential as the other `/runs` routes, so a browser that follows the card's
-link without one gets 401. Reviewers who only use Teams need the
-[review page](#the-review-page). Without it, keep the gated output within 4,000
-characters of indented JSON, which is longer than its compact form.
+`text` is omitted when the gate has no `show` or its `show` failed; `output` is always the whole
+value from the checkpoint. `openUntil` is when the review closes undecided, in milliseconds since
+1970. `GET /runs/:runId` has it too, in `review`. `data` also has `actsAs`, the acting principal in
+words. The route needs the same bearer credential as the other `/runs` routes, so a browser that
+follows the card's link without one gets 401. Reviewers who only use Teams need the
+[review page](#the-review-page). Without it, keep what the card shows within 4,000 characters: the
+DAG's text when it declares `show`, else the output's indented JSON.
 
 `POST /runs/:runId/approve` body:
 
@@ -144,9 +150,10 @@ constructs a BullMQ queue backend over `REDIS_URL`.
 ## The review page
 
 With `REVIEW_PAGE_CLIENT_ID` set, the host serves a page at
-`<HITL_APPROVAL_BASE_URL>/review?run=<id>`. The reviewer signs in at the realm, reads
-the whole output, and approves or rejects it (ADR-0124). Both transports then link to
-it: the webhook card's Review link, and a Review button on the bot's card.
+`<HITL_APPROVAL_BASE_URL>/review?run=<id>`. The reviewer signs in at the realm, reads the review
+text (or the output when the DAG has no `show`), can open the whole output below it, and approves
+or rejects it (ADR-0124, ADR-0148). Both transports then link to it: the webhook card's Review link,
+and a Review button on the bot's card.
 
 The page calls the `/runs` routes with the reviewer's own token, so the same checks
 and audit records apply. It keeps the token in memory only.
@@ -276,8 +283,9 @@ A team has one review channel: the first one the bot is added to.
 - If the edit fails, the decision stands, the card looks open, the host logs why, and the
   card stays known so a later pass tries again. A click on such a card says that the review
   is over.
-- Text a DAG or a downstream error supplies is escaped for Adaptive Card Markdown: it renders
-  as written, never as a link or formatting (#232).
+- Text a DAG or a downstream error supplies, including the text a gate's `show` returns, is escaped
+  for Adaptive Card Markdown: it renders as written, never as a link or formatting (#232). The review
+  page sets the text as `textContent`, and Telegram sends it as plain text with positional entities.
 - **After upgrading,** a card the old version posted keeps its buttons when it is decided
   outside Teams: the host does not know which message it is.
 - A double-click / double-approval cannot double-run side-effecting nodes — a

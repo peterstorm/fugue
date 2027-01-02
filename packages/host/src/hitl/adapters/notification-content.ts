@@ -4,6 +4,7 @@
  * them in its own envelope and interaction controls. Pure.
  */
 
+import { HUMAN_REVIEW_TEXT_LIMIT } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import type { ReviewNotification, RunNotification } from "../types.js";
 import { notificationBlocksOf, notificationSummaryOf, reviewPath } from "./notification-blocks.js";
@@ -25,7 +26,7 @@ export const cardMessage = (card: unknown): { readonly type: "message"; readonly
   attachments: [{ contentType: ADAPTIVE_CARD_CONTENT_TYPE, content: card }],
 });
 
-const PREVIEW_CHARS = 4000;
+const PREVIEW_CHARS = HUMAN_REVIEW_TEXT_LIMIT;
 
 /** Adaptive Card Markdown syntax characters. Untrusted text is escaped so it renders as written, never as links or formatting (#232). */
 const CARD_MARKDOWN_SPECIAL = /[\\`*_~\[\]<>#|]/g;
@@ -43,25 +44,31 @@ const codeSpanOf = (code: string): string => {
   return `${fence}${pad}${code}${pad}${fence}`;
 };
 
-/** The output's preview and, when it is cut, where to read the rest before deciding. */
+/** The review text's (or output's) preview, how much is cut, and where the whole output is before deciding. */
 const outputElements = (
-  { runId, whole }: Extract<NotificationBlock, { readonly kind: "output" }>,
+  { runId, whole, text }: Extract<NotificationBlock, { readonly kind: "output" }>,
   page: ReviewPageLink | undefined,
 ): readonly unknown[] => {
   const rest = page === undefined ? `GET ${codeSpanOf(reviewPath(runId))}` : "choose Review below";
-  const preview = (text: string): unknown => ({ type: "TextBlock", wrap: true, fontType: "Monospace", text: escapeCardMarkdown(text) });
-  return whole.length <= PREVIEW_CHARS
-    ? [preview(whole)]
-    : [
-        preview(`${whole.slice(0, PREVIEW_CHARS)}\n… (truncated)`),
-        {
-          type: "TextBlock",
-          wrap: true,
-          weight: "Bolder",
-          color: "Warning",
-          text: `Only the first ${PREVIEW_CHARS} of ${whole.length} characters are shown. Read the rest before you decide: ${rest}`,
-        },
-      ];
+  const source = text ?? whole;
+  const preview = (value: string): unknown => ({ type: "TextBlock", wrap: true, fontType: "Monospace", text: escapeCardMarkdown(value) });
+  const cut = source.length > PREVIEW_CHARS;
+  const cutNote = (what: string): string =>
+    `Only the first ${PREVIEW_CHARS} of ${source.length} characters${what} are shown. Read the rest${text === undefined ? "" : " and the whole output"} before you decide: ${rest}`;
+  const notes: unknown[] = [];
+  if (cut) {
+    notes.push({
+      type: "TextBlock",
+      wrap: true,
+      weight: "Bolder",
+      color: "Warning",
+      text: cutNote(text === undefined ? "" : " of the review text"),
+    });
+  } else if (text !== undefined) {
+    notes.push({ type: "TextBlock", wrap: true, isSubtle: true, text: `This is the review text the DAG chose. The whole output is at ${rest}.` });
+  }
+  const shown = cut ? `${source.slice(0, PREVIEW_CHARS)}\n… (truncated)` : source;
+  return [preview(shown), ...notes];
 };
 
 /** A line as a card's Markdown. */

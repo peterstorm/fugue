@@ -49,7 +49,7 @@ const outputUnderReview = (
 
 export interface ReviewReader {
   readonly runStore: Pick<RunStorePort, "get">;
-  readonly decisions: Pick<DecisionStorePort, "getOpening">;
+  readonly decisions: Pick<DecisionStorePort, "getOpening" | "getReviewText">;
   readonly viewRun: (runId: RunId, nowMs: EpochMs) => Promise<Result<RunView | null, HostError>>;
   readonly logger: LogPort | undefined;
   readonly audit: LogPort;
@@ -107,9 +107,14 @@ const answerReview = async (
       ? err(internalInvariantViolated(`run '${runId}' is suspended at '${nodeId}' but its checkpoint is not`, { runId, nodeId }))
       : answerReview(reader, runId, identity, nowMs, view);
   }
+  const text = reader.decisions.getReviewText === undefined ? ok(null) : await reader.decisions.getReviewText(runId, nodeId, opening.value);
+  if (!text.ok) return text;
   return ok({
     outcome: "shown",
-    review: { runId, dagId: view.record.dagId, ...gate, opening: opening.value, executesAs: view.executesAs, output: under.value.output },
+    review: {
+      runId, dagId: view.record.dagId, ...gate, opening: opening.value, executesAs: view.executesAs, output: under.value.output,
+      ...(text.value === null ? {} : { text: text.value }),
+    },
   });
 };
 

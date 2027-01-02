@@ -272,6 +272,19 @@ export interface DecisionStorePort {
    * consumes the decision. Creates nothing.
    */
   getOpening(runId: RunId, nodeId: NodeId): Promise<Result<ReviewOpening | null, HostError>>;
+  /**
+   * The reviewer's text stored for this gate in `opening`, or `null` when none
+   * was stored for that opening (ADR-0148). Creates nothing. Left out by a
+   * store that keeps no reviewer text.
+   */
+  getReviewText?(runId: RunId, nodeId: NodeId, opening: ReviewOpening): Promise<Result<string | null, HostError>>;
+  /**
+   * Store the reviewer's text for this gate in `opening`, only while its pending
+   * marker still names that opening; called before the notification is sent, so
+   * every transport and the review route read the same text even if a later
+   * deploy changes the DAG's `show`. Left out by a store that keeps no text.
+   */
+  putReviewText?(runId: RunId, nodeId: NodeId, opening: ReviewOpening, text: string): Promise<Result<void, HostError>>;
   getDecision(runId: RunId, nodeId: NodeId): Promise<Result<HitlDecision | null, HostError>>;
   clear(runId: RunId, nodeId: NodeId): Promise<Result<void, HostError>>;
   /**
@@ -323,6 +336,8 @@ export interface RunExecutionRequest {
     prompt: string;
     /** The gate's own deadline (ADR-0144). */
     decideWithinMs?: ReviewWindowMs;
+    /** The DAG-declared output-to-text function, when there is one (ADR-0148). */
+    show?: (output: unknown) => string;
   }) => Promise<HumanReviewOutcome>;
   /**
    * ADR-0060: called once the post-gate checkpoint is durable, so a crash

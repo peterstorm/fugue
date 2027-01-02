@@ -1,7 +1,7 @@
 # ADR-0123: A reviewer can read the whole output they approve
 
 ## Status
-Accepted (2026-12-23).
+Accepted (2026-12-23). Amended 2027-01-02 (#228): the route answers the DAG's stored review text beside the whole output.
 
 ## Context
 
@@ -30,6 +30,17 @@ Option 2. The route answers the output whole, with the gate's node, its prompt a
 - Without that page, a DAG whose reviewers use only Teams should still keep its output within the card: 4,000 characters of the output as indented JSON, which is longer than its compact form.
 - Nothing proves that the reviewer read the output before deciding. The audit log shows only whether they fetched it from this route; reading the card leaves no record.
 - The status and the checkpoint are two reads. When the run leaves the gate between them, both are read again: the reader gets the next gate's output, or 409 when none is pending. A record that disagrees with itself is a server fault, never an empty review.
+
+## Amendment — The route answers the review text made at park (2027-01-02, #228)
+
+When a gate declared `show`, the review route returns `text`, the text made once
+when the gate parked and stored with that opening, beside `output`, the whole
+output from the checkpoint. The text is not recomputed here: a deploy that
+changed `show` does not change what an already-open review reads. The response
+still authorizes with `authorizeApproval` before either is read, and the audit
+record names neither the text nor the output. A gate without `show` (or whose
+`show` failed) omits `text` and shows the JSON output as before. See
+[ADR-0148](0148-a-dag-says-what-the-reviewer-reads.md).
 
 ## Related
 

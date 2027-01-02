@@ -31,6 +31,9 @@ p { margin: 0; max-width: 70ch; }
 header { padding: 1.75rem 0 1rem; }
 .origin, .acts-as { color: var(--quiet); font-size: 0.875rem; overflow-wrap: anywhere; }
 .output { flex: 1; padding-bottom: 1.25rem; }
+.output details { margin-top: 0.75rem; }
+.output summary { cursor: pointer; color: var(--quiet); font-size: 0.875rem; }
+.output details pre { margin-top: 0.5rem; }
 pre {
   margin: 0;
   padding: 1rem 1.125rem;

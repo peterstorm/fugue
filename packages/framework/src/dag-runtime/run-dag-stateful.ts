@@ -105,6 +105,8 @@ export interface DagRunOpts<P extends FrameworkError = FrameworkError>
     nodeId: NodeId;
     output: unknown;
     prompt: NonEmptyString;
+    /** The gate's `show`, when its DAG declared one (ADR-0148). */
+    show?: (output: unknown) => string;
   }) => Promise<HumanReviewOutcome>) | undefined;
   /**
    * ADR-0060 effectively-once decision consumption: called with the gate's

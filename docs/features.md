@@ -390,6 +390,7 @@ Any node can declare `humanReview: { prompt: "Review this summary for accuracy" 
 - Retries the hook if it crashes (separate retry budget from the node)
 - Ends the run when nobody decides in time: `decideWithinMs` on the gate, enforced by the host (ADR-0144)
 - Lets a run be withdrawn as `cancelled` (`POST /runs/:runId/cancel`), reports `endedAtMs` and a structured `rejectionReason`, carries optional caller `actedBy` attribution beside the authenticated approver, and pipelines the per-run reads of `GET /reviews` (ADR-0147)
+- Lets a gate declare a pure `show` from its output to the reviewer's text (`withHumanReview(node, { prompt, show })`), made once when the gate parks and stored with its opening, so every transport, the review page and `GET /runs/:runId/review` show the same words while the whole output stays reachable; a throwing `show` falls back to JSON and long text is cut for the card with a note (ADR-0148)
 
 ### What It Catches
 

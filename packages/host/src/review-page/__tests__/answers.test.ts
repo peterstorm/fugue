@@ -37,9 +37,14 @@ describe("reviewOf", () => {
     expect(read(REVIEW)).toEqual({ kind: "shown", review: REVIEW });
   });
 
+  it("the DAG's review text is shown beside the whole output when the host sends it", () => {
+    expect(read({ ...REVIEW, text: "Readable review" })).toEqual({ kind: "shown", review: { ...REVIEW, text: "Readable review" } });
+  });
+
   it.each([
     ...["runId", "dagId", "nodeId", "opening", "prompt", "actsAs"].map((field) => [field, 7] as const),
     ["openUntil", "soon"] as const,
+    ["text", 7] as const,
   ])("an answer whose %s is of another type is not shown", (field, value) => {
     expect(read({ ...REVIEW, [field]: value })).toEqual({ kind: "failed", detail: "The host's answer could not be read." });
   });

@@ -89,6 +89,13 @@ const reviewScreen = (state: OpenReview): readonly Child[] => {
     reasonBox.focus();
   };
   const heading = element("h1", { textContent: review.prompt });
+  const output = review.text === undefined
+    ? [element("pre", { textContent: outputTextOf(review.output) })]
+    : [
+        element("p", { className: "origin", textContent: "The DAG chose this review text. The whole output is below." }),
+        element("pre", { textContent: review.text }),
+        element("details", {}, element("summary", { textContent: "Whole output" }), element("pre", { textContent: outputTextOf(review.output) })),
+      ];
   return [
     element(
       "header",
@@ -97,7 +104,7 @@ const reviewScreen = (state: OpenReview): readonly Child[] => {
       element("p", { className: "origin", textContent: `${review.dagId} · ${review.nodeId}` }),
       element("p", { className: "origin", textContent: `Open until ${new Date(review.openUntil).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" })}` }),
     ),
-    element("section", { className: "output", ariaLabel: "Output under review" }, element("pre", { textContent: outputTextOf(review.output) })),
+    element("section", { className: "output", ariaLabel: "Output under review" }, ...output),
     element(
       "footer",
       {},

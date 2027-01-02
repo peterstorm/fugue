@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Amended 2027-01-02 (#237): LC-2 gains the terminal `cancelled` status and `POST /runs/:runId/cancel` withdraws a run.
+Accepted. Amended 2027-01-02 (#237): LC-2 gains the terminal `cancelled` status and `POST /runs/:runId/cancel` withdraws a run. Amended 2027-01-02 (#228): a gate may declare a pure `show` whose text is made once at park and stored with that review opening.
 
 ## Context
 
@@ -423,6 +423,21 @@ is a conscious decision, not an oversight.
 ## Amendment — A run can be withdrawn (2027-01-02, #237)
 
 LC-2 gains `cancelled`, a terminal status entered from every non-terminal state (`queued`, `running`, `suspended`, `awaiting-reauthorization`, `reauthorized`) and never left; a terminal row still accepts only a byte-equal rewrite. `RunStorePort.cancel` compares the stored metadata bytes, marks the run `cancelled` with the current `updatedAtMs`, removes it from the active index, and answers `cancelled`, `already-cancelled` or `already-ended`; a concurrent worker status write comparing pre-cancel bytes is refused. `HitlRunEnding` gains `cancelled` so custody is released through the run-authority lifecycle. `POST /runs/:runId/cancel` is authorized against the owning team, accepts an empty body or optional `actedBy`, audits one `hitl-cancel` record per attempt, and closes a suspended review card with `ReviewOutcome` `cancelled`. See [ADR 0147](0147-a-run-can-be-withdrawn-and-a-decision-says-who-acted.md).
+
+## Amendment — A reviewer reads the DAG's text, made once at park (2027-01-02, #228)
+
+A `humanReview` gate may declare `show: (output) => string` through `withHumanReview`
+(or `createHumanReviewNode`). The framework passes it on the `onHumanReview` hook
+request. On the first park that opens a gate, the host computes the text once
+and stores it with that review under its opening, before the notification is
+sent; the notification, every transport, the review page and
+`GET /runs/:runId/review` read that same text. A reroute opens a new opening and
+produces a new text; a later deploy changing `show` leaves an open review's words
+unchanged. The whole output stays reachable beside it. A `show` that throws or
+returns a non-string falls back to the JSON output and never fails the park. The
+text lives beside the pending marker and decision in the decision store and is
+deleted with them on clear or close. See
+[ADR 0148](0148-a-dag-says-what-the-reviewer-reads.md).
 
 ## References
 
