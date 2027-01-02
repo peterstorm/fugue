@@ -29,12 +29,14 @@ const EDGE_SCHEMAS: Readonly<Record<string, { readonly compatible: number; reado
   "08-multi-source-join.ts": { compatible: 5, unknown: 0 },
   "09-dag-factory-seams.ts": { compatible: 4, unknown: 0 },
   "10-human-review.ts": { compatible: 3, unknown: 0 },
+  "11-map.ts": { compatible: 3, unknown: 0 },
+  "12-idempotency-key.ts": { compatible: 1, unknown: 0 },
+  "13-llm-tools.ts": { compatible: 1, unknown: 0 },
 };
 
 describe("golden DAG examples", () => {
-  it("ships at least the documented set of examples", () => {
-    // Guards against an empty glob silently passing the suite.
-    expect(exampleFiles.length).toBeGreaterThanOrEqual(9);
+  it("ships exactly the documented set of examples", () => {
+    expect(exampleFiles).toEqual(Object.keys(EDGE_SCHEMAS).sort());
   });
 
   for (const file of exampleFiles) {

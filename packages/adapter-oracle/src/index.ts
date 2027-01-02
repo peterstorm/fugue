@@ -361,7 +361,7 @@ const HEALTH_CHECK_TIMEOUT_MS = 5_000;
  * Run once per new pooled connection to pin a period decimal separator for
  * NUMBER→string conversion, independent of the database's default locale.
  *
- * The prod OISTERTS database defaults to a Danish locale
+ * The production Oracle database defaults to a Danish locale
  * (`NLS_NUMERIC_CHARACTERS = ',.'`), so price columns (e.g. `GET_PACKAGE_INFO`'s
  * `PACK_FEE_PRICE`) came back as `"74,25"` and a period-decimal parser
  * rejected them. The separator is a locale artifact, so the fix belongs at the

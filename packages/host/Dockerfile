@@ -34,7 +34,11 @@ COPY packages/http-auth/package.json packages/http-auth/package.json
 COPY packages/teams-bot/package.json packages/teams-bot/package.json
 COPY packages/xlsx/package.json packages/xlsx/package.json
 COPY packages/examples/package.json packages/examples/package.json
+COPY packages/delegation-client/package.json packages/delegation-client/package.json
 COPY examples/hitl-smoke/package.json examples/hitl-smoke/package.json
+COPY examples/delegated-frontend/package.json examples/delegated-frontend/package.json
+COPY examples/live-e2e/package.json examples/live-e2e/package.json
+COPY examples/observability-smoke/package.json examples/observability-smoke/package.json
 
 # Install dependencies with frozen lockfile for reproducibility
 RUN bun install --frozen-lockfile --production

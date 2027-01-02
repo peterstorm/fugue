@@ -15,14 +15,17 @@ The gate runs these phases in fail-fast order:
 
 1. verify the exact production Bun runtime and the Redis prerequisites;
 2. lint the whole repository against the architecture rules in `.claude/linter/rules/` (see [Static enforcement](#static-enforcement));
-3. run every one of the 12 workspace `typecheck` scripts, then the root script compiler tier;
-4. check relative links in shipped package documentation;
-5. run the root script tests;
-6. run every one of the 12 workspace `test` scripts.
+3. check that every declared runtime dependency of every workspace is imported (`bun run check:dependencies`);
+4. run every workspace's `typecheck` script, then the root script compiler tier;
+5. check relative links in shipped package documentation;
+6. check the identity docs copy against the shipped system (`check:identity-docs`);
+7. check that every documented service listens on loopback (`check:service-exposure`);
+8. run the root script tests;
+9. run every workspace's `test` script.
 
-Workspace package scripts remain the authority for package-specific behavior. In particular, the framework `typecheck` script checks both `src` and the published `bin/fugue.ts` CLI through `tsconfig.bin.json`. The host `typecheck` script also checks the review page and the tests in `src/__tests__`, each through its own `tsconfig.json`.
+Workspace package scripts remain the authority for package-specific behavior. In particular, the framework `typecheck` script checks `src`, the published `bin/fugue.ts` CLI through `tsconfig.bin.json`, and the shipped doc examples through `tsconfig.examples.json`. The host `typecheck` script also checks the review page and the tests in `src/__tests__`, each through its own `tsconfig.json`; the xlsx `typecheck` script also checks its parsing benchmark.
 
-The root `tsconfig.scripts.json` is deliberately narrower than every file under `scripts/`. It covers the verification implementation, all root script tests, and the existing shipped-doc checker. It does not claim to typecheck the unrelated deployment smoke scripts, which have pre-existing type errors outside this verification change.
+The root `tsconfig.scripts.json` checks every root script under `scripts/` — including the deployment and smoke-connect scripts — and all root script tests.
 
 ## Static enforcement
 
@@ -136,25 +139,26 @@ The real Oracle proof is separate: the OpenShift Argo PostSync Job in [`packages
 
 ## CI and release verification
 
-Both [CI](.github/workflows/ci.yml) and [release](.github/workflows/release.yaml) call the same reusable [`verify.yml`](.github/workflows/verify.yml). Its two required jobs are:
+Both [CI](.github/workflows/ci.yml) and [release](.github/workflows/release.yaml) call the same reusable [`verify.yml`](.github/workflows/verify.yml). Its three jobs are:
 
-- **`workspace-gate`** — frozen install, disposable Redis setup, then exactly `bun run verify`;
+- **`static-checks`** — lint, dependency check, typecheck, shipped-doc links, identity docs and service exposure;
+- **`workspace-gate`** — frozen install, disposable Redis setup, verification prerequisites, root script tests, all workspace tests, and the oldest accepted BullMQ/ioredis queue tests;
 - **`original-image-oracle-smoke`** — frozen install and the secret-free Oracle smoke in the original Bun 1.5.0 Alpine image.
 
-A caller succeeds only when both jobs succeed. Release-specific version, tarball, registry, OIDC, and publication logic remains in `release.yaml`; it is not part of the local repository command.
+A caller succeeds only when all three jobs succeed. Release-specific version, tarball, registry, OIDC, and publication logic remains in `release.yaml`; it is not part of the local repository command.
 
 ## Release process
 
-Nine public packages release in lockstep and in dependency order:
+Eleven public packages release in lockstep and in dependency order:
 
-`framework`, `document-source`, `xlsx`, `adapter-fs`, `adapter-ms-graph`, `adapter-pg`, `adapter-oracle` (`@fuguejs/oracle`), `http-auth`, then `host`.
+`framework`, `document-source`, `xlsx`, `adapter-fs`, `adapter-ms-graph`, `adapter-pg`, `adapter-oracle` (`@fuguejs/oracle`), `http-auth`, `delegation-client`, `teams-bot`, then `host`.
 
 ### Safe workflow dry run
 
-Manual workflow dispatch is structurally **dry-run only**. It runs shared verification, checks the expected version in all nine package manifests, packs and validates all nine tarballs, and reports the publication step as skipped.
+Manual workflow dispatch is structurally **dry-run only**. It runs shared verification, checks the expected version in all eleven package manifests, packs and validates all eleven tarballs, and reports the publication step as skipped.
 
 ```bash
-gh workflow run release.yaml --ref <checkout-ref> -f release-tag=v0.5.1
+gh workflow run release.yaml --ref <checkout-ref> -f release-tag=v0.30.0
 ```
 
 `release-tag` supplies the expected version; it is **not** an alternate checkout ref. `--ref` selects the branch or commit whose workflow and source GitHub checks out. Use the version actually present at that checkout.
@@ -165,14 +169,14 @@ Do not create or push a release tag merely to test the workflow. Only an authori
 
 Before an authorized release:
 
-1. keep all nine public `package.json` versions identical to the intended `v<version>` tag;
+1. keep all eleven public `package.json` versions identical to the intended `v<version>` tag;
 2. update the workspace `version` records in `bun.lock` as well — `bun install` does not reliably refresh those records after a package-version-only bump;
 3. run the frozen install and full verification against Bun 1.5.0;
 4. use the dry run to validate GitHub's reusable-workflow graph and every tarball.
 
 `bun pm pack` rewrites `workspace:*` dependencies from lockfile workspace metadata. A stale lockfile can therefore produce valid-looking tarballs pinned to an old sibling version; version 0.1.4 was published with that defect. The release workflow extracts every tarball and refuses stale `@fuguejs/*` pins before any package can publish.
 
-All nine public `@fuguejs/*` packages use npm OIDC trusted publishing with provenance; there is no `NPM_TOKEN`. Each package's `repository.url` must exactly match this GitHub repository, and the npm trusted-publisher configuration must name this owner/repository and workflow file `release.yaml`. A mismatch can surface as the misleading `ENEEDAUTH` error (npm/cli#9088).
+All eleven public `@fuguejs/*` packages use npm OIDC trusted publishing with provenance; there is no `NPM_TOKEN`. Each package's `repository.url` must exactly match this GitHub repository, and the npm trusted-publisher configuration must name this owner/repository and workflow file `release.yaml`. A mismatch can surface as the misleading `ENEEDAUTH` error (npm/cli#9088).
 
 The release runner uses Node 24 because trusted publishing requires npm 11.5.1 or newer. Do not downgrade that npm surface without revalidating OIDC.
 

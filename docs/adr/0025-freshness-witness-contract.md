@@ -211,7 +211,7 @@ instead of duplicating it inside `witness()`.
 
 This is a breaking change to the two self-referential extractor signatures and
 to `witness(...)` (now `ResourceName`, not `string`), taken pre-1.0 while the
-only call sites were the `customer-summary` example app and the framework's own
+only call sites were the customer-summary example app and the framework's own
 tests; no published DAG consumed them.
 
 ## Amendment — paired write extractors and single violation identity (2026-08-24)

@@ -1215,7 +1215,6 @@
           "COPY",
           "binaryData",
           "information_schema",
-          "Idempotency-Key",
           "acorn",
           "performance.now",
           "afterEach"

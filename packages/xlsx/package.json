@@ -14,7 +14,7 @@
   },
   "scripts": {
     "build": "tsc",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.bench.json",
     "test": "bun test --path-ignore-patterns='dist/**'",
     "bench:memory": "bun bench/parse-memory.ts"
   },

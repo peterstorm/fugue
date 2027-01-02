@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parse } from "yaml";
@@ -268,6 +268,7 @@ describe("reusable verification workflow", () => {
     // needs a Redis server (the script tests probe redis-server too).
     expect(phaseRuns("static-checks")).toEqual([
       "bun run lint",
+      "bun run check:dependencies",
       "bun run typecheck",
       "bun run check:docs",
       "bun run check:identity-docs",
@@ -390,6 +391,81 @@ describe("verification workflow callers", () => {
     expect(jobOf(release, "verification").uses).toBe("./.github/workflows/verify.yml");
     expect(jobOf(release, "publish").needs).toBe("verification");
   });
+
+  it("keeps no debug secret-probe workflow", () => {
+    expect(existsSync(resolve(repoRoot, ".github/workflows/secret-probe.yml"))).toBe(false);
+  });
+});
+
+const globPatternOf = (pattern: string): RegExp =>
+  new RegExp(
+    `^${pattern
+      .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+      .replace(/\*\*/g, "__DOUBLE_STAR__")
+      .replace(/\*/g, "[^/]*")
+      .replaceAll("__DOUBLE_STAR__", ".*")}$`,
+  );
+
+const pathCovered = (patterns: readonly string[], path: string): boolean =>
+  patterns.some((pattern) => globPatternOf(pattern).test(path));
+
+const dockerfileCopySources = (): readonly string[] => {
+  const dockerfile = readFileSync(resolve(repoRoot, "packages/host/Dockerfile"), "utf8");
+  return dockerfile.split("\n").flatMap((line) => {
+    const match = /^COPY\s+(.+)$/.exec(line.trim());
+    if (match === null) return [];
+    const tokens = match[1]!.split(/\s+/).filter((token) => !token.startsWith("--"));
+    return tokens.slice(0, -1);
+  });
+};
+
+const buildInputPathOf = (source: string): string => {
+  if (source === "package.json" || source === "bun.lock" || !source.endsWith("/")) return source;
+  return `${source.replace(/\/$/, "")}/src/index.ts`;
+};
+
+describe("host image build workflow", () => {
+  it("runs on pull requests and main and watches every Dockerfile input", () => {
+    const build = workflow("build-host-image.yml");
+    const on = record(build.on, "build-host-image.on");
+    expect(Object.keys(on).sort()).toEqual(["pull_request", "push", "workflow_dispatch"]);
+    const push = record(on.push, "build-host-image.on.push");
+    const pull = record(on.pull_request, "build-host-image.on.pull_request");
+    expect(push.branches).toEqual(["main"]);
+    const pathsOf = (trigger: Record<string, unknown>): readonly string[] =>
+      list(trigger.paths, "build-host-image.paths").map((path, index) =>
+        text(path, `build-host-image.paths[${index}]`),
+      );
+    const pushPaths = pathsOf(push);
+    const pullPaths = pathsOf(pull);
+    expect(pullPaths).toEqual(pushPaths);
+    for (const source of dockerfileCopySources()) {
+      const inputPath = buildInputPathOf(source);
+      expect(pathCovered(pushPaths, inputPath), `workflow paths must cover ${inputPath}`).toBe(true);
+    }
+  });
+
+  it("smokes the built image before optionally pushing, and never pushes from a PR", () => {
+    const job = jobOf(workflow("build-host-image.yml"), "build");
+    const steps = stepsOf(job);
+    const build = namedStep(job, "Build image");
+    const buildWith = record(build.with, "Build image.with");
+    expect(buildWith.push).toBe(false);
+    expect(buildWith.load).toBe(true);
+    const hostSmoke = namedStep(job, "Smoke test host image");
+    const oracleSmoke = namedStep(job, "Smoke test Oracle driver load");
+    const login = namedStep(job, "Log in to GHCR");
+    const push = namedStep(job, "Push image");
+    expect(text(hostSmoke.run, "host smoke")).toContain("http://127.0.0.1:3000/health");
+    expect(text(oracleSmoke.run, "oracle smoke")).toContain("createOracleAdapter");
+    expect(login.if).toBe("github.event_name != 'pull_request'");
+    expect(push.if).toBe("github.event_name != 'pull_request'");
+    expect(steps.indexOf(build)).toBeLessThan(steps.indexOf(hostSmoke));
+    expect(steps.indexOf(hostSmoke)).toBeLessThan(steps.indexOf(oracleSmoke));
+    expect(steps.indexOf(oracleSmoke)).toBeLessThan(steps.indexOf(login));
+    expect(steps.indexOf(login)).toBeLessThan(steps.indexOf(push));
+    expect(text(push.run, "Push image.run")).toContain("docker push");
+  });
 });
 
 describe("release dry-run and artifact gates", () => {
@@ -407,7 +483,7 @@ describe("release dry-run and artifact gates", () => {
   it("validates every tarball before the separate push-tag-only publish step", () => {
     const release = workflow("release.yaml");
     expect(record(release.env, "release.env").PACKAGES).toBe(
-      "framework document-source xlsx adapter-fs adapter-ms-graph adapter-pg adapter-oracle http-auth host",
+      "framework document-source xlsx adapter-fs adapter-ms-graph adapter-pg adapter-oracle http-auth delegation-client teams-bot host",
     );
     const publishJob = jobOf(release, "publish");
     const steps = stepsOf(publishJob);
@@ -424,6 +500,24 @@ describe("release dry-run and artifact gates", () => {
     expect(text(publish.run, "publish.run")).toContain("npm view");
     expect(text(publish.run, "publish.run")).toContain("npm publish");
     expect(text(publish.run, "publish.run")).not.toContain("bun pm pack");
+  });
+
+  it("keeps every published package in lockstep and listed in the release set", () => {
+    const hostVersion = text(jsonMapping("packages/host/package.json").version, "host version");
+    const published = workspaceManifests()
+      .filter((path) => path.startsWith("packages/"))
+      .map((path) => ({ path, manifest: jsonMapping(path) }))
+      .filter(({ manifest }) => manifest.private !== true);
+    expect(published.length).toBe(11);
+    for (const { path, manifest } of published) {
+      expect(text(manifest.version, `${path} version`)).toBe(hostVersion);
+    }
+    const releasePackages = text(
+      record(workflow("release.yaml").env, "release.env").PACKAGES,
+      "release PACKAGES",
+    ).split(" ");
+    const publicDirectories = published.map(({ path }) => dirname(path).replace(/^packages\//, ""));
+    expect(releasePackages.toSorted()).toEqual(publicDirectories.toSorted());
   });
 
   it("contains no blanket verification waiver or test-budget override", () => {

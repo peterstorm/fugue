@@ -46,10 +46,13 @@ const draftRefund = createTransformNode({
 
 // The gate: the run suspends after this node and the reviewer sees `draftRefund`'s
 // output (the refund proposal). On approve, the DAG completes with that output.
+// The deadline ends the review and the run if nobody decides within four hours;
+// without it the host's `HITL_RUN_TTL_SEC` applies.
 const review = createHumanReviewNode({
   id: "review",
   schema: RefundSchema,
   prompt: "Approve this refund before it is issued? Check the amount and order id.",
+  decideWithinMs: 4 * 60 * 60 * 1000,
 });
 
 const dag = defineLinearDag({
@@ -60,7 +63,7 @@ const dag = defineLinearDag({
 const registration: DagRegistration = {
   dag,
   inputSchema: InputSchema,
-  meta: { description: "Refund pipeline that pauses for human approval (ADR-0060 gate).", version: "1.0.0" },
+  meta: { description: "Refund pipeline that pauses for human approval (ADR-0060 gate) with a four-hour review deadline.", version: "1.0.0" },
 };
 
 export default registration;

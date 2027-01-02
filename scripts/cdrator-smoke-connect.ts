@@ -37,7 +37,7 @@
  */
 import { parseHostConfig, type HostConfig } from "../packages/host/src/domain/config.ts";
 import { buildCdratorCapability } from "../packages/host/src/adapters/cdrator-capability.ts";
-import type { FetchLike, FetchResponseLike } from "@fuguejs/http-auth";
+import type { FetchLike, FetchResponseLike } from "../packages/http-auth/src/index.ts";
 
 /** Diagnostic line → STDERR (standalone script; never carries credentials). */
 const note = (msg: string): void => {
@@ -58,7 +58,7 @@ type RecordedCall = { url: string; method: string; headers: Record<string, strin
 const recordingFetch = (): { fetch: FetchLike; calls: RecordedCall[] } => {
   const calls: RecordedCall[] = [];
   const fetch: FetchLike = async (url, init): Promise<FetchResponseLike> => {
-    calls.push({ url, method: init.method, headers: { ...init.headers }, body: init.body });
+    calls.push({ url, method: init.method, headers: { ...init.headers }, body: init.body ?? "" });
     return {
       ok: true,
       status: 200,
@@ -176,7 +176,9 @@ async function main(): Promise<void> {
     console.error(`❌  CDRator smoke-connect FAILED: ${e instanceof Error ? e.message : String(e)}`);
     process.exit(1);
   } finally {
-    await handle.close?.().catch(() => {});
+    await handle.close?.().catch((closeError: unknown) => {
+      note(`   close failed: ${closeError instanceof Error ? closeError.message : String(closeError)}`);
+    });
   }
 }
 

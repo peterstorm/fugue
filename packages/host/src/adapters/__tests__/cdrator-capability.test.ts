@@ -53,8 +53,8 @@ const baseEnv = {
 
 const cdratorEnv = {
   ...baseEnv,
-  CDRATOR_URL: "https://rator1.ibt.oister.dk/rest-api-core",
-  CDRATOR_AUTH_URL: "https://rator1.ibt.oister.dk/rest-api-auth",
+  CDRATOR_URL: "https://api.example.com/rest-api-core",
+  CDRATOR_AUTH_URL: "https://api.example.com/rest-api-auth",
   CDRATOR_BRAND_KEY: "oister",
   CDRATOR_USERNAME: "operator",
   CDRATOR_PASSWORD: "s3cret",
@@ -132,7 +132,7 @@ describe("buildCdratorCapability — outbound request shape (FR-060/NFR-010)", (
     expect(calls).toHaveLength(1);
     const mint = calls[0]!;
     // The token endpoint URL is CDRATOR_AUTH_URL (not the core base URL).
-    expect(mint.url).toBe("https://rator1.ibt.oister.dk/rest-api-auth");
+    expect(mint.url).toBe("https://api.example.com/rest-api-auth");
     expect(mint.method).toBe("POST");
 
     const fields = formFields(mint.body);
@@ -151,8 +151,8 @@ describe("buildCdratorCapability — outbound request shape (FR-060/NFR-010)", (
     // flavour must reproduce exactly that shape.
     const config = parseOk({
       ...baseEnv,
-      CDRATOR_URL: "https://rator1.ibt.oister.dk/rest-api-core/api",
-      CDRATOR_AUTH_URL: "https://rator1.ibt.oister.dk/rest-api-auth/oauth/token",
+      CDRATOR_URL: "https://api.example.com/rest-api-core/api",
+      CDRATOR_AUTH_URL: "https://api.example.com/rest-api-auth/oauth/token",
       CDRATOR_BRAND_KEY: "oister",
       CDRATOR_GRANT_TYPE: "client_credentials",
       CDRATOR_CLIENT_ID: "toolbox",
@@ -166,7 +166,7 @@ describe("buildCdratorCapability — outbound request shape (FR-060/NFR-010)", (
 
     expect(calls).toHaveLength(1);
     const mint = calls[0]!;
-    expect(mint.url).toBe("https://rator1.ibt.oister.dk/rest-api-auth/oauth/token");
+    expect(mint.url).toBe("https://api.example.com/rest-api-auth/oauth/token");
     const fields = formFields(mint.body);
     expect(fields.grant_type).toBe("client_credentials");
     expect(fields.brand_key).toBe("oister");
@@ -192,7 +192,7 @@ describe("buildCdratorCapability — outbound request shape (FR-060/NFR-010)", (
     // calls[0] = token mint; calls[1] = the data request.
     expect(calls).toHaveLength(2);
     const dataReq = calls[1]!;
-    expect(dataReq.url).toBe("https://rator1.ibt.oister.dk/rest-api-core/customers/123");
+    expect(dataReq.url).toBe("https://api.example.com/rest-api-core/customers/123");
     // The minted bearer token is injected (NFR-010 path: token only on the header).
     expect(dataReq.headers.Authorization).toBe("Bearer minted-token");
     // The static defaults reach the data request. The brand-key header is
@@ -290,7 +290,7 @@ describe("buildCdratorCapability — 401 retry through the real wired token prov
 
 describe("HostConfigSchema — CDRATOR_* validation (FR-060/NFR-010)", () => {
   it("rejects CDRATOR_URL without the required operator credentials", () => {
-    const result = parseHostConfig({ ...baseEnv, CDRATOR_URL: "https://rator1.ibt.oister.dk/rest-api-core" });
+    const result = parseHostConfig({ ...baseEnv, CDRATOR_URL: "https://api.example.com/rest-api-core" });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.kind).toBe("config-invalid");
@@ -301,7 +301,7 @@ describe("HostConfigSchema — CDRATOR_* validation (FR-060/NFR-010)", () => {
   });
 
   it("rejects an http CDRATOR_AUTH_URL (the operator password is POSTed there)", () => {
-    const result = parseHostConfig({ ...cdratorEnv, CDRATOR_AUTH_URL: "http://rator1.ibt.oister.dk/rest-api-auth" });
+    const result = parseHostConfig({ ...cdratorEnv, CDRATOR_AUTH_URL: "http://api.example.com/rest-api-auth" });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.kind).toBe("config-invalid");
@@ -328,7 +328,7 @@ describe("HostConfigSchema — CDRATOR_* validation (FR-060/NFR-010)", () => {
   });
 
   it("rejects an http CDRATOR_URL (the minted bearer token is sent here on every request)", () => {
-    const result = parseHostConfig({ ...cdratorEnv, CDRATOR_URL: "http://rator1.ibt.oister.dk/rest-api-core" });
+    const result = parseHostConfig({ ...cdratorEnv, CDRATOR_URL: "http://api.example.com/rest-api-core" });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.kind).toBe("config-invalid");
@@ -356,8 +356,8 @@ describe("HostConfigSchema — CDRATOR_* validation (FR-060/NFR-010)", () => {
 
   const ccEnv = {
     ...baseEnv,
-    CDRATOR_URL: "https://rator1.ibt.oister.dk/rest-api-core/api",
-    CDRATOR_AUTH_URL: "https://rator1.ibt.oister.dk/rest-api-auth/oauth/token",
+    CDRATOR_URL: "https://api.example.com/rest-api-core/api",
+    CDRATOR_AUTH_URL: "https://api.example.com/rest-api-auth/oauth/token",
     CDRATOR_BRAND_KEY: "oister",
     CDRATOR_GRANT_TYPE: "client_credentials",
     CDRATOR_CLIENT_ID: "toolbox",
