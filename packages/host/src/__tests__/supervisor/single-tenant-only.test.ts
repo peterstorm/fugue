@@ -9,6 +9,11 @@ describe("the multi-tenant supervisor", () => {
       { HITL_TELEGRAM_BOT_TOKEN: "123:AAsecret", HITL_TELEGRAM_CHATS: '{"sales": 42}', HITL_TELEGRAM_APPROVERS: '{"7": ["sales"]}' },
       "HITL_TELEGRAM_BOT_TOKEN: reviews in Telegram work on a single-tenant host only",
     ],
+    [
+      "CLI LLM provider",
+      { LLM_PROVIDER: "cli", CLI_LLM_DEFAULT_BACKEND: "claude" },
+      "LLM_PROVIDER: LLM_PROVIDER='cli' works on a single-tenant host only",
+    ],
   ])("refuses to boot with %s, naming the setting", async (_what, settings, refusal) => {
     const supervisor = Bun.spawn([process.execPath, `${import.meta.dir}/../../main-supervisor.ts`], {
       env: {

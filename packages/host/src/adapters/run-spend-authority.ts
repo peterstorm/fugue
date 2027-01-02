@@ -28,8 +28,10 @@ import type {
 } from "@fuguejs/framework";
 import {
   DEFAULT_CACHE_TTL,
+  NO_SPEND,
   NO_TOKENS,
   PersistedFrameworkErrorSchema,
+  addSpend,
   err,
   formatBreach,
   isPricedModel,
@@ -40,6 +42,9 @@ import {
   spendOfCall,
   spendOfTurns,
   spendOfUnknownCall,
+  totalTokens,
+  unknownUsageCall,
+  unpricedCall,
   usageOfError,
   isObjectLike,
   readOwnDataProperty,
@@ -297,6 +302,34 @@ export const releaseAuthorityReservation = (
   return state;
 };
 
+type ResolvedPricing = Readonly<{
+  readonly model: string;
+  readonly forcedUnpriced: boolean;
+}>;
+
+const spendForResolvedPricing = (
+  pricing: ResolvedPricing,
+  settledUsage: SettledUsage,
+  turns: readonly TokenUsage[] | undefined,
+  writeTtl: CacheTtl,
+): Spend => {
+  if (pricing.forcedUnpriced) {
+    if (settledUsage.kind === "unknown") {
+      return unknownUsageCall(unpricedCall(0, pricing.model).usd);
+    }
+    return turns !== undefined && turns.length > 0
+      ? turns.reduce<Spend>(
+          (sum, turnUsage) => addSpend(sum, unpricedCall(totalTokens(turnUsage), pricing.model)),
+          NO_SPEND,
+        )
+      : unpricedCall(totalTokens(settledUsage.usage), pricing.model);
+  }
+  if (settledUsage.kind === "unknown") return spendOfUnknownCall(pricing.model);
+  return turns !== undefined && turns.length > 0
+    ? spendOfTurns(pricing.model, turns, writeTtl)
+    : spendOfCall(pricing.model, settledUsage.usage, writeTtl);
+};
+
 export const createRunSpendAuthority = (
   deps: RunSpendAuthorityDeps,
 ): RunSpendAuthority => {
@@ -342,16 +375,16 @@ export const createRunSpendAuthority = (
   const gate = (
     request: MeteredRequestBase,
     clientKey: Capability,
-    effectiveModel: string,
+    pricing: ResolvedPricing,
   ): Result<() => void, FrameworkError> => {
     const decision = admitCandidate(
       meter,
       runId,
       reservation,
       limits,
-      isPricedModel(effectiveModel)
-        ? { kind: "priced", model: effectiveModel }
-        : { kind: "unpriced", model: effectiveModel },
+      !pricing.forcedUnpriced && isPricedModel(pricing.model)
+        ? { kind: "priced", model: pricing.model }
+        : { kind: "unpriced", model: pricing.model },
     );
     if (decision.kind === "refuse") {
       return err(refusal(
@@ -410,24 +443,20 @@ export const createRunSpendAuthority = (
     req: MeteredRequestBase,
     clientKey: Capability,
     operation: MeteredLlmOperation,
-    effectiveModel: string,
+    pricing: ResolvedPricing,
     settledUsage: SettledUsage,
     turns: readonly TokenUsage[] | undefined,
     turn: number | undefined,
   ): Spend => {
     const writeTtl = writeTtlOf(req.cache);
-    const call = settledUsage.kind === "known"
-      ? turns !== undefined && turns.length > 0
-        ? spendOfTurns(effectiveModel, turns, writeTtl)
-        : spendOfCall(effectiveModel, settledUsage.usage, writeTtl)
-      : spendOfUnknownCall(effectiveModel);
+    const call = spendForResolvedPricing(pricing, settledUsage, turns, writeTtl);
     reservation = learnObservedCall(reservation, call);
     meter = accumulate(meter, runId, call);
     logWithoutThrowing(logger, "info", "llm.metered", {
       ...attribution(req.nodeId, clientKey),
       operation,
       requestedModel: req.model,
-      effectiveModel,
+      effectiveModel: pricing.model,
       ...(turn === undefined ? {} : { turn }),
       ...(settledUsage.kind === "known"
         ? settledUsage.usage
@@ -443,14 +472,14 @@ export const createRunSpendAuthority = (
     req: MeteredRequestBase,
     clientKey: Capability,
     operation: MeteredLlmOperation,
-    effectiveModel: string,
+    pricing: ResolvedPricing,
     settledUsage: SettledUsage,
     turns: readonly TokenUsage[] | undefined,
     turn: number | undefined,
     providerOutcome: "success" | FrameworkError["kind"],
     releaseReservationForCall: () => void,
   ): Promise<Result<void, FrameworkError>> => {
-    const settledCall = record(req, clientKey, operation, effectiveModel, settledUsage, turns, turn);
+    const settledCall = record(req, clientKey, operation, pricing, settledUsage, turns, turn);
     releaseReservationForCall();
     if (providerOutcome !== "success") {
       // Provider outcome is authoritative evidence even when the subsequent
@@ -487,7 +516,7 @@ export const createRunSpendAuthority = (
     req: MeteredRequest<O>,
     clientKey: Capability,
     operation: MeteredLlmOperation,
-    effectiveModel: string,
+    pricing: ResolvedPricing,
     rawResult: unknown,
     releaseReservationForCall: () => void,
   ): Promise<Result<LlmResponse<O>, FrameworkError>> => {
@@ -497,7 +526,7 @@ export const createRunSpendAuthority = (
       req,
       clientKey,
       operation,
-      effectiveModel,
+      pricing,
       usage,
       turns,
       undefined,
@@ -507,12 +536,17 @@ export const createRunSpendAuthority = (
     return persisted.ok ? result : persisted;
   };
 
-  const effectiveModelOf = (
+  const resolvePricingOf = (
     request: MeteredRequestBase,
     clientKey: Capability,
     pricingModel: LlmPricingModel,
-  ): Result<string, FrameworkError> => {
-    if (pricingModel.kind === "request") return ok(request.model);
+  ): Result<ResolvedPricing, FrameworkError> => {
+    if (pricingModel.kind === "request") {
+      return ok({ model: request.model, forcedUnpriced: false });
+    }
+    if (pricingModel.kind === "unpriced") {
+      return ok({ model: request.model, forcedUnpriced: true });
+    }
     if (request.model !== pricingModel.model) {
       return err({
         kind: "validation",
@@ -522,7 +556,7 @@ export const createRunSpendAuthority = (
           `but the request named '${request.model}'`,
       });
     }
-    return ok(pricingModel.model);
+    return ok({ model: pricingModel.model, forcedUnpriced: false });
   };
 
   const execute = async <O>({
@@ -532,10 +566,10 @@ export const createRunSpendAuthority = (
     request,
     call,
   }: RunSpendExecution<O>): Promise<Result<LlmResponse<O>, FrameworkError>> => {
-    const effective = effectiveModelOf(request, clientKey, pricingModel);
-    if (!effective.ok) return effective;
-    const effectiveModel = effective.value;
-    const admission = gate(request, clientKey, effectiveModel);
+    const resolved = resolvePricingOf(request, clientKey, pricingModel);
+    if (!resolved.ok) return resolved;
+    const pricing = resolved.value;
+    const admission = gate(request, clientKey, pricing);
     if (!admission.ok) return admission;
     const release = admission.value;
     try {
@@ -556,7 +590,7 @@ export const createRunSpendAuthority = (
         request,
         clientKey,
         operation,
-        effectiveModel,
+        pricing,
         result,
         release,
       );
@@ -571,10 +605,10 @@ export const createRunSpendAuthority = (
     request,
     call,
   }: RunSpendToolLoopExecution<O>): Promise<Result<LlmResponse<O>, FrameworkError>> => {
-    const effective = effectiveModelOf(request, clientKey, pricingModel);
-    if (!effective.ok) return effective;
-    const effectiveModel = effective.value;
-    const admission = gate(request, clientKey, effectiveModel);
+    const resolved = resolvePricingOf(request, clientKey, pricingModel);
+    if (!resolved.ok) return resolved;
+    const pricing = resolved.value;
+    const admission = gate(request, clientKey, pricing);
     if (!admission.ok) return admission;
     let activeRelease: { readonly turn: number; readonly release: () => void } | undefined = {
       turn: 0,
@@ -593,7 +627,7 @@ export const createRunSpendAuthority = (
             message: `tool loop admitted turn ${turn} before turn ${activeRelease.turn} settled`,
           });
         }
-        const admitted = gate(request, clientKey, effectiveModel);
+        const admitted = gate(request, clientKey, pricing);
         if (!admitted.ok) return err(admitted.error);
         activeRelease = { turn, release: admitted.value };
         return ok(undefined);
@@ -623,7 +657,7 @@ export const createRunSpendAuthority = (
               request,
               clientKey,
               "sendWithTools",
-              effectiveModel,
+              pricing,
               { kind: "unknown" },
               undefined,
               turn,
@@ -643,7 +677,7 @@ export const createRunSpendAuthority = (
           request,
           clientKey,
           "sendWithTools",
-          effectiveModel,
+          pricing,
           usage === undefined ? { kind: "unknown" } : { kind: "known", usage },
           undefined,
           turn,
@@ -678,7 +712,7 @@ export const createRunSpendAuthority = (
           request,
           clientKey,
           "sendWithTools",
-          effectiveModel,
+          pricing,
           { kind: "unknown" },
           undefined,
           pending.turn,
@@ -703,7 +737,7 @@ export const createRunSpendAuthority = (
         request,
         clientKey,
         "sendWithTools",
-        effectiveModel,
+        pricing,
         final.usage,
         final.turns,
         undefined,

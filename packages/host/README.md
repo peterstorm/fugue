@@ -229,7 +229,7 @@ All configuration is via environment variables, validated at startup with Zod. T
 
 | Variable | Required when | Description |
 |----------|--------------|-------------|
-| `LLM_PROVIDER` | Always (default: `anthropic`) | `anthropic`, `openai`, `azure`, `none` (no LLM calls; clear non-retriable error if one is made), or `stub` (deterministic schema-valid answer, zero tokens; local harnesses only) |
+| `LLM_PROVIDER` | Always (default: `anthropic`) | `anthropic`, `openai`, `azure`, `cli` (local `claude`, `agy`, or `pi` subprocesses; single-tenant hosts only, `sendStructured` only), `none` (no LLM calls; clear non-retriable error if one is made), or `stub` (deterministic schema-valid answer, zero tokens; local harnesses only) |
 | `ANTHROPIC_API_KEY` | `LLM_PROVIDER=anthropic` | Team's Anthropic API key |
 | `OPENAI_API_KEY` | `LLM_PROVIDER=openai` | Team's OpenAI API key |
 | `AZURE_OPENAI_ENDPOINT` | `LLM_PROVIDER=azure` | Team's Azure endpoint URL |
@@ -237,6 +237,9 @@ All configuration is via environment variables, validated at startup with Zod. T
 | `AZURE_OPENAI_DEPLOYMENT` | `LLM_PROVIDER=azure` | Team's arbitrary Azure deployment name, used for routing |
 | `AZURE_OPENAI_MODEL` | `LLM_PROVIDER=azure` | Underlying model SKU used for pricing and the per-node model contract (for example `gpt-4o-mini`) |
 | `AZURE_OPENAI_API_VERSION` | No (default: `2025-03-01-preview`) | Azure API version |
+| `CLI_LLM_DEFAULT_BACKEND` | `LLM_PROVIDER=cli` | Default CLI backend for unprefixed node models (`claude`, `agy`, or `pi`) |
+| `CLI_LLM_FALLBACK` | No | Comma-separated explicit fallback CLI targets (up to 8), using `claude:<model>`, `agy:<model>`, or `pi:[<provider>/]<model>[:<thinking>]` |
+| `CLI_LLM_TIMEOUT_MS` | No (default: `120000`) | Per-attempt CLI subprocess timeout in milliseconds (`1000`–`600000`) |
 
 ### Optional
 
@@ -466,6 +469,7 @@ Different nodes in the same DAG can use different models. The `model` string is 
 | **OpenAI** | Per-node `model` sent directly. Teams use any model their key has access to: `gpt-4o`, `gpt-4o-mini`, `o4-mini`, etc. |
 | **Anthropic** | Per-node `model` is sent directly. USD-budgeted DAGs must use a model present in the framework pricing authority, such as `claude-sonnet-4-20250514` or `claude-haiku-4-20250514`; unpriced aliases fail closed. |
 | **Azure** | `AZURE_OPENAI_DEPLOYMENT` is the routing alias; `AZURE_OPENAI_MODEL` is the underlying fixed pricing SKU. A per-node model that differs from the SKU is rejected before egress. Deploy multiple host instances for multiple Azure models. |
+| **CLI (`cli`)** | Single-tenant hosts only, `sendStructured` only (`sendWithTools` and `temperature` are refused). Per-node `model` accepts `claude:<model>`, `agy:<model>`, or `pi:[<provider>/]<model>[:<thinking>]`; an unprefixed `model` routes to `CLI_LLM_DEFAULT_BACKEND`. Optional `CLI_LLM_FALLBACK` lists up to 8 explicit fallback targets. `claude` enforces schemas via `--json-schema`, while `agy` and `pi` enforce schemas via prompt instructions and Zod validation. Bound as `unpriced`, so USD-budgeted DAGs fail closed (use token/call ceilings instead). |
 
 ---
 

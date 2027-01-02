@@ -1,6 +1,7 @@
 export type {
   CacheTtl,
   ConversationCachePolicy,
+  GenAiProvider,
   LlmClient,
   LlmModelId,
   LlmPricingModel,
@@ -24,12 +25,16 @@ export {
   planPromptCache,
   planRequestsCaching,
   plannedBreakpointCount,
+  providerReportsPromptCache,
 } from "./prompt-cache.js";
 export type { ToolDefInput } from "./tools.js";
 export { assertValidToolName, ensureToolEffects, ensureToolNames, tool, toolName } from "./tools.js";
 export type { ToolCall, ToolDispatchResult } from "./tool-dispatch.js";
 export { dispatchToolCallsWithSpans } from "./tool-dispatch.js";
 export type { ToolLoopProvider, ToolTurnOptions } from "./tool-use-loop.js";
+export { parseFinalAnswer, validateFinalAnswer } from "./tool-use-loop.js";
+export { appendSchemaInstruction } from "./schema-instruction.js";
+export { schemaConstructionError, validateTemperature, validateThinking } from "./llm-errors.js";
 export type { ToolLoopTurnMeter, ToolLoopTurnOutcome } from "./tool-turn-meter.js";
 export { toolLoopTurnMeterOf, withToolLoopTurnMeter } from "./tool-turn-meter.js";
 export {
@@ -71,4 +76,4 @@ export {
   PRICE_TABLE,
 } from "./cost.js";
 export type { CostRates, TokenRates } from "./cost.js";
-export { zodToJsonSchema } from "./zod-schema.js";
+export { zodToJsonSchema, zodToWrittenSchema } from "./zod-schema.js";

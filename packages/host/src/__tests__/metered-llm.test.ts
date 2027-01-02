@@ -189,6 +189,7 @@ describe("metered-llm: a malformed pricing model is rejected at construction", (
     ["fixed without a model", { kind: "fixed" }],
     ["fixed with an empty model", { kind: "fixed", model: "" }],
     ["request with an extra own key", { kind: "request", model: PRICED_MODEL }],
+    ["unpriced with an extra own key", { kind: "unpriced", model: PRICED_MODEL }],
     ["fixed with an extra own key", { kind: "fixed", model: PRICED_MODEL, extra: 1 }],
     ["a non-object", "request"],
     ["null", null],
@@ -1260,6 +1261,24 @@ describe("metered-llm: an unpriced model fails closed under a dollar ceiling (FR
     for (let i = 0; i < 5; i += 1) {
       expect((await metered.sendStructured(structuredReq(nodeA))).ok).toBe(true);
     }
+  });
+
+  it("treats pricingModel { kind: 'unpriced' } as unpriced even when req.model is in PRICE_TABLE", async () => {
+    const { inner, calls } = fakeInner(10, 5);
+    const { logger } = collectLogs();
+    const metered = createMeteredLlmClient(
+      inner,
+      "llm",
+      createTestAuthority({ limits: usdBudget(100), logger }),
+      { kind: "unpriced" },
+    );
+
+    const refused = await metered.sendStructured({ ...structuredReq(nodeA), model: PRICED_MODEL });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok && refused.error.kind === "llm-budget-exceeded") {
+      expect(refused.error.cause.kind).toBe("unpriced");
+    }
+    expect(calls).toHaveLength(0);
   });
 });
 

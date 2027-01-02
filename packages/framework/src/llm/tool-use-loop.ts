@@ -311,6 +311,46 @@ type NodeCrash = Extract<FrameworkError, { kind: "node-crash" }>;
 type LlmOutputInvalid = Extract<FrameworkError, { kind: "llm-output-invalid" }>;
 
 /**
+ * Validate an already-parsed candidate answer against `schema`, preserving
+ * token usage on failure and catching synchronous throws from schema transforms.
+ */
+export const validateFinalAnswer = <O>(
+  parsed: unknown,
+  rawText: string,
+  { nodeId, schema }: Pick<ToolUseLoopConfig<O>, "nodeId" | "schema">,
+  usage: TokenUsage | undefined,
+  thinking: string | undefined,
+  normalizeParsed?: (value: unknown) => unknown,
+): Result<LlmResponse<O>, NodeCrash | LlmOutputInvalid> => {
+  const usageSpread = usage === undefined ? {} : { usage };
+  let validated: z.ZodSafeParseResult<O>;
+  try {
+    const candidate = normalizeParsed === undefined ? parsed : normalizeParsed(parsed);
+    validated = schema.safeParse(candidate);
+  } catch (e) {
+    // The author's own code, such as a transform, can throw.
+    const stack = safeErrorStack(e);
+    return err({
+      kind: "node-crash",
+      retriability: "retriable",
+      nodeId,
+      message: `Schema validation threw: ${safeErrorMessage(e)}`,
+      ...usageSpread,
+      ...(stack === undefined ? {} : { stack }),
+    });
+  }
+  if (!validated.success) {
+    return err({
+      kind: "llm-output-invalid",
+      nodeId,
+      message: `Schema validation failed: ${validated.error.message}`,
+      ...usageSpread,
+    });
+  }
+  return ok({ output: validated.data, ...(usage ?? NO_TOKENS), thinking, rawText });
+};
+
+/**
  * Read a model's written answer: JSON, with or without a code fence, that fits
  * the schema. A failure carries the `usage` it is given: the tokens were spent.
  * `undefined` means that none was reported; a failure then has no `usage` field,
@@ -318,41 +358,21 @@ type LlmOutputInvalid = Extract<FrameworkError, { kind: "llm-output-invalid" }>;
  */
 export const parseFinalAnswer = <O>(
   text: string,
-  { nodeId, schema }: Pick<ToolUseLoopConfig<O>, "nodeId" | "schema">,
+  cfg: Pick<ToolUseLoopConfig<O>, "nodeId" | "schema">,
   usage: TokenUsage | undefined,
   thinking: string | undefined,
   normalizeParsed?: (value: unknown) => unknown,
 ): Result<LlmResponse<O>, NodeCrash | LlmOutputInvalid> => {
-  const invalid = (message: string): Result<never, LlmOutputInvalid> =>
-    err({
-      kind: "llm-output-invalid",
-      nodeId,
-      message,
-      ...(usage === undefined ? {} : { usage }),
-    });
-  const crash = (message: string, stack?: string): Result<never, NodeCrash> =>
-    err({
-      kind: "node-crash",
-      retriability: "retriable",
-      nodeId,
-      message,
-      ...(usage === undefined ? {} : { usage }),
-      ...(stack === undefined ? {} : { stack }),
-    });
   let parsed: unknown;
   try {
     parsed = JSON.parse(stripCodeFences(text));
   } catch (e) {
-    return invalid(`Not valid JSON (${safeErrorMessage(e)}): ${text.slice(0, 200)}`);
+    return err({
+      kind: "llm-output-invalid",
+      nodeId: cfg.nodeId,
+      message: `Not valid JSON (${safeErrorMessage(e)}): ${text.slice(0, 200)}`,
+      ...(usage === undefined ? {} : { usage }),
+    });
   }
-  let validated: z.ZodSafeParseResult<O>;
-  try {
-    const candidate = normalizeParsed === undefined ? parsed : normalizeParsed(parsed);
-    validated = schema.safeParse(candidate);
-  } catch (e) {
-    // The author's own code, such as a transform, can throw.
-    return crash(`Schema validation threw: ${safeErrorMessage(e)}`, safeErrorStack(e));
-  }
-  if (!validated.success) return invalid(`Schema validation failed: ${validated.error.message}`);
-  return ok({ output: validated.data, ...(usage ?? NO_TOKENS), thinking, rawText: text });
+  return validateFinalAnswer(parsed, text, cfg, usage, thinking, normalizeParsed);
 };

@@ -671,6 +671,42 @@ export const asFrameworkError = (value: unknown): FrameworkError | undefined => 
   }
 };
 
+/** Error kinds that never carry `usage`, listed exhaustively so a new `usage?`-carrying variant fails to compile here. */
+const NON_USAGE_ERROR_KINDS = P.union(
+  { kind: "validation" },
+  { kind: "request-rejected" },
+  { kind: "checkpoint-missing" },
+  { kind: "checkpoint-expired" },
+  { kind: "checkpoint-corrupt" },
+  { kind: "checkpoint-version-mismatch" },
+  { kind: "checkpoint-write-failed" },
+  { kind: "prompt-not-found" },
+  { kind: "cache-error" },
+  { kind: "cycle-detected" },
+  { kind: "rejected" },
+  { kind: "review-expired" },
+  { kind: "invalid-reroute" },
+  { kind: "missing-default-edge" },
+  { kind: "output-unreachable-under-routing" },
+  { kind: "predicate-malformed" },
+  { kind: "duplicate-edge" },
+  { kind: "root-expects-input" },
+  { kind: "source-has-incoming" },
+  { kind: "invalid-dag-input-edge" },
+  { kind: "missing-capability" },
+  { kind: "llm-budget-exceeded" },
+  { kind: "infra-unreachable" },
+  { kind: "policy-refusal" },
+  { kind: "downstream-denied" },
+  { kind: "authority-unavailable" },
+  { kind: "map-width-invalid" },
+  { kind: "map-width-exceeded" },
+  // Each child's spend was attributed when its own calls settled; reading
+  // the nested errors' usage would count it twice.
+  { kind: "fan-budget-refused" },
+  { kind: "fan-child-failed" },
+);
+
 /** The partial token usage a failed call carries, if any (FR-001). */
 export const usageOfError = (e: FrameworkError): PartialTokenUsage | undefined =>
   match(e)
@@ -679,42 +715,30 @@ export const usageOfError = (e: FrameworkError): PartialTokenUsage | undefined =
     .with({ kind: "transient" }, (e) => e.usage)
     .with({ kind: "aborted" }, (e) => e.usage)
     .with({ kind: "retry-exhausted" }, (e) => e.usage)
-    // Listed exhaustively so a new `usage?`-carrying variant is a compile error here.
-    .with(
-      { kind: "validation" },
-      { kind: "request-rejected" },
-      { kind: "checkpoint-missing" },
-      { kind: "checkpoint-expired" },
-      { kind: "checkpoint-corrupt" },
-      { kind: "checkpoint-version-mismatch" },
-      { kind: "checkpoint-write-failed" },
-      { kind: "prompt-not-found" },
-      { kind: "cache-error" },
-      { kind: "cycle-detected" },
-      { kind: "rejected" },
-      { kind: "review-expired" },
-      { kind: "invalid-reroute" },
-      { kind: "missing-default-edge" },
-      { kind: "output-unreachable-under-routing" },
-      { kind: "predicate-malformed" },
-      { kind: "duplicate-edge" },
-      { kind: "root-expects-input" },
-      { kind: "source-has-incoming" },
-      { kind: "invalid-dag-input-edge" },
-      { kind: "missing-capability" },
-      { kind: "llm-budget-exceeded" },
-      { kind: "infra-unreachable" },
-      { kind: "policy-refusal" },
-      { kind: "downstream-denied" },
-      { kind: "authority-unavailable" },
-      { kind: "map-width-invalid" },
-      { kind: "map-width-exceeded" },
-      // Each child's spend was attributed when its own calls settled; reading
-      // the nested errors' usage would count it twice.
-      { kind: "fan-budget-refused" },
-      { kind: "fan-child-failed" },
-      () => undefined,
-    )
+    .with(NON_USAGE_ERROR_KINDS, () => undefined)
+    .exhaustive();
+
+const replaceErrorUsage = <T extends { readonly usage?: PartialTokenUsage | undefined }>(
+  error: T,
+  usage: PartialTokenUsage | undefined,
+): T => {
+  const { usage: _dropped, ...rest } = error;
+  void _dropped;
+  return (usage === undefined ? rest : { ...rest, usage }) as T;
+};
+
+/** Attach or clear (`undefined`) `usage` on any usage-carrying `FrameworkError`. */
+export const withErrorUsage = (
+  e: FrameworkError,
+  usage: PartialTokenUsage | undefined,
+): FrameworkError =>
+  match(e)
+    .with({ kind: "node-crash" }, (err) => replaceErrorUsage(err, usage))
+    .with({ kind: "llm-output-invalid" }, (err) => replaceErrorUsage(err, usage))
+    .with({ kind: "transient" }, (err) => replaceErrorUsage(err, usage))
+    .with({ kind: "aborted" }, (err) => replaceErrorUsage(err, usage))
+    .with({ kind: "retry-exhausted" }, (err) => replaceErrorUsage(err, usage))
+    .with(NON_USAGE_ERROR_KINDS, (err) => err)
     .exhaustive();
 
 /** Whether replay may clear a failure or must fast-fail deterministically. */

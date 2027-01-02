@@ -47,6 +47,10 @@ const SUPERVISOR_ONLY_ENV_KEYS = [
   // A Teams webhook reaches one channel: each worker gets its tenant's from its secrets file, never the supervisor's (#232).
   "TEAMS_WEBHOOK_URL",
   "TEAMS_WEBHOOK_TEAM",
+  // CLI LLM subprocesses are single-tenant only and must never leak into a tenant worker's environment.
+  "CLI_LLM_DEFAULT_BACKEND",
+  "CLI_LLM_FALLBACK",
+  "CLI_LLM_TIMEOUT_MS",
   "WORKER_IDLE_EVICT_MS",
   "WORKER_LIVENESS_SWEEP_MS",
 ] as const;

@@ -58,7 +58,7 @@ export const AI_HUMAN_CONFIDENCE_SOURCE = "ai.human.confidence_source_at_interve
 // --- OTel GenAI semantic conventions (mirroring `@opentelemetry/semantic-conventions/incubating`) ---
 
 export const GEN_AI_SYSTEM = "gen_ai.system";
-/** Who serves the call (`anthropic`, `openai`, `azure.ai.openai`): the name newer GenAI conventions use for `gen_ai.system`. */
+/** Who serves the call (`anthropic`, `openai`, `azure.ai.openai`, `cli`): the name newer GenAI conventions use for `gen_ai.system`. */
 export const GEN_AI_PROVIDER_NAME = "gen_ai.provider.name";
 /**
  * The agent a span acts for. On the run span both are the DAG id: Azure AI
@@ -91,8 +91,8 @@ export const AI_PROMPT_CACHE_POLICY = "ai.prompt_cache.policy";
  * False when a call declared a cache policy and the provider reported neither a
  * write nor a read (prefix below the minimum cacheable size, or a volatile byte
  * broke the match). Absent when no policy was declared, policy `"none"`, a
- * Response Cache hit, or a provider (OpenAI/Azure) that caches automatically and
- * reports no write figure.
+ * Response Cache hit, or a provider (OpenAI/Azure/CLI) that caches outside
+ * framework control and reports no write figure.
  */
 export const AI_PROMPT_CACHE_EFFECTIVE = "ai.prompt_cache.effective";
 export const GEN_AI_TOOL_NAME = "gen_ai.tool.name";

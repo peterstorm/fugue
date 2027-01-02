@@ -168,16 +168,19 @@ describe("enrichLlmSpan — prompt-cache policy attributes (FR-PC-009)", () => {
     expect(attributes[AI_PROMPT_CACHE_EFFECTIVE]).toBe(false);
   });
 
-  it("omits effectiveness for OpenAI, which caches automatically and reports no writes", () => {
-    const { attributes } = captureEnrichment({
-      ...baseOpts,
-      provider: "openai",
-      usage: tokensOnly(300, 20),
-      cachePolicy: "static-prefix",
-    });
-    expect(attributes[AI_PROMPT_CACHE_POLICY]).toBe("static-prefix");
-    expect(AI_PROMPT_CACHE_EFFECTIVE in attributes).toBe(false);
-  });
+  it.each(["openai", "azure.ai.openai", "cli"] as const)(
+    "omits effectiveness for %p, which caches automatically or outside framework control",
+    (provider) => {
+      const { attributes } = captureEnrichment({
+        ...baseOpts,
+        provider,
+        usage: tokensOnly(300, 20),
+        cachePolicy: "static-prefix",
+      });
+      expect(attributes[AI_PROMPT_CACHE_POLICY]).toBe("static-prefix");
+      expect(AI_PROMPT_CACHE_EFFECTIVE in attributes).toBe(false);
+    },
+  );
 
   it("marks a Response Cache hit and omits prompt-cache effectiveness", () => {
     const { attributes } = captureEnrichment({

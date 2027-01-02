@@ -100,4 +100,22 @@ describe("inert prompt-cache policy", () => {
     );
     expect(warnings).toEqual([]);
   });
+
+  it.each(["openai", "azure.ai.openai", "cli"] as const)(
+    "stays silent for provider %p, which caches automatically or outside framework control",
+    async (provider) => {
+      const { ctx, warnings } = capturingContext();
+      const notCalled = async (): Promise<never> => { throw new Error("not called"); };
+      const providerCtx = {
+        ...ctx,
+        llm: { provider, sendStructured: notCalled, sendWithTools: notCalled },
+      };
+      await runLlmCallPipeline(
+        { ...baseConfig, cache: { kind: "static-prefix", ttl: "5m" } },
+        respondWith(tokensOnly(1000, 20)),
+        providerCtx,
+      );
+      expect(warnings).toEqual([]);
+    },
+  );
 });

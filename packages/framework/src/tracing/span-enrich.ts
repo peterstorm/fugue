@@ -4,6 +4,7 @@
  */
 import { trace, type Span } from "@opentelemetry/api";
 import { costBreakdownOfTurns, costBreakdownUsd, costRatesFor, isPricedModel } from "../llm/cost.js";
+import { providerReportsPromptCache } from "../llm/prompt-cache.js";
 import type { CacheTtl, ConversationCachePolicy, GenAiProvider } from "../types/llm.js";
 import type { TokenUsage } from "../types/token-usage.js";
 import { isCacheInert } from "../types/token-usage.js";
@@ -69,9 +70,9 @@ const setRequestAttributes = (span: Span, opts: EnrichLlmSpanOpts, costUsd: numb
   if (opts.cachePolicy !== undefined) {
     span.setAttribute(AI_PROMPT_CACHE_POLICY, opts.cachePolicy);
     // Only meaningful for a provider call that asked for caching and can report
-    // a write/read split. OpenAI caches automatically and reports no writes; a
-    // Response Cache hit never reached a provider.
-    const providerReportsCache = opts.provider !== "openai" && opts.provider !== "azure.ai.openai";
+    // a write/read split. OpenAI and CLI providers cache automatically or
+    // outside framework control; a Response Cache hit never reached a provider.
+    const providerReportsCache = providerReportsPromptCache(opts.provider);
     if (opts.cachePolicy !== "none" && opts.cacheHit !== true && providerReportsCache) {
       span.setAttribute(AI_PROMPT_CACHE_EFFECTIVE, !isCacheInert(opts.usage));
     }

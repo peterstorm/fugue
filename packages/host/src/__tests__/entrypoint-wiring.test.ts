@@ -67,7 +67,7 @@ const redisFailureTypePin = (): void => {
 };
 void redisFailureTypePin;
 
-const config = (provider: "anthropic" | "openai" | "azure") => {
+const config = (provider: "anthropic" | "openai" | "azure" | "cli") => {
   const result = parseHostConfig({
     DAGS_REPO_URL: "https://github.com/test/dags.git",
     REDIS_URL: "redis://localhost:6379",
@@ -79,6 +79,13 @@ const config = (provider: "anthropic" | "openai" | "azure") => {
     AZURE_OPENAI_DEPLOYMENT: "deployment-a",
     AZURE_OPENAI_MODEL: "gpt-4o-mini",
     AZURE_OPENAI_API_KEY: "azure-key",
+    ...(provider === "cli"
+      ? {
+          CLI_LLM_DEFAULT_BACKEND: "claude",
+          CLI_LLM_FALLBACK: "agy:gemini-2.5-pro,pi:openai/gpt-4o:low",
+          CLI_LLM_TIMEOUT_MS: "30000",
+        }
+      : {}),
   });
   if (!result.ok) throw new Error("invalid test configuration");
   return result.value;
@@ -326,6 +333,31 @@ describe("host LLM entrypoint wiring", () => {
 
     expect(client).toBe(fake);
     expect(keys).toEqual(["anthropic-key"]);
+  });
+
+  it("plans, prices, and creates the CLI LLM client for LLM_PROVIDER=cli", async () => {
+    const cliConfig = config("cli");
+    expect(planHostLlm(cliConfig)).toEqual({
+      provider: "cli",
+      config: {
+        defaultBackend: "claude",
+        fallback: [
+          { backend: "agy", model: "gemini-2.5-pro" },
+          { backend: "pi", provider: "openai", model: "gpt-4o", thinking: "low" },
+        ],
+        timeoutMs: 30_000,
+      },
+    });
+    expect(hostLlmPricingModel(cliConfig)).toEqual({ kind: "unpriced" });
+
+    const client = await createHostLlmClient(cliConfig);
+    expect(client.provider).toBe("cli");
+    const toolRes = await client.sendWithTools(
+      { system: "s", user: "u", model: "sonnet", tools: [], schema: z.object({}), nodeId: nodeId("n") },
+      {} as never,
+    );
+    expect(toolRes.ok).toBe(false);
+    if (!toolRes.ok) expect(toolRes.error).toMatchObject({ kind: "node-crash", retriability: "non-retriable" });
   });
 });
 

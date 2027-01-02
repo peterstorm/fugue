@@ -315,12 +315,15 @@ const snapshotPricingModel = (pricingModel: LlmPricingModel): LlmPricingModel =>
   if (kind === "request" && hasExactly(["kind"])) {
     return Object.freeze({ kind: "request" });
   }
+  if (kind === "unpriced" && hasExactly(["kind"])) {
+    return Object.freeze({ kind: "unpriced" });
+  }
   if (kind === "fixed" && hasExactly(["kind", "model"])) {
     const model = tryLlmModelId(dataValue("model"));
-    // unread-failure: the throw below names both shapes that are accepted
+    // unread-failure: the throw below names the shapes that are accepted
     if (model.ok) return Object.freeze({ kind: "fixed", model: model.value });
   }
-  throw new TypeError("LLM pricing model must be exactly request or fixed with a non-empty model");
+  throw new TypeError("LLM pricing model must be exactly request, unpriced, or fixed with a non-empty model");
 };
 
 export const createMeteredLlm = (
