@@ -43,10 +43,13 @@ import { parseFinalAnswer, toolUseLoop, type ToolLoopProvider } from "./tool-use
  * `#private` incompatibility when the SDK resolves under different module
  * resolution modes (app vs framework workspace).
  */
+/** SDK 1.x removed `temperature` from its public type; the API still accepts 1.0 for new models and values for older ones. */
+type AnthropicRequestBody = Anthropic.MessageCreateParamsNonStreaming & { readonly temperature?: number };
+
 export interface AnthropicSdkLike {
   messages: {
     create(
-      body: Anthropic.MessageCreateParamsNonStreaming,
+      body: AnthropicRequestBody,
       options?: { signal?: AbortSignal | null },
     ): Promise<Anthropic.Message>;
   };
@@ -54,7 +57,7 @@ export interface AnthropicSdkLike {
 
 const ANTHROPIC_MAX_TOKENS = 16384;
 
-type AnthropicMessage = Anthropic.MessageParam;
+type AnthropicMessage = Anthropic.UserMessageParam | Anthropic.AssistantMessageParam;
 type AnthropicResponse = Anthropic.Message;
 
 /** Anthropic needs max_tokens above the thinking budget to leave room for the answer. */
@@ -265,7 +268,7 @@ const toTurnOutcome = (response: AnthropicResponse, nodeId: NodeId): TurnOutcome
     : ok({ toolCalls, textContent, ...usage, thinking: thinkingOf(response) });
 };
 
-type CreateParams = Anthropic.MessageCreateParamsNonStreaming;
+type CreateParams = AnthropicRequestBody;
 
 /**
  * The single-shot request. With a format the API holds the answer to it; without
