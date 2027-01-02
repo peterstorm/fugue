@@ -10,7 +10,7 @@ import type { FrameworkError, NodeId, NodeContext } from "@fuguejs/framework";
 import { z } from "zod";
 import type { HostEnv } from "../../http/env.js";
 import type { RunDagDeps } from "../../http/handlers/run-dag.js";
-import { createGetRunHandler, createApproveRunHandler, createListReviewsHandler, createReadReviewHandler } from "../../http/handlers/runs.js";
+import { createGetRunHandler, createApproveRunHandler, createCancelRunHandler, createListReviewsHandler, createReadReviewHandler } from "../../http/handlers/runs.js";
 import type { RegisteredDag, Registry } from "../../domain/registry.js";
 import { freeze } from "../../domain/registry.js";
 import type { HostState } from "../../domain/host-state.js";
@@ -23,6 +23,7 @@ import { describeActingPrincipal } from "../../hitl/approval-display.js";
 import { decisionAnswerOf, decisionBodyOf, rejectionOf, reviewOf } from "../../review-page/answers.js";
 import type { HostAnswer } from "../../review-page/answers.js";
 import type { HitlRunService } from "../../hitl/service.js";
+import type { HumanReviewNotifierPort } from "../../hitl/ports.js";
 import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { openDelegationWindow } from "../../domain/delegated-custody.js";
 import { parseCustodySeconds } from "../../domain/__tests__/fixtures/custody-seconds.js";
@@ -175,8 +176,8 @@ const DELEGATED_OPEN: RunAuthority = {
  * awaiting a decision. Only its startRun is a fake: the fork's rows ask that it
  * was handed the admitted run, not that one executes.
  */
-const hitlHolding = (run: RunMetadata | null = record()): ApprovalService => ({
-  ...approvalServiceOver(run, { delegatedAudience: PRESENTER.audienceOf }),
+const hitlHolding = (run: RunMetadata | null = record(), options: { readonly notifier?: HumanReviewNotifierPort } = {}): ApprovalService => ({
+  ...approvalServiceOver(run, { delegatedAudience: PRESENTER.audienceOf, ...options }),
   startRun: mock(async () => ok({ runId: mkRunId("run-1") })),
 });
 
@@ -187,6 +188,7 @@ const app = (deps: RunDagDeps, state: HostState, identity: AuthIdentity = { kind
     mount.get("/runs/:runId", createGetRunHandler(deps));
     mount.get("/runs/:runId/review", createReadReviewHandler(deps));
     mount.post("/runs/:runId/approve", createApproveRunHandler(deps));
+    mount.post("/runs/:runId/cancel", createCancelRunHandler(deps));
   });
 
 const postJson = (a: Hono<HostEnv>, path: string, body: unknown) =>
@@ -393,7 +395,8 @@ describe("GET /runs/:runId", () => {
     const polled = await pollFailed(frameworkError.nodeCrash("internal-step", "upstream answered SECRET-CANARY-7f3a", { retriability: "non-retriable" }));
 
     expect(polled.status).toBe(200);
-    expect(polled.data).toEqual({ runId: "run-1", dagId: "hitl-dag", status: "failed", error: { kind: "node-crash", message: GENERIC_SERVER_FAULT_MESSAGE } });
+    expect(polled.data).toEqual({ runId: "run-1", dagId: "hitl-dag", status: "failed", error: { kind: "node-crash", message: GENERIC_SERVER_FAULT_MESSAGE }, endedAtMs: 1 });
+    expect(polled.data).not.toHaveProperty("rejectionReason");
     expect(polled.text).not.toContain("SECRET-CANARY");
     expect(polled.text).not.toContain("internal-step");
   });
@@ -406,10 +409,38 @@ describe("GET /runs/:runId", () => {
     expect(polled.data.error.message).toBe("CVR 12345678 was not found");
   });
 
-  it("ADR-0131: a rejected run polls the reviewer's reason", async () => {
+  it("ADR-0131: a rejected run polls the reviewer's reason both in the prose error and structured, with endedAtMs", async () => {
     const polled = await pollFailed({ kind: "rejected", nodeId: "review" as NodeId, reason: "wrong customer" });
 
-    expect(polled.data.error).toEqual({ kind: "rejected", message: "A reviewer rejected this run: wrong customer" });
+    expect(polled.data).toEqual({
+      runId: "run-1",
+      dagId: "hitl-dag",
+      status: "failed",
+      error: { kind: "rejected", message: "A reviewer rejected this run: wrong customer" },
+      endedAtMs: 1,
+      rejectionReason: "wrong customer",
+    });
+  });
+
+  it("a reject recorded without a reason polls rejectionReason as null", async () => {
+    const polled = await pollFailed({ kind: "rejected", nodeId: "review" as NodeId, reason: "" });
+
+    expect(polled.data.rejectionReason).toBeNull();
+    expect(polled.data.endedAtMs).toBe(1);
+  });
+
+  it("endedAtMs appears on completed, failed and cancelled runs, and on no run still moving", async () => {
+    for (const [status, expected] of [
+      [{ kind: "completed", output: 1 }, { status: "completed", output: 1, endedAtMs: 1 }],
+      [{ kind: "cancelled" }, { status: "cancelled", endedAtMs: 1 }],
+      [{ kind: "queued" }, { status: "queued" }],
+      [{ kind: "running" }, { status: "running" }],
+    ] as const) {
+      const hitl = hitlHolding(record({ status: status as RunStatus }));
+      const res = await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1");
+      const body = await res.json();
+      expect(body.data).toEqual({ runId: "run-1", dagId: "hitl-dag", ...expected });
+    }
   });
 
   it("404 for an unknown run", async () => {
@@ -701,6 +732,41 @@ describe("POST /runs/:runId/approve", () => {
     expect((await hitl.decisionAt("review"))?.action).toEqual(action);
   });
 
+  it("carries a trimmed actedBy on the HTTP decision and audit beside the authenticated approver, never in its place", async () => {
+    const hitl = hitlHolding();
+    const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve", actedBy: "  Alice in the bridge  " });
+    expect(res.status).toBe(200);
+    expect<unknown>(await hitl.decisionAt("review")).toEqual({
+      action: { kind: "approve" },
+      channel: "http",
+      approver: { kind: "admin" },
+      actedBy: "Alice in the bridge",
+      decidedAtMs: 1,
+    });
+    expect<unknown>(hitl.audited).toEqual([{
+      runId: "run-1",
+      atMs: 1,
+      channel: "http",
+      approver: { kind: "admin" },
+      actedBy: "Alice in the bridge",
+      outcome: "accepted",
+      nodeId: "review",
+      executesAs: EXECUTES_AS,
+    }]);
+  });
+
+  it.each([[7], [null], [""], ["   "], ["a".repeat(257)], ["line\nbreak"], ["nul\u0000"]])(
+    "400 on invalid actedBy %j, attempting nothing",
+    async (actedBy) => {
+      const hitl = hitlHolding();
+      const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve", actedBy });
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toBe("invalid-decision");
+      expect(await hitl.decisionAt("review")).toBeNull();
+      expect(hitl.audited).toEqual([]);
+    },
+  );
+
   it("AS-043: ignores a client-forged actor: the approver is the authenticated principal, and the action carries no actor", async () => {
     const hitl = hitlHolding();
     await postJson(
@@ -774,10 +840,21 @@ describe("POST /runs/:runId/approve", () => {
     expect(hitl.requests).toEqual([]);
   });
 
-  it("400 when reject is missing a reason", async () => {
+  it("maps a reject without a reason to a reject with an empty reason", async () => {
     const hitl = hitlHolding();
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "reject" });
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(200);
+    expect((await hitl.decisionAt("review"))?.action).toEqual({ kind: "reject", reason: "" });
+  });
+
+  it("400 when reject carries a reason that is not a string", async () => {
+    const hitl = hitlHolding();
+    for (const reason of [7, {}]) {
+      const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "reject", reason });
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toBe("invalid-decision");
+    }
+    expect(await hitl.decisionAt("review")).toBeNull();
   });
 
   it("400 when reroute carries a malformed targetNodeId (parsed, not cast)", async () => {
@@ -794,6 +871,151 @@ describe("POST /runs/:runId/approve", () => {
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/bad.id/approve", { decision: "approve" });
     expect(res.status).toBe(404);
     expect(hitl.requests).toEqual([]);
+  });
+});
+
+// ── POST /runs/:runId/cancel (#237) ─────────────────────────────────────────
+
+describe("POST /runs/:runId/cancel (#237)", () => {
+  /** A caller outside the run's owning team (test-team). */
+  const OTHER_TEAM: AuthIdentity = { kind: "team", team: markTeam("other-team"), label: "Other" };
+  const state = readyState([makeRegisteredDag("hitl-dag", true)]);
+
+  it("accepted: withdraws a suspended run, closes its review card, audits actedBy beside the approver, and answers 200 with endedAtMs", async () => {
+    const closed: unknown[] = [];
+    const hitl = hitlHolding(record(), {
+      notifier: {
+        notify: async () => ok(undefined),
+        showCancelled: async (gate) => { closed.push(gate); },
+      },
+    });
+    const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/cancel", { actedBy: "  Alice in the bridge  " });
+
+    expect(res.status).toBe(200);
+    expect((await res.json()).data).toEqual({ runId: "run-1", status: "cancelled", outcome: "accepted", endedAtMs: 1 });
+    expect(closed).toEqual([{ runId: "run-1", nodeId: "review" }]);
+    expect<unknown>(hitl.cancelAudited).toEqual([{
+      runId: "run-1",
+      atMs: 1,
+      channel: "http",
+      approver: { kind: "admin" },
+      actedBy: "Alice in the bridge",
+      outcome: "accepted",
+    }]);
+
+    const polled = await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1");
+    expect((await polled.json()).data).toEqual({ runId: "run-1", dagId: "hitl-dag", status: "cancelled", endedAtMs: 1 });
+    const listed = await app(baseRunDagDeps({ hitl }), state).request("/reviews");
+    expect(await listed.json()).toEqual({ ok: true, data: { reviews: [] } });
+    const refused = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve" });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ error: "run-not-suspended", details: { status: "cancelled" } });
+  });
+
+  it("a second cancel is a duplicate 200 with the same endedAtMs, and audits both attempts once", async () => {
+    const hitl = hitlHolding();
+    const routes = app(baseRunDagDeps({ hitl }), state);
+    const first = await postJson(routes, "/runs/run-1/cancel", { actedBy: "first" });
+    const second = await postJson(routes, "/runs/run-1/cancel", { actedBy: "second" });
+
+    expect((await first.json()).data.outcome).toBe("accepted");
+    expect(second.status).toBe(200);
+    expect((await second.json()).data).toEqual({ runId: "run-1", status: "cancelled", outcome: "duplicate", endedAtMs: 1 });
+    expect<unknown>(hitl.cancelAudited.map((record) => [record.outcome, record.actedBy])).toEqual([["accepted", "first"], ["duplicate", "second"]]);
+  });
+
+  it("a run already completed or failed is answered 409 run-already-ended and never rewritten", async () => {
+    for (const status of [{ kind: "completed", output: 1 } as const, { kind: "failed", error: frameworkError.aborted("no") } as const]) {
+      const hitl = hitlHolding(record({ status }));
+      const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/cancel", {});
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({
+        error: "run-already-ended",
+        message: `Run 'run-1' has already ended (status '${status.kind}')`,
+        details: { status: status.kind },
+      });
+      expect<unknown>(hitl.cancelAudited).toMatchObject([{ outcome: "already-ended" }]);
+      const polled = await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1");
+      expect((await polled.json()).data.status).toBe(status.kind);
+    }
+  });
+
+  it("unauthorized: 403 forbidden naming the caller and owner, audits the refusal, and leaves the run untouched", async () => {
+    const hitl = hitlHolding();
+    const res = await postJson(app(baseRunDagDeps({ hitl }), state, OTHER_TEAM), "/runs/run-1/cancel", { actedBy: "other" });
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toBe("forbidden");
+    expect<unknown>(hitl.cancelAudited).toEqual([{
+      runId: "run-1",
+      atMs: 1,
+      channel: "http",
+      approver: { kind: "team", team: markTeam("other-team") },
+      actedBy: "other",
+      outcome: "unauthorized",
+    }]);
+    const polled = await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1");
+    expect((await polled.json()).data.status).toBe("suspended");
+  });
+
+  it("an unknown run answers 404 run-not-found and audits the attempt", async () => {
+    const hitl = hitlHolding(null);
+    const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/ghost/cancel", {});
+    expect(res.status).toBe(404);
+    expect((await res.json()).error).toBe("run-not-found");
+    expect<unknown>(hitl.cancelAudited).toEqual([{ runId: "ghost", atMs: 1, channel: "http", approver: { kind: "admin" }, outcome: "run-unknown" }]);
+  });
+
+  it("accepts an empty body, and a JSON object carrying only actedBy", async () => {
+    const emptyHitl = hitlHolding();
+    const empty = await app(baseRunDagDeps({ hitl: emptyHitl }), state).request("/runs/run-1/cancel", { method: "POST" });
+    expect(empty.status).toBe(200);
+    expect((await empty.json()).data.outcome).toBe("accepted");
+
+    const bodyHitl = hitlHolding();
+    const res = await postJson(app(baseRunDagDeps({ hitl: bodyHitl }), state), "/runs/run-1/cancel", { actedBy: "bridge" });
+    expect(res.status).toBe(200);
+    expect<string | undefined>(bodyHitl.cancelAudited[0]?.actedBy).toBe("bridge");
+  });
+
+  it("400 invalid-cancel on a body carrying an unknown field, deciding nothing", async () => {
+    const hitl = hitlHolding();
+    const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/cancel", { decision: "reject", reason: "not a cancellation" });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe("invalid-cancel");
+    expect<unknown>(hitl.cancelAudited).toEqual([]);
+    const polled = await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1");
+    expect((await polled.json()).data.status).toBe("suspended");
+  });
+
+  it.each([[7], [null], [""], ["   "], ["a".repeat(257)], ["line\nbreak"], ["nul\u0000"]])(
+    "400 invalid-cancel on invalid actedBy %j, attempting nothing",
+    async (actedBy) => {
+      const hitl = hitlHolding();
+      const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/cancel", { actedBy });
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toBe("invalid-cancel");
+      expect<unknown>(hitl.cancelAudited).toEqual([]);
+      const polled = await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1");
+      expect((await polled.json()).data.status).toBe("suspended");
+    },
+  );
+
+  it("400 on a non-object JSON body and on malformed JSON, attempting nothing", async () => {
+    const hitl = hitlHolding();
+    const routes = app(baseRunDagDeps({ hitl }), state);
+    const array = await postJson(routes, "/runs/run-1/cancel", ["no"]);
+    expect(array.status).toBe(400);
+    expect((await array.json()).error).toBe("invalid-cancel");
+    const malformed = await routes.request("/runs/run-1/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{not json" });
+    expect(malformed.status).toBe(400);
+    expect((await malformed.json()).error).toBe("body-parse-failed");
+    expect<unknown>(hitl.cancelAudited).toEqual([]);
+  });
+
+  it("answers 501 hitl-not-configured when the host has no HITL service", async () => {
+    const res = await postJson(app(baseRunDagDeps(), state), "/runs/run-1/cancel", {});
+    expect(res.status).toBe(501);
+    expect((await res.json()).error).toBe("hitl-not-configured");
   });
 });
 

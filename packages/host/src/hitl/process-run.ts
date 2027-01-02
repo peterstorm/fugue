@@ -282,7 +282,7 @@ const sliceOf = (record: RunMetadata, hostWindow: DurationMs, nowMs: EpochMs): S
     .with({ kind: "suspended" }, ({ nodeId }): Slice =>
       reviewWindowClosed(record, hostWindow, nowMs) ? { kind: "close-review", nodeId } : { kind: "resume-review" },
     )
-    .with({ kind: "completed" }, { kind: "failed" }, (): Slice => ({
+    .with({ kind: "completed" }, { kind: "failed" }, { kind: "cancelled" }, (): Slice => ({
       kind: "ignore",
       warning: "hitl: processRun for terminal run — ignoring",
     }))

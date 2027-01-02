@@ -135,6 +135,13 @@ export interface RunStorePort {
   get(runId: RunId): Promise<Result<RunRecord | null, HostError>>;
   /** Metadata without coupling status reads to checkpoint availability. */
   getMetadata(runId: RunId): Promise<Result<RunMetadata | null, HostError>>;
+  /**
+   * Withdraw a non-terminal run: status `cancelled`, removed from the active
+   * index, and never overwritten by a concurrent worker write. A terminal run
+   * is answered, never rewritten; cancelling an already-cancelled run is
+   * idempotent.
+   */
+  cancel(runId: RunId): Promise<Result<RunCancelOutcome, HostError>>;
   /** Begin one deadline-bounded execution generation under the live run lease. */
   beginExecution(
     lease: RunLease,
@@ -185,6 +192,12 @@ export type ReauthorizationMark = "marked" | "not-current" | "window-closed";
 
 export type VersionedRun = { readonly record: RunMetadata; readonly version: RecordVersion };
 
+/** What `RunStorePort.cancel` did with the record. */
+export type RunCancelOutcome =
+  | { readonly kind: "cancelled"; readonly record: RunMetadata }
+  | { readonly kind: "already-cancelled"; readonly record: RunMetadata }
+  | { readonly kind: "already-ended"; readonly record: RunMetadata };
+
 /**
  * The wake-up trigger. Intentionally non-idempotent (no `jobId` dedup) so a
  * resume re-enqueue is never silently dropped; single-flight comes from the
@@ -228,6 +241,8 @@ export interface HumanReviewNotifierPort {
   showDecision?(decided: DecidedGate): Promise<void>;
   /** Shows that a review closed undecided (ADR-0137), as `showDecision` shows a decision. */
   showExpired?(gate: Omit<DecidedGate, "decision">): Promise<void>;
+  /** Shows that a review was withdrawn by cancelling its run (#237), as `showExpired` does. */
+  showCancelled?(gate: Omit<DecidedGate, "decision">): Promise<void>;
 }
 
 /**

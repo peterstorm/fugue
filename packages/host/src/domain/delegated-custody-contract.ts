@@ -404,7 +404,7 @@ export type CreateReauthorizationCommitFn = (redis: HitlRedisPort, tenant: Tenan
  * parked awaiting re-authorization has not ended.
  */
 export type HitlRunEnding = {
-  readonly outcome: "completed" | "failed" | "corrupt-checkpoint" | "record-evicted" | "processing-abandoned";
+  readonly outcome: "completed" | "failed" | "cancelled" | "corrupt-checkpoint" | "record-evicted" | "processing-abandoned";
 };
 
 export type EstablishmentAbandonment =

@@ -1,7 +1,7 @@
 # ADR-0112: A run's failure tells its caller only what its class allows; a DAG rejects a request with `request-rejected`
 
 ## Status
-Accepted (2026-12-07). Closes issue #59 items 1 and 2, and records items 3 and 4 and the issue's dev-posture notes as operator documentation. Amends [ADR-0059](0059-capability-failure-taxonomy.md) (a Graph refusal's `reason`, recorded in its 2026-12-07 amendment) and refines the framework-error HTTP mapping of the host (the second layer of [ADR-0036](0036-layered-error-handling.md)'s layered error handling, `packages/host/src/domain/framework-error-http.ts`). Its token-store paragraph is superseded by [ADR-0113](0113-the-team-token-store-keys-its-digests-under-a-host-keyring.md). Leaves the HTTP mapping of [ADR-0101](0101-extend-the-capability-failure-taxonomy-with-authority-unavailable.md)'s `authority-unavailable` causes unchanged. Amended 2027-01-02 (#236): the admin-tenants and manifest handlers and the Graph transport's operator log now obey the same disclosure and redaction rules.
+Accepted (2026-12-07). Closes issue #59 items 1 and 2, and records items 3 and 4 and the issue's dev-posture notes as operator documentation. Amends [ADR-0059](0059-capability-failure-taxonomy.md) (a Graph refusal's `reason`, recorded in its 2026-12-07 amendment) and refines the framework-error HTTP mapping of the host (the second layer of [ADR-0036](0036-layered-error-handling.md)'s layered error handling, `packages/host/src/domain/framework-error-http.ts`). Its token-store paragraph is superseded by [ADR-0113](0113-the-team-token-store-keys-its-digests-under-a-host-keyring.md). Leaves the HTTP mapping of [ADR-0101](0101-extend-the-capability-failure-taxonomy-with-authority-unavailable.md)'s `authority-unavailable` causes unchanged. Amended 2027-01-02 (#236): the admin-tenants and manifest handlers and the Graph transport's operator log now obey the same disclosure and redaction rules. Amended 2027-01-02 (#237): `GET /runs/:runId` adds `rejectionReason` and `endedAtMs` as structured fields beside the disclosed error.
 
 ## Context
 
@@ -122,3 +122,7 @@ Verified by `packages/host/src/adapters/__tests__/fetch-graph-http.test.ts`,
 `packages/host/src/__tests__/security-adapters-236.test.ts`,
 `packages/adapter-pg/src/__tests__/security-236.test.ts`, and
 `packages/adapter-oracle/src/__tests__/oracle-adapter.test.ts`.
+
+## Amendment — Structured rejection reason and endedAtMs (2027-01-02, #237)
+
+`GET /runs/:runId` now carries `rejectionReason` for a run failed with `rejected`: the reviewer's raw reason, or `null` when the reject carried none; the field is absent for every other status. It also carries `endedAtMs` (the record's `updatedAtMs`) for `completed`, `failed` and `cancelled` runs and for no moving run. The prose `error.message` of a rejected run is unchanged, and a reject with no reason (or a null reason) is accepted and records `reason: ""`. Both additions disclose only data the run's owning team could already read; the error redaction table is otherwise unchanged. See [ADR 0147](0147-a-run-can-be-withdrawn-and-a-decision-says-who-acted.md).

@@ -556,6 +556,8 @@ describe("RedisRunStore — getRunVersioned and markReauthorized: the run store'
       store: createRedisRunStore(port, TENANT, { ttlSec: RECORD_TTL_SEC, now }),
       leaseOf: (runId) => acquireLease(port, runId),
     }), status);
+    // The setup writes running and status; the rows below count only the commit under test.
+    commits.length = 0;
     return { ...run, redis, commits, atRest: async () => unwrap(await redis.get(runKeyOf("run-1"))) };
   };
 
@@ -1182,8 +1184,8 @@ describe("RedisRunStore", () => {
 
   it("setStatus surfaces the Redis failure of the guarded metadata write as that error, never as success", async () => {
     const base = fakeRedis();
-    const outage = { kind: "redis-unavailable", operation: "SET-IF-VALUE" } as const;
-    const redis: HitlRedisPort = { ...base, async setIfValue() { return err(outage); } };
+    const outage = { kind: "redis-unavailable", operation: "SET-ALL-IF-VALUES" } as const;
+    const redis: HitlRedisPort = { ...base, async setAllIfValues() { return err(outage); } };
     const store = createRedisRunStore(redis, TENANT, cfg);
     const r = record();
     await store.create(r);

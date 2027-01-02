@@ -75,6 +75,7 @@ const recordingHitl = (recorded: Recorded): HitlRunService => ({
   startRun: unexpected("startRun"),
   processRun: unexpected("processRun"),
   recordApproval: unexpected("recordApproval"),
+  cancelRun: unexpected("cancelRun"),
   reauthorizeRun: async (runId, presentation) => {
     recorded.reauthorizations.push({ runId, presentation });
     return ok(undefined);

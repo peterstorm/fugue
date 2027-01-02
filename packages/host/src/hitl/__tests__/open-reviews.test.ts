@@ -20,6 +20,7 @@ import { tryRunTimestampMs } from "../types.js";
 import type { RunMetadata } from "../types.js";
 import { suspendedRecord } from "./fixtures/approval-service.js";
 import { teamArb, unwrap } from "./fixtures/identity-generators.js";
+import { createConcurrencyProbe } from "./fixtures/pipeline-probe.js";
 
 type Ctx = Parameters<typeof listOpenReviews>[0];
 
@@ -84,6 +85,24 @@ describe("the open reviews", () => {
     const damaged = await worldOf([{ runId: "torn" as RunId, unreadable: internalInvariantViolated("corrupt run meta", {}) }, suspended("open")], ["open"]);
     expect(idsOf(await damaged.list())).toEqual(["open"]);
     expect(damaged.logs).toMatchObject([{ level: "error", data: { runId: "torn" } }]);
+  });
+
+  it("pipelines every stage across runs instead of reading one run at a time (#237)", async () => {
+    const world = await worldOf([suspended("a"), suspended("b")], ["a", "b"]);
+    const probe = createConcurrencyProbe();
+    const listed = await world.list(ADMIN, 1, {
+      runStore: {
+        listActiveRunIds: async () => ok(["a" as RunId, "b" as RunId]),
+        getMetadata: (runId) => probe.measured("metadata", async () => ok(runId === "a" ? suspended("a") : suspended("b"))),
+      },
+      decisions: {
+        getDecision: (runId, nodeId) => probe.measured("decision", () => world.decisions.getDecision(runId, nodeId)),
+        getOpening: (runId, nodeId) => probe.measured("opening", () => world.decisions.getOpening(runId, nodeId)),
+      },
+    });
+
+    expect(idsOf(listed).toSorted()).toEqual(["a", "b"]);
+    expect([probe.peak("metadata"), probe.peak("decision"), probe.peak("opening")]).toEqual([2, 2, 2]);
   });
 
   it("answers no list when a read fails, whichever it is", async () => {

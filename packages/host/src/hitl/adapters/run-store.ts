@@ -55,6 +55,7 @@ import { createRunExecutionFenceAuthority, createRunLeaseAuthority } from "../po
 import { logWithoutThrowing } from "../../diagnostic-logging.js";
 import type {
   ReauthorizationMark,
+  RunCancelOutcome,
   RunCreationOutcome,
   RunExecutionFence,
   RunExecutionFenceAuthority,
@@ -270,6 +271,25 @@ export const createInMemoryRunStore = (
       const record = runs.get(runId);
       return ok(record === undefined ? null : metadataOf(record));
     },
+    async cancel(runId) {
+      const r = runs.get(runId);
+      if (r === undefined) return err({ kind: "run-not-found", runId });
+      if (r.status.kind === "cancelled") {
+        active.delete(runId);
+        return ok({ kind: "already-cancelled", record: metadataOf(r) });
+      }
+      if (isTerminalRunStatus(r.status)) {
+        active.delete(runId);
+        return ok({ kind: "already-ended", record: metadataOf(r) });
+      }
+      const updatedAtMs = readRunTimestamp(now);
+      if (!updatedAtMs.ok) return updatedAtMs;
+      const updated = withStoredMetadata(r, { ...metadataOf(r), status: { kind: "cancelled" }, updatedAtMs: updatedAtMs.value });
+      if (!updated.ok) return updated;
+      runs.set(runId, updated.value);
+      active.delete(runId);
+      return ok({ kind: "cancelled", record: metadataOf(updated.value) });
+    },
     beginExecution: (lease, timeoutMs) => beginInMemoryExecution(state, lease, timeoutMs),
     saveCheckpoint: (lease, fence, envelope) => saveInMemoryCheckpoint(state, lease, fence, envelope),
     setStatus: (lease, status) => setInMemoryStatus(state, lease, status),
@@ -417,6 +437,10 @@ const setInMemoryStatus = async (
   if (!r) return err({ kind: "run-not-found", runId: lease.runId });
   const transition = transitionRunStatus(r.status, status);
   if (!transition.ok) return lifecycleUpdateRefused(lease.runId, transition.error);
+  if (isTerminalRunStatus(r.status)) {
+    active.delete(lease.runId);
+    return ok(undefined);
+  }
   const updatedAtMs = readRunTimestamp(now);
   if (!updatedAtMs.ok) return updatedAtMs;
   const updated = withStoredMetadata(r, { ...metadataOf(r), status: transition.value, updatedAtMs: updatedAtMs.value });
@@ -551,6 +575,7 @@ export const createRedisRunStore = (
     create: (record) => createRedisRun(deps, record),
     get: (runId) => getRedisRun(deps, runId),
     getMetadata: (runId) => readMeta(deps, runId),
+    cancel: (runId) => cancelRedisRun(deps, runId),
     beginExecution: (lease, timeoutMs) => beginRedisExecution(deps, lease, timeoutMs),
     saveCheckpoint: (lease, fence, envelope) => saveRedisCheckpoint(deps, lease, fence, envelope),
     setStatus: (lease, status) => setRedisStatus(deps, lease, status),
@@ -581,24 +606,29 @@ export const createRedisRunStore = (
   };
 };
 
+type MetaWriteOutcome = "written" | "stale";
+
+/** Compared-and-written against the exact metadata bytes read, so a concurrent terminal write is never overwritten. */
 const writeMeta = async (
   { redis, tenant, leases, expiry }: RedisRunStoreDeps,
   lease: RunLease,
   meta: RunMetadata,
-): Promise<Result<void, HostError>> => {
+  expectedRaw: string | null,
+): Promise<Result<MetaWriteOutcome, HostError>> => {
   const ownerToken = leases.ownerToken(lease);
   if (ownerToken === null) return leaseLost(lease);
   const encoded = serializeRunMeta(meta);
   if (!encoded.ok) return encoded;
-  const res = await redis.setIfValue(
-    runLeaseKey(tenant, lease.runId),
-    ownerToken,
-    runKey(tenant, lease.runId),
-    encoded.value,
-    expiry,
-  );
+  const leaseGuard = { key: runLeaseKey(tenant, lease.runId), expectedValue: ownerToken };
+  const write = { key: runKey(tenant, lease.runId), value: encoded.value, opts: expiry };
+  const res = expectedRaw === null
+    ? await redis.setIfValue(leaseGuard.key, leaseGuard.expectedValue, write.key, write.value, expiry)
+    : await redis.setAllIfValues([leaseGuard, { key: write.key, expectedValue: expectedRaw }], [write]);
   if (!res.ok) return err(res.error);
-  return res.value ? ok(undefined) : leaseLost(lease);
+  if (res.value) return ok("written");
+  const owned = await redis.get(leaseGuard.key);
+  if (!owned.ok) return err(owned.error);
+  return owned.value === ownerToken ? ok("stale") : leaseLost(lease);
 };
 
 const removePreparedCreate = async (
@@ -702,21 +732,78 @@ const resolveFailedPublication = async (
   return err(publishError);
 };
 
-const readMeta = async (
+interface StoredMetaRead {
+  readonly raw: string | null;
+  readonly metadata: RunMetadata | null;
+}
+
+const readMetaWithRaw = async (
   { redis, tenant, logger }: RedisRunStoreDeps,
   runId: RunId,
-): Promise<Result<RunMetadata | null, HostError>> => {
+): Promise<Result<StoredMetaRead, HostError>> => {
   const res = await redis.get(runKey(tenant, runId));
   if (!res.ok) return err(res.error);
   if (res.value === null) {
     const checkpoint = await redis.get(ckptKey(tenant, runId));
     if (!checkpoint.ok) return err(checkpoint.error);
-    if (checkpoint.value === null) return ok(null);
+    if (checkpoint.value === null) return ok({ raw: null, metadata: null });
     const decoded = decodeStoredCheckpoint(runId, checkpoint.value, logger);
     if (!decoded.ok) return decoded;
-    return ok(decoded.value.kind === "recoverable-intent" ? decoded.value.metadata : null);
+    return ok({
+      raw: null,
+      metadata: decoded.value.kind === "recoverable-intent" ? decoded.value.metadata : null,
+    });
   }
-  return readStoredMeta(runId, res.value, logger);
+  const metadata = readStoredMeta(runId, res.value, logger);
+  return metadata.ok ? ok({ raw: res.value, metadata: metadata.value }) : metadata;
+};
+
+const readMeta = async (
+  deps: RedisRunStoreDeps,
+  runId: RunId,
+): Promise<Result<RunMetadata | null, HostError>> => {
+  const stored = await readMetaWithRaw(deps, runId);
+  return stored.ok ? ok(stored.value.metadata) : stored;
+};
+
+const CANCEL_OR_STATUS_ATTEMPTS = 8;
+
+const cancelRedisRun = async (
+  deps: RedisRunStoreDeps,
+  runId: RunId,
+): Promise<Result<RunCancelOutcome, HostError>> => {
+  const { redis, tenant, expiry } = deps;
+  for (let attempt = 0; attempt < CANCEL_OR_STATUS_ATTEMPTS; attempt++) {
+    const read = await readMetaWithRaw(deps, runId);
+    if (!read.ok) return read;
+    const metadata = read.value.metadata;
+    if (metadata === null) return err({ kind: "run-not-found", runId });
+    if (metadata.status.kind === "cancelled") {
+      const idx = await redis.sRem(activeKey(tenant), runId);
+      if (!idx.ok) return err(idx.error);
+      return ok({ kind: "already-cancelled", record: metadata });
+    }
+    if (isTerminalRunStatus(metadata.status)) {
+      const idx = await redis.sRem(activeKey(tenant), runId);
+      if (!idx.ok) return err(idx.error);
+      return ok({ kind: "already-ended", record: metadata });
+    }
+    const updatedAtMs = readRunTimestamp(deps.now);
+    if (!updatedAtMs.ok) return updatedAtMs;
+    const cancelled: RunMetadata = { ...metadata, status: { kind: "cancelled" }, updatedAtMs: updatedAtMs.value };
+    const encoded = serializeRunMeta(cancelled);
+    if (!encoded.ok) return encoded;
+    const key = runKey(tenant, runId);
+    const written = read.value.raw === null
+      ? await redis.setNx(key, encoded.value, expiry)
+      : await redis.setIfValue(key, read.value.raw, key, encoded.value, expiry);
+    if (!written.ok) return err(written.error);
+    if (!written.value) continue;
+    const idx = await redis.sRem(activeKey(tenant), runId);
+    if (!idx.ok) return err(idx.error);
+    return ok({ kind: "cancelled", record: cancelled });
+  }
+  return err(internalInvariantViolated(`run '${runId}' cancellation contended with concurrent writes`, { runId }));
 };
 
 const STORED_META_FAULT_LOG: { readonly [K in StoredMetaFault["kind"]]: string } = {
@@ -765,10 +852,10 @@ const inspectActiveIndex = async (deps: RedisRunStoreDeps): Promise<Result<{
   const members = await deps.redis.sMembers(activeKey(deps.tenant));
   if (!members.ok) return err(members.error);
 
+  const inspected = await Promise.all(members.value.map((rawId) => inspectActiveMember(deps, rawId)));
   const runIds: RunId[] = [];
   let conservativeCount = 0;
-  for (const rawId of members.value) {
-    const member = await inspectActiveMember(deps, rawId);
+  for (const member of inspected) {
     if (!member.ok) return member;
     if (member.value.kind === "runnable") runIds.push(member.value.runId);
     if (member.value.kind !== "gone") conservativeCount++;
@@ -782,6 +869,7 @@ const inspectActiveMember = async (
 ): Promise<Result<ActiveMember, HostError>> => {
   const parsedId = tryRunId(rawId);
   if (!parsedId.ok) {
+    // unread-failure: an unparseable member is pruned, its reason is not a run to report
     await pruneActiveMember(deps, rawId, "hitl: active-run index prune failed (invalid run id)");
     return ok(GONE);
   }
@@ -820,6 +908,7 @@ const inspectUnpublishedMember = async (
   if (!checkpoint.ok) return err(checkpoint.error);
   if (checkpoint.value !== null) {
     const decoded = decodeStoredCheckpoint(runId, checkpoint.value, deps.logger);
+    // unread-failure: decode already logged the corruption; the corrupt remnant holds its slot
     if (!decoded.ok) return ok(HELD);
     if (decoded.value.kind === "recoverable-intent") return ok({ kind: "runnable", runId });
     logWithoutThrowing(deps.logger, "warn", "hitl: active-run index scan: checkpoint-only remnant holds a slot (count may over-report)", {
@@ -954,22 +1043,36 @@ const setRedisStatus = async (
   lease: RunLease,
   status: WorkerStatusUpdate,
 ): Promise<Result<void, HostError>> => {
-  if (lease.signal.aborted) return leaseLost(lease);
-  const metaRes = await readMeta(deps, lease.runId);
-  if (!metaRes.ok) return err(metaRes.error);
-  if (metaRes.value === null) return err({ kind: "run-not-found", runId: lease.runId });
-  const transition = transitionRunStatus(metaRes.value.status, status);
-  if (!transition.ok) return lifecycleUpdateRefused(lease.runId, transition.error);
-  const updatedAtMs = readRunTimestamp(deps.now);
-  if (!updatedAtMs.ok) return updatedAtMs;
-  const written = await writeMeta(deps, lease, { ...metaRes.value, status: transition.value, updatedAtMs: updatedAtMs.value });
-  if (!written.ok) return written;
-  if (isTerminalRunStatus(transition.value)) {
-    // Leave the active-run index (ADR-0074); SREM is idempotent.
-    const idx = await deps.redis.sRem(activeKey(deps.tenant), lease.runId);
-    if (!idx.ok) return err(idx.error);
+  for (let attempt = 0; attempt < CANCEL_OR_STATUS_ATTEMPTS; attempt++) {
+    if (lease.signal.aborted) return leaseLost(lease);
+    const metaRes = await readMetaWithRaw(deps, lease.runId);
+    if (!metaRes.ok) return metaRes;
+    const metadata = metaRes.value.metadata;
+    if (metadata === null) return err({ kind: "run-not-found", runId: lease.runId });
+    const transition = transitionRunStatus(metadata.status, status);
+    if (!transition.ok) return lifecycleUpdateRefused(lease.runId, transition.error);
+    if (isTerminalRunStatus(metadata.status)) {
+      const idx = await deps.redis.sRem(activeKey(deps.tenant), lease.runId);
+      return idx.ok ? ok(undefined) : err(idx.error);
+    }
+    const updatedAtMs = readRunTimestamp(deps.now);
+    if (!updatedAtMs.ok) return updatedAtMs;
+    const written = await writeMeta(
+      deps,
+      lease,
+      { ...metadata, status: transition.value, updatedAtMs: updatedAtMs.value },
+      metaRes.value.raw,
+    );
+    if (!written.ok) return written;
+    if (written.value === "stale") continue;
+    if (isTerminalRunStatus(transition.value)) {
+      // Leave the active-run index (ADR-0074); SREM is idempotent.
+      const idx = await deps.redis.sRem(activeKey(deps.tenant), lease.runId);
+      if (!idx.ok) return err(idx.error);
+    }
+    return ok(undefined);
   }
-  return ok(undefined);
+  return err(internalInvariantViolated(`run '${lease.runId}' status update contended with concurrent writes`, { runId: lease.runId }));
 };
 
 // ── Re-authorization: the fenced commit of record and custody (AD-13, INV-7) ──

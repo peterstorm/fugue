@@ -53,9 +53,14 @@ export const reconcileActiveRuns = async (
   const now = readEpochMs(ctx.clock);
   if (!now.ok) return now;
 
+  const clock = { nowMs: now.value, hostWindow: ctx.runTtl };
+  // Every run's reads start together, so the Redis client pipelines them.
+  const inspections = await Promise.all(active.value.map(async (runId) => ({
+    runId,
+    inspection: await inspectActiveRun(ctx, runId, clock),
+  })));
   const attempts: ReconciliationAttempt[] = [];
-  for (const runId of active.value) {
-    const inspection = await inspectActiveRun(ctx, runId, { nowMs: now.value, hostWindow: ctx.runTtl });
+  for (const { runId, inspection } of inspections) {
     if (inspection.kind === "skip") continue;
     if (inspection.kind === "inspection-failed") {
       attempts.push({ kind: "inspection-failed", runId, error: inspection.error });

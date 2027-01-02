@@ -26,6 +26,16 @@ export type ApprovalAnswer =
   | { readonly outcome: Extract<DecisionAttemptOutcome, "accepted" | "duplicate" | "not-pending" | "unauthorized">; readonly view: RunView }
   | { readonly outcome: "run-unknown" };
 
+/**
+ * What one cancellation request came to (`POST /runs/:runId/cancel`, #237).
+ * `accepted` wrote cancelled; `duplicate` found the run already cancelled;
+ * `already-ended` left a completed or failed run untouched.
+ */
+export type CancelAnswer =
+  | { readonly outcome: "accepted" | "duplicate" | "already-ended"; readonly view: RunView }
+  | { readonly outcome: "unauthorized"; readonly view: RunView }
+  | { readonly outcome: "run-unknown" };
+
 /** Who presents for a parked run, and the delegated header they present (parsed, never verified). */
 export type ReauthorizationPresentation = { readonly identity: RunAuthorityIdentity; readonly header: DelegatedHeader };
 

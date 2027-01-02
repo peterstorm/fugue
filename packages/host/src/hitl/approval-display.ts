@@ -5,7 +5,7 @@
  */
 
 import { match } from "ts-pattern";
-import type { ActingPrincipal, ApproverRef, UnknownApprover } from "./types.js";
+import type { ActingPrincipal, ApprovalChannel, ApproverRef, UnknownApprover } from "./types.js";
 
 /**
  * The approver as the framework's `actor` shows it. A realm user is shown by
@@ -21,6 +21,12 @@ export const approverDisplayOf = (approver: ApproverRef | UnknownApprover): stri
     .with({ kind: "telegram-user" }, ({ telegramUserId }) => `telegram user ${telegramUserId}`)
     .with({ kind: "unknown" }, () => "unknown approver")
     .exhaustive();
+
+/** Who the reader should see as deciding: API attribution when the trusted bridge named one, else the verified approver. */
+export const deciderDisplayOf = (decided: ApprovalChannel): string =>
+  decided.channel === "http" && decided.actedBy !== undefined
+    ? decided.actedBy
+    : approverDisplayOf(decided.approver);
 
 const ownPermissions = (asAgent: readonly string[]): string =>
   asAgent.length === 0 ? "with no permissions of its own" : `with its own permissions: ${asAgent.join(", ")}`;

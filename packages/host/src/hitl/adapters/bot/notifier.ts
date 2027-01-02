@@ -20,7 +20,7 @@ import { match } from "ts-pattern";
 import type { HostError } from "../../../domain/host-error.js";
 import type { HumanReviewNotifierPort } from "../../ports.js";
 import type { ReauthorizationNotice, ReviewNotification, RunFailedNotice, RunNotification } from "../../types.js";
-import { approverDisplayOf } from "../../approval-display.js";
+import { deciderDisplayOf } from "../../approval-display.js";
 import { adaptiveCard, cardMessage, notificationContentOf } from "../notification-content.js";
 import { notificationSummaryOf } from "../notification-blocks.js";
 import type { ReviewPageLink } from "../notification-blocks.js";
@@ -79,8 +79,9 @@ export const createBotFrameworkNotifier = (deps: {
     return ok(undefined);
   },
   async showDecision({ runId, nodeId, decision }) {
-    const shown = { runId, nodeId, action: decision.action, by: approverDisplayOf(decision.approver) };
+    const shown = { runId, nodeId, action: decision.action, by: deciderDisplayOf(decision) };
     await (decision.channel === "teams" ? deps.cards.finishClick(shown) : deps.cards.showDecision(shown));
   },
   showExpired: (gate) => deps.cards.showExpired(gate),
+  showCancelled: (gate) => deps.cards.showCancelled(gate),
 });

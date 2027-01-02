@@ -701,7 +701,7 @@ describe("reauthorize", () => {
 // ── endRun ───────────────────────────────────────────────────────────────────
 
 describe("endRun", () => {
-  const endings: HitlRunEnding["outcome"][] = ["completed", "failed", "corrupt-checkpoint", "record-evicted", "processing-abandoned"];
+  const endings: HitlRunEnding["outcome"][] = ["completed", "failed", "cancelled", "corrupt-checkpoint", "record-evicted", "processing-abandoned"];
 
   test.each(endings)("a run ended %s is released by hitl-ended{%s}", async (outcome) => {
     const world = fakes();

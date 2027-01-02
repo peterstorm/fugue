@@ -15,7 +15,7 @@ import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../../../domain/host-error.js";
 import type { TelegramChatId } from "../../../domain/telegram-id.js";
 import type { TelegramChats } from "../../../domain/telegram-settings.js";
-import { approverDisplayOf } from "../../approval-display.js";
+import { deciderDisplayOf } from "../../approval-display.js";
 import type { HumanReviewNotifierPort } from "../../ports.js";
 import type { ReviewNotification, RunNotification } from "../../types.js";
 import type { ReviewPageLink } from "../notification-blocks.js";
@@ -76,8 +76,9 @@ export const createTelegramNotifier = (deps: TelegramNotifierDeps): HumanReviewN
     return sent.ok ? ok(undefined) : err(notificationFailed("Telegram send", sent.error));
   },
   async showDecision({ runId, nodeId, decision }) {
-    const shown = { runId, nodeId, action: decision.action, by: approverDisplayOf(decision.approver) };
+    const shown = { runId, nodeId, action: decision.action, by: deciderDisplayOf(decision) };
     await (decision.channel === "telegram" ? deps.messages.finishClick(shown) : deps.messages.showDecision(shown));
   },
   showExpired: (gate) => deps.messages.showExpired(gate),
+  showCancelled: (gate) => deps.messages.showCancelled(gate),
 });

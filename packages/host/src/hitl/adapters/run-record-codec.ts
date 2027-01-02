@@ -104,6 +104,7 @@ const RunStatusSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("reauthorized"), nodeId: NodeIdSchema }),
   z.object({ kind: z.literal("completed"), output: z.unknown() }),
   z.object({ kind: z.literal("failed"), error: PersistedFrameworkErrorSchema }),
+  z.object({ kind: z.literal("cancelled") }),
 ]) satisfies z.ZodType<RunStatus>;
 
 const RunTimestampMsSchema: z.ZodType<RunTimestampMs> = z.unknown().transform((value, context) => {

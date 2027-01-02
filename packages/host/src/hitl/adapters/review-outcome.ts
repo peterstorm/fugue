@@ -21,7 +21,9 @@ export type ShownDecision = ReviewGate & {
 export type ReviewOutcome =
   | { readonly kind: "decided"; readonly decision: ShownDecision }
   /** Its review closed undecided (ADR-0137). */
-  | { readonly kind: "expired"; readonly gate: ReviewGate };
+  | { readonly kind: "expired"; readonly gate: ReviewGate }
+  /** Its run was withdrawn while the review was open (#237). */
+  | { readonly kind: "cancelled"; readonly gate: ReviewGate };
 
 const decisionSpans = ({ action, by }: ShownDecision): readonly Span[] =>
   match(action)
@@ -49,5 +51,11 @@ export const closedReviewOf = (outcome: ReviewOutcome): ClosedReview =>
       nodeId,
       title: "Review closed",
       spans: ["Nobody decided it in time, so the run has ended."],
+    }))
+    .with({ kind: "cancelled" }, ({ gate: { runId, nodeId } }) => ({
+      runId,
+      nodeId,
+      title: "Review withdrawn",
+      spans: ["The run was cancelled, so this review was withdrawn."],
     }))
     .exhaustive();

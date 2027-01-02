@@ -105,6 +105,9 @@ export const fanOutNotifier = (
   showExpired: async (gate) => {
     for (const renderer of renderers) await renderer.showExpired?.(gate);
   },
+  showCancelled: async (gate) => {
+    for (const renderer of renderers) await renderer.showCancelled?.(gate);
+  },
 });
 
 /** The sync path's two hops: a HITL DAG never takes them, so reaching either fails the testcase. */

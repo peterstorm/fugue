@@ -26,6 +26,7 @@ const KINDS: readonly Kind[] = [
   "reauthorized",
   "completed",
   "failed",
+  "cancelled",
 ];
 const UPDATE_KINDS: readonly UpdateKind[] = [
   "running",
@@ -34,6 +35,7 @@ const UPDATE_KINDS: readonly UpdateKind[] = [
   "reauthorized",
   "completed",
   "failed",
+  "cancelled",
 ];
 
 /** LC-2 (plan › Lifecycles): event (the requested update) → the states it may leave. */
@@ -44,9 +46,10 @@ const LC2: { readonly [K in UpdateKind]: readonly Kind[] } = {
   reauthorized: ["awaiting-reauthorization"],
   completed: ["running", "completed"],
   failed: ["running", "suspended", "awaiting-reauthorization", "failed"],
+  cancelled: ["queued", "running", "suspended", "awaiting-reauthorization", "reauthorized", "cancelled"],
 };
 
-const TERMINAL: readonly Kind[] = ["completed", "failed"];
+const TERMINAL: readonly Kind[] = ["completed", "failed", "cancelled"];
 /** A waiting run fails without running again only because nobody decided its review (ADR-0137). */
 const declared = (current: RunStatus, next: RunStatusUpdate): boolean =>
   LC2[next.kind].includes(current.kind)
@@ -78,6 +81,7 @@ const statusArbOf = (kind: Kind): fc.Arbitrary<RunStatus> => {
   switch (kind) {
     case "queued":
     case "running":
+    case "cancelled":
       return fc.constant({ kind });
     case "suspended":
       return plain(fc.record({
@@ -209,10 +213,12 @@ describe("LC-2 re-authorization states", () => {
     );
   });
 
-  test("a parked run leaves awaiting-reauthorization only by re-authorization or failure", async () => {
+  test("a parked run leaves awaiting-reauthorization only by re-authorization, failure or cancellation", async () => {
     await fc.assert(
       fc.property(statusArbOf("awaiting-reauthorization"), updateArb, (current, next) => {
-        expect(transitionRunStatus(current, next).ok).toBe(next.kind === "reauthorized" || next.kind === "failed");
+        expect(transitionRunStatus(current, next).ok).toBe(
+          next.kind === "reauthorized" || next.kind === "failed" || next.kind === "cancelled",
+        );
       }),
       { numRuns: 300 },
     );
@@ -227,10 +233,10 @@ describe("LC-2 re-authorization states", () => {
     );
   });
 
-  test("a reauthorized run leaves only for running (the resume slice)", async () => {
+  test("a reauthorized run leaves only for running (the resume slice) or cancellation", async () => {
     await fc.assert(
       fc.property(statusArbOf("reauthorized"), updateArb, (current, next) => {
-        expect(transitionRunStatus(current, next).ok).toBe(next.kind === "running");
+        expect(transitionRunStatus(current, next).ok).toBe(next.kind === "running" || next.kind === "cancelled");
       }),
       { numRuns: 300 },
     );
@@ -254,17 +260,17 @@ describe("LC-2 queued is create-only", () => {
     expect<string>(queued.kind).toBe("queued");
   });
 
-  test("queued is left only for running", async () => {
+  test("queued is left only for running or cancellation", async () => {
     await fc.assert(
       fc.property(updateArb, (next) => {
-        expect(transitionRunStatus({ kind: "queued" }, next).ok).toBe(next.kind === "running");
+        expect(transitionRunStatus({ kind: "queued" }, next).ok).toBe(next.kind === "running" || next.kind === "cancelled");
       }),
     );
   });
 });
 
 describe("isTerminalRunStatus", () => {
-  test("is true exactly for completed and failed: the two states no update leaves", async () => {
+  test("is true exactly for completed, failed and cancelled: the states no update leaves", async () => {
     await fc.assert(
       fc.property(statusArb, (status) => {
         expect(isTerminalRunStatus(status)).toBe(TERMINAL.includes(status.kind));

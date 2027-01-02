@@ -213,6 +213,7 @@ const SYNC_OUTCOMES: { readonly [O in SyncRunEnding["outcome"]]: O } = { complet
 const HITL_OUTCOMES: { readonly [O in HitlRunEnding["outcome"]]: O } = {
   completed: "completed",
   failed: "failed",
+  cancelled: "cancelled",
   "corrupt-checkpoint": "corrupt-checkpoint",
   "record-evicted": "record-evicted",
   // IN-9: an executor or queue failure releases through the owner like any ending.
@@ -508,6 +509,19 @@ describe("INV-4 sibling rows: the HITL service's establishForRecord and endRun c
     expect(hitl.woken).toEqual([bound.runId]);
     expect(world.releases).toEqual([]);
     expect(world.causes()).toEqual([]);
+  });
+
+  test("cancelling a run through the service ends it once through endRun{cancelled}: custody released, nothing executed", async () => {
+    const world = makeWorld();
+    const hitl = hitlServiceOver(world);
+    const bound = await startedDelegated(hitl, "run-cancelled");
+
+    const cancelled = await hitl.service.cancelRun(bound.runId, { kind: "admin" });
+
+    expect(cancelled.ok && cancelled.value.outcome).toBe("accepted");
+    expect(required(await hitl.service.getRun(bound.runId), "run view")?.record.status).toEqual({ kind: "cancelled" });
+    expect(hitl.slices()).toBe(0);
+    expectReleased(world, bound.runId, { kind: "hitl-ended", ending: { outcome: "cancelled" } });
   });
 
   test("a record write that fails releases abandoned{hitl, persist} and answers the store's error: no record, no wakeup", async () => {
