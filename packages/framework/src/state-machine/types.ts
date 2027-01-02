@@ -68,21 +68,10 @@ export interface JobLike<S, E = unknown, C = unknown> {
   appendEvent(event: E, dedupKey?: string): Promise<void>;
 }
 
-/**
- * Event-log envelope: a domain event plus the wall-clock time it was committed,
- * stamped by every `JobLike.appendEvent` implementation alike.
- */
-export interface RecordedEvent<E> {
-  /** ms-since-epoch when the event was appended to the durable log. */
-  readonly recordedAtMs: number;
-  readonly event: E;
-  /**
-   * `true` when `recordedAtMs` was synthesised (e.g. `0` after a malformed Redis
-   * Stream entry ID); forensic time-range queries should skip it. Omitted on
-   * real timestamps.
-   */
-  readonly synthetic?: boolean;
-}
+// The envelope type lives beside its constructor and runtime brand
+// (`state-machine/recorded-event.ts`); re-exported here for the existing
+// type-import sites.
+export type { RecordedEvent } from "./recorded-event.js";
 
 // FR-012: beforeExecute hook — returning false aborts the run
 // FR-006: classifyError + errorEventOf for typed error wrapping

@@ -864,8 +864,11 @@ Every event is wrapped at write time in a transport-independent envelope:
 interface RecordedEvent<E> {
   readonly recordedAtMs: number;  // wall-clock at appendEvent boundary
   readonly event: E;              // raw DagEvent (or whatever the runner produced)
+  readonly synthetic?: boolean;   // true when recordedAtMs was synthesised
 }
 ```
+
+`RecordedEvent` is branded at compile time and runtime (`recordedEvent(recordedAtMs, event, opts?)` mints one; ADR 0153). The persisted JSON is the plain `{ recordedAtMs, event, synthetic? }` shape, and each reader seam (`readFileEvents`, the BullMQ stream reader) rebuilds the runtime brand after deserialization. Replay unwraps only minted envelopes: a raw event whose payload happens to look like an envelope reaches `transition` unchanged.
 
 The envelope is added by the `JobLike.appendEvent` implementation, so
 the contract works identically for the BullMQ adapter, the in-memory

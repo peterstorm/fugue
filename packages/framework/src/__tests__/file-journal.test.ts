@@ -69,6 +69,7 @@ import type { Result } from "../types/result.js";
 import { err, ok } from "../types/result.js";
 import { runId } from "../types/ids.js";
 import { genesis, machine } from "./_file-resume-fixture.js";
+import { recordedEvent, isRecordedEvent } from "../state-machine/recorded-event.js";
 import { GENESIS_TRANSITIONS } from "../state-machine/transition-ordinal.js";
 import type { C, E, S } from "./_file-resume-fixture.js";
 
@@ -722,9 +723,21 @@ describe("readFileEvents — RecordedEvent envelopes (FR-008)", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value).toEqual([
-      { recordedAtMs: 42, event: { type: "A" } },
-      { recordedAtMs: 42, event: { type: "B" } },
+      recordedEvent(42, { type: "A" }),
+      recordedEvent(42, { type: "B" }),
     ]);
+  });
+
+  it("returns runtime-branded envelopes while the persisted shape stays plain", async () => {
+    const dir = tempDir();
+    const journal = createFileJournal(dir, { now: () => 42 });
+    await journal.appendEvent({ type: "A" });
+
+    const result = readFileEvents(dir);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(isRecordedEvent(result.value[0])).toBe(true);
+    expect(Object.keys(result.value[0]!)).toEqual(["recordedAtMs", "event"]);
   });
 
   it("readFileEvents fails closed with its own operation tagged", async () => {

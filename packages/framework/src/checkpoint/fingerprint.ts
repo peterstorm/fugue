@@ -14,8 +14,10 @@ import { isConditionalEdge, isDefaultEdge } from "../types/dag.js";
  *   input shape derived from edges. Fingerprint payload no longer includes
  *   deps. Old checkpoints reference fields that no longer exist on
  *   reconstructed NodeDefs and can't be safely resumed.
+ * - "3" — ADR 0153: `RecordedEvent` envelopes are runtime-branded; replay
+ *   unwraps only minted envelopes and no longer shape-sniffs raw events.
  */
-export const FRAMEWORK_VERSION = "2";
+export const FRAMEWORK_VERSION = "3";
 
 /** One edge's stable identity: endpoints, kind, and a predicate's label and version. */
 export const edgeKey = (e: EdgeDef): string => {

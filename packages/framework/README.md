@@ -114,10 +114,11 @@ Domain event bus (typed). Tracing-specific concerns (OTel exporters, span helper
 
 NFR-021. The kernel is the foundation of the runtime; most callers reach it via `runDag`.
 
-- `Machine<S, E, C>`, `Executor<S, E, C>`, `JobLike<S, E, C>`, `RecordedEvent`, `RunOptions`, `TraceEvent`.
+- `Machine<S, E, C>`, `Executor<S, E, C>`, `JobLike<S, E, C>`, `RecordedEvent`, `recordedEvent`, `RunOptions`, `TraceEvent`.
 - `runStateMachine` — the kernel loop. Append, transition, persist, repeat. Idempotent under crash + resume via deterministic dedup keys (ADR 0014).
+- `RecordedEvent` envelopes are branded: `recordedEvent(recordedAtMs, event, opts?)` mints one, and only minted envelopes are unwrapped by `replayEvents`; a raw event whose payload looks like an envelope reaches the machine unchanged (ADR 0153).
 - `createInMemoryJob`, `InMemoryJob`, `InMemoryJobOptions` — non-durable `JobLike` for in-process runs.
-- `replayEvents`, `replayEventsUntil`, `replayEventSlice` — pure folds for testing and forensic replay.
+- `replayEvents`, `replayEventsUntil`, `replayEventSlice` — pure folds for testing and forensic replay. `replayEvents` accepts raw events or `RecordedEvent` envelopes; `replayEventsUntil` and `replayEventSlice` take envelopes.
 - `toJson`, `fromJson` — documented serialization helpers for custom `JobLike` backends.
 
 The transition primitives (`handleWaveDone`, `handleNodeFailed`, `advanceToNextWave`, `computeBackoffMs`, ...) and `serializeValue`/`deserializeValue` are intentionally not re-exported — they are internal to the kernel.
@@ -218,4 +219,4 @@ These package-only commands are narrower than the repository gate. Redis suites 
 
 ## Versioning
 
-`FRAMEWORK_VERSION` (in `src/checkpoint/fingerprint.ts`) is stamped into every checkpoint meta row by `Checkpointer.write` and verified by `Checkpointer.read`. A mismatched value on resume returns `Err({ kind: "checkpoint-version-mismatch" })` rather than corrupting state silently. Bump it whenever validation, retry, or output-coercion semantics change. A changed DAG is a separate check: see "Changing a DAG while runs are parked" in the [authoring guide](./docs/llm-dag-authoring.md). ADR 0017 records the most recent bump (`"1"` → `"2"`); the enforcement mechanism itself lives in `src/checkpoint/checkpointer.ts`.
+`FRAMEWORK_VERSION` (in `src/checkpoint/fingerprint.ts`) is stamped into every checkpoint meta row by `Checkpointer.write` and verified by `Checkpointer.read`. A mismatched value on resume returns `Err({ kind: "checkpoint-version-mismatch" })` rather than corrupting state silently. Bump it whenever validation, retry, or output-coercion semantics change. A changed DAG is a separate check: see "Changing a DAG while runs are parked" in the [authoring guide](./docs/llm-dag-authoring.md). ADR 0017 records the `"1"` → `"2"` bump and ADR 0153 records the `"2"` → `"3"` bump for branded `RecordedEvent` envelopes; the enforcement mechanism itself lives in `src/checkpoint/checkpointer.ts`.

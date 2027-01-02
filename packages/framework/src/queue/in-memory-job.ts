@@ -1,6 +1,7 @@
 // createInMemoryJob — in-memory JobLike for tests and non-durable callers
 
 import type { JobLike, KernelCheckpoint, RecordedEvent } from "../state-machine/types.js";
+import { recordedEvent } from "../state-machine/recorded-event.js";
 import { parseJobSeed, type JobSeed } from "../state-machine/job-seed.js";
 import { parseCheckpointCommit } from "../state-machine/transition-ordinal.js";
 
@@ -54,7 +55,7 @@ export const createInMemoryJob = <S, C>(
 
     async appendEvent(event: unknown, dedupKey?: string): Promise<void> {
       if (dedupKey !== undefined && seenDedupKeys.has(dedupKey)) return;
-      eventLog.push({ recordedAtMs: now(), event });
+      eventLog.push(recordedEvent(now(), event));
       if (dedupKey !== undefined) seenDedupKeys.add(dedupKey);
     },
 

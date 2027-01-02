@@ -6,6 +6,7 @@ import {
 } from "../state-machine/replay.js";
 import { runStateMachine } from "../state-machine/runner.js";
 import { createInMemoryJob } from "../queue/in-memory-job.js";
+import { recordedEvent, parseRecordedEvent, isRecordedEvent } from "../state-machine/recorded-event.js";
 import type { Machine, Executor, RecordedEvent } from "../state-machine/types.js";
 
 // ---------------------------------------------------------------------------
@@ -113,10 +114,7 @@ describe("replayEvents", () => {
       { type: "ADD", n: 3 },
       { type: "DONE" },
     ];
-    const wrapped: RecordedEvent<CountEvent>[] = raw.map((event, i) => ({
-      recordedAtMs: 1000 + i,
-      event,
-    }));
+    const wrapped: RecordedEvent<CountEvent>[] = raw.map((event, i) => recordedEvent(1000 + i, event));
 
     const fromRaw = replayEvents(raw, counterMachine, initial);
     const fromWrapped = replayEvents(wrapped, counterMachine, initial);
@@ -136,10 +134,10 @@ describe("replayEventsUntil", () => {
   // Fixture: four events at known timestamps. Each ADD increments by its `n`.
   // Final accumulated count after all four = 1 + 2 + 3 + 4 = 10
   const fixture: RecordedEvent<CountEvent>[] = [
-    { recordedAtMs: 1000, event: { type: "ADD", n: 1 } },
-    { recordedAtMs: 2000, event: { type: "ADD", n: 2 } },
-    { recordedAtMs: 3000, event: { type: "ADD", n: 3 } },
-    { recordedAtMs: 4000, event: { type: "ADD", n: 4 } },
+    recordedEvent(1000, { type: "ADD", n: 1 }),
+    recordedEvent(2000, { type: "ADD", n: 2 }),
+    recordedEvent(3000, { type: "ADD", n: 3 }),
+    recordedEvent(4000, { type: "ADD", n: 4 }),
   ];
 
   it("untilMs strictly before any event returns initial state", () => {
@@ -188,10 +186,10 @@ describe("replayEventSlice", () => {
   const initial = { state: { kind: "idle", count: 0 } as CountState, context: {} as CountCtx };
 
   const fixture: RecordedEvent<CountEvent>[] = [
-    { recordedAtMs: 1000, event: { type: "ADD", n: 1 } },
-    { recordedAtMs: 2000, event: { type: "ADD", n: 2 } },
-    { recordedAtMs: 3000, event: { type: "ADD", n: 3 } },
-    { recordedAtMs: 4000, event: { type: "ADD", n: 4 } },
+    recordedEvent(1000, { type: "ADD", n: 1 }),
+    recordedEvent(2000, { type: "ADD", n: 2 }),
+    recordedEvent(3000, { type: "ADD", n: 3 }),
+    recordedEvent(4000, { type: "ADD", n: 4 }),
   ];
 
   it("[fromMs, toMs) is inclusive at fromMs, exclusive at toMs", () => {
@@ -245,18 +243,12 @@ describe("replayEventSlice", () => {
 });
 
 // ---------------------------------------------------------------------------
-// foldStep envelope discriminator (isRecordedEvent) — behavior pins
-//
-// The single envelope-unwrap + `as E` cast site (foldStep, shared by
-// `replayEvents` and the resume proof's strict-prefix scan) discriminates
-// STRUCTURALLY: an entry carrying `recordedAtMs` (a number) + `event`
-// (+ optional BOOLEAN `synthetic`) is treated as an envelope; anything else
-// is raw. A raw machine-event payload that happens to match the envelope
-// shape is unwrapped too — the documented narrowing contract. These pins
-// localize any regression of the cast or discriminator to this suite.
+// foldStep envelope brand — the discriminator is a runtime brand, never a
+// shape sniff (ADR-0153). These pins localize any regression of the cast or
+// brand check to this suite.
 // ---------------------------------------------------------------------------
 
-describe("foldStep envelope discriminator (isRecordedEvent)", () => {
+describe("foldStep envelope discriminator (branded RecordedEvent)", () => {
   type CaptureState = { received: unknown };
   const captureMachine: Machine<CaptureState, unknown, Record<string, never>> = {
     transition(_state, event) {
@@ -275,24 +267,25 @@ describe("foldStep envelope discriminator (isRecordedEvent)", () => {
   const lastReceived = (entry: unknown): unknown =>
     replayEvents([entry], captureMachine, captureInitial).state.received;
 
-  it("unwraps a clean envelope ({recordedAtMs, event}) to the inner event", () => {
-    expect(lastReceived({ recordedAtMs: 1, event: { type: "X" } })).toEqual({ type: "X" });
+  it("unwraps a minted envelope ({recordedAtMs, event}) to the inner event", () => {
+    expect(lastReceived(recordedEvent(1, { type: "X" }))).toEqual({ type: "X" });
   });
 
-  it("unwraps an envelope with synthetic: true", () => {
-    expect(lastReceived({ recordedAtMs: 1, event: { type: "X" }, synthetic: true })).toEqual({
+  it("unwraps a minted envelope with synthetic: true", () => {
+    expect(lastReceived(recordedEvent(1, { type: "X" }, { synthetic: true }))).toEqual({
       type: "X",
     });
   });
 
-  it("treats a NON-boolean synthetic as a RAW event — the whole entry reaches the machine (PR-tightened discriminator)", () => {
-    const entry = { recordedAtMs: 1, event: { type: "X" }, synthetic: "nope" };
-    expect(lastReceived(entry)).toBe(entry);
-  });
-
-  it("treats a non-numeric recordedAtMs as a RAW event", () => {
-    const entry = { recordedAtMs: "1", event: { type: "X" } };
-    expect(lastReceived(entry)).toBe(entry);
+  it("never unwraps an unbranded raw payload shaped like an envelope — the whole entry reaches the machine", () => {
+    const shaped = { recordedAtMs: 5, event: "inner" };
+    expect(lastReceived(shaped)).toBe(shaped);
+    const synthetic = { recordedAtMs: 1, event: { type: "X" }, synthetic: true };
+    expect(lastReceived(synthetic)).toBe(synthetic);
+    const badSynthetic = { recordedAtMs: 1, event: { type: "X" }, synthetic: "nope" };
+    expect(lastReceived(badSynthetic)).toBe(badSynthetic);
+    const badTime = { recordedAtMs: "1", event: { type: "X" } };
+    expect(lastReceived(badTime)).toBe(badTime);
   });
 
   it("treats a plain raw event that lacks the envelope keys as RAW", () => {
@@ -300,12 +293,28 @@ describe("foldStep envelope discriminator (isRecordedEvent)", () => {
     expect(lastReceived(entry)).toBe(entry);
   });
 
-  it("pins the documented narrowing: an envelope-SHAPED raw payload (no synthetic) is unwrapped", () => {
-    // A raw machine event shaped exactly like {recordedAtMs, event} is
-    // structurally indistinguishable from an envelope — the current contract
-    // unwraps it. Pinning keeps a future discriminator change (e.g. branding
-    // the envelope — a parked ADR-level decision) visible in this suite.
-    const entry = { recordedAtMs: 5, event: "inner" };
-    expect(lastReceived(entry)).toBe("inner");
+  it("recognizes only envelopes minted in this module instance", () => {
+    expect(isRecordedEvent(recordedEvent(1, { type: "X" }))).toBe(true);
+    expect(isRecordedEvent({ recordedAtMs: 1, event: { type: "X" } })).toBe(false);
+    expect(isRecordedEvent(null)).toBe(false);
+    expect(isRecordedEvent("raw")).toBe(false);
+  });
+
+  it("rebrands a persisted envelope shape and rejects bare or malformed payloads", () => {
+    const parsed = parseRecordedEvent({ recordedAtMs: 1, event: { type: "X" } });
+    expect(parsed).not.toBeNull();
+    if (parsed === null) return;
+    expect(isRecordedEvent(parsed)).toBe(true);
+    expect(lastReceived(parsed)).toEqual({ type: "X" });
+
+    const syntheticFalse = parseRecordedEvent({ recordedAtMs: 2, event: "e", synthetic: false });
+    expect(syntheticFalse).not.toBeNull();
+    if (syntheticFalse === null) return;
+    expect(syntheticFalse.synthetic).toBe(false);
+    expect(lastReceived(syntheticFalse)).toBe("e");
+
+    expect(parseRecordedEvent({ recordedAtMs: "1", event: { type: "X" } })).toBeNull();
+    expect(parseRecordedEvent({ recordedAtMs: 1, event: { type: "X" }, synthetic: "nope" })).toBeNull();
+    expect(parseRecordedEvent({ type: "X" })).toBeNull();
   });
 });

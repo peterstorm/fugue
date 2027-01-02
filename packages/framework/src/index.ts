@@ -21,6 +21,7 @@ export type { FrameworkLogger } from "./logger.js";
 // State-machine kernel — public surface only
 // ---------------------------------------------------------------------------
 export type { Machine, Executor, JobLike, KernelCheckpoint, RecordedEvent, KernelRunOpts, TraceEvent } from "./state-machine/types.js";
+export { recordedEvent } from "./state-machine/recorded-event.js";
 export { runStateMachine } from "./state-machine/runner.js";
 // The durable transition ordinal every checkpoint carries: custom JobLike
 // backends parse it back with `parseCheckpointTransitions` (absent = genesis).
