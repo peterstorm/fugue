@@ -1,7 +1,7 @@
 # ADR-0124: A reviewer signs in on a page the host serves
 
 ## Status
-Accepted (2026-12-23). Amended by [0139](0139-every-decision-names-the-review-it-was-made-on.md). Amended 2027-01-02 (#228): the page shows the DAG's stored review text and keeps the whole output reachable.
+Accepted (2026-12-23). Amended by [0139](0139-every-decision-names-the-review-it-was-made-on.md). Amended 2027-01-02 (#228): the page shows the DAG's stored review text and keeps the whole output reachable. Amended 2027-01-02 (#239): a multi-tenant host serves the page and routes signed-in users by run target, client id or unique team.
 
 ## Context
 
@@ -49,6 +49,16 @@ the whole output in a disclosure below it. Without `text` the page shows the
 output as before. The page still only ever sets text as `textContent`; the text
 is no more trusted than the output. See
 [ADR-0148](0148-a-dag-says-what-the-reviewer-reads.md).
+
+## Amendment — Multi-tenant review pages and signed-in user routing (2027-01-02, #239)
+
+The supervisor now accepts `REVIEW_PAGE_CLIENT_ID` and serves the one static
+page before authentication. It routes a signed-in user to a tenant by the
+`/runs/:runId…` target's owning tenant when the run lookup finds one, else by a
+unique tenant `keycloakClientMapping.clientId` matching `azp`, else by a unique
+matching team in the `teams` claim; ambiguity fails closed as
+`tenant-unknown`. Non-run routes such as `/dags` and `/reviews` need that unique
+client id or team. See [ADR-0150](0150-runtime-parity-admission-transactions-standalone-packages-and-multi-tenant-users.md).
 
 ## Related
 

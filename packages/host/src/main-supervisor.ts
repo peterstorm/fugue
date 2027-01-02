@@ -48,7 +48,7 @@ import { createTenantAudit } from "./supervisor/audit/audit-sink-log-redis.js";
 import type { TenantAudit } from "./supervisor/audit/audit-sink-log-redis.js";
 import { openSupervisorTokenStores, type SupervisorTokenStores } from "./supervisor/token-stores.js";
 import { createRedisBundle } from "./adapters/redis-bundle.js";
-import { createTenantRunWork } from "./adapters/tenant-run-work.js";
+import { createRunTenantPort, createTenantRunWork } from "./adapters/tenant-run-work.js";
 import { runBootstrap } from "./supervisor/bootstrap/run-bootstrap.js";
 import { readBootstrapFile } from "./adapters/bootstrap-text.js";
 import { createRealmJwtVerifier } from "./adapters/realm-jwt-verifier.js";
@@ -57,6 +57,8 @@ import type { AuthenticatedUser, Team } from "./domain/auth.js";
 import { createTeamsBotAuthenticator } from "./supervisor/teams-tenant.js";
 import { createVerifiedBotOf } from "./hitl/adapters/bot/verify.js";
 import { createJsonConsoleLogger, envFileGuardFailure, resolveSiblingEntrypoint, warnIfRedisUnauthenticated } from "./entrypoint-wiring.js";
+import { configuredReviewPage } from "./http/review-page.js";
+import type { ReviewPageDocument } from "./http/review-page.js";
 
 type RedisBundleValue = Extract<Awaited<ReturnType<typeof createRedisBundle>>, { readonly ok: true }>["value"];
 type SupervisorConfig = ReturnType<typeof parseHostConfigOrExit>;
@@ -468,6 +470,7 @@ interface SupervisorWiring {
   readonly adminTenants: AdminTenantsDeps;
   readonly failedAuditWrites: () => number;
   readonly sweepTimers: SweepTimers;
+  readonly reviewPage?: ReviewPageDocument;
 }
 
 const startSupervisor = (wiring: SupervisorWiring, logger: LogPort) =>
@@ -481,6 +484,8 @@ const startSupervisor = (wiring: SupervisorWiring, logger: LogPort) =>
     adminTenants: wiring.adminTenants,
     failedAuditWrites: wiring.failedAuditWrites,
     authenticateTeamsBot: createTeamsBotAuthenticator({ verifiedBotOf: createVerifiedBotOf(), tenantForBot: wiring.registryView.tenantForBot, logger }),
+    runTenant: createRunTenantPort(wiring.redisBundle.redis, () => wiring.registryView.tenants()),
+    ...(wiring.reviewPage === undefined ? {} : { reviewPage: wiring.reviewPage }),
     // FR-022: the probe drives the registry's new-run gate.
     onRedisProbeEdge: (dead: boolean) => wiring.registry.markRedisDegraded(dead),
     logger,
@@ -517,6 +522,26 @@ const warnIfHmacKeyUnset = (config: SupervisorConfig, logger: LogPort): void => 
   }
 };
 
+const reviewPageOrFailClosed = async (
+  config: SupervisorConfig,
+  failClosed: FailClosed,
+): Promise<ReviewPageDocument | undefined> => {
+  const result = await configuredReviewPage(config);
+  if (!result.ok) return failClosed(`[supervisor] review page could not be built: ${formatHostError(result.error)}`);
+  return result.value.reviewPage;
+};
+
+const startSupervisorOrFailClosed = async (
+  wiring: SupervisorWiring,
+  logger: LogPort,
+  failClosed: FailClosed,
+): Promise<void> => {
+  const started = await startSupervisor(wiring, logger);
+  if (!started.ok) return failClosed(`[supervisor] failed to start: ${formatHostError(started.error)}`);
+  installTerminationSignals(() => started.value.shutdown(), logger);
+  logger.info("[supervisor] running");
+};
+
 const main = async () => {
   const logger = createJsonConsoleLogger();
   const envGuard = envFileGuardFailure();
@@ -529,6 +554,7 @@ const main = async () => {
   const redisBundle = await connectRedisOrExit(config, logger);
   const { redis, disconnect } = redisBundle;
   const failClosed = createFailClosed(logger, disconnect);
+  const reviewPage = await reviewPageOrFailClosed(config, failClosed);
 
   const registry = await hydrateRegistryOrFailClosed(redisBundle, logger, failClosed);
   const registryView = createRegistryView(() => registry.snapshot());
@@ -557,16 +583,15 @@ const main = async () => {
   const gracePurgeDeps = buildGracePurgeDeps(redisBundle, registry, workerRegistry, admissionCell);
   const gracePurgeTimer = startGracePurgeSweep(config, gracePurgeDeps, registry, logger);
 
-  const supervisorResult = await startSupervisor(
-    { config, redisBundle, registry, registryView, admission, lifecycle, auth, adminTenants, failedAuditWrites, sweepTimers: [...lifecycleTimers, neededWorkersTimer, gracePurgeTimer] },
+  await startSupervisorOrFailClosed(
+    {
+      config, redisBundle, registry, registryView, admission, lifecycle, auth, adminTenants, failedAuditWrites,
+      sweepTimers: [...lifecycleTimers, neededWorkersTimer, gracePurgeTimer],
+      ...(reviewPage === undefined ? {} : { reviewPage }),
+    },
     logger,
+    failClosed,
   );
-  if (!supervisorResult.ok) {
-    return failClosed(`[supervisor] failed to start: ${formatHostError(supervisorResult.error)}`);
-  }
-  installTerminationSignals(() => supervisorResult.value.shutdown(), logger);
-
-  logger.info("[supervisor] running");
 };
 
 // Run only as the entrypoint, never when a test imports this module.

@@ -10,21 +10,24 @@
   "type": "module",
   "main": "src/index.ts",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./contract": "./src/contract.ts"
   },
+  "sideEffects": false,
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "test": "bun test --path-ignore-patterns='dist/**'"
   },
-  "dependencies": {
-    "@fuguejs/framework": "workspace:*"
-  },
   "peerDependencies": {
+    "@fuguejs/framework": "workspace:*",
     "oracledb": "^7.0.0 || ^26.1.0",
     "zod": "^4.6.6"
   },
   "peerDependenciesMeta": {
+    "@fuguejs/framework": {
+      "optional": true
+    },
     "oracledb": {
       "optional": false
     },
@@ -33,6 +36,7 @@
     }
   },
   "devDependencies": {
+    "@fuguejs/framework": "workspace:*",
     "@types/oracledb": "^26.1.0",
     "@types/bun": "1.5.0",
     "oracledb": "^26.1.0",

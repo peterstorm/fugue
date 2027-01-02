@@ -17,7 +17,10 @@ configuration arrives via the factory; nothing is read from `process.env` here
 bun add @fuguejs/http-auth
 ```
 
-`@fuguejs/framework` and `zod` are peer dependencies.
+`@fuguejs/framework` and `zod` are peer dependencies. For consumers that only
+need the capability and request option types, `@fuguejs/http-auth/contract`
+exports `AuthedHttpCapability`, `AuthedRequestOpts` and `AuthedBodyRequestOpts`
+as type-only re-exports without loading the adapter runtime.
 
 ## Usage
 

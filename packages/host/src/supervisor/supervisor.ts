@@ -23,7 +23,7 @@ import { booting, bootComplete, beginDrain, drainComplete, redisDied, redisRecov
 import { emptyRegistry } from "../domain/registry.js";
 import { gitSha, safeErrorMessage } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
-import { discloseHostError, retryAfterSecondsFor, GENERIC_SERVER_FAULT_MESSAGE } from "../domain/host-error.js";
+import { discloseHostError, retryAfterSecondsFor, tenantUnknown, GENERIC_SERVER_FAULT_MESSAGE } from "../domain/host-error.js";
 import { withNoStore } from "../http/middleware/no-store.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 import type { AuthIdentity } from "../domain/auth.js";
@@ -31,10 +31,10 @@ import { authenticateIdentity } from "../http/authenticate-identity.js";
 import type { AuthDeps } from "../http/authenticate-identity.js";
 import type { Tenant, TenantRegistryView } from "../domain/tenant.js";
 import { resolveTenant } from "../domain/tenant.js";
-import type { RedisConnectivityPort, LogPort } from "../ports.js";
+import type { RedisConnectivityPort, LogPort, RunTenantPort } from "../ports.js";
 import { startRedisProbe } from "../lifecycle/redis-probe.js";
 import type { RedisProbeHandle } from "../lifecycle/redis-probe.js";
-import { isRunStartingRequest, routeRequest, workerSocketForTenant } from "./routing.js";
+import { isRunStartingRequest, routeRequest, runIdInPath, workerSocketForTenant } from "./routing.js";
 import type { AdmissionDecision, WorkerPresence, RouteDecision } from "./routing.js";
 import { proxyToWorker, makeBunUdsTransport, UDS_PROXY_OVERHEAD_MS } from "./uds-proxy.js";
 import type { UdsTransport } from "./uds-proxy.js";
@@ -43,6 +43,8 @@ import type { AdminTenantsDeps } from "../http/handlers/admin/tenants.js";
 import { tcpListenerOf } from "../domain/tcp-listener.js";
 import { TEAMS_MESSAGES_PATH } from "../hitl/adapters/bot/ports.js";
 import type { AuthenticateTeamsBot } from "./teams-tenant.js";
+import { REVIEW_PAGE_PATH, reviewPageResponse } from "../http/review-page.js";
+import type { ReviewPageDocument } from "../http/review-page.js";
 
 import type { WorkerLifecyclePort, EnsuredWorker } from "./lifecycle/spawn-port.js";
 
@@ -100,6 +102,10 @@ export interface SupervisorDeps {
   readonly adminTenants?: AdminTenantsDeps;
   /** Finds the tenant of a message from Teams (ADR-0132). */
   readonly authenticateTeamsBot: AuthenticateTeamsBot;
+  /** Finds the tenant whose run store owns a `/runs/:runId…` request's run. */
+  readonly runTenant?: RunTenantPort;
+  /** The review page document served before authentication, when configured (ADR-0124). */
+  readonly reviewPage?: ReviewPageDocument;
   readonly transport?: UdsTransport;
   /**
    * Fired on every probe tick (multi-tenant spec FR-022) to drive
@@ -313,7 +319,15 @@ const authenticateTenant = async (
   const identityResult = await authenticateIdentity(deps.auth, authHeader);
   if (!identityResult.ok) return identityResult;
   const identity: AuthIdentity = identityResult.value;
-  return resolveTenant(identity, deps.registryView);
+  if (identity.kind !== "user") return resolveTenant(identity, deps.registryView);
+  const runId = runIdInPath(new URL(request.url).pathname);
+  if (runId === undefined || deps.runTenant === undefined) {
+    return resolveTenant(identity, deps.registryView);
+  }
+  const owner = await deps.runTenant.tenantOfRun(runId);
+  if (!owner.ok) return owner;
+  if (owner.value === undefined) return err(tenantUnknown());
+  return resolveTenant(identity, deps.registryView, owner.value);
 };
 
 /** The admission slot is released exactly once: on a refusal, or in `finally` after the proxy. */
@@ -355,10 +369,18 @@ const probeResponseFor = (request: Request, state: HostState, failedAuditWrites:
   return undefined;
 };
 
+/** The review page is one static document for every tenant, served before auth (ADR-0124). */
+const reviewPageResponseFor = (request: Request, page: ReviewPageDocument | undefined): Response | undefined =>
+  page !== undefined && request.method === "GET" && new URL(request.url).pathname === REVIEW_PAGE_PATH
+    ? reviewPageResponse(page)
+    : undefined;
+
 const handleRequest = async (ctx: RequestContext, request: Request): Promise<Response> => {
   const { deps, shell } = ctx;
   const probe = probeResponseFor(request, shell.state, deps.failedAuditWrites ?? (() => 0));
   if (probe !== undefined) return probe;
+  const page = reviewPageResponseFor(request, deps.reviewPage);
+  if (page !== undefined) return page;
 
   // An admin request is never resolved as a tenant or proxied; the handler does
   // its own authz and returns `undefined` for a non-admin route.

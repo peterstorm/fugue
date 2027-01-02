@@ -256,7 +256,7 @@ Field notes:
 | `secretsRef` | **Required.** The mounted env-file path the worker resolves its secrets from. |
 | `fsRoot` | Tenant-owned `/srv/<tenantId>` documents root or canonical descendant; also the recursive path the grace-window purge reclaims on deregister. |
 | `admission.maxConcurrentRuns` / `maxQueuedRuns` | Per-tenant ceilings. `maxQueuedRuns` is also the worker's HITL queue-depth gate (forwarded as `FUGUE_MAX_QUEUED_RUNS`). |
-| `keycloakClientMapping` | Per-tenant realm/clientId + `dagId → agent client id` for downstream capability minting. |
+| `keycloakClientMapping` | Per-tenant realm/clientId + `dagId → agent client id` for downstream capability minting. A unique `clientId` is also the frontend `azp` that routes a signed-in user to this tenant; a shared id is ambiguous and resolves to no tenant. |
 | `eagerPin` | `true` starts the worker with the pod and never stops it for being idle — use for latency-sensitive teams. |
 | `teamsBotAppId` | Optional. The application id of the tenant's own Teams bot, the same as `BOT_APP_ID` in its secrets file. Without it Approve and Reject in Teams are refused. See [Reviews in Teams](#reviews-in-teams). |
 
@@ -314,6 +314,32 @@ If the buttons answer "Unable to reach app", look for one of these in the log:
 | `[supervisor] refused a message from Teams: its token could not be verified` | `reason` says why. "missing or malformed" for a real click means that something in front of the host removes the `Authorization` header. With `unavailable`, the host cannot reach `login.botframework.com` |
 
 ---
+
+## Signed-in users and the review page
+
+A realm user JWT has no single team, so the supervisor resolves its tenant in this order and
+answers the same non-leaking 404 `tenant-unknown` when no rule matches or several do:
+
+1. **Run target.** For `/runs/:runId…`, the supervisor reads each active tenant's run record
+   and routes to the owning tenant when the user's `teams` claim admits its team. This is how
+   the review page's reads and decisions find their tenant for a reviewer in several teams.
+2. **Unique frontend client.** The active tenant whose `keycloakClientMapping.clientId`
+   uniquely equals the token's `azp`, and whose team the user admits. Do not register the same
+   `clientId` on two tenants; neither will resolve by client.
+3. **Unique team.** The one active tenant whose team the `teams` claim admits.
+
+Non-run routes (`/dags`, `/reviews`) have no run target and need the unique client id or one
+matching team. The tenant decision is pure; only the run-owner read touches Redis, using the
+supervisor's platform connection and the same `fugue:<tenant>:hitl:run:<runId>` keys.
+
+**The review page works here too.** Put `REVIEW_PAGE_CLIENT_ID`, `REALM_JWT_ISSUER` and
+`HITL_APPROVAL_BASE_URL` in the pod's environment, not in a tenant's secrets file: the
+supervisor serves the one static page before authentication, and each worker inherits the
+setting to build the card's link. Keep the setting identical across tenants; a worker-only
+override would make its cards point at a page signed in with another client. The page is still
+public and holds only the realm address and public client id; the reviewer's token is what
+`/runs/:runId` verifies, and the supervisor routes by run target. See
+[`auth.md`](./auth.md#multi-tenant-signed-in-users) and [`hitl-teams.md`](./hitl-teams.md#the-review-page).
 
 ## Declarative bootstrap (GitOps — no admin API, no `oc exec`)
 
@@ -450,6 +476,7 @@ override applies). Defaults shown where the schema has one.
 | `DAGS_REPO_URL` | — (required field) | Unused in the multi-tenant pod (workers run local mode); set `"local"`. |
 | `WORKER_UDS_DIR` | `/run/fugue` | Dir for per-tenant sockets; must match the volume mount. |
 | `FUGUE_SUPERVISOR_HMAC_KEY` | (unset) | Signs the `X-Fugue-Tenant` header on the supervisor↔worker hop. Recommended. |
+| `REVIEW_PAGE_CLIENT_ID` / `REALM_JWT_ISSUER` / `HITL_APPROVAL_BASE_URL` | (unset) | Enable the review page at `<HITL_APPROVAL_BASE_URL>/review`. The supervisor serves it before authentication and routes the page's user-token calls by run target. Keep these pod-wide, not per-tenant. |
 | `FUGUE_TOKEN_STORE_KEYS` | (unset) | Team-token store keyring `{active, keys: {kid: base64 32 bytes}}` (sensitive, from `fugue-mt-platform`). Keys the platform store's and every tenant store's digests (ADR-0113). Unset warns at every boot. Required for production. |
 | `FUGUE_TOKEN_STORE_LEGACY_READ` | `true` | Read unkeyed SHA-256 records and move each to the active digest on use. `false` once the boot census shows none; needs the keyring. |
 | `WORKER_HEAP_CAP_MB` | (unset) | Per-worker V8 heap cap (AD-9) — bounds one tenant's blast radius. |

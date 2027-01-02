@@ -73,6 +73,18 @@ export type SecretsRef = string & { readonly [__secretsRefBrand]: void };
  */
 export interface TenantRegistryView {
   readonly tenantForTeam: (team: Team) => Tenant | undefined;
+  /**
+   * Every active tenant, for a signed-in user whose `teams` claim may name
+   * several. Optional so narrow fakes need only what they exercise; absent means
+   * a user resolves only by client id or run target.
+   */
+  readonly tenants?: () => readonly Tenant[];
+  /**
+   * The active tenant whose Keycloak client id (`keycloakClientMapping.clientId`)
+   * is `clientId`, when exactly one owns it. Shared client ids resolve to
+   * `undefined` (fail-closed: never pick one of two tenants by iteration order).
+   */
+  readonly tenantForClientId?: (clientId: string) => Tenant | undefined;
 }
 
 // ── Smart constructors ──────────────────────────────────────────────────────
@@ -117,10 +129,9 @@ export const markSecretsRef = (ref: string): SecretsRef => {
 // ── Resolution (pure boundary parse) ────────────────────────────────────────
 
 /**
- * The owning team an identity claims for tenant resolution. `admin` is a
- * platform principal acting through the admin API, not a routed tenant; a
- * `user` may belong to several teams and is resolved from the run's target.
- * Both resolve to no team (fail-closed; never cross-tenant).
+ * The owning team a team identity claims. `admin` is a platform principal acting
+ * through the admin API; a `user` is resolved separately because one user may
+ * belong to several teams.
  */
 const owningTeamForIdentity = (identity: AuthIdentity): Team | undefined =>
   match(identity)
@@ -130,22 +141,63 @@ const owningTeamForIdentity = (identity: AuthIdentity): Team | undefined =>
     .exhaustive();
 
 /**
+ * A signed-in user's tenant, when the run's owning tenant is known: the run
+ * target wins over client id and team ambiguity, but only when the tenant is
+ * still active and the user's `teams` claim admits its team.
+ */
+const userTenantForTarget = (
+  identity: Extract<AuthIdentity, { kind: "user" }>,
+  registry: TenantRegistryView,
+  target: Tenant,
+): Tenant | undefined => {
+  const active = registry.tenantForTeam(target.team);
+  return active !== undefined && active.id === target.id && identity.canRunDag(active.team) ? active : undefined;
+};
+
+/** A user's tenant by its frontend client id, when one tenant owns that id and the user may run its team's DAGs. */
+const userTenantForClient = (
+  identity: Extract<AuthIdentity, { kind: "user" }>,
+  registry: TenantRegistryView,
+): Tenant | undefined => {
+  const tenant = registry.tenantForClientId?.(identity.azp);
+  return tenant !== undefined && identity.canRunDag(tenant.team) ? tenant : undefined;
+};
+
+/** A user's tenant when exactly one active tenant's team is admitted by the user's claims; several is ambiguous. */
+const userTenantForUniqueTeam = (
+  identity: Extract<AuthIdentity, { kind: "user" }>,
+  registry: TenantRegistryView,
+): Tenant | undefined => {
+  const matched = (registry.tenants?.() ?? []).filter((tenant) => identity.canRunDag(tenant.team));
+  return matched.length === 1 ? matched[0] : undefined;
+};
+
+/**
  * Resolve an identity to its registered `Tenant` (FR-002, FR-003, US3): a pure
  * lookup of an already-branded principal. No owning team and an unregistered
  * team yield the same `tenant-unknown`, so "no such tenant" and "not your
  * tenant" are indistinguishable (FR-040).
+ *
+ * A signed-in user resolves from the run's target when the supervisor looked it
+ * up (`target`), then by a unique tenant frontend client (`azp`), then by a
+ * unique matching team in the `teams` claim. No match and several matching
+ * tenants both fail closed as `tenant-unknown`.
  */
 export const resolveTenant = (
   identity: AuthIdentity,
   registry: TenantRegistryView,
+  target?: Tenant,
 ): Result<Tenant, HostError> => {
   const team = owningTeamForIdentity(identity);
-  if (team === undefined) {
-    return err(tenantUnknown());
+  if (team !== undefined) {
+    const tenant = registry.tenantForTeam(team);
+    return tenant === undefined ? err(tenantUnknown()) : ok(tenant);
   }
-  const tenant = registry.tenantForTeam(team);
-  if (tenant === undefined) {
-    return err(tenantUnknown());
+  if (identity.kind !== "user") return err(tenantUnknown());
+  if (target !== undefined) {
+    const tenant = userTenantForTarget(identity, registry, target);
+    return tenant === undefined ? err(tenantUnknown()) : ok(tenant);
   }
-  return ok(tenant);
+  const tenant = userTenantForClient(identity, registry) ?? userTenantForUniqueTeam(identity, registry);
+  return tenant === undefined ? err(tenantUnknown()) : ok(tenant);
 };

@@ -69,6 +69,12 @@ export interface NodeHumanReviewConfig {
    * non-string falls back to JSON; the host cuts text past the card limit.
    */
   readonly show?: (output: unknown) => string;
+  /**
+   * Top-level output fields an `approve-with-edit` may not change. A reviewer
+   * can edit everything else; an edit touching one of these is refused as a
+   * validation failure.
+   */
+  readonly readOnlyFields?: readonly string[];
 }
 
 export interface PromptAccess {

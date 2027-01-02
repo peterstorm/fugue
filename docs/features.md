@@ -30,6 +30,7 @@ Fugue is a DAG-shaped, durable runtime for LLM-bearing workflows. This document 
 22. [Per-Run Spend Budget](#22-per-run-spend-budget)
 23. [Runtime-Width Map Nodes](#23-runtime-width-map-nodes)
 24. [Host DX and Additive Enum Resume](#24-host-dx-and-additive-enum-resume)
+25. [Runtime Parity and Standalone Packages](#25-runtime-parity-and-standalone-packages)
 
 ---
 
@@ -1242,6 +1243,66 @@ Local development and integration tests should not need production credentials t
 
 ---
 
+## 25. Runtime Parity and Standalone Packages
+
+### What It Does
+
+Five gaps between the synchronous host path and the durable, embeddable, and
+multi-tenant paths are closed (ADR-0150):
+
+- **HITL admission parity.** Each durable execution slice passes through the same
+global and per-DAG concurrency cells and the same DAG circuit breaker permit as a
+synchronous `POST /dags/:id/run`. At capacity or with the breaker open, the run is
+deferred and re-enqueued with a delay instead of bypassing the limit; a failure counts
+against the breaker only when `classifyFrameworkError` says it counts.
+- **Postgres transactions and lazy dial.** `@fuguejs/pg` exposes `ctx.db.transaction(work)`:
+BEGIN on one pooled connection, the work's queries on that connection, COMMIT on success,
+ROLLBACK on an error result or throw, and the connection released broken only when COMMIT
+fails. A missing `connect()` fails closed. The host builds its capability `lazy`, so boot
+does not require a reachable database and the first query dials.
+- **Declared read-only fields.** A human review gate accepts `readOnlyFields`. An
+`approve-with-edit` (or reroute) that changes one fails with a `validation` naming the
+field and node; the structural comparison ignores object key order and handles arrays,
+`Date`, `Map` and `Set`. The field is not manifest-participating: it only constrains an
+edit.
+- **Standalone adapter packages.** `@fuguejs/oracle`, `@fuguejs/teams-bot` and
+`@fuguejs/http-auth` are consumable without host internals (ADR-0150). Oracle has no
+runtime dependency on `@fuguejs/framework` and supports per-query and adapter-level
+read-only transactions, `clientIdentifier`/`module`/`action` audit metadata, a default
+row cap, and a timeout; Teams bot verification, credential selection, service-URL
+allowlist and connector live in `@fuguejs/teams-bot`, with the host importing them as a
+thin consumer; each ships a type-only `/contract` entrypoint and `sideEffects: false`.
+- **Multi-tenant signed-in users and the review page.** A user JWT resolves to its tenant
+by the owning tenant of `/runs/:runId…` (when the user admits its team), else by a
+unique tenant frontend client id (`azp`), else by a unique admitted team. No match or
+several matches give the same non-leaking 404 `tenant-unknown`. The multi-tenant
+supervisor serves the review page before authentication, and the page's API calls route
+by run target.
+
+### What It Catches
+
+- A durable run was queued before concurrency and circuit checks, so it could exceed
+`MAX_GLOBAL_CONCURRENCY` or run while its breaker was open; it now waits like a sync run.
+- A multi-statement Postgres workflow ran as independent pool queries, so a failure left
+earlier writes committed; `transaction` rolls the whole unit back.
+- An approver editing a derived or identity field (`id`, `createdAt`) could break a
+downstream invariant even though the schema still accepted it.
+- A consumer needing Oracle or Teams bot auth had to depend on `@fuguejs/host` and its
+whole runtime; the packages now stand alone.
+- A reviewer whose `teams` claim spans several tenants had no route to any review, and
+the supervisor refused `REVIEW_PAGE_CLIENT_ID`; both now work without guessing a tenant.
+
+### Why It Matters
+
+Parity means a durable gate is not a way around the host's protection, and a database
+unit of work is complete or not at all. Declared edit constraints belong to the DAG's
+contract, not to a downstream crash. Standalone adapters let a product adopt the same
+verified Oracle session hardening and Teams bot checks without importing a host. User
+routing is fail-closed: ambiguity never selects a tenant, while a run target gives a
+reviewer in several teams the one tenant that owns the run.
+
+---
+
 ## Quick Reference: Error → Feature Mapping
 
 | Failure Mode | Feature That Catches It |
@@ -1278,3 +1339,10 @@ Local development and integration tests should not need production credentials t
 | A caller's `.env` silently changes host settings | Entrypoint refusal unless `--env-file` or `--no-env-file` |
 | Team tokens restored by hand | Declarative `TEAM_TOKENS_BOOTSTRAP` raw or digest seeds |
 | Adding an enum literal refuses parked runs | Manifest `widenable` trees → `widening: "enum"` |
+| Reviewer edits a declared read-only field | `readOnlyFields` structural check on approve-with-edit |
+| Durable HITL slice bypasses run limits | Slice admission shares global/per-DAG cells + breaker; deferred when full/open |
+| Multi-statement Postgres unit partially commits | `@fuguejs/pg` `transaction(work)` with rollback |
+| Host cannot boot because Postgres is unreachable | Lazy pg capability: first query dials |
+| Oracle query lacks session/row-cap controls | `@fuguejs/oracle` session policy, row cap and timeout |
+| Teams bot verification duplicated per consumer | Standalone `@fuguejs/teams-bot` package |
+| Signed-in user in several teams has no tenant route | Run-target / unique client / unique team resolution, fail-closed 404 |

@@ -61,7 +61,7 @@ podman push your-registry.example.com/fugue/host:0.2.0
 - Bun 1.2 runtime (Alpine-based, ~50MB)
 - `git` + `openssh-client` (for DAG repo sync over https/ssh)
 - `packages/framework/`, `packages/host/`, `packages/adapter-fs/`, `packages/adapter-ms-graph/`,
-  `packages/adapter-oracle/`, `packages/adapter-pg/`, `packages/http-auth/` and `packages/document-source/` source.
+  `packages/adapter-oracle/`, `packages/adapter-pg/`, `packages/http-auth/`, `packages/teams-bot/` and `packages/document-source/` source.
   `adapter-fs`, `adapter-ms-graph` and `document-source` back `DOCUMENTS_ADAPTER=fs` / `ms-graph` and are
   imported when configured. `adapter-oracle`, `adapter-pg` and `http-auth` back the `oracle`, `db` and
   `authedHttp` capabilities; the host always imports them
@@ -249,7 +249,7 @@ with its credential, the three Telegram settings or `HITL_REVIEWS_VIA_API` enabl
 | `TEAMS_WEBHOOK_URL` | webhook transport | Teams Incoming Webhook (Workflows) URL — must be `https://` |
 | `TEAMS_WEBHOOK_TEAM` | webhook transport | The one owning team this webhook channel belongs to; cards for another team are refused. Required with `TEAMS_WEBHOOK_URL` (#232) |
 | `HITL_APPROVAL_BASE_URL` | webhook transport | Public host URL for the card's link: a review opens `<base>/runs/<id>/review`, a re-authorization or failure notice `<base>/runs/<id>` |
-| `REVIEW_PAGE_CLIENT_ID` | optional | Public realm client of the review page at `<base>/review`, which cards then link to. Single-tenant hosts only: the supervisor refuses to boot with it. Requires `REALM_JWT_ISSUER` and `HITL_APPROVAL_BASE_URL`, both https; see [`hitl-teams.md`](./hitl-teams.md#the-review-page) |
+| `REVIEW_PAGE_CLIENT_ID` | optional | Public realm client of the review page at `<base>/review`, which cards then link to. Works on a single-tenant host and on a multi-tenant supervisor (which serves it before authentication). Requires `REALM_JWT_ISSUER` and `HITL_APPROVAL_BASE_URL`, both https; see [`hitl-teams.md`](./hitl-teams.md#the-review-page) |
 | `BOT_APP_ID` | bot transport | Bot Framework / Entra app (client) id — takes precedence over the webhook |
 | `BOT_APP_CERTIFICATE_PATH` | bot transport, or the password | PEM file with the bot's certificate and private key, readable by the host alone. Mount it as a directory: Kubernetes does not update a `subPath` mount when the secret changes |
 | `BOT_APP_PASSWORD` | bot transport, or the certificate | Bot app client secret |
@@ -262,7 +262,7 @@ with its credential, the three Telegram settings or `HITL_REVIEWS_VIA_API` enabl
 | `HITL_REVIEWS_VIA_API` | your own app | `true`: the host sends no reviews; an app reads them at `GET /reviews` (ADR-0142). Refused beside a Teams or Telegram transport |
 | `HITL_RUN_TTL_SEC` | optional | How long a review can be decided (default 604800 = 7 days). A gate's own `decideWithinMs` can shorten it, never lengthen it (ADR-0144). Runs and decisions are kept for this setting plus one day, whatever a gate asks (ADR-0137) |
 | `HITL_LOCK_TTL_SEC` | optional | Single-flight lock TTL per run slice (default 300). Renewed while the slice runs, so it is not a time limit. It is how long a run stands still after its host was killed |
-| `HITL_WORKER_CONCURRENCY` | optional | Concurrent HITL run slices the worker processes (default 4) |
+| `HITL_WORKER_CONCURRENCY` | optional | Concurrent HITL run slices the worker processes (default 4). Each slice is admitted through the same global and per-DAG concurrency limit and circuit breaker as a synchronous run; at capacity or with the breaker open it is deferred and re-enqueued with a delay |
 
 **Identity-scoped capabilities (per-agent Entra identity).** `REALM_JWT_ISSUER`
 turns on the realm-JWT inbound mode and makes the host *brokered* (ADR 0097):
@@ -317,8 +317,9 @@ both in the image; `ms-graph` by `packages/adapter-ms-graph`).
 | `POSTGRES_URL` | for `db` DAGs | `postgres://user:password@host[:port]/database` (sensitive). Percent-encode special characters in the password. `host`, `port`, `user` and `password` parameters are refused: they would override the URL. Add `?sslmode=require`, or stricter, when the database is on another machine |
 | `POSTGRES_POOL_MAX` | optional | Connections per process, default 10 |
 
-The host connects at boot and refuses to start when it cannot. It logs only the
-host and database name.
+The host creates its pool lazily: boot does not dial Postgres, and the first
+query opens the connection. A failed dial fails that query and the next one retries.
+The host logs only the host and database name.
 
 Unlike `documents` and `oracle`, `db` can write, and every DAG on the host uses
 the same role. Grant that role only what those DAGs need. On a multi-tenant host,
@@ -694,6 +695,7 @@ Deploy one host instance per team. They share nothing except the container image
 | `warn` | `Downstream answered with an error status; …` | Graph or Dataverse refused or failed a capability call; the line holds the upstream code and message the caller does not see ([details](#http-response-hardening)) |
 | `error` | `host: DAG run failed` | A sync run failed at 500 or 503; the caller got the generic message. Holds `dagId`, `runId`, `kind` and `detail` ([details](#http-response-hardening)) |
 | `error` | `hitl: run failed` | An execution slice settled a durable run failed at 500 or 503; logged once. Holds `runId`, `dagId`, `kind` and `detail` |
+| `info` | `hitl: run deferred by execution admission` | A durable run's slice met a full concurrency limit or an open breaker and was re-enqueued with a delay; holds `runId`, `reason` and `delayMs` |
 | `error` | `Host error in run-dag handler` | A host refusal at 500 or 503 before or around a run (`circuit-open`, `dag-disabled`, a HITL enqueue failure); holds `kind`, `detail` and `dagId` |
 | `error` | `[supervisor] request refused with a server fault` | Multi-tenant: the supervisor refused at 500 or 503 (a worker it could not reach, the token store down); holds `kind` and `detail` |
 | `error` | `[auth-middleware] Token store unavailable` | Redis could not resolve a bearer; the caller got 503 `auth-service-unavailable` |
@@ -1012,7 +1014,10 @@ admission and the concurrency check and before the run starts: the concurrency
 slot is given back, no delegated authority is established, no node runs and no
 run is stored, so the body carries no `runId`. The refusal is logged as
 `Host error in run-dag handler` with `kind: "circuit-open"` and the DAG id. The
-breaker guards synchronous runs only; a HITL DAG's run is queued before it.
+breaker guards synchronous runs and HITL execution slices alike. A HITL run is
+queued before it; when a slice is admitted with the breaker open (or a limit full),
+the run is deferred and re-enqueued with a delay instead of being refused, so no
+`circuit-open` response is produced for it.
 
 **The supervisor answers the same way.** In the multi-tenant topology, the
 supervisor's own refusals carry a generic message at 500 or 503 too (a worker

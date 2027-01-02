@@ -37,8 +37,8 @@ const pgCrash = (message: string): FrameworkError => ({
   retriability: "non-retriable",
 });
 
-/** What nodes see on `ctx.db`. Every method returns `Result`; nothing throws. */
-export interface PgCapability {
+/** The statement surface shared by `ctx.db` and a transaction's handle. */
+export interface PgTransaction {
   /** All rows, each validated against the schema. */
   query<T>(schema: z.ZodType<T>, sql: string, params?: unknown[]): Promise<Result<T[], FrameworkError>>;
 
@@ -54,6 +54,16 @@ export interface PgCapability {
    * schemas (`information_schema` introspection) or pass-through tooling.
    */
   queryRaw(sql: string, params?: unknown[]): Promise<Result<unknown[], FrameworkError>>;
+}
+
+/** What nodes see on `ctx.db`. Every method returns `Result`; nothing throws. */
+export interface PgCapability extends PgTransaction {
+  /**
+   * Run `work` in one transaction on a checked-out connection. `COMMIT` when it
+   * returns Ok; `ROLLBACK` on Err or a throw. A throw becomes a typed error.
+   * The connection is released on every path.
+   */
+  transaction<T>(work: (tx: PgTransaction) => Promise<Result<T, FrameworkError>>): Promise<Result<T, FrameworkError>>;
 }
 
 declare module "@fuguejs/framework" {
@@ -74,6 +84,14 @@ export interface PgAdapterConfig {
   readonly connectionTimeoutMs?: number;
   /** Default: 10000. */
   readonly idleTimeoutMs?: number;
+  /**
+   * Skip the boot-time `SELECT 1` probe. The pool connects on the first
+   * query instead, so an unreachable database does not refuse host boot and
+   * unrelated DAGs still run. Default: false.
+   */
+  readonly lazy?: boolean;
+  /** Alias for `lazy`, kept for callers that read it as a boot policy. */
+  readonly connectOnBoot?: boolean;
 }
 
 /** SQLSTATEs of a server going down or coming up, and the socket's own error codes. */
@@ -115,6 +133,16 @@ export interface PgQueryable {
   query(sql: string, params?: unknown[]): Promise<{ rows: unknown[]; rowCount: number | null }>;
 }
 
+/** The slice of a checked-out pg pool client. */
+export interface PgConnection extends PgQueryable {
+  release(error?: Error | boolean): void;
+}
+
+/** The slice of `pg.Pool` a transaction needs. */
+export interface PgPool extends PgQueryable {
+  connect(): Promise<PgConnection>;
+}
+
 /** Validate every row, failing on the first bad one. */
 const validateRows = <T,>(
   schema: z.ZodType<T>,
@@ -140,11 +168,7 @@ const validateFirstRow = <T,>(
   return parsed.success ? ok(parsed.data) : err(pgCrash(label + ": " + parsed.error.message));
 };
 
-/**
- * Build a `PgCapability` over an injected pool. Exported for testing;
- * `createPgAdapter` is the production entry point.
- */
-export const createPgClient = (pool: PgQueryable): PgCapability => {
+const statementsOf = (queryable: PgQueryable): PgTransaction => {
   // Every method goes through this catch: one that skipped it would surface a
   // raw driver exception through a `Result`-typed port.
   const run = async <T,>(
@@ -153,7 +177,7 @@ export const createPgClient = (pool: PgQueryable): PgCapability => {
     project: (result: Awaited<ReturnType<PgQueryable["query"]>>) => Result<T, FrameworkError>,
   ): Promise<Result<T, FrameworkError>> => {
     try {
-      return project(await pool.query(sql, params));
+      return project(await queryable.query(sql, params));
     } catch (error) {
       return err(mapPgError(error, sql));
     }
@@ -173,6 +197,66 @@ export const createPgClient = (pool: PgQueryable): PgCapability => {
       run(sql, params, (result) => ok(result.rows)),
   };
 };
+
+const rollbackQuietly = async (connection: PgQueryable): Promise<boolean> => {
+  try {
+    await connection.query("ROLLBACK");
+    return true;
+  } catch { // unread-failure: the original outcome is the answer; rollback is best effort
+    return false;
+  }
+};
+
+const transactionOf = <T>(
+  pool: PgQueryable & Partial<PgPool>,
+): ((work: (tx: PgTransaction) => Promise<Result<T, FrameworkError>>) => Promise<Result<T, FrameworkError>>) =>
+  async (work) => {
+    if (typeof pool.connect !== "function") {
+      return err(pgCrash("PG transactions require a pool with connect()"));
+    }
+    let connection: PgConnection;
+    try {
+      connection = await pool.connect();
+    } catch (error) {
+      return err(mapPgError(error, "BEGIN"));
+    }
+    let broken = false;
+    try {
+      const began = await statementsOf(connection).queryRaw("BEGIN");
+      if (!began.ok) {
+        broken = true;
+        return err(began.error);
+      }
+      let outcome: Result<T, FrameworkError>;
+      try {
+        outcome = await work(statementsOf(connection));
+      } catch (caught) {
+        if (!(await rollbackQuietly(connection))) broken = true;
+        return err(mapPgError(caught, "transaction"));
+      }
+      if (!outcome.ok) {
+        if (!(await rollbackQuietly(connection))) broken = true;
+        return outcome;
+      }
+      const committed = await statementsOf(connection).queryRaw("COMMIT");
+      if (!committed.ok) {
+        broken = true;
+        return err(committed.error);
+      }
+      return outcome;
+    } finally {
+      connection.release(broken);
+    }
+  };
+
+/**
+ * Build a `PgCapability` over an injected pool. Exported for testing;
+ * `createPgAdapter` is the production entry point.
+ */
+export const createPgClient = (pool: PgQueryable & Partial<PgPool>): PgCapability => ({
+  ...statementsOf(pool),
+  transaction: <T>(work: (tx: PgTransaction) => Promise<Result<T, FrameworkError>>) => transactionOf<T>(pool)(work),
+});
 
 const HEALTH_CHECK_TIMEOUT_MS = 5_000;
 
@@ -200,19 +284,22 @@ export const createPgAdapter = (config: PgAdapterConfig): CapabilityHandle<"db">
   // prints the driver's client object, password included.
   pool.on("error", (error) => warnPgWithoutThrowing("idle connection lost", error));
 
-  return {
+  const handle: CapabilityHandle<"db"> = {
     name: "db",
     client: createPgClient(pool),
-
-    connect: async () => {
-      await pool.query("SELECT 1");
-    },
 
     close: async () => {
       await pool.end();
     },
 
     healthCheck: () => healthCheckWithTimeout(pool, HEALTH_CHECK_TIMEOUT_MS),
+  };
+  if (config.lazy === true || config.connectOnBoot === false) return handle;
+  return {
+    ...handle,
+    connect: async () => {
+      await pool.query("SELECT 1");
+    },
   };
 };
 
@@ -299,6 +386,8 @@ export const createFakePgCapability = (
 
     queryRaw: async (sql: string, params?: unknown[]): Promise<Result<unknown[], FrameworkError>> =>
       ok(matchRoute(sql, params)?.rows ?? []),
+
+    transaction: async (work) => work(client),
   };
 
   return { name: "db", client };

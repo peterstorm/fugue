@@ -95,8 +95,26 @@ const ctx = makeNodeContext({
 | `queryOne<T>(schema, sql, params?)` | Execute query, validate first row (or null) |
 | `execute(sql, params?)` | Execute write, return `{ rowCount }` |
 | `queryRaw(sql, params?)` | Escape hatch: raw `unknown[]` rows, no validation — prefer `query` with a schema |
+| `transaction(work)` | Run `work(tx)` in one pooled transaction (`BEGIN` / `COMMIT`, `ROLLBACK` on failure) |
 
 All methods return `Result<T, FrameworkError>` — no exceptions escape.
+
+### Transactions
+
+```ts
+const result = await ctx.db.transaction(async (tx) => {
+  const inserted = await tx.execute("INSERT INTO calls (id) VALUES ($1)", [id]);
+  if (!inserted.ok) return inserted;
+  return tx.execute("INSERT INTO call_lines (call_id) VALUES ($1)", [id]);
+});
+```
+
+`tx` exposes `query`, `queryOne`, `execute` and `queryRaw` on one pooled
+connection. The transaction runs `BEGIN`, the callback, then `COMMIT` on `Ok`;
+an `Err` or a thrown callback maps to an error after `ROLLBACK`. A connection
+whose `COMMIT` failed is released as broken rather than returned to the pool. A
+pool that does not expose `connect()` fails closed as a non-retriable
+`pgCrash`.
 
 A lost or refused connection is `transient`, so the framework may run the node
 again. The statement may already have run, so make a write safe to repeat, for
@@ -112,7 +130,7 @@ Creates a `CapabilityHandle<"db">` with lifecycle management:
 - A connection lost while idle is logged and replaced on the next query
 - `healthCheck()`: SELECT 1, racing a 5s timeout (a hung pool reports unhealthy)
 
-Config options: `poolSize` (default 10), `statementTimeoutMs` (default 30000, applied as the pool's `statement_timeout`), `connectionTimeoutMs` (default 5000), `idleTimeoutMs` (default 10000).
+Config options: `poolSize` (default 10), `statementTimeoutMs` (default 30000, applied as the pool's `statement_timeout`), `connectionTimeoutMs` (default 5000), `idleTimeoutMs` (default 10000), and `lazy` (alias `connectOnBoot: false`, omitting the boot probe). The host's `POSTGRES_URL` capability is built lazy: a database that is unreachable at boot no longer refuses the host.
 
 ### `createFakePgCapability(routes)`
 

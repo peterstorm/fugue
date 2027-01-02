@@ -414,10 +414,10 @@ Only needed when a DAG uses human-review gates or identity-scoped capabilities. 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `HITL_APPROVAL_BASE_URL` | — | Public base URL embedded in approval deep links |
-| `REVIEW_PAGE_CLIENT_ID` | — | Public realm client of the review page at `/review`, where a reviewer signs in, reads and decides (ADR-0124). Requires `REALM_JWT_ISSUER` and `HITL_APPROVAL_BASE_URL`; single-tenant hosts only |
+| `REVIEW_PAGE_CLIENT_ID` | — | Public realm client of the review page at `/review`, where a reviewer signs in, reads and decides (ADR-0124). Requires `REALM_JWT_ISSUER` and `HITL_APPROVAL_BASE_URL`. Works on a single-tenant host and on a multi-tenant supervisor, which serves it before authentication and routes user calls by run target or unique team/client |
 | `HITL_RUN_TTL_SEC` | `604800` | How long a review can be decided (7 days), unless its gate asks for less. The run is kept for this long plus one day, whatever its gate asks |
 | `HITL_LOCK_TTL_SEC` | `300` | Per-run worker lock TTL |
-| `HITL_WORKER_CONCURRENCY` | `4` | HITL resume-worker concurrency |
+| `HITL_WORKER_CONCURRENCY` | `4` | HITL resume-worker concurrency; each slice is admitted through the global/per-DAG concurrency cells and circuit breaker, and deferred when full or open |
 | `TEAMS_WEBHOOK_URL` | — | Incoming webhook for deep-link-out Teams approvals |
 | `BOT_APP_ID` | — | Bot Framework app id (enables in-Teams button approvals; takes precedence over the webhook) |
 | `BOT_APP_CERTIFICATE_PATH` | — | PEM file with the bot's certificate and private key (ADR-0127). Set this or `BOT_APP_PASSWORD`, not both |

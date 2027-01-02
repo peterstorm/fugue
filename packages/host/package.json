@@ -31,6 +31,7 @@
     "@fuguejs/ms-graph": "workspace:*",
     "@fuguejs/oracle": "workspace:*",
     "@fuguejs/pg": "workspace:*",
+    "@fuguejs/teams-bot": "workspace:*",
     "applicationinsights": "^3.10.0",
     "hono": "^5.0.3",
     "ioredis": "^6.2.0",

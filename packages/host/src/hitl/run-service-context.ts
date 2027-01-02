@@ -1,7 +1,7 @@
 /** What the run service's operations share: their collaborators, a typed read of the clock, the failure of a best-effort call, the direct wakeup and the re-authorization audit. */
 
 import { err, ok, safeErrorMessage } from "@fuguejs/framework";
-import type { Result, RunId } from "@fuguejs/framework";
+import type { DagId, Result, RunId } from "@fuguejs/framework";
 import { formatHostError, internalInvariantViolated } from "../domain/host-error.js";
 import type { HostError } from "../domain/host-error.js";
 import type {
@@ -24,6 +24,8 @@ import type { RunPresenter } from "./run-view.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 import type { QueuedRunAdmission } from "./queued-run-admission.js";
 import type { HitlRunAuthority } from "./run-service-contract.js";
+import type { ConcurrencyState } from "../domain/concurrency.js";
+import type { CircuitConfig, CircuitPort } from "../domain/circuit-guard.js";
 
 /** The injected collaborators with every construction-time default applied; each step picks the slice it uses. */
 export interface HitlRunContext {
@@ -40,6 +42,12 @@ export interface HitlRunContext {
   readonly admission: QueuedRunAdmission;
   readonly logger: LogPort | undefined;
   readonly audit: LogPort;
+  /** Shared host execution limits; absent in unit tests that do not exercise admission. */
+  readonly concurrency: { readonly get: () => ConcurrencyState; readonly set: (state: ConcurrencyState) => void } | undefined;
+  readonly circuit: CircuitPort | undefined;
+  readonly circuitConfigOf: ((dagId: DagId) => CircuitConfig) | undefined;
+  /** Base requeue delay when capacity or a breaker defers a slice; default 1000ms. */
+  readonly deferDelayMs: number | undefined;
 }
 
 type WakeupCtx = Pick<HitlRunContext, "runQueue" | "logger">;

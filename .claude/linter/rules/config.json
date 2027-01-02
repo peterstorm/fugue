@@ -272,6 +272,7 @@
         "packages/host/src/domain/",
         "packages/host/src/ports",
         "@fuguejs/framework",
+        "@fuguejs/teams-bot",
         "zod",
         "ts-pattern",
         "node:",
@@ -428,6 +429,7 @@
         "@fuguejs/fs",
         "@fuguejs/oracle",
         "@fuguejs/pg",
+        "@fuguejs/teams-bot",
         "@azure/",
         "applicationinsights",
         "jose",
@@ -501,6 +503,7 @@
         "@fuguejs/fs",
         "@fuguejs/oracle",
         "@fuguejs/pg",
+        "@fuguejs/teams-bot",
         "@azure/",
         "@anthropic-ai/sdk",
         "hono",
@@ -531,6 +534,25 @@
           "reason": "imports the bare fs and path specifiers (not node:fs / node:path); the only bare builtins in the package"
         }
       }
+    },
+    {
+      "module": "packages/teams-bot/",
+      "description": "Standalone Bot Framework auth, credential, allowlist and connector toolkit (ADR-0024). Depends only on zod, ts-pattern and an optional jose; never the framework, a host or another package.",
+      "allow": [
+        "./",
+        "packages/teams-bot/src/",
+        "zod",
+        "ts-pattern",
+        "jose",
+        "node:",
+        "bun:test"
+      ],
+      "deny": [
+        "packages/host/",
+        "@fuguejs/host",
+        "packages/framework/",
+        "@fuguejs/framework"
+      ]
     },
     {
       "module": "packages/adapter-pg/",

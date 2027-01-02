@@ -1,7 +1,9 @@
 # @fuguejs/oracle
 
 Oracle capability adapter for Fugue workflows. **Read-only** — `query` /
-`queryOne` / `queryRaw` only, no write surface.
+`queryOne` / `queryRaw` only, no write surface. The package has no runtime
+dependency on `@fuguejs/framework`; the framework is an optional peer used only
+for the `ctx.oracle` type augmentation.
 
 The driver runs in **thin mode** (pure-JS Oracle Net over TCP — no Instant
 Client, no native addon, musl/alpine-safe) and is lazy-loaded via
@@ -15,7 +17,9 @@ bun add @fuguejs/oracle oracledb zod
 
 `oracledb` and `zod` are peer dependencies — `oracledb` provides the
 connection pool, `zod` the schemas every `query`/`queryOne` call validates
-against.
+against. `@fuguejs/framework` is an optional peer; install it only when you
+want DAG-side `ctx.oracle` types. `@fuguejs/oracle/contract` re-exports the
+capability types without loading the adapter runtime.
 
 ## Capability key: `oracle` (not `db`)
 
@@ -101,9 +105,9 @@ const ctx = makeNodeContext({
 
 | Method | Description |
 |--------|-------------|
-| `query<T>(schema, sql, binds?)` | Execute query, validate all rows against Zod schema |
-| `queryOne<T>(schema, sql, binds?)` | Execute query, validate first row (or null) |
-| `queryRaw(sql, binds?)` | Escape hatch: raw `unknown[]` rows, no validation — prefer `query` with a schema |
+| `query<T>(schema, sql, binds?, options?)` | Execute query, validate all rows against Zod schema |
+| `queryOne<T>(schema, sql, binds?, options?)` | Execute query, validate first row (or null) |
+| `queryRaw(sql, binds?, options?)` | Escape hatch: raw `unknown[]` rows, no validation — prefer `query` with a schema |
 
 All methods return `Result<T, FrameworkError>` — no exceptions escape.
 
@@ -118,6 +122,24 @@ Config options: `connectString`, `user`, `password`, `poolMin` (default 0),
 `poolMax` (default 4), `callTimeout` (default 30000 ms, passed to the pool so a
 hung query cannot permanently exhaust `poolMax`). Each query acquires/releases a
 pooled connection, amortizing connection cost.
+
+### Session policy, audit metadata and row caps
+
+Each pooled query opens a session policy in this order:
+
+1. Optional session audit metadata: `DBMS_SESSION.SET_IDENTIFIER`, and
+   `ALTER SESSION SET MODULE = … ACTION = …` when configured.
+2. `SET TRANSACTION READ ONLY` unless disabled.
+3. The `SELECT`/`WITH` query, with an optional driver `maxRows` and timeout.
+4. `ROLLBACK` after the query, whether it succeeded or failed, to close the
+   read-only transaction without committing.
+
+Adapter defaults: `readOnlyTransaction: true`, `maxRows: 1000` (`<= 0` removes
+the cap), `module`, `action` and `clientIdentifier` unset. Every method accepts
+an optional `OracleQueryOptions` argument that overrides those defaults for one
+call (`readOnlyTransaction`, `clientIdentifier`, `module`, `action`, `maxRows`,
+`timeoutMs`); the effective `maxRows` is applied to the result rows as well as
+the driver when available.
 
 ### `mapOracleError(error, sql)`
 
