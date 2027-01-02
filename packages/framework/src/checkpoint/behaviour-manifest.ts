@@ -2,7 +2,7 @@
 // that wrote it, as plain data. Pure: building, parsing and comparing do no I/O.
 
 import { z } from "zod";
-import { schemaShapeHash } from "../llm/schema-identity.js";
+import { isEnumWidening, schemaShapeHash, schemaWidenable, type WidenableSchema } from "../llm/schema-identity.js";
 import { computePromptHash } from "../prompts/hash.js";
 import { stableHash } from "../shared/hash.js";
 import type { BehaviourChange } from "../types/behaviour-change.js";
@@ -33,6 +33,20 @@ const llmSchema = z.object({
   maxIterations: z.string(),
 }) satisfies z.ZodType<LlmBehaviour>;
 
+const widenableSchema: z.ZodType<WidenableSchema> = z.lazy(() => z.discriminatedUnion("t", [
+  z.object({ t: z.literal("leaf"), v: z.string() }).readonly(),
+  z.object({ t: z.literal("enum"), v: z.array(z.string()).readonly() }).readonly(),
+  z.object({
+    t: z.literal("part"),
+    kind: z.enum(["list", "schema", "record"]),
+    fields: z.array(z.object({
+      key: z.string(),
+      unordered: z.boolean(),
+      values: z.array(widenableSchema),
+    }).readonly()).readonly(),
+  }).readonly(),
+]));
+
 const leafSchema = z.object({
   id: PersistedNodeIdSchema,
   kind: z.string(),
@@ -48,6 +62,8 @@ const leafSchema = z.object({
   confidence: z.string(),
   /** `null` when the node declares no LLM behaviour, so nothing is known about it. */
   llm: llmSchema.readonly().nullable(),
+  /** Trees that prove an enum-only schema widening; absent in manifests written before #238. */
+  widenable: z.object({ input: widenableSchema.nullable(), output: widenableSchema.nullable() }).readonly().optional(),
 });
 
 const edgeSchema = z.object({
@@ -122,7 +138,7 @@ export const NODE_FIELD_EFFECTS = {
   sideEffect: "refuse",
   externalResource: "record",
   confidence: "refuse",
-} as const satisfies FieldEffects<LeafManifest, "id" | "llm">;
+} as const satisfies FieldEffects<LeafManifest, "id" | "llm" | "widenable">;
 
 /** The map's own fields; its child's topology refuses and its child's nodes follow `NODE_FIELD_EFFECTS`. */
 export const MAP_FIELD_EFFECTS = {
@@ -229,6 +245,7 @@ const leafOf = (node: AnyNode, prompts: PromptAccess | null): LeafManifest => {
     externalResource: externalResourceOf(node, llm),
     confidence: node.confidence.mode,
     llm,
+    widenable: { input: schemaWidenable(node.inputSchema), output: schemaWidenable(node.outputSchema) },
   };
 };
 
@@ -373,8 +390,17 @@ const LLM_FIELD_EFFECTS = {
   maxIterations: "record",
 } as const satisfies Record<keyof LlmBehaviour, "record">;
 
+/** A schema change that is only enum widening is accepted like a settled schema change, and never outdates a stored output. */
+const widenSchema = (stored: LeafManifest, live: LeafManifest, change: ClassifiedChange, prefix: string): ClassifiedChange => {
+  if (prefix !== "" || (change.field !== "input" && change.field !== "output")) return change;
+  const side = change.field;
+  const widened = stored.widenable !== undefined && live.widenable !== undefined &&
+    isEnumWidening(stored.widenable[side], live.widenable[side]);
+  return widened ? { ...change, effect: "record", widening: "enum" } : change;
+};
+
 const diffLeaf = (stored: LeafManifest, live: LeafManifest, prefix = ""): readonly ClassifiedChange[] => [
-  ...diffFields(stored, live, NODE_FIELD_EFFECTS, prefix),
+  ...diffFields(stored, live, NODE_FIELD_EFFECTS, prefix).map((change) => widenSchema(stored, live, change, prefix)),
   ...(stored.llm !== null && live.llm !== null
     ? diffFields(stored.llm, live.llm, LLM_FIELD_EFFECTS, `${prefix}llm.`)
     : []),
@@ -461,7 +487,10 @@ export const diffBehaviour = (
   const withEffect = (wanted: ResumeEffect): readonly BehaviourChange[] =>
     changes
       .filter(({ effect }) => effect === wanted)
-      .map(({ nodeId, field, from, to }) => ({ nodeId, field, from, to }));
+      .map(({ nodeId, field, from, to, widening }) => ({
+        nodeId, field, from, to,
+        ...(widening === undefined ? {} : { widening }),
+      }));
   return { refused: withEffect("refuse"), recorded: withEffect("record") };
 };
 

@@ -73,6 +73,7 @@ const nativeLoadDiagnostic = (error: unknown): string => {
   try {
     raw = error instanceof Error ? error.message : String(error);
   } catch {
+    // unread-failure: the loader diagnostic only needs a printable summary
     raw = "<unprintable native-loader failure>";
   }
   return raw.replace(/\s+/g, " ").slice(0, 500);
@@ -93,6 +94,7 @@ export const drainReap = (reapOne: () => number, onFault?: () => void): ReapOutc
     try {
       r = reapOne();
     } catch {
+      // unread-failure: any FFI fault is reported through onFault, not its text
       onFault?.();
       return "unknown";
     }
@@ -380,7 +382,7 @@ const reportSupervisorSignalFailure = (logger: LogPort | undefined, data: Record
       process.stderr.write(`[thin-init] failed to signal supervisor during termination: ${JSON.stringify(data)}\n`);
     }
   } catch {
-    // Shutdown progression remains authoritative if diagnostics fail.
+    // unread-failure: shutdown progression remains authoritative if diagnostics fail
   }
 };
 
@@ -409,7 +411,8 @@ const trySpawnSupervisor = (cfg: BunInitAdapterConfig, logger?: LogPort): Spawne
   try {
     // No custom process group: workers inherit PID 1's group and re-parent to
     // PID 1 (this process) on supervisor exit — they are NOT killed (AD-2).
-    return spawn(["bun", "run", cfg.supervisorEntry], {
+    // The supervisor gets its env from process.env; a caller's .env must not add to it.
+    return spawn(["bun", "--no-env-file", "run", cfg.supervisorEntry], {
       env: cleanEnvRecord(cfg.env ?? process.env),
       stdout: "inherit",
       stderr: "inherit",

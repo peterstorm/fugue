@@ -507,6 +507,54 @@ describe("manifest laws", () => {
   });
 });
 
+describe("an enum-only schema widening is recorded instead of refused (#238)", () => {
+  const repositories = (values: readonly [string, ...string[]]) => z.object({ repository: z.enum(values) });
+  const withRepos = (values: readonly [string, ...string[]]): AnyNode =>
+    transform({ inputSchema: repositories(values), outputSchema: repositories(values) });
+  const before = withRepos(["fugue", "loom"]);
+  const after = withRepos(["fugue", "loom", "reclaw"]);
+
+  it("records both schemas with the widening marker and refuses nothing", () => {
+    const diff = diffOf(before, after);
+    expect(diff.refused).toEqual([]);
+    expect(diff.recorded.map(({ field, widening }) => ({ field, widening }))).toEqual([
+      { field: "input", widening: "enum" },
+      { field: "output", widening: "enum" },
+    ]);
+  });
+
+  it("refuses a narrowing, a new field, and still accepts an enum widened inside a nested schema", () => {
+    expect(fieldsOf(diffOf(after, before).refused)).toEqual(["input", "output"]);
+    const extraField = transform({
+      inputSchema: z.object({ repository: z.enum(["fugue", "loom", "reclaw"]), note: z.string() }),
+      outputSchema: z.object({ repository: z.enum(["fugue", "loom", "reclaw"]), note: z.string() }),
+    });
+    expect(fieldsOf(diffOf(before, extraField).refused)).toEqual(["input", "output"]);
+    const nestedBefore = transform({
+      inputSchema: z.object({ rows: z.array(repositories(["fugue", "loom"])) }),
+      outputSchema: z.object({ rows: z.array(repositories(["fugue", "loom"])) }),
+    });
+    const nestedAfter = transform({
+      inputSchema: z.object({ rows: z.array(repositories(["fugue", "loom", "reclaw"])) }),
+      outputSchema: z.object({ rows: z.array(repositories(["fugue", "loom", "reclaw"])) }),
+    });
+    expect(diffOf(nestedBefore, nestedAfter).refused).toEqual([]);
+    expect(diffOf(nestedBefore, nestedAfter).recorded.every(({ widening }) => widening === "enum")).toBe(true);
+  });
+
+  it("keeps the trees through the stored manifest, and an older manifest proves nothing", () => {
+    const stored = behaviourManifest(one(before), prompts);
+    const parsed = parseBehaviourManifest(JSON.parse(JSON.stringify(stored)));
+    if (!parsed.ok || parsed.value === undefined) throw new Error("expected a manifest");
+    expect(diffBehaviour(parsed.value, behaviourManifest(one(after), prompts)).refused).toEqual([]);
+
+    const legacy = { ...stored, nodes: stored.nodes.map(({ widenable: _widenable, ...node }) => node) };
+    const legacyParsed = parseBehaviourManifest(JSON.parse(JSON.stringify(legacy)));
+    if (!legacyParsed.ok || legacyParsed.value === undefined) throw new Error("expected a legacy manifest");
+    expect(fieldsOf(diffBehaviour(legacyParsed.value, behaviourManifest(one(after), prompts)).refused)).toEqual(["input", "output"]);
+  });
+});
+
 // A changed value means stored manifests no longer compare: bump
 // BEHAVIOUR_MANIFEST_VERSION. A Zod upgrade can do this on its own.
 describe("manifest byte-stability", () => {

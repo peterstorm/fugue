@@ -5,6 +5,8 @@
 // Subcommands:
 //   fugue lint <path>          Import a dag.ts and report structural diagnostics
 //                              as JSON. Exit 0 on success, 1 on failure.
+//   fugue check [dir]          Lint every dag.ts under a directory (default: cwd)
+//                              and report one aggregate JSON result.
 //   fugue describe <path>      Print a structured summary of a DAG file:
 //                              input/output schemas, waves, prompts, capabilities.
 //   fugue visualize <path>     Render a DAG file as a Mermaid flowchart. JSON
@@ -34,6 +36,7 @@
 import type { Interface as ReadlineInterface } from "node:readline/promises";
 import { match } from "ts-pattern";
 import { runLint } from "../src/cli/lint.js";
+import { runCheck } from "../src/cli/check.js";
 import { runDescribe } from "../src/cli/describe.js";
 import { runVisualize } from "../src/cli/visualize.js";
 import { runCapabilities } from "../src/cli/capabilities.js";
@@ -48,6 +51,8 @@ const USAGE = `Usage: fugue <command> [path]
 
 Commands:
   lint <path>              Validate a DAG file. Prints JSON, exits 0 on success.
+  check [dir]              Validate every dag.ts below a directory (default: cwd)
+                           in one report. Exits 1 when any DAG fails.
   describe <path>          Print a structured summary of a DAG file as JSON.
   visualize <path>         Render a DAG file as a Mermaid flowchart (JSON result;
                            --raw prints only the diagram).
@@ -103,6 +108,8 @@ const writeJson = (value: unknown): void => {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
 };
 
+// The caller writes the whole result to stdout before asking for the exit code.
+// unread-failure: the result is already printed by the caller
 const exitCodeOf = (result: { readonly ok: boolean }): number => (result.ok ? 0 : 1);
 
 // `prompts` takes a subcommand + dag directory — handled before the generic
@@ -131,6 +138,16 @@ const runNewCommand = async (pathArg: string | undefined, rest: readonly string[
   const result = parsed.mode === "from"
     ? await runNewFrom({ from: parsed.from, force: parsed.force, ...(parsed.owner !== undefined ? { owner: parsed.owner } : {}), ...(parsed.root !== undefined ? { root: parsed.root } : {}) })
     : await runNew(parsed.options);
+  writeJson(result);
+  return exitCodeOf(result);
+};
+
+// `check` takes an optional directory (default: cwd) and lints every dag.ts under it.
+const runCheckCommand = async (pathArg: string | undefined, rest: readonly string[]): Promise<number> => {
+  if (rest.length > 0) {
+    dieUsage(`Unexpected extra arguments: ${rest.join(" ")}`);
+  }
+  const result = await runCheck(pathArg ?? process.cwd());
   writeJson(result);
   return exitCodeOf(result);
 };
@@ -308,6 +325,7 @@ const main = async (): Promise<number> => {
   }
 
   if (command === "prompts") return runPromptsCommand(pathArg, rest);
+  if (command === "check") return runCheckCommand(pathArg, rest);
   if (command === "new") return runNewCommand(pathArg, rest);
   if (command === "compose") return runComposeCommand(pathArg, rest);
   if (command === "diff") return runDiffCommand([pathArg, ...rest].filter((a) => a !== undefined));

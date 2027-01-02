@@ -1,7 +1,7 @@
 # ADR-0113: The team-token store keys its digests under a host keyring, per tenant, and migrates old records on use
 
 ## Status
-Accepted (2026-12-07). Closes issue #92. Supersedes the token-store paragraph of [ADR-0112](0112-a-runs-failure-tells-its-caller-only-what-its-class-allows.md) ("The token store stays plain SHA-256; an HMAC is a considered follow-up"). Leaves the store's tenant key prefixes, its team index and the per-tenant Redis ACL ([ADR-0067](0067-per-tenant-redis-acl-isolation.md)) unchanged.
+Accepted (2026-12-07). Closes issue #92. Supersedes the token-store paragraph of [ADR-0112](0112-a-runs-failure-tells-its-caller-only-what-its-class-allows.md) ("The token store stays plain SHA-256; an HMAC is a considered follow-up"). Leaves the store's tenant key prefixes, its team index and the per-tenant Redis ACL ([ADR-0067](0067-per-tenant-redis-acl-isolation.md)) unchanged. Amended 2027-01-02 (#238): `TokenStorePort.seedDigest` seeds a pre-hashed digest named by the declarative bootstrap.
 
 ## Context
 
@@ -70,6 +70,12 @@ Four constraints shaped the design:
 - **The census and the boot report.** The census is its own port, `TokenDigestCensusPort` (`packages/host/src/ports.ts`), apart from `TokenStorePort`: only the boot report reads it, and only a store that digests has one. It carries the store's own `posture`, so the report describes the store it counted. `digestCensus()` reads every indexed team record and `digestCensusOf` sorts the digests they name into three groups: on the active digest, readable and awaiting migration, and unreadable (a kid no longer in the keyring, SHA-256 with legacy read off, or an HMAC record on a host with no keyring). `reportTokenStoreAtBoot` logs the posture (`tokenDigestPostureReportOf`) and the census (`digestCensusReportsOf`) when the host and the supervisor boot. The supervisor opens every store it uses, its platform store and each tenant's for bootstrap, through `openSupervisorTokenStores` (`packages/host/src/supervisor/token-stores.ts`), which reports the platform store's posture as a warning when unkeyed. An unreadable record is a warning: its token no longer authenticates. A census that cannot be read is a warning, never a boot failure.
 - **No keyring, no refusal.** Unset, the store stays SHA-256 and every boot says so. This is a warning under the supervisor and its workers, and information on a single-tenant host.
 
+## Amendment — a declarative bootstrap may name a digest (2027-01-02, #238)
+
+**Status:** Accepted. Adds `seedDigest` to the port; adapter details are in [0149](0149-host-dx-wire-contract-ceremony-free-boot-and-widened-enums.md).
+
+`TEAM_TOKENS_BOOTSTRAP` and `TEAM_TOKENS_BOOTSTRAP_PATH` accept a team map whose values are either a raw `fug_…` token or a digest seed `{ digest, label?, createdAt? }`. A digest seed parses through `parseDigestKeySuffix` as 64 lowercase hex characters or `hmac-sha256:<kid>:<64 lowercase hex>`, so it names a digest this store can read under its posture. `TokenStorePort.seedDigest` is optional: a store that only accepts raw tokens omits it, and boot refuses a digest seed instead of dropping it or storing it as a token. The Redis store writes the team record, the token record and the team index for the digest; a repeated digest for the same team is idempotent, a different digest for a team with an existing record revokes the old records before writing the new one, a digest already held by another team is refused, and a digest unreadable under the current posture is refused. No error or log names the digest or the raw token.
+
 ## Consequences
 
 - A Redis reader without the keyring cannot tell which token a digest belongs to. Digests from two tenants' stores, or from the platform store and a tenant's, cannot be compared.
@@ -81,3 +87,5 @@ Four constraints shaped the design:
 - The digest scheme is a storage format. A known-answer vector, checked against an independent RFC 5869 implementation, pins it in `packages/host/src/__tests__/domain/token-digest.property.test.ts`: a change to the derivation would strand every record.
 - The migration contract (`packages/host/src/__tests__/token-store-migration.test.ts`) runs over the in-memory Redis and, with `REDIS_URL` set, a live server, where the concurrent first use meets a real WATCH/MULTI. The scoped per-tenant ACL user runs the store's whole life in `packages/host/src/__tests__/integration/isolation-redis-acl-real-server.test.ts`. Every acceptance world digests under a keyring, and `packages/host/src/__tests__/acceptance/run-authority-admission.acceptance.test.ts` sends a keyed token and a legacy one through the real auth middleware.
 - The reference multi-tenant manifest (`packages/host/deploy/multi-tenant-openshift.yaml`) reads the keyring from its secret with `optional: true`, as this decision requires: a secret without the key boots unkeyed and warns.
+- `packages/host/src/__tests__/team-token-bootstrap.test.ts`: parsing raw and digest seeds, no echo of values, digest seeding and resolution, idempotence, rotation, cross-team collision, an unreadable posture, and a store without `seedDigest`.
+- `packages/host/src/__tests__/host-dx-238.test.ts`: a single-tenant host seeds raw and digest maps at boot and refuses a malformed seed before binding.

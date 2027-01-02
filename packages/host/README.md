@@ -182,14 +182,15 @@ team: my-team
 
 ```bash
 DAGS_LOCAL_PATH=/tmp/my-dags \
-DAGS_REPO_URL=https://unused.git \
 REDIS_URL=redis://localhost:6379 \
 ADMIN_TOKEN=$(openssl rand -base64 32) \
 LLM_PROVIDER=openai \
 OPENAI_API_KEY=sk-proj-your-key \
 PORT=3000 \
-bun run packages/host/src/main.ts
+bun --no-env-file packages/host/src/main.ts
 ```
+
+The binary is `fugue-host` (the package's `host` bin was renamed to avoid colliding with `host(1)`). `LLM_PROVIDER=none` boots a DAG without LLM nodes with no key; `LLM_PROVIDER=stub` synthesizes deterministic schema-valid answers for local harnesses. Every entrypoint refuses a caller `.env` in the working directory unless you pass `--env-file <file>` or `--no-env-file` (Bun no longer loads it silently; the binaries carry a `--no-env-file` shebang).
 
 ### 7. Provision the team token
 
@@ -208,6 +209,8 @@ curl -X POST http://localhost:3000/dags/my-dag/run \
   -d '{"text": "The quick brown fox jumped over the lazy dog."}'
 ```
 
+Instead of calling `/admin/teams`, a team can be seeded declaratively with `TEAM_TOKENS_BOOTSTRAP` (inline JSON) or `TEAM_TOKENS_BOOTSTRAP_PATH` (file, which wins): a map of team name to a raw `fug_...` token or a `{ "digest": "<64 hex or hmac-sha256:<kid>:<64 hex>>", "label": "...", "createdAt": 0 }` seed. The seeding is idempotent and shared with the multi-tenant supervisor; workers never seed from their own environment.
+
 ---
 
 ## Configuration
@@ -218,7 +221,7 @@ All configuration is via environment variables, validated at startup with Zod. T
 
 | Variable | Description |
 |----------|-------------|
-| `DAGS_REPO_URL` | Git URL for the DAGs repository |
+| `DAGS_REPO_URL` | Git URL for the DAGs repository; required unless `DAGS_LOCAL_PATH` is set |
 | `REDIS_URL` | Redis connection URL — **all host instances can share one Redis instance** (keys are namespaced) |
 | `ADMIN_TOKEN` | Admin bearer token (min 16 chars) — used for team provisioning and ops |
 
@@ -226,7 +229,7 @@ All configuration is via environment variables, validated at startup with Zod. T
 
 | Variable | Required when | Description |
 |----------|--------------|-------------|
-| `LLM_PROVIDER` | Always (default: `anthropic`) | `anthropic`, `openai`, or `azure` |
+| `LLM_PROVIDER` | Always (default: `anthropic`) | `anthropic`, `openai`, `azure`, `none` (no LLM calls; clear non-retriable error if one is made), or `stub` (deterministic schema-valid answer, zero tokens; local harnesses only) |
 | `ANTHROPIC_API_KEY` | `LLM_PROVIDER=anthropic` | Team's Anthropic API key |
 | `OPENAI_API_KEY` | `LLM_PROVIDER=openai` | Team's OpenAI API key |
 | `AZURE_OPENAI_ENDPOINT` | `LLM_PROVIDER=azure` | Team's Azure endpoint URL |
@@ -241,7 +244,9 @@ All configuration is via environment variables, validated at startup with Zod. T
 |----------|---------|-------------|
 | `DAGS_REPO_BRANCH` | `main` | Branch to track |
 | `DAGS_POLL_INTERVAL_MS` | `30000` | Git polling interval (ms) |
-| `DAGS_LOCAL_PATH` | — | Skip git clone, read from this path (dev mode) |
+| `DAGS_LOCAL_PATH` | — | Skip git clone, read from this path (dev mode); makes `DAGS_REPO_URL` optional |
+| `TEAM_TOKENS_BOOTSTRAP` | — | JSON map of team → raw `fug_...` token or `{ digest, label?, createdAt? }`; seeded at boot (ADR-0149) |
+| `TEAM_TOKENS_BOOTSTRAP_PATH` | — | File holding the same map; wins over the inline value |
 | `PORT` | `3000` | HTTP listen port |
 | `BIND_ADDRESS` | — | The one IP address the port is opened on, such as `127.0.0.1`. Unset: every interface, as a container needs ([details](docs/deployment.md#outside-a-container)) |
 | `FUGUE_TOKEN_STORE_KEYS` | — | Team-token store keyring `{active, keys: {kid: base64 32 bytes}}` (sensitive). Keys each token's digest under an HMAC, per tenant; unset keeps unkeyed SHA-256 and every boot says so. Set it in production ([deployment guide](docs/deployment.md#token-store-keyring), ADR-0113) |
@@ -559,6 +564,10 @@ A DAG that reaches a `humanReview` gate suspends and the run is durably parked. 
 | `POST` | `/runs/:runId/approve` | Resolve a pending review (approve / reject / approve-with-edit / reroute); `nodeId` with the `opening` that `/review` answered decides only the review that was read (ADR-0139); `nodeId` alone, whichever is open at that gate |
 | `GET` | `/review?run=<runId>` | The review page (HTML, no credential needed to load it); only with `REVIEW_PAGE_CLIENT_ID` |
 | `POST` | `/teams/messages` | Bot Framework messaging endpoint for in-Teams approvals |
+
+### Wire contract
+
+`@fuguejs/host/wire` exports the Zod schemas, path builders and a parsing `createHostWireClient` for these endpoints: run status, open review, review, decision and cancel requests and answers, and the host error shape. The client parses every reply with the exported schemas and returns a typed failure for an HTTP error, an unreachable transport or a malformed response (ADR-0149).
 
 ### Response Format
 

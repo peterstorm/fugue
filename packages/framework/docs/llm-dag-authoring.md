@@ -1323,6 +1323,8 @@ with the deployed DAG (ADR-0116):
 | `retry`, `childConcurrency`, provider `cache`, judges, a review's `decideWithinMs` or `show` | continues; a waiting review keeps its deadline and the text made when it parked |
 | The code of `run`, `buildInput`, `buildUser`, `reduce`, a refinement or a transform; the value of a schema's `.default()` or `.catch()`; the class of a `z.instanceof` | continues, **undetected** |
 
+A pure enum widening (at the top level or nested inside an object or array) is recorded with `widening: "enum"` instead of refused once both the stored manifest and the live schema carry `widenable` trees: the run continues and stored outputs are not marked outdated (ADR-0149). Narrowing, a new field or any structural change still refuses, and a manifest before the `widenable` trees proves nothing.
+
 A refusal is `checkpoint-version-mismatch`, whose `changes` name each node and
 field. A recorded change is kept in the checkpoint and emitted as a
 `behaviour-changed` observer event; the framework log names the fields once per
@@ -1343,7 +1345,10 @@ then continues and records the change (ADR-0143):
 
 Only whole waves count. A node with a waiting review has run, but the nodes that
 read it have not, so its own output still refuses. A map's `widthFrom`,
-`childOutputSchema` and child refuse as before.
+`childOutputSchema` and child refuse as before. A pure enum widening in an
+input or output schema (at the top level or nested) also continues, with
+`widening: "enum"` recorded, and does not mark a stored output outdated: an old
+literal is still valid in the wider enum (ADR-0149).
 
 A reviewer can still **reroute** the run. A reroute keeps the outputs from before
 the wave it goes to. When a node or a predicate would then read one from before
@@ -1763,6 +1768,32 @@ flips `ok` to `false`). Two kinds today:
 - `redundant-passthrough` — emitted for the legacy request-carrier idiom: a
   transform whose sole input is `DAG_INPUT` and whose input/output schemas are
   identical. Delete it and wire its consumer directly with a `DAG_INPUT` edge.
+
+### `fugue check [dir]`
+
+The directory counterpart of `fugue lint`: it finds every `dag.ts` under `dir`
+(default: the current directory), skipping `node_modules`, `.git`, `.hg` and
+`.svn`, lints each one, and prints a single JSON report. It never stops at the
+first failure. Exits `0` when every DAG passed, `1` when any failed or the
+directory could not be checked, and `2` on bad CLI usage.
+
+```bash
+$ bunx fugue check dags
+{
+  "ok": false,
+  "root": "/abs/path/to/dags",
+  "checked": 2,
+  "failed": 1,
+  "dags": [
+    { "path": "/abs/path/to/dags/broken/dag.ts", "relativePath": "broken/dag.ts", "result": { "ok": false, "errors": [ /* as in fugue lint */ ] } },
+    { "path": "/abs/path/to/dags/good/dag.ts", "relativePath": "good/dag.ts", "result": { "ok": true, "advisories": [], "edgeSchemas": { "compatible": 2, "unknown": 0 } } }
+  ]
+}
+```
+
+When the directory is missing, is not a directory, or holds no `dag.ts`, `ok`
+is `false`, `checked` and `failed` are `0`, `dags` is empty, and `problem` says
+why. Use `fugue lint <file>` for one file.
 
 ### `fugue describe <path>`
 

@@ -54,7 +54,8 @@ export const buildSyncConfig = (config: HostConfig, clock: () => number = Date.n
 
   return {
     repoPath,
-    repoUrl: config.DAGS_REPO_URL,
+    // A local directory is never cloned; the cross-field check requires the URL otherwise.
+    repoUrl: config.DAGS_REPO_URL ?? "",
     branch: config.DAGS_REPO_BRANCH,
     pollIntervalMs: config.DAGS_POLL_INTERVAL_MS,
     isLocalMode,

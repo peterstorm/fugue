@@ -25,7 +25,7 @@ const isSchema = (value: object): value is z.ZodType => "_zod" in value;
 const readable = (read: () => unknown): unknown => {
   try {
     return read();
-  } catch {
+  } catch { // unread-failure: the part is marked unreadable, which the hash records
     return "unreadable";
   }
 };
@@ -192,3 +192,129 @@ export const schemaShapeHash = memoised((schema) => structureHash(schema, false)
 
 /** The shape plus the annotations a provider passes on to the model. */
 export const schemaContractHash = memoised((schema) => structureHash(schema, true));
+
+/**
+ * A schema's structure with each `z.enum`'s options kept literal and
+ * everything else as a stable tree. Used to prove that one schema is a
+ * superset of another only because an enum gained options (#238).
+ */
+export type WidenableSchema =
+  | { readonly t: "leaf"; readonly v: string }
+  | { readonly t: "enum"; readonly v: readonly string[] }
+  | {
+      readonly t: "part";
+      readonly kind: "list" | "schema" | "record";
+      readonly fields: readonly WidenableField[];
+    };
+
+export type WidenableField = {
+  readonly key: string;
+  readonly unordered: boolean;
+  readonly values: readonly WidenableSchema[];
+};
+
+/**
+ * Encode a schema for enum-widening comparison, or `undefined` when a part is
+ * cyclic or unreadable: no proof is safer than a wrong one. An enum schema is
+ * encoded as its literal option set, sorted and unique; every other schema keeps
+ * the structure `schemaShapeHash` hashes, but with children as trees.
+ */
+interface WidenableState {
+  readonly ancestors: Set<object>;
+  remaining: number;
+}
+
+function encodeWidenableValue(state: WidenableState, value: unknown): WidenableSchema | undefined {
+  const leaf = leafOf(value);
+  if (leaf !== undefined) return { t: "leaf", v: leaf };
+  const object = value as object;
+  if (state.ancestors.has(object) || state.remaining-- <= 0) return undefined;
+  state.ancestors.add(object);
+  const encoded = isSchema(object) ? encodeWidenableSchema(state, object) : encodeWidenablePart(state, partOf(object, false));
+  state.ancestors.delete(object);
+  return encoded;
+}
+
+function encodeWidenableFields(state: WidenableState, fields: readonly Field[]): readonly WidenableField[] | undefined {
+  const encoded: WidenableField[] = [];
+  for (const { key, values, unordered } of fields) {
+    const encodedValues: WidenableSchema[] = [];
+    for (const value of values) {
+      const child = encodeWidenableValue(state, value);
+      if (child === undefined) return undefined;
+      encodedValues.push(child);
+    }
+    encoded.push({ key, unordered, values: encodedValues });
+  }
+  return encoded;
+}
+
+function encodeWidenablePart(state: WidenableState, part: Part): WidenableSchema | undefined {
+  const fields = encodeWidenableFields(state, part.fields);
+  return fields === undefined ? undefined : { t: "part", kind: part.kind, fields };
+}
+
+function encodeWidenableSchema(state: WidenableState, schema: z.ZodType): WidenableSchema | undefined {
+  const def = schema._zod.def;
+  if (def.type === "enum" && "entries" in def && typeof def.entries === "object" && def.entries !== null) {
+    const options: string[] = [];
+    for (const entry of Object.values(def.entries)) {
+      const leaf = leafOf(entry);
+      if (leaf === undefined) return undefined;
+      options.push(leaf);
+    }
+    return { t: "enum", v: [...new Set(options)].sort() };
+  }
+  return encodeWidenablePart(state, partOf(schema, false));
+}
+
+/** Encode a schema for enum-widening comparison, or `undefined` when a part is cyclic or unreadable. */
+const encodeWidenable = (root: z.ZodType): WidenableSchema | undefined => {
+  try {
+    return encodeWidenableValue({ ancestors: new Set<object>(), remaining: MAX_OBJECTS }, root);
+  } catch {
+    // unread-failure: an unencodable schema cannot prove widening, so the change keeps refusing
+    return undefined;
+  }
+};
+
+const widenableMemo = new WeakMap<z.ZodType, WidenableSchema | null>();
+
+/** The widening tree of `schema`, or `null` when it cannot be encoded (a cycle, a hostile getter). */
+export const schemaWidenable = (schema: z.ZodType): WidenableSchema | null => {
+  const known = widenableMemo.get(schema);
+  if (known !== undefined) return known;
+  const encoded = encodeWidenable(schema) ?? null;
+  widenableMemo.set(schema, encoded);
+  return encoded;
+};
+
+const sameWidenable = (stored: WidenableSchema, live: WidenableSchema): boolean => {
+  if (stored.t !== live.t) return false;
+  if (stored.t === "leaf" && live.t === "leaf") return stored.v === live.v;
+  if (stored.t === "enum" && live.t === "enum") {
+    const liveOptions = new Set(live.v);
+    return stored.v.every((option) => liveOptions.has(option));
+  }
+  if (stored.t === "part" && live.t === "part") {
+    if (stored.kind !== live.kind || stored.fields.length !== live.fields.length) return false;
+    return stored.fields.every((field, index) => {
+      const other = live.fields[index];
+      return other !== undefined && field.key === other.key && field.unordered === other.unordered &&
+        field.values.length === other.values.length &&
+        field.values.every((value, valueIndex) => {
+          const otherValue = other.values[valueIndex];
+          return otherValue !== undefined && sameWidenable(value, otherValue);
+        });
+    });
+  }
+  return false;
+};
+
+/**
+ * Whether `live` accepts every value `stored` accepted by an enum-only
+ * widening: every difference is an `enum` whose option set grew, and all other
+ * structure and constraints are identical.
+ */
+export const isEnumWidening = (stored: WidenableSchema | null, live: WidenableSchema | null): boolean =>
+  stored !== null && live !== null && sameWidenable(stored, live);

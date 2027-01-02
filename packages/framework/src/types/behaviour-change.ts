@@ -8,6 +8,8 @@ export const BehaviourChangeSchema = z.object({
   field: z.string(),
   from: z.string(),
   to: z.string(),
+  /** Present when the schema change is only a `z.enum` widening, so no stored value became outdated (#238). */
+  widening: z.literal("enum").optional(),
 });
 
 /** Values are names or hashes, never prompt text. */

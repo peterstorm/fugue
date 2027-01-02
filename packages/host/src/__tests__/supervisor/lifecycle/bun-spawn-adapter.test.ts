@@ -30,9 +30,9 @@ const spec = (overrides: Partial<WorkerSpawnSpec> = {}): WorkerSpawnSpec => ({
 });
 
 describe("buildWorkerSpawn — argv", () => {
-  test("argv is bun run <workerEntry>", () => {
+  test("argv is bun --no-env-file run <workerEntry>", () => {
     const plan = buildWorkerSpawn(spec({ workerEntry: "/app/worker-main.ts" }), {});
-    expect(plan.cmd).toEqual(["bun", "run", "/app/worker-main.ts"]);
+    expect(plan.cmd).toEqual(["bun", "--no-env-file", "run", "/app/worker-main.ts"]);
   });
 });
 

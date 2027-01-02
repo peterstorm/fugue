@@ -21,7 +21,7 @@ import type { HostError } from "./domain/host-error.js";
 import type { DagRegistration } from "./domain/dag-registration.js";
 import type { ContentFilter } from "@fuguejs/framework";
 import type { TeamTokenShaped, TokenGrant } from "./domain/auth.js";
-import type { DigestCensus, TokenDigestPosture } from "./domain/token-digest.js";
+import type { DigestCensus, TokenDigest, TokenDigestPosture } from "./domain/token-digest.js";
 
 export type LogPort = {
   readonly info: (msg: string, data?: Record<string, unknown>) => void;
@@ -311,6 +311,12 @@ export type TokenStorePort = {
   readonly listTeams: () => Promise<Result<readonly TokenGrant[], HostError>>;
   /** Idempotent. */
   readonly revoke: (team: string) => Promise<Result<void, HostError>>;
+  /**
+   * Idempotently store a team's grant under a precomputed digest (#238). A
+   * store that only digests raw tokens omits this; boot then refuses a digest
+   * seed rather than silently dropping it.
+   */
+  readonly seedDigest?: (team: string, digest: TokenDigest, grant: TokenGrant) => Promise<Result<void, HostError>>;
 }
 
 /** The boot diagnostic of a digesting store (ADR-0113); only the boot report reads it. */

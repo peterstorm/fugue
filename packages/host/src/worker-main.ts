@@ -39,6 +39,7 @@ import type { Result } from "@fuguejs/framework";
 import {
   closeInfrastructure,
   createJsonConsoleLogger,
+  envFileGuardFailure,
   frameworkLoggerOver,
   observabilityResource,
   realProcessSignalPort,
@@ -71,6 +72,8 @@ const FORBIDDEN_SECRET_OVERRIDES = [
   "ADMIN_TOKEN",
   "FUGUE_SUPERVISOR_HMAC_KEY",
   "FUGUE_TOKEN_STORE_KEYS",
+  "TEAM_TOKENS_BOOTSTRAP",
+  "TEAM_TOKENS_BOOTSTRAP_PATH",
 ] as const;
 
 /** With a scoped ACL credential, REDIS_URL is the supervisor's address too: a tenant's secrets must not point it elsewhere. */
@@ -271,6 +274,11 @@ const serveWorkerHost = async (
 const main = async () => {
   const logger = createJsonConsoleLogger();
   setFrameworkLogger(frameworkLoggerOver(logger));
+  const envGuard = envFileGuardFailure();
+  if (envGuard !== undefined) {
+    logger.error(envGuard);
+    process.exit(1);
+  }
   const bootstrap = bootstrapOrExit(logger);
   const aclCredential = resolveAclCredentialOrExit(bootstrap.config, bootstrap.tenant, logger);
   const redis = await connectWorkerRedisOrExit(bootstrap.config, aclCredential, bootstrap.tenant, logger);

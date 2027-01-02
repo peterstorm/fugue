@@ -1,3 +1,4 @@
+#!/usr/bin/env -S bun --no-env-file
 /**
  * @fuguejs/host — the thin-init binary: PID 1 of the multi-tenant pod (AD-2).
  * See `supervisor/lifecycle/thin-init.ts` for the topology and restart policy.
@@ -23,7 +24,7 @@ import {
 } from "./domain/drain-budget.js";
 import { logWithoutThrowing } from "./diagnostic-logging.js";
 import type { LogPort } from "./ports.js";
-import { createJsonConsoleLogger, resolveSiblingEntrypoint } from "./entrypoint-wiring.js";
+import { createJsonConsoleLogger, envFileGuardFailure, resolveSiblingEntrypoint } from "./entrypoint-wiring.js";
 
 type ThinInitEnvName =
   | "THIN_INIT_MAX_SUPERVISOR_RESTARTS"
@@ -226,6 +227,11 @@ const installShutdownSignals = (
 const main = async (): Promise<void> => {
   const logger = createJsonConsoleLogger();
   installLastResortErrorNets(logger);
+  const envGuard = envFileGuardFailure();
+  if (envGuard !== undefined) {
+    logger.error(`[thin-init] ${envGuard}`);
+    process.exit(1);
+  }
   const cfg = readThinInitConfig(logger);
   // A `.ts` sibling in src/ or a `.js` sibling in a compiled build.
   const supervisorEntry = resolveSiblingEntrypoint(process.argv[1], "main-supervisor");

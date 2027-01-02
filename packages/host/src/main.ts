@@ -1,3 +1,4 @@
+#!/usr/bin/env -S bun --no-env-file
 /**
  * @fuguejs/host — the single-tenant binary: parse config, connect Redis, boot
  * the host and own the process. Side effects only; not part of the library.
@@ -15,6 +16,7 @@ import { createHitlQueueBackend } from "./hitl/queue-backend.js";
 import {
   closeInfrastructure,
   createJsonConsoleLogger,
+  envFileGuardFailure,
   frameworkLoggerOver,
   observabilityResource,
   realProcessSignalPort,
@@ -95,6 +97,11 @@ const serveHost = async (
 const main = async () => {
   const logger = createJsonConsoleLogger();
   setFrameworkLogger(frameworkLoggerOver(logger));
+  const envGuard = envFileGuardFailure();
+  if (envGuard !== undefined) {
+    logger.error(envGuard);
+    process.exit(1);
+  }
 
   const config = parseConfigOrExit(logger);
   await warnIfRedisUnauthenticated(logger, config.REDIS_URL);

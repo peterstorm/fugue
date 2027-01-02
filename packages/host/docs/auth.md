@@ -299,8 +299,10 @@ REDIS_URL="redis://localhost:6379" \
 DAGS_REPO_URL="https://github.com/your-org/team-dags.git" \
 LLM_PROVIDER=openai \
 OPENAI_API_KEY=sk-proj-team-key \
-bun run packages/host/src/main.ts
+bun --no-env-file packages/host/src/main.ts
 ```
+
+Every host entrypoint refuses a `.env` file in its working directory unless you pass `--env-file <file>` or `--no-env-file` (ADR-0149). The package binary is `fugue-host`.
 
 ### 3. Provision the team (one-time at deploy)
 
@@ -325,6 +327,8 @@ curl -X POST http://fugue-host:3000/admin/teams \
 ```
 
 > ⚠️ **The token is shown ONCE.** Only its digest is stored in Redis (an HMAC under `FUGUE_TOKEN_STORE_KEYS`, or SHA-256 on a host without one). Save it immediately.
+
+A deployment can seed team tokens at boot instead of calling `POST /admin/teams`: `TEAM_TOKENS_BOOTSTRAP` (inline JSON) or `TEAM_TOKENS_BOOTSTRAP_PATH` (file, which wins) maps each team to a raw `fug_...` token or `{ "digest": "<64 hex or hmac-sha256:<kid>:<64 hex>>", "label": "...", "createdAt": 0 }` (ADR-0149). A digest seed lets a host restore a team without storing its raw token; it must name a digest the store can read under its posture (the active keyring child and tenant, or unkeyed SHA-256).
 
 ### 4. Configure the team's applications
 
@@ -588,8 +592,8 @@ curl -X POST http://fugue-host:3000/admin/teams \
 
 All team tokens are in Redis. If wiped:
 1. Admin token still works (env var)
-2. Re-provision the team: `POST /admin/teams`
-3. Distribute new token
+2. Re-provision the team: `POST /admin/teams`, or restart with `TEAM_TOKENS_BOOTSTRAP` / `TEAM_TOKENS_BOOTSTRAP_PATH` holding the saved raw tokens or digest seeds (ADR-0149; a digest seed restores the same token without the raw value in the host secret)
+3. Distribute new token if the raw value was not saved
 
 Delegated custody and HITL run records are lost with the wipe. A synchronous delegated run still in flight finds its custody absent at its next delegated mint and fails with 401; it never continues under `app` authority.
 

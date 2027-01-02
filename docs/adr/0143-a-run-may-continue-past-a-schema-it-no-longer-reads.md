@@ -1,7 +1,7 @@
 # ADR 0143: A run may continue past a schema it no longer reads
 
 ## Status
-Accepted (2026-12-31). Amends [0116](0116-one-behaviour-manifest-decides-what-a-changed-dag-may-resume.md) and [0120](0120-a-dag-version-is-compared-with-the-deployed-one-before-the-deploy.md). Amended 2027-01-02 (#233): a changed `inputSchema` also marks the node's stored output outdated.
+Accepted (2026-12-31). Amends [0116](0116-one-behaviour-manifest-decides-what-a-changed-dag-may-resume.md) and [0120](0120-a-dag-version-is-compared-with-the-deployed-one-before-the-deploy.md). Amended 2027-01-02 (#233): a changed `inputSchema` also marks the node's stored output outdated. Amended 2027-01-02 (#238): a pure enum widening of an input or output schema is recorded with `widening: "enum"` and does not mark stored outputs outdated.
 
 ## Context
 
@@ -24,6 +24,12 @@ It turned out to be too strict where runs wait longest. A run reads a pull reque
 
 `outdatedOutputsAfter` (`packages/framework/src/dag-runtime/settled-nodes.ts`) marks a stored output outdated when either the node's `input` or its `output` schema changed, since the output was produced under the old input contract too. It still skips a node that stored nothing and clears the mark when the schema returns to the one it was written under.
 
+## Amendment — a pure enum widening is recorded, not refused (2027-01-02, #238)
+
+**Status:** Accepted. Refines the schema-change refusal above; the narrow rule for adding an enum literal is in [0149](0149-host-dx-wire-contract-ceremony-free-boot-and-widened-enums.md).
+
+A leaf manifest now stores `widenable: { input, output }`, trees derived from each schema where a `z.enum` becomes its sorted literal set and other constructs keep their structural identity. A changed `input` or `output` whose stored and live trees prove that every difference is an enum whose option set grew (at the top level or nested) is recorded with `widening: "enum"` instead of refused. Narrowing an enum, a new field, another type change, or any other constraint change still refuses. Manifests written before this change have no `widenable` trees and prove nothing, so they keep refusing. `outdatedOutputsAfter` treats a change carrying `widening: "enum"` as not marking a stored output outdated: the old literal is still valid in the new enum.
+
 ## Consequences
 
 - A review stays open across most changes to the steps before it. A change to what the reviewed node itself returns still refuses, because the next node reads that.
@@ -42,5 +48,6 @@ It turned out to be too strict where runs wait longest. A run reads a pull reque
 
 ## Verified by
 
-- `packages/framework/src/__tests__/settled-nodes.test.ts`: each phase; the run that waits to merge; what still refuses; the reroutes; and, over generated DAGs, gates, changes and reroutes, that neither a node that runs after the resume nor the caller is given an output of the old version.
+- `packages/framework/src/__tests__/settled-nodes.test.ts`: each phase; the run that waits to merge; what still refuses; the reroutes; and, over generated DAGs, gates, changes and reroutes, that neither a node that runs after the resume nor the caller is given an output of the old version. Also since #238: an enum-only widening is accepted without marking stored outputs outdated, while a narrowing or a new field still refuses.
+- `packages/framework/src/__tests__/behaviour-manifest.test.ts`: the stored and live `widenable` trees, the widening marker, nested enum widening accepted, and an older manifest proving nothing.
 - `packages/framework/src/__tests__/cli/diff.test.ts`: `fugue diff --runs` answers what the resume then does.
