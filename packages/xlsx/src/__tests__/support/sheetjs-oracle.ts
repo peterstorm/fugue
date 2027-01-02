@@ -1,12 +1,13 @@
 /**
  * SheetJS differential oracle (FR-043, AS-009) — dev-only test support.
  *
- * `oracleParse` is the pre-change `parseWorkbook` (SheetJS 0.18.5 full load,
- * `cellDates: true`) copied VERBATIM from `packages/xlsx/src/index.ts` at
- * commit cc26615; only the exported name changed. It is the reference that
- * decides parity for the streaming reader. Do not "fix" it: its quirks (local
- * time-zone date conversion, the 1900 leap-year bug, `!ref` handling) ARE the
- * contract the new reader replicates.
+ * `oracleParse` is the pre-change `parseWorkbook` copied VERBATIM from
+ * `packages/xlsx/src/index.ts` at commit cc26615; only the exported name
+ * changed. It runs against the dev-only SheetJS oracle, now 0.19.3 (ADR-0152;
+ * the original port used 0.18.5). It is the reference that decides parity for
+ * the streaming reader. Do not "fix" it: its quirks (local time-zone date
+ * conversion, the 1900 leap-year bug, `!ref` handling, 0.19.3 xlsx CRLF
+ * normalization) ARE the contract the new reader replicates.
  *
  * The one exception to "verbatim": `normalizeCell` is imported from production
  * (`../../normalize-cell.ts`) instead of re-copied. It was an identical copy of a

@@ -1,5 +1,5 @@
 /**
- * Date detection from xl/styles.xml, exactly as SheetJS 0.18.5 decides it
+ * Date detection from xl/styles.xml, exactly as SheetJS 0.19.3 decides it
  * under `cellDates: true`: a numeric cell is a date when its style's number
  * format string passes `SSF.is_date`.
  *
@@ -122,7 +122,7 @@ const isMeridiemAt = (fmt: string, i: number): boolean =>
   fmt.substr(i, 5).toUpperCase() === "上午/下午";
 
 /**
- * SheetJS 0.18.5 `fmt_is_date` (`SSF.is_date`), ported with each scanning loop
+ * SheetJS 0.19.3 `fmt_is_date` (`SSF.is_date`), ported with each scanning loop
  * extracted into a named helper. It is behaviourally equivalent to the
  * original, not a statement-for-statement copy; the differential test holds
  * it to the original's answers. Quoted literals,

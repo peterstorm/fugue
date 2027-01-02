@@ -3,7 +3,7 @@
  * `(rowIndex, cells)` call per worksheet row holding cells, in ascending row
  * order, plus the `<dimension>` bounds.
  *
- * Addressing follows SheetJS 0.18.5 `parse_ws_xml_data`, whose cell map this
+ * Addressing follows SheetJS 0.19.3 `parse_ws_xml_data`, whose cell map this
  * reproduces without ever holding it:
  * - A `<row>` element's number is its `r` attribute, else the previous row
  *   element's plus one; a self-closing `<row/>` is skipped and does not advance

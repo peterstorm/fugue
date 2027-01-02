@@ -1,11 +1,12 @@
 /**
  * Shared strings (xl/sharedStrings.xml) and the rich-text reader shared with
- * inline strings (`<is>`), both following SheetJS 0.18.5 `parse_si`:
+ * inline strings (`<is>`), both following SheetJS 0.19.3 `parse_si`:
  *
  * - When the first child is `<t>`, the value is that element's text.
  * - Otherwise, when there are `<r>` runs, the value is every `<t>` text joined,
  *   excluding phonetic `<rPh>` runs.
- * - `_xHHHH_` escapes are decoded in the result.
+ * - `_xHHHH_` escapes are decoded in the result, and a CRLF produced by
+ *   decoding collapses to LF (SheetJS 0.19.3's xlsx string normalization).
  * - Anything else is `null` (SheetJS yields `undefined` there), except empty
  *   content, which is `""`.
  *
@@ -102,8 +103,8 @@ export const createRichTextReader = (mode: RichTextMode): RichTextReader => {
       if (s.runTDepth > 0 && s.phoneticDepth === 0) s.runText += text;
     },
     result: () => {
-      if (s.firstChild === "t" && s.leadingText !== "text") return decodeXmlEscapes(s.firstText);
-      if (s.hasRun) return decodeXmlEscapes(s.runText);
+      if (s.firstChild === "t" && s.leadingText !== "text") return decodeXmlEscapes(s.firstText, true);
+      if (s.hasRun) return decodeXmlEscapes(s.runText, true);
       const empty = s.firstChild === "none" && (mode === "shared" ? s.leadingText !== "text" : s.leadingText === "none");
       return empty ? "" : null;
     },
