@@ -33,6 +33,7 @@
     "@fuguejs/pg": "workspace:*",
     "@fuguejs/teams-bot": "workspace:*",
     "applicationinsights": "^3.10.0",
+    "bullmq": "^6.9.0",
     "hono": "^5.0.3",
     "ioredis": "^6.2.0",
     "jose": "6.3.1",
@@ -43,7 +44,6 @@
   },
   "devDependencies": {
     "@types/bun": "1.5.0",
-    "bullmq": "^6.9.0",
     "fast-check": "^5.0.1"
   },
   "publishConfig": {

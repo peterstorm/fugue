@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "composite": false,
+    "rootDir": "../..",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "@fuguejs/framework": ["./src/index.ts"],
+      "@fuguejs/document-source": ["../document-source/src/index.ts"],
+      "@fuguejs/host/contract": ["../host/src/contract.ts"]
+    }
+  },
+  "include": ["docs/examples/*.ts"]
+}

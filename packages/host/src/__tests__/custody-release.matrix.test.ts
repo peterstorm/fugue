@@ -391,7 +391,7 @@ type SliceBehavior = "completed" | "failed" | "suspended" | "throws";
 /**
  * The real HITL service (parked-run.ts's hitlServiceOf) over the in-memory
  * run store and the world's real owner (`runAuthority: world.lifecycle`). The
- * executor counts its slices and answers `behavior`; nothing here holds a
+ * executor counts its slices and answers behavior; nothing here holds a
  * custody store, so every release has to go through the owner's log.
  */
 const hitlServiceOver = (world: World, behavior: SliceBehavior = "completed", options: { readonly createFails?: boolean } = {}) => {

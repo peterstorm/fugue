@@ -8,22 +8,56 @@
 # Image: ghcr.io/<owner>/fugue-host : { sha-<commit>, <host package.json version>, latest }
 # Pushes to GHCR only; mirroring GHCR -> quay.om.tre.se is handled out-of-band.
 #
-# ci.yml (typecheck + test) is the correctness gate; this only builds the image.
+# ci.yml (typecheck + test) is the correctness gate; this builds the exact
+# production image, smokes it, and pushes only from main or a manual dispatch.
+# Pull requests build and smoke the image without publishing.
 name: build-host-image
 
 on:
   push:
     branches: [main]
     # The host image's runtime closure (packages/host/Dockerfile COPYs these) +
-    # the lockfile/manifest. Doc/test-only changes don't rebuild the image.
+    # every workspace manifest the frozen install reads. Doc/test-only changes
+    # don't rebuild the image.
     paths:
       - "packages/framework/**"
       - "packages/host/**"
       - "packages/adapter-fs/**"
       - "packages/document-source/**"
+      - "packages/adapter-ms-graph/**"
       - "packages/adapter-oracle/**"
       - "packages/adapter-pg/**"
       - "packages/http-auth/**"
+      - "packages/teams-bot/**"
+      - "packages/xlsx/package.json"
+      - "packages/examples/package.json"
+      - "packages/delegation-client/package.json"
+      - "examples/hitl-smoke/package.json"
+      - "examples/delegated-frontend/package.json"
+      - "examples/live-e2e/package.json"
+      - "examples/observability-smoke/package.json"
+      - "scripts/oracle-smoke-connect.ts"
+      - "package.json"
+      - "bun.lock"
+      - ".github/workflows/build-host-image.yml"
+  pull_request:
+    paths:
+      - "packages/framework/**"
+      - "packages/host/**"
+      - "packages/adapter-fs/**"
+      - "packages/document-source/**"
+      - "packages/adapter-ms-graph/**"
+      - "packages/adapter-oracle/**"
+      - "packages/adapter-pg/**"
+      - "packages/http-auth/**"
+      - "packages/teams-bot/**"
+      - "packages/xlsx/package.json"
+      - "packages/examples/package.json"
+      - "packages/delegation-client/package.json"
+      - "examples/hitl-smoke/package.json"
+      - "examples/delegated-frontend/package.json"
+      - "examples/live-e2e/package.json"
+      - "examples/observability-smoke/package.json"
       - "scripts/oracle-smoke-connect.ts"
       - "package.json"
       - "bun.lock"
@@ -54,15 +88,80 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
-      - uses: docker/login-action@v4
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: packages/host/Dockerfile
+          push: false
+          load: true
+          tags: ${{ steps.meta.outputs.tags }}
+
+      - name: Smoke test host image
+        run: |
+          set -euo pipefail
+          tag=$(printf '%s\n' "${{ steps.meta.outputs.tags }}" | head -n 1)
+          network="fugue-host-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          dags_dir=$(mktemp -d)
+          chmod 755 "$dags_dir"
+          cleanup() {
+            docker rm -f fugue-host-smoke >/dev/null 2>&1 || true
+            docker rm -f fugue-host-smoke-redis >/dev/null 2>&1 || true
+            docker network rm "$network" >/dev/null 2>&1 || true
+            rm -rf "$dags_dir"
+          }
+          trap cleanup EXIT
+          docker network create "$network" >/dev/null
+          docker run -d --name fugue-host-smoke-redis --network "$network" redis:7-alpine >/dev/null
+          docker run -d --name fugue-host-smoke --network "$network" \
+            --mount "type=bind,src=${dags_dir},dst=/tmp/fugue-dags,readonly" \
+            -e DAGS_LOCAL_PATH=/tmp/fugue-dags \
+            -e REDIS_URL=redis://fugue-host-smoke-redis:6379 \
+            -e ADMIN_TOKEN=smoke-dummy-admin-token-0123456789 \
+            -e LLM_PROVIDER=none \
+            -e PORT=3000 \
+            "$tag" bun run packages/host/src/main.ts >/dev/null
+          for attempt in $(seq 1 60); do
+            if docker exec fugue-host-smoke bun -e 'const r = await fetch("http://127.0.0.1:3000/health"); process.exit(r.ok ? 0 : 1)' >/dev/null 2>&1; then
+              echo "host image smoke: /health OK"
+              exit 0
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' fugue-host-smoke 2>/dev/null || echo false)" != "true" ]; then
+              echo "host container exited before health check:" >&2
+              docker logs fugue-host-smoke >&2 || true
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "host image smoke: /health did not become ready" >&2
+          docker logs fugue-host-smoke >&2 || true
+          exit 1
+
+      - name: Smoke test Oracle driver load
+        run: |
+          set -euo pipefail
+          tag=$(printf '%s\n' "${{ steps.meta.outputs.tags }}" | head -n 1)
+          docker run --rm "$tag" bun -e '
+            const { createOracleAdapter } = await import("./packages/adapter-oracle/src/index.ts");
+            const oracle = createOracleAdapter({ connectString: "127.0.0.1:1/SMOKE", user: "smoke", password: "smoke" });
+            await oracle.close?.();
+            console.log("oracle thin-mode driver loaded");
+          '
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: packages/host/Dockerfile
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+      - name: Push image
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          while IFS= read -r tag; do
+            if [ -n "$tag" ]; then docker push "$tag"; fi
+          done <<'EOF'
+          ${{ steps.meta.outputs.tags }}
+          EOF

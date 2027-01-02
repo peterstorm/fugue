@@ -231,6 +231,491 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/redis-silence-host.junit.xml"
       }
+    },
+    {
+      "id": "project:verification-prerequisites",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "run",
+        "check:verification-prerequisites"
+      ],
+      "cwd": ".",
+      "timeoutMs": 120000,
+      "report": {
+        "kind": "not-required"
+      }
+    },
+    {
+      "id": "project:lint",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "run",
+        "lint"
+      ],
+      "cwd": ".",
+      "timeoutMs": 600000,
+      "report": {
+        "kind": "not-required"
+      }
+    },
+    {
+      "id": "project:dependencies",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "run",
+        "check:dependencies"
+      ],
+      "cwd": ".",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "not-required"
+      }
+    },
+    {
+      "id": "project:typecheck-scripts",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "run",
+        "typecheck:scripts"
+      ],
+      "cwd": ".",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "not-required"
+      }
+    },
+    {
+      "id": "project:check-identity-docs",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "run",
+        "check:identity-docs"
+      ],
+      "cwd": ".",
+      "timeoutMs": 120000,
+      "report": {
+        "kind": "not-required"
+      }
+    },
+    {
+      "id": "project:check-service-exposure",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "run",
+        "check:service-exposure"
+      ],
+      "cwd": ".",
+      "timeoutMs": 120000,
+      "report": {
+        "kind": "not-required"
+      }
+    },
+    {
+      "id": "project:adapter-fs-typecheck",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "run",
+        "--cwd",
+        "packages/adapter-fs",
+        "typecheck"
+      ],
+      "cwd": ".",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "not-required"
+      }
+    },
+    {
+      "id": "project:adapter-ms-graph-typecheck",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "run",
+        "--cwd",
+        "packages/adapter-ms-graph",
+        "typecheck"
+      ],
+      "cwd": ".",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "not-required"
+      }
+    },
+    {
+      "id": "project:adapter-oracle-typecheck",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "run",
+        "--cwd",
+        "packages/adapter-oracle",
+        "typecheck"
+      ],
+      "cwd": ".",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "not-required"
+      }
+    },
+    {
+      "id": "project:adapter-pg-typecheck",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "run",
+        "--cwd",
+        "packages/adapter-pg",
+        "typecheck"
+      ],
+      "cwd": ".",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "not-required"
+      }
+    },
+    {
+      "id": "project:delegation-client-typecheck",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "run",
+        "--cwd",
+        "packages/delegation-client",
+        "typecheck"
+      ],
+      "cwd": ".",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "not-required"
+      }
+    },
+    {
+      "id": "project:document-source-typecheck",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "run",
+        "--cwd",
+        "packages/document-source",
+        "typecheck"
+      ],
+      "cwd": ".",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "not-required"
+      }
+    },
+    {
+      "id": "project:examples-typecheck",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "run",
+        "--cwd",
+        "packages/examples",
+        "typecheck"
+      ],
+      "cwd": ".",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "not-required"
+      }
+    },
+    {
+      "id": "project:http-auth-typecheck",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "run",
+        "--cwd",
+        "packages/http-auth",
+        "typecheck"
+      ],
+      "cwd": ".",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "not-required"
+      }
+    },
+    {
+      "id": "project:teams-bot-typecheck",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "run",
+        "--cwd",
+        "packages/teams-bot",
+        "typecheck"
+      ],
+      "cwd": ".",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "not-required"
+      }
+    },
+    {
+      "id": "project:adapter-fs-test",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "test",
+        "packages/adapter-fs/src",
+        "--path-ignore-patterns=**/dist/**",
+        "--reporter=junit",
+        "--reporter-outfile=.loom/completion-reports/adapter-fs-test.junit.xml"
+      ],
+      "cwd": ".",
+      "timeoutMs": 600000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/adapter-fs-test.junit.xml"
+      }
+    },
+    {
+      "id": "project:adapter-ms-graph-test",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "test",
+        "packages/adapter-ms-graph/src",
+        "--path-ignore-patterns=**/dist/**",
+        "--reporter=junit",
+        "--reporter-outfile=.loom/completion-reports/adapter-ms-graph-test.junit.xml"
+      ],
+      "cwd": ".",
+      "timeoutMs": 600000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/adapter-ms-graph-test.junit.xml"
+      }
+    },
+    {
+      "id": "project:adapter-oracle-test",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "test",
+        "packages/adapter-oracle/src",
+        "--path-ignore-patterns=**/dist/**",
+        "--reporter=junit",
+        "--reporter-outfile=.loom/completion-reports/adapter-oracle-test.junit.xml"
+      ],
+      "cwd": ".",
+      "timeoutMs": 600000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/adapter-oracle-test.junit.xml"
+      }
+    },
+    {
+      "id": "project:adapter-pg-test",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "test",
+        "packages/adapter-pg/src",
+        "--path-ignore-patterns=**/dist/**",
+        "--reporter=junit",
+        "--reporter-outfile=.loom/completion-reports/adapter-pg-test.junit.xml"
+      ],
+      "cwd": ".",
+      "timeoutMs": 600000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/adapter-pg-test.junit.xml"
+      }
+    },
+    {
+      "id": "project:delegation-client-test",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "test",
+        "packages/delegation-client/src",
+        "--path-ignore-patterns=**/dist/**",
+        "--reporter=junit",
+        "--reporter-outfile=.loom/completion-reports/delegation-client-test.junit.xml"
+      ],
+      "cwd": ".",
+      "timeoutMs": 600000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/delegation-client-test.junit.xml"
+      }
+    },
+    {
+      "id": "project:http-auth-test",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "test",
+        "packages/http-auth/src",
+        "--path-ignore-patterns=**/dist/**",
+        "--reporter=junit",
+        "--reporter-outfile=.loom/completion-reports/http-auth-test.junit.xml"
+      ],
+      "cwd": ".",
+      "timeoutMs": 600000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/http-auth-test.junit.xml"
+      }
+    },
+    {
+      "id": "project:examples-test",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "test",
+        "packages/examples/src",
+        "--reporter=junit",
+        "--reporter-outfile=.loom/completion-reports/examples-test.junit.xml"
+      ],
+      "cwd": ".",
+      "timeoutMs": 600000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/examples-test.junit.xml"
+      }
+    },
+    {
+      "id": "project:teams-bot-test",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "test",
+        "packages/teams-bot/src",
+        "--reporter=junit",
+        "--reporter-outfile=.loom/completion-reports/teams-bot-test.junit.xml"
+      ],
+      "cwd": ".",
+      "timeoutMs": 600000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/teams-bot-test.junit.xml"
+      }
+    },
+    {
+      "id": "project:delegated-frontend-typecheck",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "run",
+        "--cwd",
+        "examples/delegated-frontend",
+        "typecheck"
+      ],
+      "cwd": ".",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "not-required"
+      }
+    },
+    {
+      "id": "project:hitl-smoke-typecheck",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "run",
+        "--cwd",
+        "examples/hitl-smoke",
+        "typecheck"
+      ],
+      "cwd": ".",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "not-required"
+      }
+    },
+    {
+      "id": "project:live-e2e-typecheck",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "run",
+        "--cwd",
+        "examples/live-e2e",
+        "typecheck"
+      ],
+      "cwd": ".",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "not-required"
+      }
+    },
+    {
+      "id": "project:observability-smoke-typecheck",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "run",
+        "--cwd",
+        "examples/observability-smoke",
+        "typecheck"
+      ],
+      "cwd": ".",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "not-required"
+      }
+    },
+    {
+      "id": "project:delegated-frontend-test",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "test",
+        "examples/delegated-frontend/src",
+        "--reporter=junit",
+        "--reporter-outfile=.loom/completion-reports/delegated-frontend-test.junit.xml"
+      ],
+      "cwd": ".",
+      "timeoutMs": 600000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/delegated-frontend-test.junit.xml"
+      }
+    },
+    {
+      "id": "project:hitl-smoke-test",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "test",
+        "examples/hitl-smoke",
+        "--reporter=junit",
+        "--reporter-outfile=.loom/completion-reports/hitl-smoke-test.junit.xml"
+      ],
+      "cwd": ".",
+      "timeoutMs": 600000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/hitl-smoke-test.junit.xml"
+      }
+    },
+    {
+      "id": "project:observability-smoke-test",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "test",
+        "examples/observability-smoke",
+        "--reporter=junit",
+        "--reporter-outfile=.loom/completion-reports/observability-smoke-test.junit.xml"
+      ],
+      "cwd": ".",
+      "timeoutMs": 600000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/observability-smoke-test.junit.xml"
+      }
     }
   ],
   "acceptanceRunner": {

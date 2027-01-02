@@ -6,7 +6,7 @@
 node_modules/
 dist/
 .env
-# Local secret env files (CDRator creds, etc.) — never commit. Keep .env.example tracked.
+# Local secret env files — never commit. Keep .env.example tracked.
 .env.*
 !.env.example
 *.tsbuildinfo
@@ -46,11 +46,13 @@ __pycache__/
 # fugue compose/new --from gauntlet staging dirs (always cleaned up, but never commit strays)
 .fugue-compose/
 
-# cortex memory plugin scratch
+# cortex memory plugin scratch and extraction artifacts
+.cortex/
 .cortex_extract.json
+cortex_memory_extracted.json
 
-# Corporate CA material — never commit to this PUBLIC repo. Operators supply the
-# Hi3G OAM CA bundle at deploy time via NODE_EXTRA_CA_CERTS (see host/.env.example).
+# Private CA material — never commit to this PUBLIC repo. Operators supply any
+# private CA bundle at deploy time via NODE_EXTRA_CA_CERTS (see host/.env.example).
 *.pem
 certs/
 

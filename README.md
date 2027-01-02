@@ -4,7 +4,7 @@ DAG-shaped, durable runtime for LLM-bearing workflows. Typed orchestration of mu
 
 ## Packages
 
-The nine public packages version in lockstep (currently **0.5.1**) and publish under the `@fuguejs/*` scope. The repository also contains five private example workspaces (`packages/examples` and the four under `examples/`); root verification delegates to every workspace's scripts.
+The eleven public packages version in lockstep (currently **0.30.0**) and publish under the `@fuguejs/*` scope. The repository also contains five private example workspaces (`packages/examples` and the four under `examples/`); root verification delegates to every workspace's scripts.
 
 | Package | Name | Description |
 |---------|------|-------------|
@@ -17,11 +17,13 @@ The nine public packages version in lockstep (currently **0.5.1**) and publish u
 | [`packages/adapter-oracle`](packages/adapter-oracle/) | `@fuguejs/oracle` | Oracle thin-mode capability adapter |
 | [`packages/delegation-client`](packages/delegation-client/) | `@fuguejs/delegation-client` | Browser client for delegated runs: reads what the host requires and presents the user's Entra token per agent, silently through MSAL under a realm that brokers Entra (ADR-0110) |
 | [`packages/http-auth`](packages/http-auth/) | `@fuguejs/http-auth` | OAuth client-credentials HTTP capability with token reuse and credential-safe errors |
+| [`packages/teams-bot`](packages/teams-bot/) | `@fuguejs/teams-bot` | Teams bot primitives: Bot Framework token verification, credentials, proactive connector and message edits |
 | [`packages/xlsx`](packages/xlsx/) | `@fuguejs/xlsx` | Workbook parsing (`.xlsx` → typed rows) |
-| [`packages/examples`](packages/examples/) | `@fuguejs/examples` | Ten golden, lint-clean example DAGs (`01`–`10`) |
+| [`packages/examples`](packages/examples/) | `@fuguejs/examples` | Thirteen golden, lint-clean example DAGs (`01`–`13`) |
 | [`examples/hitl-smoke`](examples/hitl-smoke/) | `@fuguejs/hitl-smoke` | End-to-end human-in-the-loop suspend/approve/resume smoke test |
 | [`examples/observability-smoke`](examples/observability-smoke/) | `@fuguejs/observability-smoke` | End-to-end check that a host run's traces, events and metrics reach MLflow and Azure AI Foundry |
 | [`examples/delegated-frontend`](examples/delegated-frontend/) | `@fuguejs/delegated-frontend` | Reference browser app for delegated runs (keycloak-js, MSAL, the delegation client) with its live Playwright check |
+| [`examples/live-e2e`](examples/live-e2e/) | `@fuguejs/live-e2e` | Live provisioning and verification kit for the Teams bot and Entra runbooks |
 
 ## Quick Start
 

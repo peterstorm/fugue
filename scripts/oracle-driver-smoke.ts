@@ -66,6 +66,11 @@ try {
   process.exit(1);
 }
 
+if (handle.connect === undefined) {
+  note("❌  createOracleAdapter returned no connect(): cannot exercise the thin-mode network stack");
+  process.exit(1);
+}
+
 note("✅  oracledb thin-mode driver loaded (createRequire('oracledb') OK)");
 
 let exitCode = 0;
@@ -74,7 +79,7 @@ try {
   // its network stack. Only a driver that cannot load (caught above) is a failure.
   const outcome = await Promise.race([
     handle
-      .connect?.()
+      .connect()
       .then(() => "connected" as const)
       .catch((e: unknown) => ({ err: e })),
     new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), DIAL_TIMEOUT_MS)),
@@ -97,8 +102,9 @@ try {
 } finally {
   try {
     await handle.close?.();
-  } catch {
+  } catch (closeError) {
     // A pool-close failure must not mask the smoke result.
+    note(`   close failed: ${fmt(closeError)}`);
   }
 }
 

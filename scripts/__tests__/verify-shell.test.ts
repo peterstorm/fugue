@@ -9,6 +9,7 @@ const cleanupDirectories: string[] = [];
 const phases = [
   "run check:verification-prerequisites",
   "run lint",
+  "run check:dependencies",
   "run typecheck",
   "run check:docs",
   "run check:identity-docs",

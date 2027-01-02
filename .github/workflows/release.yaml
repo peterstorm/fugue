@@ -1,5 +1,5 @@
 # Publish the @fuguejs/* packages to npmjs on a version tag.
-# Manual dispatch validates the same versions and all nine tarballs, but cannot publish.
+# Manual dispatch validates the same versions and all eleven tarballs, but cannot publish.
 name: release
 
 on:
@@ -14,7 +14,7 @@ on:
 
 env:
   # Publish order remains dependencies before dependents.
-  PACKAGES: framework document-source xlsx adapter-fs adapter-ms-graph adapter-pg adapter-oracle http-auth host
+  PACKAGES: framework document-source xlsx adapter-fs adapter-ms-graph adapter-pg adapter-oracle http-auth delegation-client teams-bot host
   EXPECTED_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs['release-tag'] }}
 
 jobs:

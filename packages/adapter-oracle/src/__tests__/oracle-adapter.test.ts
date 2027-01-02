@@ -685,13 +685,13 @@ const installOracledbMock = (
 };
 
 describe("@fuguejs/oracle — createOracleAdapter().connect() credential stripping", () => {
-  const CREDENTIAL_CONNECT_STRING = "scott/s3cr3t@dbhost.oister.dk:1521/PRICING";
+  const CREDENTIAL_CONNECT_STRING = "scott/s3cr3t@dbhost.example.com:1521/PRICING";
 
   it("strips an embedded credential from the error when SELECT 1 FROM DUAL throws", async () => {
     // execute() throws an oracledb-style error echoing the connect string creds.
     installOracledbMock(() => ({
       execute: async () => {
-        throw new Error(`ORA-01017: invalid username/password; logon denied for scott/s3cr3t@dbhost.oister.dk:1521/PRICING`);
+        throw new Error(`ORA-01017: invalid username/password; logon denied for scott/s3cr3t@dbhost.example.com:1521/PRICING`);
       },
       close: async () => {},
     }));
@@ -724,7 +724,7 @@ describe("@fuguejs/oracle — createOracleAdapter().connect() credential strippi
         OUT_FORMAT_OBJECT: 4002,
         createPool: async () => ({
           getConnection: async () => {
-            throw new Error("ORA-12154: TNS:could not resolve for scott/s3cr3t@dbhost.oister.dk:1521/PRICING");
+            throw new Error("ORA-12154: TNS:could not resolve for scott/s3cr3t@dbhost.example.com:1521/PRICING");
           },
           close: async () => {},
         }),

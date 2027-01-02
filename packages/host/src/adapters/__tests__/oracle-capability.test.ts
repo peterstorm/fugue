@@ -31,7 +31,7 @@ const ORACLE_USER = "PRICING_RO";
 
 const oracleEnv = {
   ...baseEnv,
-  ORACLE_CONNECT_STRING: "dbhost.oister.dk:1521/PRICING",
+  ORACLE_CONNECT_STRING: "dbhost.example.com:1521/PRICING",
   ORACLE_USER,
   ORACLE_PASSWORD,
   ORACLE_POOL_MIN: "2",
@@ -85,12 +85,12 @@ describe("buildOracleCapability — oracle wiring (FR-031/FR-033)", () => {
 
 describe("connectStringHost — credential-safe logging (FR-041/NFR-020/SC-008)", () => {
   it("returns a bare HOST:PORT/SERVICE connect string unchanged", () => {
-    expect(connectStringHost("dbhost.oister.dk:1521/PRICING")).toBe("dbhost.oister.dk:1521/PRICING");
+    expect(connectStringHost("dbhost.example.com:1521/PRICING")).toBe("dbhost.example.com:1521/PRICING");
   });
 
   it("strips an embedded user/password@ prefix should an operator include one", () => {
-    const surfaced = connectStringHost("PRICING_RO/sup3r-s3cret-pw@dbhost.oister.dk:1521/PRICING");
-    expect(surfaced).toBe("dbhost.oister.dk:1521/PRICING");
+    const surfaced = connectStringHost("PRICING_RO/sup3r-s3cret-pw@dbhost.example.com:1521/PRICING");
+    expect(surfaced).toBe("dbhost.example.com:1521/PRICING");
     expect(surfaced).not.toContain("sup3r-s3cret-pw");
     expect(surfaced).not.toContain("PRICING_RO");
   });
@@ -104,7 +104,7 @@ describe("connectStringHost — credential-safe logging (FR-041/NFR-020/SC-008)"
     expect(surfaced).not.toContain(ORACLE_PASSWORD);
     expect(surfaced).not.toContain(ORACLE_USER);
     // Only the non-secret host portion is present.
-    expect(surfaced).toContain("dbhost.oister.dk:1521/PRICING");
+    expect(surfaced).toContain("dbhost.example.com:1521/PRICING");
   });
 });
 
@@ -125,10 +125,10 @@ describe("connectStringHost — adversarial credential vectors (FR-041/SC-008)",
   it("vector 2: whitespace-prefixed credentials are stripped (not logged verbatim)", () => {
     const user = "PRICING_RO";
     const pw = "sup3r-s3cret-pw";
-    const surfaced = connectStringHost(`  ${user}/${pw}@dbhost.oister.dk:1521/PRICING`);
+    const surfaced = connectStringHost(`  ${user}/${pw}@dbhost.example.com:1521/PRICING`);
     expect(surfaced).not.toContain(pw);
     expect(surfaced).not.toContain(user);
-    expect(surfaced).toBe("dbhost.oister.dk:1521/PRICING");
+    expect(surfaced).toBe("dbhost.example.com:1521/PRICING");
   });
 
   it("vector 3: TNS/JDBC long-form DSN redacts (PASSWORD=...)/(USER=...) — no whole-string leak", () => {
@@ -189,7 +189,7 @@ describe("connectStringHost — adversarial credential vectors (FR-041/SC-008)",
       .map(([head, tail]) => [head, ...tail].join("@"));
     await fc.assert(
       fc.property(userToken, fc.oneof(pwToken, pwWithAt), (user, password) => {
-        const host = "dbhost.oister.dk:1521/pricing";
+        const host = "dbhost.example.com:1521/pricing";
         const surfaced = connectStringHost(`${user}/${password}@${host}`);
         // The surfaced detail is EXACTLY the host — every credential char gone.
         // Exact-equality is the clean proof: against the OLD first-`@` strip an
@@ -228,7 +228,7 @@ describe("buildOracleCapability — construction failure surfacing (FR-031, Fix 
   it("re-throws a construction failure (distinct from the undefined gate) and logs safe context", () => {
     const config = parseOk(oracleEnv);
     const { logger, errors } = captureLogger();
-    const boom = new Error(`oracledb thin-mode init failed for ${ORACLE_USER}/${ORACLE_PASSWORD}@dbhost.oister.dk:1521/PRICING`);
+    const boom = new Error(`oracledb thin-mode init failed for ${ORACLE_USER}/${ORACLE_PASSWORD}@dbhost.example.com:1521/PRICING`);
     const throwingFactory = () => { throw boom; };
 
     // Construction failure SURFACES as a throw — NOT a silent `undefined`.
@@ -252,7 +252,7 @@ describe("buildOracleCapability — construction failure surfacing (FR-031, Fix 
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain("Oracle capability wiring failed");
     // ...including the safe host:port/service...
-    expect(errors[0]).toContain("dbhost.oister.dk:1521/PRICING");
+    expect(errors[0]).toContain("dbhost.example.com:1521/PRICING");
     // ...and NO credentials, even though the raw error embedded them (FR-041/SC-008).
     expect(errors[0]).not.toContain(ORACLE_PASSWORD);
     expect(errors[0]).not.toContain(ORACLE_USER);
